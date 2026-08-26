@@ -53,6 +53,7 @@ class KBConfig:
     chunk_size: int | None = None
     overlap_percentage: float = 0.15
     chunking_strategy: str | None = None
+    embedding_model: str | None = None
 
     # Vector database configuration
     vector_db_type: str = "pgvector"

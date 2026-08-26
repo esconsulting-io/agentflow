@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from fastapi import HTTPException
 import pytest
 
 from framework.knowledge.multi_kb_search import search_multiple_kbs
@@ -175,3 +176,23 @@ async def test_all_kb_timeouts_raise_instead_of_empty_success() -> None:
             params=SearchParams(query="hello", top_k=5),
             limit=5,
         )
+
+
+@pytest.mark.asyncio
+async def test_single_kb_search_reraises_the_original_error() -> None:
+    class _StaleEmbeddingKB(_FakeKB):
+        async def search(self, **_kwargs: Any) -> list[Any]:
+            raise HTTPException(
+                status_code=409,
+                detail="Knowledge base embeddings are out of date for the selected model.",
+            )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await search_multiple_kbs(
+            knowledge_bases=[_StaleEmbeddingKB()],
+            params=SearchParams(query="hello", top_k=5),
+            limit=5,
+        )
+
+    assert exc_info.value.status_code == 409
+    assert "out of date" in str(exc_info.value.detail)

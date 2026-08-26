@@ -27,6 +27,7 @@ from app.endpoints.knowledge_bases.processors import (
     resolve_overlap_percentage,
     validate_kb_animation_type_request,
     validate_kb_config,
+    validate_kb_embedding_model,
     validate_kb_icon_request,
 )
 from app.endpoints.knowledge_bases.response_models import (
@@ -278,6 +279,7 @@ async def create_kb_from_files(
     overlap_percentage: float = Form(0.15),
     chunk_overlap: int | None = Form(None),
     chunking_strategy: str | None = Form(None),
+    embedding_model: str | None = Form(None),
     # Vector DB configuration
     vector_db_type: str = Form("pgvector"),
     # Advanced features
@@ -341,6 +343,7 @@ async def create_kb_from_files(
             vector_db_type=vector_db_type,
             chunking_strategy=chunking_strategy,
         )
+        await validate_kb_embedding_model(embedding_model, current_user.tenant_name)
 
         # Process uploaded files and archives
         all_files: list[UploadFile] = []
@@ -430,6 +433,7 @@ async def create_kb_from_files(
                 "chunk_size": chunk_size,
                 "overlap_percentage": overlap_percentage,
                 "chunking_strategy": chunking_strategy,
+                "embedding_model": embedding_model,
                 "vector_db_type": vector_db_type,
                 "kb_meta": kb_meta,
                 "chunk_context_model": chunk_context_model,
@@ -524,6 +528,7 @@ async def create_kb_from_files(
             chunk_size=chunk_size,
             overlap_percentage=overlap_percentage,
             chunking_strategy=chunking_strategy,
+            embedding_model=embedding_model,
             vector_db_type=vector_db_type,
             kb_meta=kb_meta,
             # Enrichment

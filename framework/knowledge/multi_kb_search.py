@@ -231,6 +231,8 @@ async def search_multiple_kbs(
                 return kb.name, results, duration_ms
 
             except asyncio.TimeoutError:
+                if len(knowledge_bases) == 1:
+                    raise asyncio.TimeoutError(f"Search timed out after {kb_timeout}s") from None
                 duration_ms = round((time.monotonic() - kb_start) * 1000, 2)
                 per_kb_errors.append(
                     {
@@ -244,6 +246,8 @@ async def search_multiple_kbs(
                 return kb.name, [], duration_ms
 
             except Exception as e:  # noqa: BLE001 — per-KB search isolation; one KB failure shouldn't fail all
+                if len(knowledge_bases) == 1:
+                    raise
                 duration_ms = round((time.monotonic() - kb_start) * 1000, 2)
                 per_kb_errors.append(
                     {

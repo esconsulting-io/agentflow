@@ -216,6 +216,7 @@ __all__ = [
     "resolve_reflection_model_from_policy",
     "resolve_guardrail_model_from_policy",
     "resolve_tenant_api_key",
+    "validate_tenant_embedding_model",
     "resolve_tenant_litellm_credentials",
     "resolve_tenant_model",
     "store_tenant_litellm_credentials",
@@ -850,6 +851,22 @@ class TenantLLMService:
     @staticmethod
     def _validate_persisted_enabled_embedding_model_ids(models: object) -> list[str]:
         return TenantLLMService._validate_enabled_embedding_model_ids(models)
+
+    async def validate_explicit_embedding_model(self, tenant_id: str | None, model: str) -> None:
+        """Validate a KB-pinned embedding model without applying the tenant default."""
+        if model not in SUPPORTED_EMBEDDING_MODEL_IDS:
+            raise TenantModelPolicyError(f"Unsupported embedding model '{model}'.")
+
+        if not tenant_id:
+            return
+
+        policy = await self.get_model_policy(tenant_id)
+        if policy.uses_byo:
+            provider = get_model_provider(model, default="")
+            if provider not in policy.configured_providers:
+                raise TenantModelPolicyError(
+                    f"Embedding model '{model}' requires a configured {provider} provider for this tenant."
+                )
 
     @staticmethod
     def _validate_persisted_helper_models(value: object) -> dict[str, str | None]:
@@ -3032,6 +3049,11 @@ async def resolve_tenant_model(
         require_json_schema=require_json_schema,
         effective_policy=effective_policy,
     )
+
+
+async def validate_tenant_embedding_model(tenant_id: str | None, model: str) -> None:
+    """Validate a KB-pinned embedding model against supported tenant access."""
+    await get_tenant_llm_service().validate_explicit_embedding_model(tenant_id, model)
 
 
 def _reflection_model_input_cost(model: str) -> Decimal:

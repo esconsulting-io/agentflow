@@ -5,8 +5,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.knowledge.constants import DEFAULT_EMBEDDING_DIMENSION
 from framework.knowledge.exceptions import SearchError
-from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
+from framework.knowledge.kb_persistence import build_kb_cache_fingerprint, build_kb_config_dict
 from framework.knowledge.knowledge_base import KnowledgeBase
 
 pytestmark = pytest.mark.unit
@@ -40,6 +41,23 @@ def test_kb_cache_fingerprint_uses_its_prepared_model_snapshot() -> None:
     concurrent._prepared_embedding_model = "openai/text-embedding-3-small"
 
     assert build_kb_cache_fingerprint(concurrent) == build_kb_cache_fingerprint(expected)
+
+
+def test_explicit_embedding_model_is_persisted_and_pinned() -> None:
+    kb = KnowledgeBase(
+        name="embedding-model-selection",
+        description="",
+        source_paths=[],
+        tenant="tenant-a",
+        embedding_model="openai/text-embedding-3-large",
+    )
+
+    assert kb.embedding_model == "openai/text-embedding-3-large"
+    assert build_kb_config_dict(kb)["embedding_model"] == "openai/text-embedding-3-large"
+    assert kb.to_dict()["embedding_model"] == "openai/text-embedding-3-large"
+    assert kb.embedder.model == "openai/text-embedding-3-large"
+    assert kb.embedder.dimensions == DEFAULT_EMBEDDING_DIMENSION
+    assert kb.embedder.resolve_tenant_model_policy is False
 
 
 @pytest.mark.asyncio

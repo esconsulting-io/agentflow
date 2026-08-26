@@ -361,7 +361,7 @@ class PGVectorDB(HybridSearchMixin):
         params: list[Any] = [self.kb_id]
         if source_file:
             params.append(source_file)
-            where_sql += f" AND chunk_metadata->>'source_file' = ${len(params)}"
+            where_sql += f" AND COALESCE(source_file, chunk_metadata->>'source_file') = ${len(params)}"
         if denied_resource_ids:
             params.append(sorted(set(denied_resource_ids)))
             denied_param = f"${len(params)}::text[]"
@@ -377,7 +377,8 @@ class PGVectorDB(HybridSearchMixin):
             "id"
         )
         page_sql = (
-            f"SELECT id, content, chunk_metadata FROM {self.table_name} WHERE {where_sql} "
+            f"SELECT id, content, chunk_metadata, document_id, chunk_index, source_file, s3_key "
+            f"FROM {self.table_name} WHERE {where_sql} "
             f"ORDER BY {order_sql} LIMIT ${len(params) + 1} OFFSET ${len(params) + 2}"
         )
         await self._ensure_pool()

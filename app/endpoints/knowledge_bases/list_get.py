@@ -170,6 +170,7 @@ def _serialize_catalog_row(row: Any) -> dict:
         "chunk_size": config.get("chunk_size"),
         "overlap_percentage": config.get("overlap_percentage"),
         "chunking_strategy": config.get("chunking_strategy"),
+        "embedding_model": config.get("embedding_model"),
         "enrichment_schema": config.get("enrichment_schema"),
         "contextual_model": config.get("contextual_model"),
         "contextual_mode": config.get("contextual_mode"),

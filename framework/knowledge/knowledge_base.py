@@ -97,7 +97,7 @@ from framework.services.s3_service import get_s3_service, get_tenant_s3_bucket_n
 
 logger = get_logger()
 
-_shared_embedders: dict[tuple[str, str, int | None], LiteLLMEmbedder] = {}
+_shared_embedders: dict[tuple[str, str, int | None, bool], LiteLLMEmbedder] = {}
 
 # Use the Document class from the base module
 Document = BaseDocument
@@ -151,6 +151,7 @@ class KnowledgeBase:
         chunk_size: int | None = None,
         overlap_percentage: float = 0.15,
         chunking_strategy: str | None = None,
+        embedding_model: str | None = None,
         # Vector database configuration
         vector_db_type: str = "pgvector",
         collection_name: str | None = None,
@@ -212,6 +213,7 @@ class KnowledgeBase:
             chunk_size=chunk_size,
             overlap_percentage=overlap_percentage,
             chunking_strategy=chunking_strategy,
+            embedding_model=embedding_model,
             vector_db_type=vector_db_type,
             collection_name=collection_name,
             chunk_context_model=chunk_context_model,
@@ -255,6 +257,7 @@ class KnowledgeBase:
         self.chunk_size = cfg.chunk_size
         self.overlap_percentage = cfg.overlap_percentage
         self.chunking_strategy: str | None = cfg.chunking_strategy
+        self.embedding_model = cfg.embedding_model
 
         # Vector database configuration
         self.vector_db_type = cfg.vector_db_type
@@ -608,13 +611,18 @@ class KnowledgeBase:
     def embedder(self) -> BaseEmbedder:
         """Get the embedder, creating if needed."""
         if self._embedder is None:
-            model = DEFAULT_EMBEDDING_MODEL
+            model = self.embedding_model or DEFAULT_EMBEDDING_MODEL
             dimensions = DEFAULT_EMBEDDING_DIMENSION
             tenant_key = self._tenant or get_tenant_id() or "_default"
-            key = (tenant_key, model, dimensions)
+            resolve_tenant_model_policy = self.embedding_model is None
+            key = (tenant_key, model, dimensions, resolve_tenant_model_policy)
             embedder = _shared_embedders.get(key)
             if embedder is None:
-                embedder = LiteLLMEmbedder(model=model, dimensions=dimensions)
+                embedder = LiteLLMEmbedder(
+                    model=model,
+                    dimensions=dimensions,
+                    resolve_tenant_model_policy=resolve_tenant_model_policy,
+                )
                 _shared_embedders[key] = embedder
             self._embedder = embedder
 
@@ -1894,6 +1902,7 @@ class KnowledgeBase:
             "chunk_size": self.chunk_size,
             "overlap_percentage": self.overlap_percentage,
             "chunking_strategy": self.chunking_strategy,
+            "embedding_model": self.embedding_model,
             "enrichment_schema": enrichment_schema,
             "contextual_model": self.contextual_model,
             "contextual_mode": self.contextual_mode,
@@ -2067,6 +2076,7 @@ class KnowledgeBase:
                 chunk_size=config["chunk_size"],
                 overlap_percentage=config["overlap_percentage"],
                 chunking_strategy=config.get("chunking_strategy"),
+                embedding_model=config.get("embedding_model"),
                 vector_db_type=config["vector_db_type"],
                 kb_metadata=record.extra_metadata or {},
                 chunk_context_model=config.get("contextual_model"),

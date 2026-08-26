@@ -4,6 +4,7 @@ from fastapi import Depends, HTTPException, Path, Query  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
+from app.endpoints.knowledge_bases.serialization import document_to_chunk
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
@@ -96,20 +97,14 @@ async def browse_kb_content(
 
     # Build chunks with all required frontend fields; pagination is flattened
     # to the root level to match the frontend ContentBrowseResponse shape.
-    chunks_list = []
-    for i, chunk in enumerate(documents):
-        content = chunk.content or ""
-        chunks_list.append(
-            {
-                "id": chunk.id,
-                "content": content,
-                "source_file": chunk.metadata.get("source_file", "unknown"),
-                "chunk_index": chunk.metadata.get("chunk_number", i),
-                "metadata": chunk.metadata,
-                "char_count": len(content),
-                "word_count": len(content.split()) if content else 0,
-            }
+    chunks_list = [
+        document_to_chunk(
+            chunk,
+            kb_id=str(kb.id),
+            default_source_type=kb.source_type,
         )
+        for chunk in documents
+    ]
 
     return {
         "chunks": chunks_list,

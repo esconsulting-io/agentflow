@@ -167,6 +167,21 @@ async def validate_kb_config(
         raise HTTPException(status_code=400, detail=f"Only 'pgvector' is supported. Got: '{vector_db_type}'")
 
 
+async def validate_kb_embedding_model(model: str | None, tenant_id: str | None) -> None:
+    """Validate an optional per-KB embedding override before side effects."""
+    if model is None:
+        return
+    if not model or model != model.strip():
+        raise HTTPException(status_code=422, detail="embedding_model must be a non-empty model id.")
+
+    from framework.services.tenant_llm_service import TenantModelPolicyError, validate_tenant_embedding_model
+
+    try:
+        await validate_tenant_embedding_model(tenant_id, model)
+    except TenantModelPolicyError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+
+
 def resolve_overlap_percentage(
     *,
     chunk_size: int | None,

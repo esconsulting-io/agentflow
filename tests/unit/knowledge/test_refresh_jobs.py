@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
@@ -156,6 +156,8 @@ async def test_refresh_job_transitions_queued_processing_completed(monkeypatch: 
         persisted.append(kwargs)
 
     monkeypatch.setattr(refresh, "set_current_tenant", lambda _tenant: None)
+    set_tenant_context = Mock()
+    monkeypatch.setattr(refresh, "set_tenant_context", set_tenant_context)
     monkeypatch.setattr(refresh.KnowledgeBase, "load_from_database", AsyncMock(return_value=kb))
     monkeypatch.setattr(refresh, "_persist_website_status", persist_status)
     save_results = AsyncMock()
@@ -168,6 +170,8 @@ async def test_refresh_job_transitions_queued_processing_completed(monkeypatch: 
         request_payload={"kb_id": kb.id},
         tenant_id="tenant-a",
     )
+
+    set_tenant_context.assert_called_once_with("tenant-a")
 
     assert kb.last_force_rebuild is True
     assert [entry["status"] for entry in persisted] == ["processing", "processing", "completed"]

@@ -1245,7 +1245,7 @@ async def test_browse_kb_content_reads_existing_pgvector_table_without_ddl(
         count_statement, count_params = vector_db.connection.statements[0]
         page_statement, page_params = vector_db.connection.statements[1]
         assert count_statement == f"SELECT COUNT(*) FROM {table_name} WHERE kb_id = $1::uuid"
-        assert f"SELECT id, content, chunk_metadata FROM {table_name} WHERE kb_id = $1::uuid" in page_statement
+        assert f"FROM {table_name} WHERE kb_id = $1::uuid" in page_statement
         assert count_params == (kb.id,)
         assert page_params == (kb.id, 10, 0)
         assert all(

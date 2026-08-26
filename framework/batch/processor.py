@@ -91,8 +91,14 @@ from framework.context.tool_context import (
     get_user_id,
     set_agent_name,
     set_full_context,
+    set_tenant_context,
 )
-from framework.database.connection import get_current_tenant, get_database, validate_tenant_name
+from framework.database.connection import (
+    get_current_tenant,
+    get_database,
+    set_current_tenant,
+    validate_tenant_name,
+)
 from framework.evals.context import optional_fixture_scope
 from framework.exceptions import ToolExecutionError
 from framework.execution.runtime_context import RuntimeContext
@@ -4075,10 +4081,10 @@ async def process_kb_ingest_job(
     Each batch_job_item contains an s3_key to ingest into a KB.
     Downloads from S3, chunks, embeds, and stores in pgvector.
     """
-    from framework.database.connection import set_current_tenant
     from framework.knowledge.knowledge_base import KnowledgeBase
 
     set_current_tenant(tenant_id)
+    set_tenant_context(tenant_id)
     ownership = await mark_processing(job_id)
     if ownership is None:
         logger.info(

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
@@ -168,6 +168,8 @@ async def test_reindex_worker_reprocesses_every_file_and_clears_flag(monkeypatch
     session = _RecordingSession()
     _patch_session(monkeypatch, session)
     monkeypatch.setattr(refresh, "set_current_tenant", lambda _tenant: None)
+    set_tenant_context = Mock()
+    monkeypatch.setattr(refresh, "set_tenant_context", set_tenant_context)
     monkeypatch.setattr(refresh.KnowledgeBase, "load_from_database", AsyncMock(return_value=kb))
     monkeypatch.setattr(
         "framework.services.s3_service.get_s3_service",
@@ -185,6 +187,8 @@ async def test_reindex_worker_reprocesses_every_file_and_clears_flag(monkeypatch
         request_payload={"kb_id": kb.id},
         tenant_id="tenant-a",
     )
+
+    set_tenant_context.assert_called_once_with("tenant-a")
 
     assert kb.processed == [
         ("knowledge_bases/kb/a.pdf", True),

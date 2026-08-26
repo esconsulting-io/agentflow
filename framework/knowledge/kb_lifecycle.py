@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from botocore.exceptions import NoCredentialsError
 import sqlalchemy as sa
 
 from framework.database.connection import get_current_tenant, get_database
@@ -92,7 +93,7 @@ async def delete_kb_resources_by_identity(*, kb_id: str, kb_name: str) -> KBClea
             outcomes.append(ResourceCleanupOutcome("s3", "deleted" if deleted else "absent"))
             if deleted:
                 logger.info(f"Deleted {deleted} S3 files for KB '{kb_id}'")
-        except (ConnectionError, TimeoutError, OSError) as e:
+        except (ConnectionError, NoCredentialsError, TimeoutError, OSError) as e:
             logger.warning(f"Could not delete S3 files for KB '{kb_id}': {e}")
             outcomes.append(ResourceCleanupOutcome("s3", "failed", type(e).__name__))
     else:

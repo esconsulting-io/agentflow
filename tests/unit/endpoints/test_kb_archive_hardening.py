@@ -180,6 +180,7 @@ async def _call_create_kb_from_files(**overrides):
         "overlap_percentage": 0.15,
         "chunk_overlap": None,
         "chunking_strategy": None,
+        "embedding_model": None,
         "vector_db_type": "pgvector",
         "enable_llm_enrichment": True,
         "enrichment_schema": None,
@@ -242,6 +243,39 @@ async def test_unreadable_zip_in_files_returns_400_and_creates_no_kb(
     assert exc_info.value.status_code == 400
     assert exc_info.value.detail == "Failed to read uploaded file 'broken.zip'"
     assert created == []
+
+
+@pytest.mark.asyncio
+async def test_create_from_files_forwards_explicit_embedding_model(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from framework.knowledge import creation
+
+    validated: list[tuple[str | None, str | None]] = []
+    validation_order: list[str] = []
+
+    async def _validate_config(**_kwargs) -> None:
+        validation_order.append("config")
+
+    async def _validate_embedding_model(model: str | None, tenant_id: str | None) -> None:
+        validation_order.append("embedding")
+        validated.append((model, tenant_id))
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(creation, "creation_operations_enabled", lambda: False)
+    monkeypatch.setattr(create_from_files, "validate_kb_embedding_model", _validate_embedding_model)
+    created = _patch_inline_creation_success(monkeypatch, tmp_path)
+    monkeypatch.setattr(create_from_files, "validate_kb_config", _validate_config)
+
+    response = await _call_create_kb_from_files(
+        embedding_model="openai/text-embedding-3-large",
+    )
+
+    assert response["status"] == "completed"
+    assert validation_order == ["config", "embedding"]
+    assert validated == [("openai/text-embedding-3-large", "test")]
+    assert created[0]["embedding_model"] == "openai/text-embedding-3-large"
 
 
 @pytest.mark.asyncio
@@ -336,6 +370,7 @@ async def test_flag_on_create_is_open_to_non_admin_users(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
     monkeypatch.setattr(create_from_files, "validate_kb_config", _noop_async)
+    monkeypatch.setattr(create_from_files, "validate_kb_embedding_model", _noop_async)
     monkeypatch.setattr(create_from_files, "validate_uploaded_files", _noop_async)
     monkeypatch.setattr(create_from_files, "save_uploaded_files", _save_uploaded_files)
     monkeypatch.setattr(creation, "begin_operation", _begin_operation)
@@ -391,15 +426,21 @@ async def test_durable_settings_carry_enable_llm_enrichment(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
     monkeypatch.setattr(create_from_files, "validate_kb_config", _noop_async)
+    monkeypatch.setattr(create_from_files, "validate_kb_embedding_model", _noop_async)
     monkeypatch.setattr(create_from_files, "validate_uploaded_files", _noop_async)
     monkeypatch.setattr(create_from_files, "save_uploaded_files", _save_uploaded_files)
     monkeypatch.setattr(creation, "begin_operation", _begin_operation)
 
-    response = await _call_create_kb_from_files(enable_llm_enrichment=False, idempotency_key="carry-enrichment")
+    response = await _call_create_kb_from_files(
+        enable_llm_enrichment=False,
+        embedding_model="openai/text-embedding-3-large",
+        idempotency_key="carry-enrichment",
+    )
 
     assert response.status_code == 202
     settings = captured["settings"]
     assert settings["enable_llm_enrichment"] is False
+    assert settings["embedding_model"] == "openai/text-embedding-3-large"
 
 
 @pytest.mark.asyncio
@@ -470,6 +511,7 @@ async def test_create_from_files_releases_archive_resources_after_save(
         overlap_percentage=0.15,
         chunk_overlap=None,
         chunking_strategy=None,
+        embedding_model=None,
         vector_db_type="pgvector",
         enable_llm_enrichment=True,
         enrichment_schema=None,
@@ -535,6 +577,7 @@ async def test_create_from_files_attempts_cleanup_and_preserves_indexing_failure
             overlap_percentage=0.15,
             chunk_overlap=None,
             chunking_strategy=None,
+            embedding_model=None,
             vector_db_type="pgvector",
             enable_llm_enrichment=False,
             enrichment_schema=None,
@@ -673,6 +716,7 @@ async def test_create_from_files_returns_pollable_failure_after_durable_staging_
         overlap_percentage=0.15,
         chunk_overlap=None,
         chunking_strategy=None,
+        embedding_model=None,
         vector_db_type="pgvector",
         enable_llm_enrichment=True,
         enrichment_schema=None,
@@ -792,6 +836,7 @@ async def test_create_from_files_compensates_after_cancelled_staging_finalizes(
         overlap_percentage=0.15,
         chunk_overlap=None,
         chunking_strategy=None,
+        embedding_model=None,
         vector_db_type="pgvector",
         enable_llm_enrichment=True,
         enrichment_schema=None,

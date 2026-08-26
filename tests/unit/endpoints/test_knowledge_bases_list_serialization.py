@@ -13,7 +13,7 @@ def test_catalog_row_exposes_tenant_wide_availability():
         "id": "kb-1",
         "name": "Support",
         "description": "Support handbook",
-        "config": {},
+        "config": {"embedding_model": "openai/text-embedding-3-large"},
         "is_public": True,
         "created_by_user_id": None,
         "created_at": now,
@@ -24,4 +24,9 @@ def test_catalog_row_exposes_tenant_wide_availability():
         "available": False,
     }
 
-    assert _serialize_catalog_row(row)["available"] is False
+    serialized = _serialize_catalog_row(row)
+    assert serialized["available"] is False
+    assert serialized["embedding_model"] == "openai/text-embedding-3-large"
+
+    legacy_serialized = _serialize_catalog_row({**row, "config": {}})
+    assert legacy_serialized["embedding_model"] is None

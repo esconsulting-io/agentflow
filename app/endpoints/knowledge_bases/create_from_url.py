@@ -21,6 +21,7 @@ from app.endpoints.knowledge_bases.processors import (
     resolve_overlap_percentage,
     validate_kb_animation_type_request,
     validate_kb_config,
+    validate_kb_embedding_model,
     validate_kb_icon_request,
     validate_website_crawl_config,
 )
@@ -215,6 +216,7 @@ async def create_kb_from_url(
     overlap_percentage: float = Form(0.125),
     chunk_overlap: int | None = Form(None),
     chunking_strategy: str | None = Form("html"),
+    embedding_model: str | None = Form(None),
     # Vector DB configuration
     vector_db_type: str = Form("pgvector"),
     # Website crawling configuration
@@ -295,6 +297,7 @@ async def create_kb_from_url(
         vector_db_type=vector_db_type,
         chunking_strategy=chunking_strategy,
     )
+    await validate_kb_embedding_model(embedding_model, current_user.tenant_name)
 
     from framework.knowledge.creation import (
         CreationConflictError,
@@ -317,6 +320,7 @@ async def create_kb_from_url(
             "chunk_size": chunk_size,
             "overlap_percentage": overlap_percentage,
             "chunking_strategy": chunking_strategy,
+            "embedding_model": embedding_model,
             "vector_db_type": vector_db_type,
             "kb_meta": kb_meta,
             "chunk_context_model": chunk_context_model,
@@ -392,6 +396,7 @@ async def create_kb_from_url(
         chunk_size=chunk_size,
         overlap_percentage=overlap_percentage,
         chunking_strategy=chunking_strategy,
+        embedding_model=embedding_model,
         vector_db_type=vector_db_type,
         kb_meta=kb_meta,
         # Enrichment

@@ -102,6 +102,7 @@ def create_kb_instance(
     is_public: bool = False,
     created_by_user_id: str | None = None,
     tenant: str | None = None,
+    embedding_model: str | None = None,
     **kwargs: Any,
 ) -> KnowledgeBase:
     """Build an unpersisted knowledge base from validated creation settings."""
@@ -122,6 +123,7 @@ def create_kb_instance(
         chunk_size=chunk_size,
         overlap_percentage=overlap_percentage,
         chunking_strategy=chunking_strategy,
+        embedding_model=embedding_model,
         vector_db_type=vector_db_type or "pgvector",
         kb_metadata=kb_meta,
         chunk_context_model=chunk_context_model,

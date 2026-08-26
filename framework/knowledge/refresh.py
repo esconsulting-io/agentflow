@@ -22,6 +22,7 @@ from framework.batch.job_store import (
     mark_failed,
     save_results,
 )
+from framework.context.tool_context import set_tenant_context
 from framework.database.connection import get_database, set_current_tenant
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
@@ -430,6 +431,7 @@ async def process_kb_refresh_job(
 ) -> None:
     """Run one durable refresh through the existing KB refresh owner."""
     set_current_tenant(tenant_id)
+    set_tenant_context(tenant_id)
     job_id = ownership.job_id
 
     raw_kb_id = request_payload.get("kb_id")
@@ -620,6 +622,7 @@ async def process_kb_reindex_job(
     cache-invalid until a retried job converges it.
     """
     set_current_tenant(tenant_id)
+    set_tenant_context(tenant_id)
     job_id = ownership.job_id
 
     raw_kb_id = request_payload.get("kb_id")

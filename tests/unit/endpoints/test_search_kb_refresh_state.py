@@ -1,3 +1,4 @@
+from fastapi import HTTPException
 import pytest
 
 from app.endpoints.knowledge_bases import search as search_endpoint
@@ -28,6 +29,14 @@ class _FakeSearchKB:
 
 class _FakeProcessingWebsiteKB(_FakeSearchKB):
     source_config = {"website": {"processing_status": "queued"}}
+
+
+class _StaleEmbeddingKB(_FakeSearchKB):
+    async def search(self, **_kwargs):
+        raise HTTPException(
+            status_code=409,
+            detail="Knowledge base embeddings are out of date for the selected model.",
+        )
 
 
 @pytest.mark.asyncio
@@ -80,3 +89,24 @@ async def test_multi_kb_search_uses_last_published_index_for_stale_website_kb(
 
     assert result["total_results"] == 0
     assert result["search_metadata"]["knowledge_bases_searched"] == ["Website KB"]
+
+
+@pytest.mark.asyncio
+async def test_multi_kb_search_preserves_single_kb_search_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user) -> _StaleEmbeddingKB:
+        return _StaleEmbeddingKB()
+
+    async def fail_if_fusion_runs(**_kwargs):
+        pytest.fail("single-KB multi search should use the single-KB endpoint path")
+
+    monkeypatch.setattr(search_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
+    monkeypatch.setattr(search_endpoint, "search_multiple_kbs", fail_if_fusion_runs)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await search_endpoint.search_multiple_knowledge_bases(
+            MultiKBSearchRequest(query="pricing", kb_ids=["kb-id"]),
+            current_user=_auth_user("syncly"),
+        )
+
+    assert exc_info.value.status_code == 409
+    assert "out of date" in str(exc_info.value.detail)

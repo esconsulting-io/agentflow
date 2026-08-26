@@ -131,6 +131,13 @@ async def search_multiple_knowledge_bases(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Search across multiple knowledge bases and return ranked results."""
+    if len(search_request.kb_ids) == 1:
+        return await search_knowledge_base(
+            search_request,
+            id=search_request.kb_ids[0],
+            current_user=current_user,
+        )
+
     # Load all requested KBs concurrently (bounded to avoid exhausting the DB pool)
     sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
 

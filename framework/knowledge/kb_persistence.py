@@ -104,6 +104,7 @@ def build_kb_config_dict(kb: "KnowledgeBase") -> dict[str, Any]:
         "chunk_size": kb.chunk_size,
         "overlap_percentage": kb.overlap_percentage,
         "chunking_strategy": kb.chunking_strategy,
+        "embedding_model": kb.embedding_model,
         "vector_db_type": kb.vector_db_type,
         "tags": kb.tags,
         "group": kb.group,

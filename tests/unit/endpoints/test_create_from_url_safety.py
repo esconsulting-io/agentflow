@@ -464,6 +464,7 @@ def test_create_from_url_persists_crawl_config_and_overlap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     captured: dict[str, object] = {}
+    validation_order: list[str] = []
 
     class _FakeKb:
         id = "11111111-1111-1111-1111-111111111111"
@@ -492,7 +493,12 @@ def test_create_from_url_persists_crawl_config_and_overlap(
         return url.rstrip("/")
 
     async def _validate_config(**kwargs) -> None:
+        validation_order.append("config")
         captured["validated"] = kwargs
+
+    async def _validate_embedding_model(model, tenant_id) -> None:
+        validation_order.append("embedding")
+        captured["embedding_validation"] = (model, tenant_id)
 
     def _create_kb_instance(**kwargs):
         captured["created"] = kwargs
@@ -503,6 +509,7 @@ def test_create_from_url_persists_crawl_config_and_overlap(
 
     monkeypatch.setattr(create_from_url_module, "assert_url_fetch_allowed", _allow_url)
     monkeypatch.setattr(create_from_url_module, "validate_kb_config", _validate_config)
+    monkeypatch.setattr(create_from_url_module, "validate_kb_embedding_model", _validate_embedding_model)
     monkeypatch.setattr(create_from_url_module, "create_kb_instance", _create_kb_instance)
     monkeypatch.setattr(create_from_url_module, "register_kb_in_registry", _noop_async)
 
@@ -520,6 +527,7 @@ def test_create_from_url_persists_crawl_config_and_overlap(
             "max_crawl_depth": "2",
             "max_crawl_pages": "100",
             "crawl_delay": "0.5",
+            "embedding_model": "openai/text-embedding-3-large",
         },
     )
 
@@ -528,6 +536,12 @@ def test_create_from_url_persists_crawl_config_and_overlap(
     assert payload["id"] == "11111111-1111-1111-1111-111111111111"
     assert payload["website_url"] == "https://docs.example.test"
     assert payload["status"] == "processing"
+    assert captured["embedding_validation"] == (
+        "openai/text-embedding-3-large",
+        "test",
+    )
+    assert validation_order == ["config", "embedding"]
+    assert captured["created"]["embedding_model"] == "openai/text-embedding-3-large"
     assert payload["pages_crawled"] == 0
     assert _FakeKb.active_writes == [False]
 

@@ -796,6 +796,7 @@ async def test_process_kb_ingest_job_uses_pending_item_checkpoints():
 
     with (
         patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
+        patch("framework.batch.processor.set_tenant_context") as set_tenant_context,
         patch("framework.batch.processor.get_pending_items", new=_pending_fetcher(pending_items)),
         patch("framework.batch.processor.count_item_statuses", new=AsyncMock(return_value={"completed": 2})),
         patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
@@ -813,6 +814,7 @@ async def test_process_kb_ingest_job_uses_pending_item_checkpoints():
             tenant_id="tenant_a",
         )
 
+    set_tenant_context.assert_called_once_with("tenant_a")
     fake_kb.add_content.assert_has_awaits(
         [
             call(s3_key="s3://bucket/pending.pdf", force_reprocess=True),

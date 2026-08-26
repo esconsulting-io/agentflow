@@ -1112,6 +1112,37 @@ async def test_resolve_embedding_model_uses_the_selected_embedding_model() -> No
 
 
 @pytest.mark.asyncio
+async def test_validate_explicit_embedding_model_allows_supported_platform_override() -> None:
+    service = TenantLLMService()
+    service.get_model_policy = AsyncMock(
+        return_value=TenantModelPolicy(
+            mode="platform",
+            configured_providers=frozenset(),
+            allowed_models=frozenset(),
+        )
+    )
+
+    await service.validate_explicit_embedding_model("tenant-a", "openai/text-embedding-3-large")
+
+    service.get_model_policy.assert_awaited_once_with("tenant-a")
+
+
+@pytest.mark.asyncio
+async def test_validate_explicit_embedding_model_requires_byo_provider_access() -> None:
+    service = TenantLLMService()
+    service.get_model_policy = AsyncMock(
+        return_value=TenantModelPolicy(
+            mode="byo",
+            configured_providers=frozenset({"openai"}),
+            allowed_models=frozenset(),
+        )
+    )
+
+    with pytest.raises(TenantModelPolicyError, match="requires a configured bedrock provider"):
+        await service.validate_explicit_embedding_model("tenant-a", "bedrock/amazon.titan-embed-text-v2:0")
+
+
+@pytest.mark.asyncio
 async def test_embedding_selection_marks_active_knowledge_bases_for_reindex() -> None:
     service = TenantLLMService()
     session = SimpleNamespace()

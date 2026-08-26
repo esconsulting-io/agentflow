@@ -184,6 +184,7 @@ async def test_flag_on_url_create_is_open_to_non_admin_users(monkeypatch: pytest
         overlap_percentage=0.125,
         chunk_overlap=None,
         chunking_strategy="html",
+        embedding_model=None,
         vector_db_type="pgvector",
         max_crawl_depth=3,
         max_crawl_pages=20,
