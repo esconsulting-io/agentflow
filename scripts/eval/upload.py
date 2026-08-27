@@ -49,7 +49,10 @@ from scripts.eval.utils import (
 
 load_dotenv(override=True)
 
+# Keep in lockstep with agentflow-evals/src/trace-validation.ts.
+# Wire size is the gzipped (or identity) HTTP body; JSON size is post-decompress.
 MAX_TRACE_BODY_BYTES = 10 * 1024 * 1024
+MAX_TRACE_JSON_BYTES = 25 * 1024 * 1024
 TRACE_UPLOAD_ATTEMPTS = 3
 _TRACE_TRUNCATION_MAX_STRING_FLOOR = 256
 _TRACE_TRUNCATION_MAX_STRING_CEILING = 200_000
@@ -436,13 +439,24 @@ def _prepare_trace_for_upload(
     turn_index: int,
     run_index: int,
     max_bytes: int,
+    max_json_bytes: int | None = None,
 ) -> tuple[dict, bytes, dict[str, str], dict | None]:
-    """Fit a trace into the dashboard upload limit, preserving as much content as possible."""
+    """Fit a trace into the dashboard upload limit, preserving as much content as possible.
+
+    The dashboard rejects gzipped uploads whose decompressed JSON exceeds
+    ``MAX_TRACE_JSON_BYTES`` even when the compressed wire body is under
+    ``MAX_TRACE_BODY_BYTES``. Highly compressible traces (large repeated tool
+    payloads) must therefore be compacted/truncated against both limits.
+    """
+    json_limit = MAX_TRACE_JSON_BYTES if max_json_bytes is None else max_json_bytes
     full_redacted = _redact_trace(trace)
     original_byte_size = len(_encode_trace_json(full_redacted))
 
     def fits(candidate: dict) -> tuple[bytes, dict[str, str]] | None:
-        body, headers = _trace_upload_body(candidate, max_bytes=max_bytes)
+        json_body = _encode_trace_json(candidate)
+        if len(json_body) > json_limit:
+            return None
+        body, headers = _maybe_gzip_trace_body(json_body, max_bytes=max_bytes)
         if len(body) <= max_bytes:
             return body, headers
         return None
@@ -565,7 +579,8 @@ def _upload_trace(
         original_byte_size = truncation_meta.get("original_byte_size", "?")
         print(
             f"  WARNING: trace {identity} reduced from {original_byte_size} bytes "
-            f"to fit the {MAX_TRACE_BODY_BYTES} byte upload limit",
+            f"to fit the {MAX_TRACE_BODY_BYTES} byte upload / "
+            f"{MAX_TRACE_JSON_BYTES} byte JSON limit",
             file=sys.stderr,
         )
 
@@ -678,7 +693,10 @@ def upload_run(
             failed_traces.append(failure)
 
     if failed_traces:
-        _patch_run_status(base, run_id, "failed")
+        # Scores are already stored. Keep the run completed so it still appears
+        # on dataset charts; a missing trace should not hide the whole result.
+        if not _patch_run_status(base, run_id, "completed"):
+            raise TraceUploadBatchError(run_id, failed_traces)
         raise TraceUploadBatchError(run_id, failed_traces)
 
     if not _patch_run_status(base, run_id, "completed"):
