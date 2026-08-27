@@ -239,11 +239,13 @@ class PGVectorDB(HybridSearchMixin):
             except (json.JSONDecodeError, TypeError):
                 md = {}
         else:
-            md = md_raw if isinstance(md_raw, dict) else {}
+            md = dict(md_raw) if isinstance(md_raw, dict) else {}
 
         # Flatten legacy nested custom dict
-        if isinstance(md.get("custom"), dict):
-            md = {**md, **md.pop("custom")}
+        custom = md.get("custom")
+        if isinstance(custom, dict):
+            md.pop("custom")
+            md.update(custom)
 
         # Authoritative columns override metadata values
         for col in ("document_id", "chunk_index", "source_file", "s3_key"):
@@ -1645,7 +1647,22 @@ class PGVectorDB(HybridSearchMixin):
                 raise ValueError(f"Invalid metadata filter field {field!r}: must match [A-Za-z_][A-Za-z0-9_]*")
             is_date_field = field in ("created_date", "modified_date", "date")
             cast = "date" if is_date_field else "text"
-            left = f"(chunk_metadata->> '{field}')" + ("::date" if is_date_field else "")
+            custom_present = f"COALESCE((chunk_metadata->'custom') ? '{field}', FALSE)"
+            metadata_value = (
+                f"CASE WHEN {custom_present} "
+                f"THEN chunk_metadata->'custom'->> '{field}' "
+                f"ELSE chunk_metadata->> '{field}' END"
+            )
+            if field == "s3_key":
+                left = "s3_key"
+            elif field == "chunk_index":
+                left = f"COALESCE(chunk_index::text, {metadata_value})"
+            elif field in {"document_id", "source_file"}:
+                left = f"COALESCE({field}, {metadata_value})"
+            else:
+                left = metadata_value
+            if is_date_field:
+                left += "::date"
 
             def _to_param(v: Any) -> Any:
                 if is_date_field and isinstance(v, str):
@@ -1690,7 +1707,17 @@ class PGVectorDB(HybridSearchMixin):
                     # $exists: presence is on the JSON key, not the value cast.
                     if not isinstance(v, bool):
                         raise ValueError(f"$exists expects a bool, got {type(v).__name__}")
-                    has_key = f"chunk_metadata ? '{field}'"
+                    if field == "s3_key":
+                        has_key = "s3_key IS NOT NULL"
+                    elif field in {"document_id", "chunk_index", "source_file"}:
+                        has_key = (
+                            f"COALESCE({field} IS NOT NULL OR chunk_metadata ? '{field}' "
+                            f"OR (chunk_metadata->'custom') ? '{field}', FALSE)"
+                        )
+                    else:
+                        has_key = (
+                            f"COALESCE(chunk_metadata ? '{field}' OR (chunk_metadata->'custom') ? '{field}', FALSE)"
+                        )
                     return has_key if v else f"NOT ({has_key})"
 
                 parts = [_compile_op(op, v) for op, v in value.items()]

@@ -237,6 +237,7 @@ async def _get_kb_counts_from_database(kb_ids: list[str]) -> dict[str, dict[str,
         "Search knowledge bases for relevant information. "
         "Your available KBs are listed in your context with IDs and descriptions. "
         "Pass relevant KB IDs or names to the knowledge_bases parameter to narrow search scope. "
+        "Optionally pass metadata_filters using the supported metadata filter syntax to narrow matching chunks. "
         "Each result chunk includes a percent-encoded 'source' field like "
         "'kb://<kb_id>/<document_id>' — "
         "if a chunk doesn't have enough context, pass that source URI to read_kb_document() "
@@ -251,6 +252,7 @@ async def retrieval(
     knowledge_bases: list[str] | None = None,
     limit: RetrievalLimit = _DEFAULT_RETRIEVAL_LIMIT,
     search_type: SearchType = "hybrid",
+    metadata_filters: dict[str, Any] | None = None,
 ) -> AsyncGenerator[RetrievalResult, None]:
     """
     Search knowledge bases for relevant information.
@@ -261,6 +263,7 @@ async def retrieval(
         limit: Maximum evidence budget (default: 5). If search_metadata.truncated=true and the omitted tail may
             matter, search again with a higher limit (up to 20).
         search_type: "semantic", "keyword", or "hybrid" (default: "hybrid").
+        metadata_filters: Optional metadata filter tree applied to every selected knowledge base.
 
     Returns:
         AsyncGenerator yielding RetrievalResult with search results.
@@ -314,11 +317,17 @@ async def retrieval(
         if content_query != query:
             logger.info("[Retrieval] Removed selected KB title from content query")
 
-        params = SearchParams(
-            query=content_query,
-            top_k=limit,
-            search_type=search_type,
-        )
+        try:
+            params = SearchParams(
+                query=content_query, top_k=limit, search_type=search_type, metadata_filters=metadata_filters
+            )
+        except ValueError as e:
+            raise ToolError(
+                f"Invalid metadata_filters: {e}",
+                tool_name="retrieval",
+                error_type="INVALID_ARGUMENT",
+                is_retryable=False,
+            ) from e
         result = await timeout_manager.execute_with_timeout(
             search_multiple_kbs,
             batch_size=len(available_kbs),

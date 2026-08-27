@@ -28,3 +28,18 @@ def test_pgvector_row_metadata_clears_stale_source_object_key() -> None:
     )
 
     assert "s3_key" not in metadata
+
+
+def test_pgvector_row_metadata_flattens_custom_without_mutating_the_row() -> None:
+    row = {"chunk_metadata": {"custom": {"team": "platform"}}}
+
+    metadata = PGVectorDB._parse_row_metadata(row)
+
+    assert metadata == {"team": "platform"}
+    assert row["chunk_metadata"] == {"custom": {"team": "platform"}}
+
+
+def test_pgvector_row_metadata_preserves_non_mapping_custom_values() -> None:
+    metadata = PGVectorDB._parse_row_metadata({"chunk_metadata": {"custom": "legacy"}})
+
+    assert metadata == {"custom": "legacy"}

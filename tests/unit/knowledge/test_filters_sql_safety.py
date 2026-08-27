@@ -90,10 +90,11 @@ def test_pgvector_compiles_exists_via_jsonb_has_key() -> None:
     """
     present_sql, present_params = _compile({"region": {"$exists": True}})
     assert "chunk_metadata ? 'region'" in present_sql
+    assert "(chunk_metadata->'custom') ? 'region'" in present_sql
     assert present_params == []
 
     absent_sql, absent_params = _compile({"region": {"$exists": False}})
-    assert "NOT (chunk_metadata ? 'region')" in absent_sql
+    assert "NOT ((chunk_metadata ? 'region' OR (chunk_metadata->'custom') ? 'region'))" in absent_sql
     assert absent_params == []
 
 

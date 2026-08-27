@@ -9,6 +9,7 @@ import uuid
 import pytest
 
 from framework.knowledge.base import Document
+from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 
 pytestmark = [pytest.mark.integration, pytest.mark.knowledge, pytest.mark.database]
@@ -105,5 +106,100 @@ async def test_semantic_search_applies_json_dsl_filters_before_ranking() -> None
             },
         )
         assert [document.content for document, _score in sibling_filtered] == [documents[1].content]
+    finally:
+        await _drop_test_table(database)
+
+
+@pytest.mark.asyncio
+async def test_semantic_search_filters_legacy_nested_custom_metadata() -> None:
+    database = await _fresh_database()
+    platform_content = "Platform engineering handbook"
+    sales_content = "Sales enablement handbook"
+    unlabeled_content = "General operations handbook"
+    conflicting_content = "Conflicting metadata handbook"
+
+    try:
+        await database.add_document_chunks(
+            document_id=str(uuid.uuid4()),
+            chunks=[
+                Document(
+                    id=str(uuid.uuid4()),
+                    content=platform_content,
+                    metadata={"custom": {"team": "platform"}},
+                ),
+                Document(
+                    id=str(uuid.uuid4()),
+                    content=sales_content,
+                    metadata={"team": "sales"},
+                ),
+                Document(
+                    id=str(uuid.uuid4()),
+                    content=unlabeled_content,
+                    metadata={"category": "operations"},
+                ),
+                Document(
+                    id=str(uuid.uuid4()),
+                    content=conflicting_content,
+                    metadata={"team": "direct", "custom": {"team": None}},
+                ),
+            ],
+            embeddings=[_unit_vector(20), _unit_vector(21), _unit_vector(22), _unit_vector(23)],
+            file_hash=uuid.uuid4().hex,
+            source_file="custom-metadata-fixture.txt",
+            s3_key=f"knowledge_bases/{database.kb_id}/custom-metadata-fixture.txt",
+        )
+
+        results = await database.search(
+            query_embedding=_unit_vector(20),
+            top_k=5,
+            threshold=-1.0,
+            query="engineering handbook",
+            search_type="semantic",
+            metadata_filters={"team": "platform"},
+        )
+
+        assert [document.content for document, _score in results] == [platform_content]
+        assert results[0][0].metadata["team"] == "platform"
+        assert "custom" not in results[0][0].metadata
+
+        existing = await database.search(
+            query_embedding=_unit_vector(20),
+            top_k=5,
+            threshold=-1.0,
+            query="handbook",
+            search_type="semantic",
+            metadata_filters={"team": {"$exists": True}},
+        )
+        assert {document.content for document, _score in existing} == {platform_content, sales_content}
+
+        missing = await database.search(
+            query_embedding=_unit_vector(20),
+            top_k=5,
+            threshold=-1.0,
+            query="handbook",
+            search_type="semantic",
+            metadata_filters={"team": {"$exists": False}},
+        )
+        assert [document.content for document, _score in missing] == [unlabeled_content]
+
+        conflicting = await database.search(
+            query_embedding=_unit_vector(20),
+            top_k=5,
+            threshold=-1.0,
+            query="handbook",
+            search_type="semantic",
+            metadata_filters={"team": "direct"},
+        )
+        assert [document.content for document, _score in conflicting] == []
+
+        kb = KnowledgeBase(name="legacy metadata", description="test", source_paths=[])
+        kb._id = database.kb_id
+        kb._initialized = True
+        kb._vector_db = database
+        listed = await kb.list_documents(metadata_filters={"team": "platform"}, include_content=False)
+
+        assert [document.id for document in listed] == [results[0][0].id]
+        assert listed[0].metadata["team"] == "platform"
+        assert "custom" not in listed[0].metadata
     finally:
         await _drop_test_table(database)

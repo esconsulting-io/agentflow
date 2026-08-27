@@ -214,15 +214,8 @@ async def get_kb_metadata_schema(
     field_analysis = {}
 
     for doc in sample_docs:
-        # Get flattened metadata (includes both direct fields and custom)
-        if hasattr(doc.metadata, "_to_mapping"):
-            metadata = doc.metadata._to_mapping()
-        else:
-            metadata = dict(doc.metadata) if doc.metadata else {}
-
-        # Also include custom metadata
-        if hasattr(doc.metadata, "custom") and doc.metadata.custom:
-            metadata.update(doc.metadata.custom)
+        # KnowledgeBase.list_documents returns the canonical flat metadata map.
+        metadata = doc.metadata
 
         for field, value in metadata.items():
             if value is None or value == "":

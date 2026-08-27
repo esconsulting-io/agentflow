@@ -69,6 +69,40 @@ async def test_retrieval_validates_limit(monkeypatch):
         await _collect(retrieval_module.retrieval(query=" docs "))
 
 
+async def test_retrieval_passes_metadata_filters_to_multi_kb_search(monkeypatch):
+    captured: dict[str, object] = {}
+    monkeypatch.setattr(
+        retrieval_module,
+        "_get_available_kbs",
+        AsyncMock(return_value=[SimpleNamespace(id="kb-1", name="Docs"), SimpleNamespace(id="kb-2", name="Playbook")]),
+    )
+
+    async def _fake_search_multiple_kbs(*, params, **_kwargs):
+        captured["metadata_filters"] = params.metadata_filters
+        return {"results": [], "total_results": 0, "search_metadata": {}}
+
+    monkeypatch.setattr(retrieval_module, "search_multiple_kbs", _fake_search_multiple_kbs)
+
+    filters = {"team": "platform"}
+    await _collect(retrieval_module.retrieval(query="handbook", metadata_filters=filters))
+
+    assert captured["metadata_filters"] == filters
+
+
+async def test_retrieval_rejects_invalid_metadata_filters(monkeypatch):
+    monkeypatch.setattr(
+        retrieval_module,
+        "_get_available_kbs",
+        AsyncMock(return_value=[SimpleNamespace(id="kb-1", name="Docs")]),
+    )
+
+    with pytest.raises(ToolError, match="Invalid metadata_filters: Unsupported metadata filter operator") as exc_info:
+        await _collect(retrieval_module.retrieval(query="handbook", metadata_filters={"team": {"$regex": "platform"}}))
+
+    assert exc_info.value.error_type == "INVALID_ARGUMENT"
+    assert exc_info.value.is_retryable is False
+
+
 async def test_retrieval_removes_selected_kb_title_from_content_query(monkeypatch):
     captured: dict[str, object] = {}
     kb = SimpleNamespace(id="kb-1", name="BMW Supply Chain Operations Playbook")
@@ -140,6 +174,7 @@ async def test_retrieval_schema_bounds_limit():
 
     assert limit_schema["minimum"] == retrieval_module._MIN_RETRIEVAL_LIMIT
     assert limit_schema["maximum"] == retrieval_module._MAX_RETRIEVAL_LIMIT
+    assert "metadata_filters" in schema["properties"]
 
 
 async def test_list_knowledge_bases_omits_plumbing_fields(monkeypatch):

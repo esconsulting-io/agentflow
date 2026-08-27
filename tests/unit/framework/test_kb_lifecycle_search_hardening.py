@@ -495,8 +495,9 @@ async def test_kb_search_pushes_legacy_file_alias_denial_before_top_k(monkeypatc
     assert matcher.matches_metadata_filters({"document_id": "doc-allowed"}, captured_filters) is True
     assert matcher.matches_metadata_filters({"source_file": "legacy-file.md"}, captured_filters) is False
     sql, params = PGVectorDB(dsn="postgresql://test", kb_id="kb-1")._compile_filters(captured_filters)
-    assert "NOT (chunk_metadata ? 'source_file')" in sql
-    assert "NOT (chunk_metadata ? 'filename')" in sql
+    for field in ("source_file", "filename"):
+        assert f"chunk_metadata ? '{field}' OR (chunk_metadata->'custom') ? '{field}'" in sql
+        assert f"NOT ((chunk_metadata ? '{field}' OR (chunk_metadata->'custom') ? '{field}'))" in sql
     assert params == ["legacy-file.md", "legacy-file.md", "legacy-file.md"]
     assert [document.id for document in results] == ["chunk-allowed"]
 

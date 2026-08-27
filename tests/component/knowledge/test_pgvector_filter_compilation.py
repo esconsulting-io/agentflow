@@ -27,6 +27,14 @@ def db() -> PGVectorDB:
     return PGVectorDB(table_name="kb_test", dsn="postgres://fake/db", kb_id="kb-1")
 
 
+def metadata_expr(field: str) -> str:
+    return (
+        f"CASE WHEN COALESCE((chunk_metadata->'custom') ? '{field}', FALSE) "
+        f"THEN chunk_metadata->'custom'->> '{field}' "
+        f"ELSE chunk_metadata->> '{field}' END"
+    )
+
+
 def test_empty_filter_returns_empty(db: PGVectorDB):
     where, params = db._compile_filters(None)
     assert where == ""
@@ -39,13 +47,13 @@ def test_empty_filter_returns_empty(db: PGVectorDB):
 
 def test_scalar_equality_emits_text_cast(db: PGVectorDB):
     where, params = db._compile_filters({"category": "Support"})
-    assert where == "(chunk_metadata->> 'category') = $1::text"
+    assert where == f"{metadata_expr('category')} = $1::text"
     assert params == ["Support"]
 
 
 def test_in_list_emits_placeholder_tuple(db: PGVectorDB):
     where, params = db._compile_filters({"urgency": ["Critical", "High"]})
-    assert where == "(chunk_metadata->> 'urgency') IN ($1::text, $2::text)"
+    assert where == f"{metadata_expr('urgency')} IN ($1::text, $2::text)"
     assert params == ["Critical", "High"]
 
 
@@ -58,7 +66,7 @@ def test_in_list_for_date_field_casts_both_sides(db: PGVectorDB):
     import datetime as dt
 
     where, params = db._compile_filters({"created_date": ["2024-01-01", "2024-02-01"]})
-    assert where == "(chunk_metadata->> 'created_date')::date IN ($1::date, $2::date)"
+    assert where == f"{metadata_expr('created_date')}::date IN ($1::date, $2::date)"
     assert params == [dt.date(2024, 1, 1), dt.date(2024, 2, 1)]
 
 
@@ -104,8 +112,8 @@ def test_range_on_arbitrary_field_uses_text_comparison(db: PGVectorDB):
     # ``$gte`` on a non-date field falls back to text comparison — fine for
     # ISO-8601 strings and same-width numerics, the pre-existing contract.
     where, params = db._compile_filters({"score": {"$gte": "0.5", "$lt": "1.0"}})
-    assert "(chunk_metadata->> 'score') >= $1::text" in where
-    assert "(chunk_metadata->> 'score') < $2::text" in where
+    assert f"{metadata_expr('score')} >= $1::text" in where
+    assert f"{metadata_expr('score')} < $2::text" in where
     assert params == ["0.5", "1.0"]
 
 
@@ -113,25 +121,25 @@ def test_date_field_coerces_iso_string_and_casts_to_date(db: PGVectorDB):
     import datetime as dt
 
     where, params = db._compile_filters({"created_date": {"$gte": "2024-01-01"}})
-    assert where == "((chunk_metadata->> 'created_date')::date >= $1::date)"
+    assert where == f"({metadata_expr('created_date')}::date >= $1::date)"
     assert params == [dt.date(2024, 1, 1)]
 
 
 def test_and_composition(db: PGVectorDB):
     where, params = db._compile_filters({"$and": [{"category": "Support"}, {"sentiment": "positive"}]})
-    assert where == ("((chunk_metadata->> 'category') = $1::text AND (chunk_metadata->> 'sentiment') = $2::text)")
+    assert where == f"({metadata_expr('category')} = $1::text AND {metadata_expr('sentiment')} = $2::text)"
     assert params == ["Support", "positive"]
 
 
 def test_or_composition(db: PGVectorDB):
     where, params = db._compile_filters({"$or": [{"a": "x"}, {"b": "y"}]})
-    assert where == "((chunk_metadata->> 'a') = $1::text OR (chunk_metadata->> 'b') = $2::text)"
+    assert where == f"({metadata_expr('a')} = $1::text OR {metadata_expr('b')} = $2::text)"
     assert params == ["x", "y"]
 
 
 def test_not_composition(db: PGVectorDB):
     where, params = db._compile_filters({"$not": {"category": "spam"}})
-    assert where == "NOT ((chunk_metadata->> 'category') = $1::text)"
+    assert where == f"NOT ({metadata_expr('category')} = $1::text)"
     assert params == ["spam"]
 
 
@@ -146,10 +154,10 @@ def test_logical_and_field_siblings_are_conjoined_with_stable_parameter_offsets(
     where, params = db._compile_filters(filters, start_param=4)
 
     assert where == (
-        "((chunk_metadata->> 'status') = $4::text)"
-        " AND ((chunk_metadata->> 'category') = $5::text OR (chunk_metadata->> 'category') = $6::text)"
-        " AND NOT ((chunk_metadata->> 'priority') = $7::text)"
-        " AND (chunk_metadata->> 'region') = $8::text"
+        f"({metadata_expr('status')} = $4::text)"
+        f" AND ({metadata_expr('category')} = $5::text OR {metadata_expr('category')} = $6::text)"
+        f" AND NOT ({metadata_expr('priority')} = $7::text)"
+        f" AND {metadata_expr('region')} = $8::text"
     )
     assert params == ["active", "Support", "Sales", "low", "EU"]
 
@@ -208,7 +216,7 @@ def test_nested_empty_logical_form_still_conjoins_ordinary_sibling(db: PGVectorD
 
     where, params = db._compile_filters(filters)
 
-    assert where == ("(TRUE OR (chunk_metadata->> 'category') = $1::text) AND (chunk_metadata->> 'region') = $2::text")
+    assert where == f"(TRUE OR {metadata_expr('category')} = $1::text) AND {metadata_expr('region')} = $2::text"
     assert params == ["Support", "EU"]
 
     evaluator = MetadataFilterMixin()
@@ -219,8 +227,8 @@ def test_nested_empty_logical_form_still_conjoins_ordinary_sibling(db: PGVectorD
 def test_date_alias_expands_to_created_or_modified(db: PGVectorDB):
     # ``date`` is aliased to match either ``created_date`` or ``modified_date``.
     where, params = db._compile_filters({"date": {"$gte": "2024-01-01"}})
-    assert "(chunk_metadata->> 'created_date')::date >= $1::date" in where
-    assert "(chunk_metadata->> 'modified_date')::date >= $2::date" in where
+    assert f"{metadata_expr('created_date')}::date >= $1::date" in where
+    assert f"{metadata_expr('modified_date')}::date >= $2::date" in where
     # The filter binds the same value twice — once per candidate column.
     assert len(params) == 2
 
@@ -242,7 +250,7 @@ def test_start_param_offsets_in_list(db: PGVectorDB):
         {"urgency": ["Critical", "High", "Medium"]},
         start_param=3,
     )
-    assert where == "(chunk_metadata->> 'urgency') IN ($3::text, $4::text, $5::text)"
+    assert where == f"{metadata_expr('urgency')} IN ($3::text, $4::text, $5::text)"
     assert params == ["Critical", "High", "Medium"]
 
 
@@ -255,3 +263,31 @@ def test_start_param_offsets_range(db: PGVectorDB):
     assert "$4::text" in where
     assert "$5::text" in where
     assert params == ["0.5", "1.0"]
+
+
+def test_arbitrary_custom_metadata_key_matches_legacy_nested_rows(db: PGVectorDB):
+    where, params = db._compile_filters({"team": "platform"})
+
+    assert where == f"{metadata_expr('team')} = $1::text"
+    assert params == ["platform"]
+
+
+def test_exists_checks_top_level_and_legacy_custom_metadata(db: PGVectorDB):
+    where, params = db._compile_filters({"team": {"$exists": True}})
+
+    assert where == "(COALESCE(chunk_metadata ? 'team' OR (chunk_metadata->'custom') ? 'team', FALSE))"
+    assert params == []
+
+
+def test_exists_false_is_null_safe_when_legacy_custom_metadata_is_absent(db: PGVectorDB):
+    where, params = db._compile_filters({"team": {"$exists": False}})
+
+    assert where == "(NOT (COALESCE(chunk_metadata ? 'team' OR (chunk_metadata->'custom') ? 'team', FALSE)))"
+    assert params == []
+
+
+def test_authoritative_source_file_column_wins_over_custom_metadata(db: PGVectorDB):
+    where, params = db._compile_filters({"source_file": "source.txt"})
+
+    assert where == f"COALESCE(source_file, {metadata_expr('source_file')}) = $1::text"
+    assert params == ["source.txt"]

@@ -26,7 +26,6 @@ from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
 import inspect
-import json
 import os
 from pathlib import Path
 import time
@@ -2187,16 +2186,18 @@ class KnowledgeBase:
                 offset_clause = f" OFFSET ${len(params)}"
 
             async with vdb._pool.acquire() as conn:
-                selected_columns = "id, content, chunk_metadata" if include_content else "id, chunk_metadata"
+                selected_columns = (
+                    "id, content, chunk_metadata, document_id, chunk_index, source_file, s3_key"
+                    if include_content
+                    else "id, chunk_metadata, document_id, chunk_index, source_file, s3_key"
+                )
                 rows = await conn.fetch(
                     f"SELECT {selected_columns} FROM {vdb.table_name} "
                     f"WHERE {' AND '.join(where_parts)} {order_clause}{limit_clause}{offset_clause}",
                     *params,
                 )
                 for row in rows:
-                    metadata = row["chunk_metadata"] or {}
-                    if isinstance(metadata, str):
-                        metadata = json.loads(metadata)
+                    metadata = vdb._parse_row_metadata(row)
                     content = row["content"] if include_content else ""
                     documents.append(Document(id=row["id"], content=content, metadata=metadata))
 

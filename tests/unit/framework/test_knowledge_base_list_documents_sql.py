@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 
 pytestmark = [pytest.mark.unit]
 
@@ -35,7 +36,13 @@ class _FakeConnection:
 
     async def fetch(self, sql: str, *params: Any) -> list[dict[str, Any]]:
         self.calls.append((sql, params))
-        return [{"id": "doc-1", "content": "hello", "chunk_metadata": {"category": "Support"}}]
+        return [
+            {
+                "id": "doc-1",
+                "content": "hello",
+                "chunk_metadata": {"category": "Support", "custom": {"team": "platform"}},
+            }
+        ]
 
 
 class _FakeVectorDB:
@@ -48,6 +55,8 @@ class _FakeVectorDB:
 
     async def _ensure_pool(self) -> None:
         return None
+
+    _parse_row_metadata = staticmethod(PGVectorDB._parse_row_metadata)
 
     def _compile_filters(self, _filters: dict[str, Any] | None, *, start_param: int) -> tuple[str, list[Any]]:
         return f"chunk_metadata->>'category' = ${start_param}", ["Support"]
@@ -69,6 +78,8 @@ async def test_list_documents_sql_keeps_uuid_cast_when_filters_are_pushed_down()
     )
 
     assert [doc.id for doc in documents] == ["doc-1"]
+    assert documents[0].metadata["team"] == "platform"
+    assert "custom" not in documents[0].metadata
     sql, params = kb._vector_db.conn.calls[0]
     assert "WHERE kb_id = $1::uuid AND chunk_metadata->>'category' = $2" in sql
     assert "ORDER BY chunk_metadata->> 'category' DESC, id ASC LIMIT $3 OFFSET $4" in sql

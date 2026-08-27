@@ -231,15 +231,16 @@ def test_scalar_string_match_is_exact_not_substring():
 def test_scalar_match_parity_with_sql_compiler():
     """The in-memory scalar match and the SQL push-down must agree per filter.
 
-    The SQL path compiles ``{field: value}`` to ``(chunk_metadata->>'field') =
-    $n::text`` — exact equality. The in-memory matcher must select exactly the
-    rows that bind would match.
+    The SQL path compiles ``{field: value}`` to an exact-equality expression
+    over both current flat metadata and legacy nested custom metadata. The
+    in-memory matcher must select exactly the rows that bind would match.
     """
     from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 
     db = PGVectorDB(table_name="kb_test", dsn="postgres://fake/db", kb_id="kb-1")
     where, params = db._compile_filters({"category": "Support"})
-    assert where == "(chunk_metadata->> 'category') = $1::text"
+    assert "COALESCE(chunk_metadata->'custom'->> 'category', chunk_metadata->> 'category')" in where
+    assert where.endswith(" = $1::text")
     assert params == ["Support"]
 
     # Rows the SQL ``=`` bind would (not) match, mirrored by the in-memory path.
