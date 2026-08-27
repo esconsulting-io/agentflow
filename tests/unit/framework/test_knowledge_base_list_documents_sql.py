@@ -63,7 +63,7 @@ class _FakeVectorDB:
 
 
 @pytest.mark.asyncio
-async def test_list_documents_sql_keeps_uuid_cast_when_filters_are_pushed_down() -> None:
+async def test_list_documents_sql_uses_schema_inferred_kb_id_parameter() -> None:
     kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
     kb._id = "ad760dc1-a344-4ab6-81d3-d85afcbe527b"
     kb._initialized = True
@@ -81,6 +81,6 @@ async def test_list_documents_sql_keeps_uuid_cast_when_filters_are_pushed_down()
     assert documents[0].metadata["team"] == "platform"
     assert "custom" not in documents[0].metadata
     sql, params = kb._vector_db.conn.calls[0]
-    assert "WHERE kb_id = $1::uuid AND chunk_metadata->>'category' = $2" in sql
+    assert "WHERE kb_id = $1 AND chunk_metadata->>'category' = $2" in sql
     assert "ORDER BY chunk_metadata->> 'category' DESC, id ASC LIMIT $3 OFFSET $4" in sql
     assert params == ("ad760dc1-a344-4ab6-81d3-d85afcbe527b", "Support", 10, 5)

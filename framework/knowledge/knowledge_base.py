@@ -2155,7 +2155,7 @@ class KnowledgeBase:
         if hasattr(vdb, "_pool"):
             await vdb._ensure_pool()
             params: list[Any] = [self.id]
-            where_parts = ["kb_id = $1::uuid"]
+            where_parts = ["kb_id = $1"]
             if metadata_filters:
                 filters_sql, filter_params = vdb._compile_filters(metadata_filters, start_param=2)
                 if filters_sql:
