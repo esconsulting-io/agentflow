@@ -94,7 +94,7 @@ def test_pgvector_compiles_exists_via_jsonb_has_key() -> None:
     assert present_params == []
 
     absent_sql, absent_params = _compile({"region": {"$exists": False}})
-    assert "NOT (COALESCE(chunk_metadata ? 'region' OR (chunk_metadata->'custom') ? 'region', FALSE))" in absent_sql
+    assert "NOT (COALESCE((chunk_metadata ? 'region' OR (chunk_metadata->'custom') ? 'region'), FALSE))" in absent_sql
     assert absent_params == []
 
 

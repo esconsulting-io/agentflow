@@ -1711,12 +1711,12 @@ class PGVectorDB(HybridSearchMixin):
                         has_key = "s3_key IS NOT NULL"
                     elif field in {"document_id", "chunk_index", "source_file"}:
                         has_key = (
-                            f"COALESCE({field} IS NOT NULL OR chunk_metadata ? '{field}' "
-                            f"OR (chunk_metadata->'custom') ? '{field}', FALSE)"
+                            f"COALESCE(({field} IS NOT NULL OR chunk_metadata ? '{field}' "
+                            f"OR (chunk_metadata->'custom') ? '{field}'), FALSE)"
                         )
                     else:
                         has_key = (
-                            f"COALESCE(chunk_metadata ? '{field}' OR (chunk_metadata->'custom') ? '{field}', FALSE)"
+                            f"COALESCE((chunk_metadata ? '{field}' OR (chunk_metadata->'custom') ? '{field}'), FALSE)"
                         )
                     return has_key if v else f"NOT ({has_key})"
 

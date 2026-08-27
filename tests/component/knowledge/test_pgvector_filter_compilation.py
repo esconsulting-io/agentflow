@@ -275,14 +275,14 @@ def test_arbitrary_custom_metadata_key_matches_legacy_nested_rows(db: PGVectorDB
 def test_exists_checks_top_level_and_legacy_custom_metadata(db: PGVectorDB):
     where, params = db._compile_filters({"team": {"$exists": True}})
 
-    assert where == "(COALESCE(chunk_metadata ? 'team' OR (chunk_metadata->'custom') ? 'team', FALSE))"
+    assert where == "(COALESCE((chunk_metadata ? 'team' OR (chunk_metadata->'custom') ? 'team'), FALSE))"
     assert params == []
 
 
 def test_exists_false_is_null_safe_when_legacy_custom_metadata_is_absent(db: PGVectorDB):
     where, params = db._compile_filters({"team": {"$exists": False}})
 
-    assert where == "(NOT (COALESCE(chunk_metadata ? 'team' OR (chunk_metadata->'custom') ? 'team', FALSE)))"
+    assert where == "(NOT (COALESCE((chunk_metadata ? 'team' OR (chunk_metadata->'custom') ? 'team'), FALSE)))"
     assert params == []
 
 
