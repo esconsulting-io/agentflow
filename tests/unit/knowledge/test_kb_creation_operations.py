@@ -925,3 +925,88 @@ async def test_replay_with_identical_content_dedupes_despite_random_staging_keys
     replay = await creation.begin_operation(manifests=[_manifest("temp/op/sources/0000-22222222_notes.txt")], **common)
 
     assert replay["id"] == first["id"]
+
+
+@pytest.mark.asyncio
+async def test_replay_rejects_a_different_scoped_binding_target(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = _ReplaySession()
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+    monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
+    common = {
+        "tenant_id": "tenant-a",
+        "actor_id": "user-a",
+        "idempotency_key": "scoped-replay-key",
+        "name": "scoped-kb",
+        "source_type": "files",
+        "settings": {},
+        "manifests": [_manifest("temp/op/sources/0000_notes.txt")],
+    }
+
+    await creation.begin_operation(
+        runtime_context={"knowledge_base_binding": {"provider": "xplor", "scope_type": "hq", "scope_id": "hq-1"}},
+        **common,
+    )
+    with pytest.raises(creation.CreationConflictError):
+        await creation.begin_operation(
+            runtime_context={
+                "knowledge_base_binding": {
+                    "provider": "xplor",
+                    "scope_type": "account",
+                    "scope_id": "location-1",
+                }
+            },
+            **common,
+        )
+
+
+@pytest.mark.asyncio
+async def test_publish_creates_scope_binding_in_the_publication_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    operation = _operation(status="publishing")
+    operation.runtime_context = {
+        "knowledge_base_binding": {"provider": "xplor", "scope_type": "account", "scope_id": "location-1"}
+    }
+    attempt = _attempt(status="publishing")
+    attempt.lease_token = "lease-1"
+
+    class _PublishSession(_Session):
+        committed = False
+
+        async def execute(self, statement, _params=None):
+            sql = str(statement)
+            if "count(*)" in sql:
+                return _ScalarResult(1)
+            if sql.lstrip().startswith("UPDATE knowledge_bases"):
+                return SimpleNamespace(rowcount=1)
+            return SimpleNamespace()
+
+        async def scalar(self, _statement):
+            return "main-agent"
+
+        async def commit(self) -> None:
+            self.committed = True
+
+    session = _PublishSession()
+    binding_upsert = AsyncMock()
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+    monkeypatch.setattr(creation, "_load_operation", AsyncMock(return_value=operation))
+    monkeypatch.setattr(creation, "_latest_attempt", AsyncMock(return_value=attempt))
+    monkeypatch.setattr(
+        "framework.services.scoped_resource_binding_service.upsert_scoped_resource_binding_in_session",
+        binding_upsert,
+    )
+
+    await creation.publish_operation(operation.id, "tenant-a", "lease-1")
+
+    binding_upsert.assert_awaited_once_with(
+        session,
+        provider="xplor",
+        scope_type="account",
+        scope_id="location-1",
+        resource_type="knowledge_base",
+        resource_id=str(operation.target_kb_id),
+        binding_action="add",
+    )
+    assert session.committed is True
+    assert operation.status == "ready"

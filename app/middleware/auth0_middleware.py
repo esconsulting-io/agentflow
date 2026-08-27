@@ -1216,7 +1216,7 @@ def _optional_header_value(request: Request | None, header_name: str) -> str | N
     return value.strip()
 
 
-def _selected_scope_from_headers(request: Request) -> Any | None:
+def selected_scope_from_headers(request: Request) -> Any | None:
     provider = _optional_header_value(request, AGENTFLOW_SCOPE_PROVIDER_HEADER)
     scope_type = _optional_header_value(request, AGENTFLOW_SCOPE_TYPE_HEADER)
     scope_id = _optional_header_value(request, AGENTFLOW_SCOPE_ID_HEADER)
@@ -1237,6 +1237,9 @@ def _selected_scope_from_headers(request: Request) -> Any | None:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Selected scope headers are invalid.",
         ) from exc
+
+
+_selected_scope_from_headers = selected_scope_from_headers
 
 
 def _configured_tenant_mapping_provider_id() -> str:

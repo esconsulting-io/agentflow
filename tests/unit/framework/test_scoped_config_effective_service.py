@@ -95,6 +95,34 @@ def test_merge_json_objects_deep_merges_without_mutating_inputs() -> None:
     assert override == {"theme": {"density": "compact"}, "enabled": True}
 
 
+def test_hq_knowledge_base_deny_cannot_be_resurrected_by_child_add() -> None:
+    bindings = [
+        _binding("hq", "hq-1", resource_id="kb-shared", binding_action="remove"),
+        _binding("account", "location-1", resource_id="kb-shared", binding_action="add"),
+    ]
+    leaf = ScopeRef(provider="external", scope_type="account", scope_id="location-1")
+
+    assert compute_effective_resource_bindings(bindings, leaf_scope=leaf) == ()
+    decisions = compute_effective_resource_decisions(bindings, leaf_scope=leaf)
+    assert len(decisions) == 1
+    assert decisions[0].resource_id == "kb-shared"
+    assert decisions[0].enabled is False
+    assert decisions[0].scope_type == "hq"
+
+
+def test_non_kb_resource_policy_remains_last_write_wins() -> None:
+    bindings = [
+        _binding("hq", "hq-1", resource_type="tool", binding_action="remove"),
+        _binding("account", "location-1", resource_type="tool", binding_action="add"),
+    ]
+    leaf = ScopeRef(provider="external", scope_type="account", scope_id="location-1")
+
+    assert [binding.resource_id for binding in compute_effective_resource_bindings(bindings, leaf_scope=leaf)] == [
+        "kb-1"
+    ]
+    assert compute_effective_resource_decisions(bindings, leaf_scope=leaf)[0].enabled is True
+
+
 @pytest.mark.asyncio
 async def test_effective_config_applies_override_documents_in_path_order() -> None:
     override_service = _FakeOverrideService(

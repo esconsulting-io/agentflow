@@ -346,6 +346,7 @@ async def begin_operation(
             "name": name,
             "source_type": source_type,
             "settings": settings,
+            "knowledge_base_binding": runtime_context.get("knowledge_base_binding"),
             "manifests": [
                 {
                     "source_type": manifest.source_type,
@@ -916,6 +917,23 @@ async def publish_operation(operation_id: str, tenant_id: str, lease_token: str)
             ),
             {"agent_id": main_agent_id, "kb_id": str(operation.target_kb_id)},
         )
+        binding_target = (operation.runtime_context or {}).get("knowledge_base_binding")
+        if binding_target is not None:
+            if not isinstance(binding_target, dict):
+                raise ValueError("knowledge_base_binding must be an object")
+            from framework.services.scoped_resource_binding_service import (
+                upsert_scoped_resource_binding_in_session,
+            )
+
+            await upsert_scoped_resource_binding_in_session(
+                session,
+                provider=binding_target.get("provider"),
+                scope_type=binding_target.get("scope_type"),
+                scope_id=binding_target.get("scope_id"),
+                resource_type="knowledge_base",
+                resource_id=str(operation.target_kb_id),
+                binding_action="add",
+            )
         activated = await session.execute(
             sa.update(KnowledgeBaseModel)
             .where(KnowledgeBaseModel.id == operation.target_kb_id, KnowledgeBaseModel.is_active.is_(False))

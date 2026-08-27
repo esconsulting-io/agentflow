@@ -41,6 +41,10 @@ from framework.services.scoped_resource_binding_service import ScopedResourceBin
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
+async def _empty_ids() -> list[str]:
+    return []
+
+
 class _FakeRuntimeAuthProvider:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
@@ -318,6 +322,7 @@ def _test_app(
     app = FastAPI()
     app.include_router(runtime_auth.router, prefix="/api/v1")
     app.dependency_overrides[runtime_auth.get_scoped_config_effective_service] = lambda: effective_service
+    app.dependency_overrides[runtime_auth.get_runtime_knowledge_base_catalog_loader] = lambda: lambda: _empty_ids()
     _ = snapshot_service  # persistence is patched at the module seam, not injected
 
     @app.get("/api/v1/probe")
@@ -406,8 +411,8 @@ async def test_runtime_exchange_issues_scoped_session_for_existing_principal(con
         "features": {"runtimeScoped": True},
         "theme": {"density": "compact"},
     }
-    assert body["scopedContext"]["effectiveConfigDetail"]["effectiveResourceBindings"] is None
-    assert body["scopedContext"]["effectiveConfigDetail"]["governedResourceTypes"] is None
+    assert body["scopedContext"]["effectiveConfigDetail"]["effectiveResourceBindings"] == []
+    assert body["scopedContext"]["effectiveConfigDetail"]["governedResourceTypes"] == ["knowledge_base"]
     assert body["scopedContext"]["effectiveConfigDetail"]["resourceDecisions"][0]["enabled"] is False
     assert body["scopedContext"]["effectiveConfigDetail"]["toolDecisions"][0]["resource_id"] == "slack-reaction"
     assert "metadata" not in body["scopedContext"]
@@ -590,6 +595,11 @@ async def test_runtime_exchange_projects_effective_resource_policy_into_chat_req
     )
     app = _test_app(effective_service, configured_runtime.snapshot_service)
 
+    async def legacy_knowledge_bases() -> list[str]:
+        return ["kb-legacy-unbound"]
+
+    app.dependency_overrides[runtime_auth.get_runtime_knowledge_base_catalog_loader] = lambda: legacy_knowledge_bases
+
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         exchange = await client.post(
             "/api/v1/auth/runtime/exchange",
@@ -623,12 +633,22 @@ async def test_runtime_exchange_projects_effective_resource_policy_into_chat_req
             "scope_type": "account",
             "scope_id": "demo-account",
             "binding_id": "binding-skill-account",
-        }
+        },
+        {
+            "resource_type": "knowledge_base",
+            "resource_id": "kb-legacy-unbound",
+            "binding_document": {},
+            "source_type": "inherited",
+            "provider": "fake",
+            "scope_type": "product",
+            "scope_id": "demo-product",
+            "binding_id": None,
+        },
     ]
     assert detail["governedResourceTypes"] == ["knowledge_base", "skill"]
     assert chat_probe.status_code == 200, chat_probe.text
     assert chat_probe.json() == {
-        "knowledgeBases": [],
+        "knowledgeBases": ["kb-legacy-unbound"],
         "skills": ["skill-bound"],
         "artifacts": ["artifact-from-config"],
     }

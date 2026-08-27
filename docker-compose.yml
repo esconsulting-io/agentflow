@@ -37,6 +37,13 @@ services:
       - AGENTFLOW_INSTALLATION_ID=${AGENTFLOW_INSTALLATION_ID:-}
       # Redis for LLM response caching.
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      # Optional tenant object storage. Point at http://localstack:4566 when
+      # running the local-s3 profile; leave unset to use AWS S3.
+      - S3_ENDPOINT_URL=${S3_ENDPOINT_URL:-}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
+      - AWS_SESSION_TOKEN=${AWS_SESSION_TOKEN:-}
+      - AWS_REGION=${AWS_REGION:-us-east-1}
       # DataDog APM (requires observability profile for agent container)
       - DD_TRACE_ENABLED=${DD_TRACE_ENABLED:-false}
       - DD_SERVICE=agentflow
@@ -112,6 +119,13 @@ services:
       - AGENTFLOW_INSTALLATION_ID=${AGENTFLOW_INSTALLATION_ID:-}
       # Redis for LLM response caching
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      # Optional tenant object storage. Point at http://localstack:4566 when
+      # running the local-s3 profile; leave unset to use AWS S3.
+      - S3_ENDPOINT_URL=${S3_ENDPOINT_URL:-}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
+      - AWS_SESSION_TOKEN=${AWS_SESSION_TOKEN:-}
+      - AWS_REGION=${AWS_REGION:-us-east-1}
       # DataDog APM (requires observability profile for agent container)
       - DD_TRACE_ENABLED=${DD_TRACE_ENABLED:-false}
       - DD_SERVICE=agentflow
@@ -193,6 +207,29 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 10s
+
+  # Optional S3-compatible storage for fully local knowledge-base uploads.
+  # Host-run APIs use S3_ENDPOINT_URL=http://localhost:4566; Compose-run APIs
+  # use S3_ENDPOINT_URL=http://localstack:4566.
+  localstack:
+    image: ${LOCALSTACK_IMAGE:-localstack/localstack:4.14.0}
+    container_name: agentflow-localstack
+    environment:
+      - SERVICES=s3
+      - AWS_DEFAULT_REGION=${AWS_REGION:-us-east-1}
+    ports:
+      - "4566:4566"
+    networks:
+      - agentflow-network
+    restart: unless-stopped
+    profiles:
+      - local-s3
+    healthcheck:
+      test: ["CMD-SHELL", "awslocal s3api list-buckets >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
       start_period: 10s
 
   # Database migrations runner (runs once on deployment)

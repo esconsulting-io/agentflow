@@ -59,6 +59,34 @@ The development container listens on `http://localhost:8001`; production
 available target. Non-Docker local PostgreSQL is an option via `make db-setup`
 (runs `scripts/local-postgres-setup.sh`).
 
+### Fully local knowledge-base uploads
+
+Knowledge-base source files normally use tenant-scoped AWS S3 buckets. For
+local uploads, start the optional LocalStack S3 service and point the
+API at it through the existing endpoint override:
+
+```bash
+make local-s3-start
+
+export S3_ENDPOINT_URL=http://localhost:4566
+export AWS_ACCESS_KEY_ID=test
+export AWS_SECRET_ACCESS_KEY=test
+export AWS_REGION=us-east-1
+export KB_CREATION_OPERATIONS_ENABLED=true
+
+make s3-create-bucket TENANT=agentflow S3_ENDPOINT_URL="$S3_ENDPOINT_URL" \
+  PYTHON_BIN=.venv/bin/python
+```
+
+Use `http://localstack:4566` instead when the API itself runs in Docker Compose.
+Restart the API after changing the endpoint because tenant S3 clients are cached
+for the process lifetime. The default LocalStack Community container keeps its
+objects only for the current emulator session; after restarting it, reprovision
+the tenant bucket and upload the test files again. Removing `S3_ENDPOINT_URL`
+and restarting the API returns it to AWS S3. A LocalStack image with licensed
+snapshot persistence can be selected through `LOCALSTACK_IMAGE` without an
+application-code change.
+
 ## Architecture
 
 Read [`docs/architecture.md`](docs/architecture.md) to trace a request

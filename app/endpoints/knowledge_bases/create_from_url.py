@@ -9,9 +9,10 @@ import asyncio
 from collections.abc import Coroutine
 from typing import Any, TypeVar
 
-from fastapi import BackgroundTasks, Depends, Form, Header, HTTPException, Response, status
+from fastapi import BackgroundTasks, Depends, Form, Header, HTTPException, Request, Response, status
 
 from app.endpoints.knowledge_bases import logger, router
+from app.endpoints.knowledge_bases.helpers import knowledge_base_binding_target, selected_knowledge_base_scope_path
 from app.endpoints.knowledge_bases.idempotency import require_idempotency_key
 from app.endpoints.knowledge_bases.processors import (
     parse_field_alphas,
@@ -198,6 +199,7 @@ async def _process_url_kb_in_background(kb, tenant_name: str) -> None:  # noqa: 
     response_model_exclude_none=True,
 )
 async def create_kb_from_url(
+    request: Request,
     background_tasks: BackgroundTasks,
     response: Response,
     # Basic configuration
@@ -258,6 +260,12 @@ async def create_kb_from_url(
     from framework.knowledge.creation import creation_operations_enabled
 
     operations_enabled = creation_operations_enabled()
+    selected_scope_path = await selected_knowledge_base_scope_path(request, current_user)
+    if selected_scope_path is not None and not operations_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Scoped knowledge-base creation requires durable creation operations.",
+        )
 
     # Validate URL format
     if not website_url or not website_url.strip():
@@ -364,6 +372,7 @@ async def create_kb_from_url(
                 ],
                 runtime_context={
                     "tenant_id": current_user.tenant_name,
+                    "knowledge_base_binding": knowledge_base_binding_target(selected_scope_path),
                     "budget_context": (
                         current_user.runtime_budget_context.model_dump(mode="json", by_alias=True, exclude_none=True)
                         if current_user.runtime_budget_context is not None

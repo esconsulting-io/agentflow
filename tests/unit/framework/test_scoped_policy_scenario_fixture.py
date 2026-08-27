@@ -66,7 +66,7 @@ def test_scoped_policy_scenario_fixture_has_stable_version_digest_and_registered
         for item in json.loads(_FIXTURE.read_text(encoding="utf-8"))["resourceTypes"]
     ],
 )
-def test_every_registered_resource_uses_product_hq_account_precedence_and_child_reset(
+def test_every_registered_resource_uses_product_hq_account_precedence(
     resource_type: str,
     strategy: str,
 ) -> None:
@@ -111,8 +111,13 @@ def test_every_registered_resource_uses_product_hq_account_precedence_and_child_
     assert inherited.scope_id == "hq-cousteau"
     assert inherited.source_type == "inherited"
     assert overridden.strategy == strategy
-    assert overridden.enabled is True
-    assert overridden.scope_id == "account-athens"
-    assert overridden.source_type == "local"
+    if resource_type == "knowledge_base":
+        assert overridden.enabled is False
+        assert overridden.scope_id == "hq-cousteau"
+        assert overridden.source_type == "inherited"
+    else:
+        assert overridden.enabled is True
+        assert overridden.scope_id == "account-athens"
+        assert overridden.source_type == "local"
     assert sibling.enabled is False
     assert sibling.scope_id == "hq-cousteau"

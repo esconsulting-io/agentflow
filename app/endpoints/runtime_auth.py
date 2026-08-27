@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import asdict
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import time
 from typing import Any
@@ -29,10 +29,11 @@ from app.middleware.auth0_middleware import (
 )
 import config.settings as config_settings
 from framework.budget import BudgetContext
-from framework.database.connection import tenant_context, validate_tenant_name
+from framework.database.connection import get_database, tenant_context, validate_tenant_name
 from framework.execution.scoped_runtime import validate_runtime_effective_config
 from framework.extensions.budget_context import resolve_budget_context
 from framework.identity.principal import PrincipalRef, extract_standard_profile_name
+from framework.knowledge_bases.registry import list_unbound_knowledge_base_ids
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import (
     AuthPrincipal,
@@ -43,13 +44,25 @@ from framework.plugins.contracts import (
     ValidatedScopePathResolver,
 )
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
-from framework.services.scoped_config_effective_service import EffectiveScopedConfig, ScopedConfigEffectiveService
+from framework.services.scoped_config_effective_service import (
+    EffectiveResourceBinding,
+    EffectiveScopedConfig,
+    ScopedConfigEffectiveService,
+)
 
 logger = get_logger()
 
 router = APIRouter(tags=["auth"])
 
 DEFAULT_RUNTIME_SESSION_SCOPES = ("agentflow:conversations", "agentflow:agent:chat")
+RuntimeKnowledgeBaseCatalogLoader = Callable[[], Awaitable[list[str]]]
+
+
+def get_runtime_knowledge_base_catalog_loader() -> RuntimeKnowledgeBaseCatalogLoader:
+    async def load() -> list[str]:
+        return await list_unbound_knowledge_base_ids(await get_database())
+
+    return load
 
 
 class RuntimeScopeRefRequest(BaseModel):
@@ -243,7 +256,10 @@ def _effective_config_payload(effective_config: EffectiveScopedConfig | None) ->
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Runtime effective config violates the settings contract.",
         ) from exc
-    has_resource_binding_policy = bool(effective_config.resource_bindings)
+    governed_resource_types = {binding.resource_type for binding in effective_config.resource_bindings}
+    if effective_config.path:
+        governed_resource_types.add("knowledge_base")
+    has_resource_binding_policy = bool(governed_resource_types)
     return jsonable_encoder(
         {
             "provider": effective_config.provider,
@@ -257,11 +273,7 @@ def _effective_config_payload(effective_config: EffectiveScopedConfig | None) ->
                 if has_resource_binding_policy
                 else None
             ),
-            "governedResourceTypes": (
-                sorted({binding.resource_type for binding in effective_config.resource_bindings})
-                if has_resource_binding_policy
-                else None
-            ),
+            "governedResourceTypes": (sorted(governed_resource_types) if has_resource_binding_policy else None),
             "resourceDecisions": [
                 asdict(decision) | {"registered": decision.registered}
                 for decision in effective_config.resource_decisions
@@ -358,6 +370,7 @@ async def _resolve_runtime_context(
     principal: AuthPrincipal,
     requested_scope: ScopeRef | None,
     effective_service: ScopedConfigEffectiveService,
+    knowledge_base_catalog_loader: RuntimeKnowledgeBaseCatalogLoader,
 ) -> tuple[
     str,
     TenantMapping | None,
@@ -457,6 +470,23 @@ async def _resolve_runtime_context(
                 effective_config = await effective_service.get_effective_config(
                     provider=scope_path.segments[0].ref.provider,
                     path=tuple(segment.ref for segment in scope_path.segments),
+                )
+                legacy_bindings = tuple(
+                    EffectiveResourceBinding(
+                        resource_type="knowledge_base",
+                        resource_id=resource_id,
+                        binding_document={},
+                        source_type="inherited",
+                        provider=scope_path.segments[0].ref.provider,
+                        scope_type=scope_path.segments[0].ref.scope_type,
+                        scope_id=scope_path.segments[0].ref.scope_id,
+                        binding_id=None,
+                    )
+                    for resource_id in await knowledge_base_catalog_loader()
+                )
+                effective_config = replace(
+                    effective_config,
+                    effective_resource_bindings=effective_config.effective_resource_bindings + legacy_bindings,
                 )
             except Exception as exc:  # noqa: BLE001 - scoped authorization cannot fall back to tenant defaults
                 logger.error(f"Runtime effective config resolution failed: {exc}", exc_info=True)
@@ -703,6 +733,9 @@ async def exchange_runtime_auth(
     request: Request,
     body: RuntimeAuthExchangeRequest = Body(default_factory=RuntimeAuthExchangeRequest),
     effective_service: ScopedConfigEffectiveService = Depends(get_scoped_config_effective_service),
+    knowledge_base_catalog_loader: RuntimeKnowledgeBaseCatalogLoader = Depends(
+        get_runtime_knowledge_base_catalog_loader
+    ),
 ) -> RuntimeAuthExchangeResponse:
     """Exchange a plugin-authenticated runtime assertion for an AgentFlow session."""
     metadata = _metadata_from_body(body)
@@ -712,6 +745,7 @@ async def exchange_runtime_auth(
         principal=principal,
         requested_scope=requested_scope,
         effective_service=effective_service,
+        knowledge_base_catalog_loader=knowledge_base_catalog_loader,
     )
     scoped_context = _scoped_context(
         principal=principal,

@@ -360,12 +360,29 @@ def runtime_resource_is_enabled(
     resource_id: str | None = None,
 ) -> bool:
     """Apply a signed winning decision without allowing caller input to widen policy."""
+    normalized_type = _normalize_resource_type(resource_type)
+    _bindings, governed_resource_types = _effective_resource_binding_projection(principal)
+    if (
+        governed_resource_types is not None
+        and normalized_type in governed_resource_types
+        and normalized_type == "knowledge_base"
+    ):
+        normalized_id = _optional_string(resource_id)
+        allowed = runtime_effective_resources(principal).knowledge_bases or []
+        if normalized_id is None or normalized_id not in allowed:
+            return False
     return resource_is_enabled_by_runtime_decisions(
         runtime_resource_decisions(principal),
-        resource_type=resource_type,
+        resource_type=normalized_type,
         resource_name=resource_name,
         resource_id=resource_id,
     )
+
+
+def runtime_resource_type_is_governed(principal: Any, *, resource_type: str) -> bool:
+    """Return whether the signed snapshot contains an exact catalog for this type."""
+    _bindings, governed_resource_types = _effective_resource_binding_projection(principal)
+    return governed_resource_types is not None and _normalize_resource_type(resource_type) in governed_resource_types
 
 
 def runtime_managed_file_is_enabled(

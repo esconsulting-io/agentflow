@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock
 
-from fastapi import BackgroundTasks, HTTPException, Response
+from fastapi import BackgroundTasks, HTTPException, Request, Response
 import pytest
 
 from app.endpoints import kb_creation_operations as ops
@@ -170,6 +170,7 @@ async def test_flag_on_url_create_is_open_to_non_admin_users(monkeypatch: pytest
 
     response = Response()
     result = await create_from_url_module.create_kb_from_url(
+        request=Request({"type": "http", "headers": []}),
         background_tasks=BackgroundTasks(),
         response=response,
         name="url-kb",

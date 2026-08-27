@@ -2,7 +2,7 @@
 # AgentFlow Makefile - uv-native developer and Docker workflows
 # =============================================================================
 
-.PHONY: help sync lock check-lock start dev dev-db prod-full stop restart restart-dev logs logs-follow status build build-no-cache clean shell shell-root test test-quick test-ci test-ci-local test-skip-policy test-graphql-contracts test-verbose test-budget-lab test-budget-integration test-budget-release coverage format lint type-check security db-setup db-migrate db-migrate-all db-migrate-model-catalog db-migrate-docker db-migrate-main-docker db-check db-reset db-shell db-shell-local db-current db-history db-heads db-autogenerate-check db-upgrade db-downgrade db-new-migration db-seed sync-code sync-code-docker redis-shell s3-create-bucket monitor health doctor debug security-scan update prune backup-volumes
+.PHONY: help sync lock check-lock start dev dev-db prod-full stop restart restart-dev logs logs-follow status build build-no-cache clean shell shell-root test test-quick test-ci test-ci-local test-skip-policy test-graphql-contracts test-verbose test-budget-lab test-budget-integration test-budget-release coverage format lint type-check security db-setup db-migrate db-migrate-all db-migrate-model-catalog db-migrate-docker db-migrate-main-docker db-check db-reset db-shell db-shell-local db-current db-history db-heads db-autogenerate-check db-upgrade db-downgrade db-new-migration db-seed sync-code sync-code-docker redis-shell local-s3-start local-s3-stop s3-create-bucket monitor health doctor debug security-scan update prune backup-volumes
 
 # Default target
 .DEFAULT_GOAL := help
@@ -261,10 +261,16 @@ redis-shell: ## Access Redis shell
 	@$(DOCKER_COMPOSE) exec redis redis-cli
 
 # S3 commands
+local-s3-start: ## Start persistent local S3-compatible storage on localhost:4566
+	@$(DOCKER_COMPOSE) --profile local-s3 up -d --wait localstack
+
+local-s3-stop: ## Stop local S3-compatible storage without deleting its volume
+	@$(DOCKER_COMPOSE) --profile local-s3 stop localstack
+
 s3-create-bucket: ## Create and harden the tenant S3 bucket (usage: make s3-create-bucket TENANT=acme S3_ENDPOINT_URL=http://localhost:4569)
 	@echo -e "$(BLUE)Provisioning tenant S3 bucket...$(NC)"
 	@test -n "$(TENANT)" || (echo -e "$(RED)TENANT is required. Example: make s3-create-bucket TENANT=acme$(NC)" && exit 1)
-	@TENANT='$(TENANT)' S3_ENDPOINT_URL='$(S3_ENDPOINT_URL)' $(UV_RUN) python -c "import asyncio, os; from framework.services.s3_service import S3Service; svc = S3Service(os.environ['TENANT']); print('bucket=' + svc.bucket_name); print('endpoint_url=' + (svc.endpoint_url or '')); created = asyncio.run(svc.ensure_bucket_provisioned()); print('created=' + str(created))"
+	@TENANT='$(TENANT)' S3_ENDPOINT_URL='$(S3_ENDPOINT_URL)' $(PYTHON_BIN) -c "import asyncio, os; from framework.services.s3_service import S3Service; svc = S3Service(os.environ['TENANT']); print('bucket=' + svc.bucket_name); print('endpoint_url=' + (svc.endpoint_url or '')); created = asyncio.run(svc.ensure_bucket_provisioned()); print('created=' + str(created))"
 
 # Monitoring and debugging
 monitor: ## Monitor resource usage

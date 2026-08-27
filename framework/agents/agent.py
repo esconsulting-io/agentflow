@@ -1238,7 +1238,16 @@ class Agent(PromptMixin, Executable):
         """KBs assigned to this agent via the agent_knowledge_bases junction."""
         if not self._db_agent_id:
             return []
-        return await list_knowledge_bases(db=await get_database(), agent_id=self._db_agent_id)
+        return [
+            knowledge_base
+            for knowledge_base in await list_knowledge_bases(db=await get_database(), agent_id=self._db_agent_id)
+            if runtime_resource_is_enabled(
+                get_auth_principal(),
+                resource_type="knowledge_base",
+                resource_name=knowledge_base.name,
+                resource_id=str(knowledge_base.id),
+            )
+        ]
 
     def register_sub_agent_id(self, agent_id: str) -> None:
         """

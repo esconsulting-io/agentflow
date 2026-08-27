@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import uuid
 import zipfile
 
-from fastapi import HTTPException, Response, UploadFile
+from fastapi import HTTPException, Request, Response, UploadFile
 import pytest
 
 from app.endpoints.knowledge_bases import create_from_files
@@ -16,6 +16,10 @@ from framework.utils.file_utils import ZipExtractionError, safe_extract_zip
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit]
+
+
+def _empty_request() -> Request:
+    return Request({"type": "http", "headers": []})
 
 
 def test_durable_source_prep_cleans_staging_directory_on_hash_failure(monkeypatch, tmp_path) -> None:
@@ -165,6 +169,7 @@ class _BrokenReadFile:
 
 async def _call_create_kb_from_files(**overrides):
     kwargs = {
+        "request": _empty_request(),
         "response": Response(),
         "files": [UploadFile(file=io.BytesIO(b"plain text"), filename="notes.txt")],
         "archive": None,
@@ -496,6 +501,7 @@ async def test_create_from_files_releases_archive_resources_after_save(
     monkeypatch.setattr(create_from_files, "assign_kb_to_main_agent", _noop_async)
 
     response = await create_from_files.create_kb_from_files(
+        request=_empty_request(),
         response=Response(),
         files=[UploadFile(file=io.BytesIO(archive_buffer.getvalue()), filename="archive.zip")],
         archive=None,
@@ -562,6 +568,7 @@ async def test_create_from_files_attempts_cleanup_and_preserves_indexing_failure
 
     with pytest.raises(HTTPException) as exc_info:
         await create_from_files.create_kb_from_files(
+            request=_empty_request(),
             response=Response(),
             files=[UploadFile(file=io.BytesIO(b"source"), filename="source.txt")],
             archive=None,
@@ -701,6 +708,7 @@ async def test_create_from_files_returns_pollable_failure_after_durable_staging_
     monkeypatch.setattr(creation, "compensate_operation", _compensate_operation)
 
     response = await create_from_files.create_kb_from_files(
+        request=_empty_request(),
         response=Response(),
         files=[UploadFile(file=io.BytesIO(b"durable source"), filename="source.txt")],
         archive=None,
@@ -821,6 +829,7 @@ async def test_create_from_files_compensates_after_cancelled_staging_finalizes(
     monkeypatch.setattr(creation, "compensate_operation", compensate)
 
     response = await create_from_files.create_kb_from_files(
+        request=_empty_request(),
         response=Response(),
         files=[UploadFile(file=io.BytesIO(b"durable source"), filename="source.txt")],
         archive=None,

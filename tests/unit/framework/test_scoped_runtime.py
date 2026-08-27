@@ -568,6 +568,27 @@ def test_runtime_resource_decisions_are_maximum_authority_for_explicit_ids() -> 
     )
 
 
+def test_governed_knowledge_base_catalog_is_exact_even_without_decisions() -> None:
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],
+        effective_resource_bindings=[{"resource_type": "knowledge_base", "resource_id": "kb-legacy"}],
+        governed_resource_types=["knowledge_base"],
+    )
+
+    assert runtime_resource_is_enabled(
+        principal,
+        resource_type="knowledge_base",
+        resource_name="Legacy",
+        resource_id="kb-legacy",
+    )
+    assert not runtime_resource_is_enabled(
+        principal,
+        resource_type="knowledge_base",
+        resource_name="Sibling local",
+        resource_id="kb-sibling",
+    )
+
+
 def test_runtime_managed_file_decision_accepts_kb_qualified_resource_id() -> None:
     principal = _principal(
         scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],

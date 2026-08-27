@@ -882,6 +882,22 @@ async def _require_resolved_scope_leaf(
     return path
 
 
+async def require_resolved_scope_leaf(
+    *,
+    provider_id: str,
+    scope_type: str,
+    scope_id: str,
+    current_principal: AuthenticatedPrincipal,
+) -> tuple[ScopeRef, ...]:
+    """Validate a selected admin scope against the provider directory."""
+    return await _require_resolved_scope_leaf(
+        provider_id=provider_id,
+        scope_type=scope_type,
+        scope_id=scope_id,
+        principal=_plugin_principal(current_principal),
+    )
+
+
 def _source_response(source: EffectiveConfigSource) -> EffectiveConfigSourceResponse:
     return EffectiveConfigSourceResponse(
         source_type=source.source_type,

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
-from app.endpoints.principal_guards import is_tenant_admin_user_principal
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.execution.scoped_runtime import runtime_resource_is_enabled
+from app.endpoints.admin_scopes import require_resolved_scope_leaf
+from app.endpoints.principal_guards import is_tenant_admin_user_principal, require_tenant_admin_principal
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, selected_scope_from_headers
+from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_resource_is_enabled
 from framework.knowledge.access_policy import (
     can_read_knowledge_base as _can_read_knowledge_base,
     read_policy_sql_predicate,
@@ -21,10 +22,40 @@ from framework.knowledge.kb_lookup import (
 )
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
+from framework.plugins.contracts import ScopeRef
 from framework.services.access_control_service import verify_conversation_access
 from framework.services.conversation_service import ConversationService
 
 logger = get_logger()
+
+
+async def selected_knowledge_base_scope_path(
+    request: Request,
+    current_user: AuthenticatedPrincipal,
+) -> tuple[ScopeRef, ...] | None:
+    """Resolve an optional Admin-selected scope; never trust headers alone."""
+    if has_runtime_scope_context(current_user):
+        return None
+    selected = selected_scope_from_headers(request)
+    if selected is None:
+        return None
+    await require_tenant_admin_principal(
+        current_user,
+        detail="Tenant admin permission required for scoped knowledge bases.",
+    )
+    return await require_resolved_scope_leaf(
+        provider_id=selected.provider,
+        scope_type=selected.scope_type,
+        scope_id=selected.scope_id,
+        current_principal=current_user,
+    )
+
+
+def knowledge_base_binding_target(scope_path: tuple[ScopeRef, ...] | None) -> dict[str, str] | None:
+    if scope_path is None:
+        return None
+    leaf = scope_path[-1]
+    return {"provider": leaf.provider, "scope_type": leaf.scope_type, "scope_id": leaf.scope_id}
 
 
 async def _is_tenant_admin(current_user: AuthenticatedPrincipal) -> bool:

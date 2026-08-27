@@ -14,11 +14,12 @@ import tempfile
 from typing import Any
 import uuid
 
-from fastapi import Depends, File, Form, Header, HTTPException, Response, UploadFile, status
+from fastapi import Depends, File, Form, Header, HTTPException, Request, Response, UploadFile, status
 from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
 
 from app.endpoints.knowledge_bases import logger, router
+from app.endpoints.knowledge_bases.helpers import knowledge_base_binding_target, selected_knowledge_base_scope_path
 from app.endpoints.knowledge_bases.idempotency import require_idempotency_key
 from app.endpoints.knowledge_bases.processors import (
     parse_field_alphas,
@@ -260,6 +261,7 @@ async def _transition_failed_staging_operation(
     responses={202: {"model": KnowledgeBaseCreationOperationResponse, "description": "Creation operation accepted"}},
 )
 async def create_kb_from_files(
+    request: Request,
     response: Response,
     files: list[UploadFile] = File(...),
     archive: UploadFile | None = File(None),
@@ -309,6 +311,12 @@ async def create_kb_from_files(
     from framework.knowledge.creation import creation_operations_enabled
 
     operations_enabled = creation_operations_enabled()
+    selected_scope_path = await selected_knowledge_base_scope_path(request, current_user)
+    if selected_scope_path is not None and not operations_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Scoped knowledge-base creation requires durable creation operations.",
+        )
     if operations_enabled:
         idempotency_key = require_idempotency_key(idempotency_key)
 
@@ -460,6 +468,7 @@ async def create_kb_from_files(
                     manifests=manifests,
                     runtime_context={
                         "tenant_id": current_user.tenant_name,
+                        "knowledge_base_binding": knowledge_base_binding_target(selected_scope_path),
                         "budget_context": (
                             current_user.runtime_budget_context.model_dump(
                                 mode="json",

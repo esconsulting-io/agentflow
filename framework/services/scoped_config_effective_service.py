@@ -138,11 +138,16 @@ def compute_effective_resource_bindings(
     leaf_scope: ScopeRef | None,
 ) -> tuple[EffectiveResourceBinding, ...]:
     effective: dict[tuple[str, str], EffectiveResourceBinding] = {}
+    denied_knowledge_bases: set[str] = set()
     for binding in bindings:
         key = (binding.resource_type, binding.resource_id)
         source = _resource_source_from_binding(binding, leaf_scope=leaf_scope)
         if binding.binding_action == "remove":
             effective.pop(key, None)
+            if binding.resource_type == "knowledge_base":
+                denied_knowledge_bases.add(binding.resource_id)
+            continue
+        if binding.resource_type == "knowledge_base" and binding.resource_id in denied_knowledge_bases:
             continue
 
         document = copy.deepcopy(binding.binding_document)
@@ -171,9 +176,12 @@ def compute_effective_resource_decisions(
     """Reduce ordered binding history while preserving negative decisions and provenance."""
 
     decisions: dict[tuple[str, str], EffectiveResourceDecision] = {}
+    denied_knowledge_bases: set[str] = set()
     for binding in bindings:
         resource_type = binding.resource_type.strip().lower()
         key = (resource_type, binding.resource_id)
+        if resource_type == "knowledge_base" and binding.resource_id in denied_knowledge_bases:
+            continue
         previous = decisions.get(key)
         document = copy.deepcopy(binding.binding_document)
         if binding.binding_action == "override" and previous is not None:
@@ -183,6 +191,8 @@ def compute_effective_resource_decisions(
         enabled = configured_enabled if isinstance(configured_enabled, bool) else None
         if binding.binding_action == "remove":
             enabled = False
+            if resource_type == "knowledge_base":
+                denied_knowledge_bases.add(binding.resource_id)
         elif binding.binding_action == "add" and enabled is None:
             enabled = True
         elif binding.binding_action == "override" and enabled is None and previous is not None:
