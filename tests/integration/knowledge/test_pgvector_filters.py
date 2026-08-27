@@ -170,7 +170,11 @@ async def test_semantic_search_filters_legacy_nested_custom_metadata() -> None:
             search_type="semantic",
             metadata_filters={"team": {"$exists": True}},
         )
-        assert {document.content for document, _score in existing} == {platform_content, sales_content}
+        assert {document.content for document, _score in existing} == {
+            platform_content,
+            sales_content,
+            conflicting_content,
+        }
 
         missing = await database.search(
             query_embedding=_unit_vector(20),

@@ -66,7 +66,7 @@ def test_in_list_for_date_field_casts_both_sides(db: PGVectorDB):
     import datetime as dt
 
     where, params = db._compile_filters({"created_date": ["2024-01-01", "2024-02-01"]})
-    assert where == f"{metadata_expr('created_date')}::date IN ($1::date, $2::date)"
+    assert where == f"({metadata_expr('created_date')})::date IN ($1::date, $2::date)"
     assert params == [dt.date(2024, 1, 1), dt.date(2024, 2, 1)]
 
 
@@ -121,7 +121,7 @@ def test_date_field_coerces_iso_string_and_casts_to_date(db: PGVectorDB):
     import datetime as dt
 
     where, params = db._compile_filters({"created_date": {"$gte": "2024-01-01"}})
-    assert where == f"({metadata_expr('created_date')}::date >= $1::date)"
+    assert where == f"(({metadata_expr('created_date')})::date >= $1::date)"
     assert params == [dt.date(2024, 1, 1)]
 
 
@@ -227,8 +227,8 @@ def test_nested_empty_logical_form_still_conjoins_ordinary_sibling(db: PGVectorD
 def test_date_alias_expands_to_created_or_modified(db: PGVectorDB):
     # ``date`` is aliased to match either ``created_date`` or ``modified_date``.
     where, params = db._compile_filters({"date": {"$gte": "2024-01-01"}})
-    assert f"{metadata_expr('created_date')}::date >= $1::date" in where
-    assert f"{metadata_expr('modified_date')}::date >= $2::date" in where
+    assert f"({metadata_expr('created_date')})::date >= $1::date" in where
+    assert f"({metadata_expr('modified_date')})::date >= $2::date" in where
     # The filter binds the same value twice — once per candidate column.
     assert len(params) == 2
 

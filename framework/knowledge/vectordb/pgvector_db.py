@@ -1662,7 +1662,7 @@ class PGVectorDB(HybridSearchMixin):
             else:
                 left = metadata_value
             if is_date_field:
-                left += "::date"
+                left = f"({left})::date"
 
             def _to_param(v: Any) -> Any:
                 if is_date_field and isinstance(v, str):

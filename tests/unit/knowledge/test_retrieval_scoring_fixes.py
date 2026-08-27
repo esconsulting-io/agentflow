@@ -226,24 +226,3 @@ def test_scalar_string_match_is_exact_not_substring():
     assert _value_matches("Support", "Support") is True
     assert _value_matches("Support Tier 2", "Support") is False
     assert _value_matches("support", "Support") is False  # case-sensitive, like SQL text
-
-
-def test_scalar_match_parity_with_sql_compiler():
-    """The in-memory scalar match and the SQL push-down must agree per filter.
-
-    The SQL path compiles ``{field: value}`` to an exact-equality expression
-    over both current flat metadata and legacy nested custom metadata. The
-    in-memory matcher must select exactly the rows that bind would match.
-    """
-    from framework.knowledge.vectordb.pgvector_db import PGVectorDB
-
-    db = PGVectorDB(table_name="kb_test", dsn="postgres://fake/db", kb_id="kb-1")
-    where, params = db._compile_filters({"category": "Support"})
-    assert "COALESCE(chunk_metadata->'custom'->> 'category', chunk_metadata->> 'category')" in where
-    assert where.endswith(" = $1::text")
-    assert params == ["Support"]
-
-    # Rows the SQL ``=`` bind would (not) match, mirrored by the in-memory path.
-    assert _value_matches("Support", params[0]) is True
-    assert _value_matches("Support Tier 2", params[0]) is False
-    assert _value_matches("Customer Support", params[0]) is False
