@@ -103,6 +103,16 @@ async def test_retrieval_rejects_invalid_metadata_filters(monkeypatch):
     assert exc_info.value.is_retryable is False
 
 
+async def test_retrieval_rejects_invalid_metadata_filters_without_available_kbs(monkeypatch):
+    monkeypatch.setattr(retrieval_module, "_get_available_kbs", AsyncMock(return_value=[]))
+
+    with pytest.raises(ToolError, match="Invalid metadata_filters: Unsupported metadata filter operator") as exc_info:
+        await _collect(retrieval_module.retrieval(query="handbook", metadata_filters={"team": {"$regex": "platform"}}))
+
+    assert exc_info.value.error_type == "INVALID_ARGUMENT"
+    assert exc_info.value.is_retryable is False
+
+
 async def test_retrieval_removes_selected_kb_title_from_content_query(monkeypatch):
     captured: dict[str, object] = {}
     kb = SimpleNamespace(id="kb-1", name="BMW Supply Chain Operations Playbook")
@@ -174,7 +184,12 @@ async def test_retrieval_schema_bounds_limit():
 
     assert limit_schema["minimum"] == retrieval_module._MIN_RETRIEVAL_LIMIT
     assert limit_schema["maximum"] == retrieval_module._MAX_RETRIEVAL_LIMIT
-    assert "metadata_filters" in schema["properties"]
+    assert schema["properties"]["metadata_filters"] == {
+        "additionalProperties": True,
+        "type": ["object", "null"],
+        "default": None,
+        "description": "Optional metadata filter tree applied to every selected knowledge base.",
+    }
 
 
 async def test_list_knowledge_bases_omits_plumbing_fields(monkeypatch):

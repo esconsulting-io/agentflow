@@ -286,6 +286,25 @@ async def retrieval(
 
     try:
         available_kbs = await _get_available_kbs(knowledge_bases, agent_id=agent_id)
+        content_query = _content_query_for_scope(
+            query,
+            available_kbs,
+            explicit_scope=knowledge_bases is not None,
+        )
+        if content_query != query:
+            logger.info("[Retrieval] Removed selected KB title from content query")
+
+        try:
+            params = SearchParams(
+                query=content_query, top_k=limit, search_type=search_type, metadata_filters=metadata_filters
+            )
+        except ValueError as e:
+            raise ToolError(
+                f"Invalid metadata_filters: {e}",
+                tool_name="retrieval",
+                error_type="INVALID_ARGUMENT",
+                is_retryable=False,
+            ) from e
 
         if not available_kbs:
             logger.warning("[Retrieval] No knowledge bases available")
@@ -309,25 +328,6 @@ async def retrieval(
             )
             return
 
-        content_query = _content_query_for_scope(
-            query,
-            available_kbs,
-            explicit_scope=knowledge_bases is not None,
-        )
-        if content_query != query:
-            logger.info("[Retrieval] Removed selected KB title from content query")
-
-        try:
-            params = SearchParams(
-                query=content_query, top_k=limit, search_type=search_type, metadata_filters=metadata_filters
-            )
-        except ValueError as e:
-            raise ToolError(
-                f"Invalid metadata_filters: {e}",
-                tool_name="retrieval",
-                error_type="INVALID_ARGUMENT",
-                is_retryable=False,
-            ) from e
         result = await timeout_manager.execute_with_timeout(
             search_multiple_kbs,
             batch_size=len(available_kbs),

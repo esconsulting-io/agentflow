@@ -2166,9 +2166,10 @@ class KnowledgeBase:
             if sort_direction not in {"asc", "desc"}:
                 raise ValueError("sort_order must be 'asc' or 'desc'")
             if sort_by:
-                if not vdb._VALID_FIELD_RE.match(sort_by):
-                    raise ValueError(f"Invalid sort field {sort_by!r}: must match [A-Za-z_][A-Za-z0-9_]*")
-                order_clause = f"ORDER BY chunk_metadata->> '{sort_by}' {sort_direction.upper()}, id ASC"
+                sort_params: list[Any] = []
+                sort_expression, _ = vdb._metadata_value_expression(sort_by, sort_params, start_param=len(params) + 1)
+                params.extend(sort_params)
+                order_clause = f"ORDER BY {sort_expression} {sort_direction.upper()}, id ASC"
             else:
                 order_clause = "ORDER BY id ASC"
 

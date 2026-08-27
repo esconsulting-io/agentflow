@@ -53,6 +53,7 @@ async def test_bootstrap_does_not_recreate_migration_owned_duplicate_indexes() -
     assert "idx_kb_documents_doc_idx" not in joined
     assert "idx_kb_documents_src_idx" in joined
     assert "idx_kb_documents_meta" in joined
+    assert "idx_kb_documents_custom_meta" not in joined
     assert "idx_kb_documents_fts" in joined
 
 

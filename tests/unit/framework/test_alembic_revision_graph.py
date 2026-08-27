@@ -15,6 +15,7 @@ _DEPLOYED_TIP_REVISION = "0210_snapshot_capture_reason"
 _EXACT_COST_REVISION = "0211_exact_provider_cost_precision"
 _EXECUTION_CHARGE_REVISION = "0212_execution_charges"
 _BYO_PRICING_AUTHORIZATION_REVISION = "0213_byo_pricing_authorization"
+_KB_CUSTOM_METADATA_INDEX_REVISION = "0214_kb_custom_metadata_index"
 
 
 def _script_directory() -> ScriptDirectory:
@@ -56,6 +57,15 @@ def test_exact_accounting_appends_to_the_deployed_chain_tip() -> None:
         step.revision.revision
         for step in script._upgrade_revs(_BYO_PRICING_AUTHORIZATION_REVISION, _DEPLOYED_TIP_REVISION)
     ] == [_EXACT_COST_REVISION, _EXECUTION_CHARGE_REVISION, _BYO_PRICING_AUTHORIZATION_REVISION]
+
+
+def test_kb_custom_metadata_index_is_the_current_chain_head() -> None:
+    script = _script_directory()
+
+    assert _down_revisions(script.get_revision(_KB_CUSTOM_METADATA_INDEX_REVISION)) == (
+        _BYO_PRICING_AUTHORIZATION_REVISION,
+    )
+    assert script.get_heads() == [_KB_CUSTOM_METADATA_INDEX_REVISION]
 
 
 def test_artifact_review_merge_runs_pending_backfill_after_database_telemetry() -> None:

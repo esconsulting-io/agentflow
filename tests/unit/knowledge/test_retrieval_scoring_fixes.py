@@ -7,8 +7,7 @@ Covers three independent invariants that previously broke:
   decay (always ≤ 1) drags its score below ``threshold``.
 * MMR must not let a missing-embedding doc (0.0 sentinel) outrank a genuinely
   scored doc whose MMR score goes negative under low lambda.
-* The in-memory metadata matcher and the SQL push-down filter must select the
-  same chunks for the same filter dict (exact-equality for scalars).
+* Scalar metadata matching is exact and case-sensitive.
 """
 
 from __future__ import annotations
@@ -217,7 +216,7 @@ async def test_mmr_top_k_excludes_unembedded_when_enough_real_docs():
 
 
 # ---------------------------------------------------------------------------
-# RUNNER-UP R3 — in-memory matcher must agree with the SQL exact-equality path
+# RUNNER-UP R3 — in-memory scalar matching is exact and case-sensitive
 # ---------------------------------------------------------------------------
 
 

@@ -106,6 +106,51 @@ async def test_semantic_search_applies_json_dsl_filters_before_ranking() -> None
             },
         )
         assert [document.content for document, _score in sibling_filtered] == [documents[1].content]
+
+        source_filtered = await database.search(
+            query_embedding=_unit_vector(12),
+            top_k=5,
+            threshold=-1.0,
+            query="financial",
+            search_type="semantic",
+            metadata_filters={"source_file": "filter-fixture.txt"},
+        )
+        assert {document.content for document, _score in source_filtered} == {
+            document.content for document in documents
+        }
+    finally:
+        await _drop_test_table(database)
+
+
+@pytest.mark.asyncio
+async def test_keyword_search_accepts_punctuation_in_custom_metadata_keys() -> None:
+    database = await _fresh_database()
+    document = Document(
+        id=str(uuid.uuid4()),
+        content="Hyphenated team metadata handbook",
+        metadata={"custom": {"team-name": "platform"}},
+    )
+
+    try:
+        await database.add_document_chunks(
+            document_id=str(uuid.uuid4()),
+            chunks=[document],
+            embeddings=[_unit_vector(30)],
+            file_hash=uuid.uuid4().hex,
+            source_file="punctuated-metadata-fixture.txt",
+            s3_key=f"knowledge_bases/{database.kb_id}/punctuated-metadata-fixture.txt",
+        )
+
+        results = await database.search(
+            query_embedding=_unit_vector(31),
+            top_k=5,
+            threshold=-1.0,
+            query="hyphenated metadata",
+            search_type="keyword",
+            metadata_filters={"team-name": "platform"},
+        )
+
+        assert [result.content for result, _score in results] == [document.content]
     finally:
         await _drop_test_table(database)
 
@@ -205,5 +250,101 @@ async def test_semantic_search_filters_legacy_nested_custom_metadata() -> None:
         assert [document.id for document in listed] == [results[0][0].id]
         assert listed[0].metadata["team"] == "platform"
         assert "custom" not in listed[0].metadata
+    finally:
+        await _drop_test_table(database)
+
+
+@pytest.mark.asyncio
+async def test_exists_ignores_non_object_custom_metadata() -> None:
+    database = await _fresh_database()
+    array_content = "Array custom metadata handbook"
+    scalar_content = "Scalar custom metadata handbook"
+
+    try:
+        await database.add_document_chunks(
+            document_id=str(uuid.uuid4()),
+            chunks=[
+                Document(
+                    id=str(uuid.uuid4()),
+                    content=array_content,
+                    metadata={"custom": ["team"]},
+                ),
+                Document(
+                    id=str(uuid.uuid4()),
+                    content=scalar_content,
+                    metadata={"custom": "team"},
+                ),
+            ],
+            embeddings=[_unit_vector(40), _unit_vector(41)],
+            file_hash=uuid.uuid4().hex,
+            source_file="non-object-custom-fixture.txt",
+            s3_key=f"knowledge_bases/{database.kb_id}/non-object-custom-fixture.txt",
+        )
+
+        existing = await database.search(
+            query_embedding=_unit_vector(40),
+            top_k=5,
+            threshold=-1.0,
+            query="custom metadata handbook",
+            search_type="semantic",
+            metadata_filters={"team": {"$exists": True}},
+        )
+        missing = await database.search(
+            query_embedding=_unit_vector(40),
+            top_k=5,
+            threshold=-1.0,
+            query="custom metadata handbook",
+            search_type="semantic",
+            metadata_filters={"team": {"$exists": False}},
+        )
+
+        assert existing == []
+        assert {document.content for document, _score in missing} == {array_content, scalar_content}
+    finally:
+        await _drop_test_table(database)
+
+
+@pytest.mark.asyncio
+async def test_list_documents_sorts_custom_and_authoritative_metadata() -> None:
+    database = await _fresh_database()
+    first_document = Document(
+        id=str(uuid.uuid4()),
+        content="Zulu custom metadata handbook",
+        metadata={"custom": {"team-name": "zulu"}},
+    )
+    second_document = Document(
+        id=str(uuid.uuid4()),
+        content="Alpha custom metadata handbook",
+        metadata={"custom": {"team-name": "alpha"}},
+    )
+
+    try:
+        await database.add_document_chunks(
+            document_id=str(uuid.uuid4()),
+            chunks=[first_document],
+            embeddings=[_unit_vector(50)],
+            file_hash=uuid.uuid4().hex,
+            source_file="zulu.txt",
+            s3_key=f"knowledge_bases/{database.kb_id}/zulu.txt",
+        )
+        await database.add_document_chunks(
+            document_id=str(uuid.uuid4()),
+            chunks=[second_document],
+            embeddings=[_unit_vector(51)],
+            file_hash=uuid.uuid4().hex,
+            source_file="alpha.txt",
+            s3_key=f"knowledge_bases/{database.kb_id}/alpha.txt",
+        )
+
+        kb = KnowledgeBase(name="sort metadata", description="test", source_paths=[])
+        kb._id = database.kb_id
+        kb._initialized = True
+        kb._vector_db = database
+
+        by_team = await kb.list_documents(sort_by="team-name", include_content=False)
+        by_source = await kb.list_documents(sort_by="source_file", include_content=False)
+
+        assert [document.metadata["team-name"] for document in by_team] == ["alpha", "zulu"]
+        assert [document.metadata["source_file"] for document in by_source] == ["alpha.txt", "zulu.txt"]
     finally:
         await _drop_test_table(database)

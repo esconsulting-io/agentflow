@@ -1670,6 +1670,11 @@ class KBDocumentModel(Base):
         Index("idx_kb_documents_s3_key", "s3_key"),
         Index("idx_kb_documents_fts", "content_tsvector", postgresql_using="gin"),
         Index("idx_kb_documents_meta", "chunk_metadata", postgresql_using="gin"),
+        Index(
+            "idx_kb_documents_custom_meta",
+            sa.text("(chunk_metadata->'custom')"),
+            postgresql_using="gin",
+        ),
     )
 
 

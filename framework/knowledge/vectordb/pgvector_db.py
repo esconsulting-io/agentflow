@@ -305,6 +305,10 @@ class PGVectorDB(HybridSearchMixin):
                     f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_doc_idx "
                     f"ON {self.table_name}(kb_id, document_id, chunk_index);"
                 )
+                await conn.execute(
+                    f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_custom_meta "
+                    f"ON {self.table_name} USING GIN ((chunk_metadata->'custom'));"
+                )
 
             await conn.execute(
                 f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_src_idx "
@@ -1619,11 +1623,30 @@ class PGVectorDB(HybridSearchMixin):
     # their SQL shape isn't a single comparator the way the range ops are.
     _MEMBERSHIP_OPS: frozenset[str] = frozenset({"$eq", "$ne", "$in", "$nin", "$exists"})
     _LOGICAL_OPS = ("$and", "$or", "$not")
-    # Metadata fields are spliced into SQL string-literal positions via
-    # f-string (``chunk_metadata->> 'field'``) because asyncpg can't
-    # parameterize JSON path keys. Restrict to a plain identifier shape so
-    # a caller-supplied key can't break out of the literal and inject SQL.
-    _VALID_FIELD_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+    # JSON metadata keys are bound as parameters because PostgreSQL accepts
+    # parameters for JSON operators.
+
+    def _metadata_value_expression(self, field: str, params: list[Any], *, start_param: int) -> tuple[str, str | None]:
+        """Return the canonical SQL value expression and its bound key parameter."""
+        if field == "s3_key":
+            return "s3_key", None
+
+        params.append(field)
+        field_param = f"${len(params) + start_param - 1}::text"
+        custom_present = (
+            f"COALESCE((jsonb_typeof(chunk_metadata->'custom') = 'object' "
+            f"AND (chunk_metadata->'custom') ? {field_param}), FALSE)"
+        )
+        metadata_value = (
+            f"CASE WHEN {custom_present} "
+            f"THEN chunk_metadata->'custom'->> {field_param} "
+            f"ELSE chunk_metadata->> {field_param} END"
+        )
+        if field == "chunk_index":
+            return f"COALESCE(chunk_index::text, {metadata_value})", field_param
+        if field in {"document_id", "source_file"}:
+            return f"COALESCE({field}, {metadata_value})", field_param
+        return metadata_value, field_param
 
     def _compile_filters(self, filters: dict[str, Any] | None, *, start_param: int = 1) -> tuple[str, list[Any]]:
         """Compile a metadata-filter dict into a SQL ``WHERE`` fragment and bind params.
@@ -1632,10 +1655,8 @@ class PGVectorDB(HybridSearchMixin):
         already have bound params should pass ``len(existing_params) + 1`` so
         the emitted placeholders line up at dispatch time.
 
-        Raises ``ValueError`` when a field key isn't a simple identifier.
-        Field keys are spliced directly into the SQL text (JSON path keys
-        can't be parameterized), so anything beyond plain identifiers is
-        rejected rather than sanitized.
+        Metadata field names are bound as parameters so valid JSON keys can
+        contain punctuation or spaces without becoming SQL syntax.
         """
         if not filters:
             return "", []
@@ -1643,24 +1664,15 @@ class PGVectorDB(HybridSearchMixin):
         params: list[Any] = []
 
         def add_simple_clause(field: str, value: Any) -> str:
-            if not self._VALID_FIELD_RE.match(field):
-                raise ValueError(f"Invalid metadata filter field {field!r}: must match [A-Za-z_][A-Za-z0-9_]*")
+            if isinstance(value, list) and not value:
+                return "FALSE"
+            if isinstance(value, dict) and any(op.startswith("$") for op in value):
+                empty_membership_ops = {op for op, operand in value.items() if op in {"$in", "$nin"} and operand == []}
+                if empty_membership_ops == set(value):
+                    return "FALSE" if "$in" in empty_membership_ops else "TRUE"
             is_date_field = field in ("created_date", "modified_date", "date")
             cast = "date" if is_date_field else "text"
-            custom_present = f"COALESCE((chunk_metadata->'custom') ? '{field}', FALSE)"
-            metadata_value = (
-                f"CASE WHEN {custom_present} "
-                f"THEN chunk_metadata->'custom'->> '{field}' "
-                f"ELSE chunk_metadata->> '{field}' END"
-            )
-            if field == "s3_key":
-                left = "s3_key"
-            elif field == "chunk_index":
-                left = f"COALESCE(chunk_index::text, {metadata_value})"
-            elif field in {"document_id", "source_file"}:
-                left = f"COALESCE({field}, {metadata_value})"
-            else:
-                left = metadata_value
+            left, field_param = self._metadata_value_expression(field, params, start_param=start_param)
             if is_date_field:
                 left = f"({left})::date"
 
@@ -1711,14 +1723,17 @@ class PGVectorDB(HybridSearchMixin):
                         has_key = "s3_key IS NOT NULL"
                     elif field in {"document_id", "chunk_index", "source_file"}:
                         has_key = (
-                            f"COALESCE(({field} IS NOT NULL OR chunk_metadata ? '{field}' "
-                            f"OR (chunk_metadata->'custom') ? '{field}'), FALSE)"
+                            f"({field} IS NOT NULL OR chunk_metadata ? {field_param} "
+                            f"OR (jsonb_typeof(chunk_metadata->'custom') = 'object' "
+                            f"AND (chunk_metadata->'custom') ? {field_param}))"
                         )
                     else:
                         has_key = (
-                            f"COALESCE((chunk_metadata ? '{field}' OR (chunk_metadata->'custom') ? '{field}'), FALSE)"
+                            f"(chunk_metadata ? {field_param} "
+                            f"OR (jsonb_typeof(chunk_metadata->'custom') = 'object' "
+                            f"AND (chunk_metadata->'custom') ? {field_param}))"
                         )
-                    return has_key if v else f"NOT ({has_key})"
+                    return has_key if v else f"NOT (COALESCE({has_key}, FALSE))"
 
                 parts = [_compile_op(op, v) for op, v in value.items()]
                 return "(" + " AND ".join(parts) + ")"
