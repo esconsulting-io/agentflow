@@ -2,7 +2,7 @@
 # AgentFlow Makefile - uv-native developer and Docker workflows
 # =============================================================================
 
-.PHONY: help sync lock check-lock start dev dev-db prod-full stop restart restart-dev logs logs-follow status build build-no-cache clean shell shell-root test test-quick test-ci test-ci-local test-skip-policy test-graphql-contracts test-verbose test-budget-lab test-budget-integration test-budget-release coverage format lint type-check security db-setup db-migrate db-migrate-all db-migrate-model-catalog db-migrate-docker db-migrate-main-docker db-check db-reset db-shell db-shell-local db-current db-history db-heads db-autogenerate-check db-upgrade db-downgrade db-new-migration db-seed sync-code sync-code-docker redis-shell local-s3-start local-s3-stop s3-create-bucket monitor health doctor debug security-scan update prune backup-volumes
+.PHONY: help sync lock check-lock start dev dev-db prod-full stop restart restart-dev logs logs-follow status build build-no-cache clean shell shell-root test test-quick test-unit-parallel test-unit-shard-0 test-unit-shard-1 test-ci test-ci-local test-skip-policy test-graphql-contracts test-verbose test-budget-lab test-budget-integration test-budget-release coverage format lint type-check security db-setup db-migrate db-migrate-all db-migrate-model-catalog db-migrate-docker db-migrate-main-docker db-check db-reset db-shell db-shell-local db-current db-history db-heads db-autogenerate-check db-upgrade db-downgrade db-new-migration db-seed sync-code sync-code-docker redis-shell local-s3-start local-s3-stop s3-create-bucket monitor health doctor debug security-scan update prune backup-volumes
 
 # Default target
 .DEFAULT_GOAL := help
@@ -32,6 +32,7 @@ help: ## Show this help message
 	@echo -e "  make dev-db         - Start development containers with Postgres"
 	@echo -e "  make doctor         - Check local env, Docker, and probes"
 	@echo -e "  make test-quick     - Run quick tests locally in the uv environment"
+	@echo -e "  make test-unit-parallel - Run CI unit/component shards concurrently and stop each at its first failure"
 	@echo ""
 	@echo -e "$(YELLOW)Available Commands:$(NC)"
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_-]+:.*?## / {printf "  $(GREEN)%-15s$(NC) %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -112,7 +113,17 @@ test: ## Run core tests
 
 test-quick: ## Run quick tests for development feedback
 	@echo -e "$(BLUE)Running quick tests...$(NC)"
-	@$(UV_RUN) pytest tests/unit -m "not slow and not real_api and not live" --no-cov
+	@$(UV_RUN) pytest tests/unit -m "not slow and not real_api and not live and not performance" --no-cov -x
+
+test-unit-parallel: ## Run the two CI unit/component shards concurrently with fail-fast behavior
+	@echo -e "$(BLUE)Running CI unit/component shards in parallel...$(NC)"
+	@$(MAKE) --no-print-directory -j2 test-unit-shard-0 test-unit-shard-1
+
+test-unit-shard-0: ## Run CI unit/component shard 0 locally and stop at its first failure
+	@CI_TEST_SHARD=unit CI_UNIT_SHARD_INDEX=0 CI_UNIT_SHARD_TOTAL=2 CI_REPORT_DIR=test-reports/local-unit-0 $(UV_RUN) bash scripts/run_ci_tests.sh -x
+
+test-unit-shard-1: ## Run CI unit/component shard 1 locally and stop at its first failure
+	@CI_TEST_SHARD=unit CI_UNIT_SHARD_INDEX=1 CI_UNIT_SHARD_TOTAL=2 CI_REPORT_DIR=test-reports/local-unit-1 $(UV_RUN) bash scripts/run_ci_tests.sh -x
 
 test-ci: ## Run CI-safe comprehensive tests
 	@echo -e "$(BLUE)Running CI tests...$(NC)"

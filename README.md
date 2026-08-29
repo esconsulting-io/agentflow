@@ -119,7 +119,8 @@ uv run ruff check . --fix && uv run ruff format .
 uv run pyright
 
 # Tests (pytest is the source of truth; see tests/README.md)
-uv run pytest tests/unit -m "not slow and not real_api and not live" --no-cov
+make test-quick
+make test-unit-parallel
 uv run pytest tests/integration tests/security -m "not real_api and not live" --no-cov
 uv run bash scripts/run_ci_tests.sh
 

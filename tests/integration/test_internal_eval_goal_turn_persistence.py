@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -34,20 +35,42 @@ from app.endpoints.principal_guards import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.internal_evals import EvalGoalTurnResponse
+from config import settings as config_settings
 from framework.batch.job_store import get_status, parse_metadata_dict
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
+from framework.goals import feature_policy
 from framework.identity.principal import PrincipalRef
 from framework.services import ServiceRegistry, goal_turn_review
 from framework.services.artifact_service import ArtifactService
 from framework.services.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_job_id
 from framework.services.goal_turn_contract import goal_turn_is_declared
+from framework.utils import redis_pool
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.utils.mock_services import MockLLMService
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
+_CONFIGURED_REDIS_URL = os.getenv("REDIS_URL")
+
+
+@pytest.fixture(autouse=True)
+async def _use_real_redis(clean_test_environment: None, monkeypatch: pytest.MonkeyPatch):
+    """Restore the Redis dependency that detached continuation callbacks require.
+
+    The global test fixture deliberately disables Redis for ordinary tests to
+    prevent process-external state from leaking between cases. This endpoint
+    test owns the real cross-request callback contract, so it must opt back in
+    explicitly rather than silently exercising the no-delivery path.
+    """
+    if not _CONFIGURED_REDIS_URL:
+        pytest.fail("REDIS_URL is required for durable goal continuation integration tests")
+    monkeypatch.setenv("REDIS_URL", _CONFIGURED_REDIS_URL)
+    monkeypatch.setattr(config_settings, "REDIS_URL", _CONFIGURED_REDIS_URL)
+    await redis_pool.close_shared_redis()
+    yield
+    await redis_pool.close_shared_redis()
 
 
 async def _machine_principal() -> AuthenticatedPrincipal:
@@ -81,6 +104,11 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
     requires_database: str,  # noqa: ARG001 - prerequisite gate
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(
+        feature_policy,
+        "GOAL_FEATURE_TENANT_ALLOWLIST",
+        frozenset({"syncly", os.environ["TENANT"]}),
+    )
     register_runtime_catalog_modules()
     monkeypatch.setattr(goal_turn_review, "GOAL_JUDGE_MODE", "off")
     db = await get_database()

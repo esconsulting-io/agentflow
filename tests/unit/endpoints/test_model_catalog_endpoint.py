@@ -96,6 +96,7 @@ def service(monkeypatch, tmp_path) -> ModelCatalogService:
     monkeypatch.setattr(model_catalog, "_fetch_xai_models", fake_none)
     monkeypatch.setattr(model_catalog, "_fetch_openrouter_models", fake_openrouter)
     monkeypatch.setattr(model_catalog, "_fetch_models_dev", fake_none)
+    monkeypatch.setattr(model_catalog, "fetch_bedrock_price_list", fake_none)
     monkeypatch.setattr(model_catalog, "_MIN_LITELLM_MAP_ENTRIES", 1)
     monkeypatch.setattr(model_catalog, "_MIN_OPENROUTER_MODEL_ENTRIES", 1)
     monkeypatch.setattr(model_catalog, "_MIN_PRICED_MODEL_COVERAGE", 0.0)

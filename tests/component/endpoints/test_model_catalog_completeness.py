@@ -77,6 +77,7 @@ def test_captured_openrouter_catalog_survives_persistence_and_matches_both_model
     monkeypatch.setattr(model_catalog, "_fetch_openrouter_models", fetch_openrouter)
     monkeypatch.setattr(model_catalog, "_fetch_xai_models", no_xai)
     monkeypatch.setattr(model_catalog, "_fetch_models_dev", no_cross_check)
+    monkeypatch.setattr(model_catalog, "fetch_bedrock_price_list", no_cross_check)
 
     built = asyncio.run(ModelCatalogService().refresh())
     assert built.available_model_ids >= _LAGUNA_IDS

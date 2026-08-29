@@ -224,9 +224,9 @@ async def test_lifespan_loads_shared_catalog_starts_replica_sync_and_closes_stor
     from framework.llm import model_catalog, model_catalog_store
 
     app, _initialize_worker_tenants, _worker_loops = _configure_lifespan_test(monkeypatch, worker_mode="web")
-    service = AsyncMock()
+    service = MagicMock()
     service.active_snapshot_id = "catalog:startup-test"
-    service.load_persisted_snapshot_from_database.return_value = True
+    service.load_persisted_snapshot_from_database = AsyncMock(return_value=True)
     refresh_loop = AsyncMock()
     replica_sync_loop = AsyncMock()
     close_store = AsyncMock()
@@ -239,6 +239,7 @@ async def test_lifespan_loads_shared_catalog_starts_replica_sync_and_closes_stor
 
     async with lifespan_module.lifespan(app):
         service.load_persisted_snapshot_from_database.assert_awaited_once_with()
+        service.load_persisted_snapshot.assert_called_once_with()
         await asyncio.gather(*app.state.worker_tasks)
         refresh_loop.assert_awaited_once_with()
         replica_sync_loop.assert_awaited_once_with()

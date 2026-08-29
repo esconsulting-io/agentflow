@@ -7,10 +7,13 @@ broad gates should use direct pytest paths.
 
 ```bash
 # Fast local feedback: isolated unit checks, including schema/contract tests.
-uv run pytest tests/unit -m "not slow and not real_api and not live" --no-cov
+uv run pytest tests/unit -m "not slow and not real_api and not live and not performance" --no-cov -x
+
+# Faster complete unit/component feedback: both CI partitions in parallel; each stops on its first failure.
+make test-unit-parallel
 
 # Component checks: subsystem behavior with controlled dependencies.
-uv run pytest tests/component -m "not slow and not real_api and not live" --no-cov
+uv run pytest tests/component -m "not slow and not real_api and not live and not performance" --no-cov -x
 
 # Integration gate: requires local Postgres/Redis when tests are database-backed.
 uv run pytest tests/integration tests/security -m "not real_api and not live" --no-cov
