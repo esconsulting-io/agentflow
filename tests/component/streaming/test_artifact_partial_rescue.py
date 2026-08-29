@@ -528,6 +528,49 @@ class TestRescueOnStreamEnd:
         assert middleware.buffer == ""
 
     @pytest.mark.asyncio
+    async def test_draft_email_partial_without_required_fields_stays_non_renderable(
+        self,
+        monkeypatch,
+    ):
+        captured = _install_artifact_fakes(monkeypatch, artifact_id="art_rescue_flush_invalid_draft_001")
+        middleware = ArtifactMiddleware(
+            conversation_id="conv_rescue_stream_end",
+            message_id="msg_rescue_stream_end",
+            force_streaming_artifact_types={"draft_email"},
+            allowed_artifact_types=_known_artifact_types(),
+        )
+
+        opening = await middleware.process_chunk("Draft begins: <draft_email>")
+        assert opening == (
+            "Draft begins: "
+            + artifact_marker(
+                artifact_type="draft_email",
+                artifact_id="art_rescue_flush_invalid_draft_001",
+                stream_status="in_progress",
+                has_renderable_payload=False,
+            )
+        )
+
+        # A recipient-only partial is parseable, but it is not a usable draft.
+        progress = await middleware.process_chunk("<to>rebecca@example.com</to>")
+        assert progress == ""
+        queued = middleware.drain_live_stream_payloads()
+        assert len(queued) == 1, "recipient-only content must not queue a usable partial result"
+        assert queued[0]["content"] == {}
+        assert not any(update["state"].get("stream_status") == "executing" for update in captured["state_updates"])
+
+        flushed = await middleware.flush()
+
+        assert flushed == artifact_marker(
+            artifact_type="draft_email",
+            artifact_id="art_rescue_flush_invalid_draft_001",
+            stream_status="error",
+            has_renderable_payload=False,
+        )
+        assert captured["content_updates"][-1]["content"] == {"to": "rebecca@example.com"}
+        assert captured["state_updates"][-1]["state"]["stream_status"] == "error"
+
+    @pytest.mark.asyncio
     async def test_flush_drops_held_back_partial_tag_prefix(self, middleware, monkeypatch):
         """A buffered, never-completed opener must not leak on clean stream end.
 

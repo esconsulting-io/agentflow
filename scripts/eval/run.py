@@ -1024,7 +1024,13 @@ def _enforce_conversation_continuity(result: EvalRunResult, *, has_followup_turn
 def _artifact_content_is_usable(artifact_type: str, content: dict) -> bool:
     """Return True when fetched artifact content has enough fields to summarize."""
     if artifact_type == "draft_email":
-        return bool(content.get("body") or content.get("to") or content.get("subject"))
+        # A recipient or subject by itself is an in-flight fragment, not a
+        # usable draft. In particular, treating ``to`` as usable causes the
+        # preview fallback to invent ``Subject: Untitled email`` after a
+        # failed stream. Keep body-only snapshots usable for diagnostics and
+        # existing streamed-body scoring; metadata can be absent in a valid
+        # partial snapshot while the body is still informative.
+        return isinstance(content.get("body"), str) and bool(content["body"].strip())
     if artifact_type == "draft_task":
         return bool(content.get("title") or content.get("description"))
     if artifact_type == "draft_meeting_invite":
@@ -1056,8 +1062,14 @@ def _merge_draft_email_content(
     if preferred_body:
         merged["body"] = preferred_body
     if isinstance(preview, dict):
-        if not merged.get("subject") and isinstance(preview.get("title"), str) and preview["title"].strip():
-            merged["subject"] = preview["title"].strip()
+        preview_title = preview.get("title")
+        if (
+            not merged.get("subject")
+            and isinstance(preview_title, str)
+            and preview_title.strip()
+            and preview_title.strip() != "Untitled email"
+        ):
+            merged["subject"] = preview_title.strip()
         preview_to = preview.get("to")
         if not merged.get("to") and isinstance(preview_to, str) and preview_to.strip() and preview_to != "?":
             merged["to"] = preview_to.strip()
@@ -1134,6 +1146,10 @@ def _artifact_preview_summary(artifact_type: str, preview: dict) -> str | None:
         content = _merge_draft_email_content(fetched=None, streamed=None, preview=preview)
         if content is not None:
             return _summarize_artifact_content(artifact_type, content, preview=preview)
+        # A preview title is not enough to represent a draft. Returning the
+        # generic title here turns an invalid empty stream into a usable
+        # looking "Untitled email" summary.
+        return None
     title = preview.get("title")
     subtitle = preview.get("subtitle")
     parts: list[str] = []
@@ -1213,11 +1229,11 @@ async def _fetch_artifact_summaries(
 
         if content is not None:
             summaries.append(_summarize_artifact_content(artifact_type, content, preview=artifact_preview))
+        elif isinstance(artifact_state, dict) and artifact_state.get("stream_status") == "error":
+            summaries.append(_artifact_stream_error_summary(artifact_type, artifact_state))
         elif artifact_preview is not None:
             preview_summary = _artifact_preview_summary(artifact_type, artifact_preview)
             summaries.append(preview_summary or _summarize_artifact_content(artifact_type, {}))
-        elif isinstance(artifact_state, dict) and artifact_state.get("stream_status") == "error":
-            summaries.append(_artifact_stream_error_summary(artifact_type, artifact_state))
         elif fetch_failed:
             summaries.append(f"[{artifact_type}] (fetch failed)")
         else:

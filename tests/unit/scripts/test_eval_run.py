@@ -1149,3 +1149,46 @@ async def test_fetch_artifact_summaries_reports_stream_error_instead_of_fetch_fa
 
     assert "stream error: stream_end_with_incomplete_tag" in summarized
     assert "(fetch failed)" not in summarized
+
+
+@pytest.mark.asyncio
+async def test_fetch_artifact_summaries_does_not_promote_invalid_draft_preview() -> None:
+    marker = '<artifact-marker type="draft_email" id="art_invalid" />'
+    response_text = f"Draft ready.\n{marker}"
+
+    class FakeClient:
+        async def get(self, *_args, **_kwargs):
+            return _FakeResponse(
+                200,
+                {
+                    "content": {"to": "rebecca@example.com"},
+                    "state": {
+                        "stream_status": "error",
+                        "failure_reason": "artifact_content_invalid",
+                    },
+                    "preview": {"title": "Untitled email", "subtitle": "To rebecca@example.com"},
+                },
+            )
+
+    summarized = await eval_run._fetch_artifact_summaries(
+        FakeClient(),
+        "http://localhost:8000",
+        response_text,
+        {},
+    )
+
+    assert "stream error: artifact_content_invalid" in summarized
+    assert "Untitled email" not in summarized
+
+
+def test_artifact_preview_summary_does_not_promote_untitled_placeholder() -> None:
+    summary = eval_run._artifact_preview_summary(
+        "draft_email",
+        {
+            "title": "Untitled email",
+            "body_preview": "Partial body from an interrupted draft.",
+        },
+    )
+
+    assert summary == "[Email Draft]\nBody:\nPartial body from an interrupted draft."
+    assert "Untitled email" not in summary

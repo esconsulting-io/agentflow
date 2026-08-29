@@ -168,7 +168,11 @@ class TestHappyPath:
         artifact = _artifact(
             artifact_id="art_known001",
             artifact_type="draft_email",
-            content={"subject": "Quarterly update", "body": "Hi team"},
+            content={
+                "to": "team@example.com",
+                "subject": "Quarterly update",
+                "body": "Hi team",
+            },
             state={"stream_status": "complete"},
         )
         captured = _install_artifact_lookup(monkeypatch, {artifact.id: artifact})
@@ -212,7 +216,11 @@ class TestHappyPath:
         artifact = _artifact(
             artifact_id="art_repeat001",
             artifact_type="draft_email",
-            content={"subject": "Hello"},
+            content={
+                "to": "team@example.com",
+                "subject": "Hello",
+                "body": "Hi team",
+            },
             state={"stream_status": "complete"},
         )
         captured = _install_artifact_lookup(monkeypatch, {artifact.id: artifact})
@@ -266,7 +274,11 @@ class TestStreamingOrder:
         artifact = _artifact(
             artifact_id="art_split001",
             artifact_type="draft_email",
-            content={"subject": "Split"},
+            content={
+                "to": "team@example.com",
+                "subject": "Split",
+                "body": "Hi team",
+            },
             state={"stream_status": "complete"},
         )
         _install_artifact_lookup(monkeypatch, {artifact.id: artifact})
@@ -409,7 +421,11 @@ class TestStreamingOrder:
         artifact = _artifact(
             artifact_id="art_name_split",
             artifact_type="draft_email",
-            content={"subject": "Split name"},
+            content={
+                "to": "team@example.com",
+                "subject": "Split name",
+                "body": "Hi team",
+            },
             state={"stream_status": "complete"},
         )
         _install_artifact_lookup(monkeypatch, {artifact.id: artifact})
@@ -467,7 +483,11 @@ class TestStreamingOrder:
         artifact = _artifact(
             artifact_id="art_inflight001",
             artifact_type="draft_email",
-            content={"subject": "Still going"},
+            content={
+                "to": "team@example.com",
+                "subject": "Still going",
+                "body": "Hi team",
+            },
             state={"stream_status": "executing"},
         )
         _install_artifact_lookup(monkeypatch, {artifact.id: artifact})
@@ -528,7 +548,11 @@ class TestTypeDefaults:
         artifact = _artifact(
             artifact_id="art_nostatus001",
             artifact_type="draft_email",
-            content={"subject": "No status persisted"},
+            content={
+                "to": "team@example.com",
+                "subject": "No status persisted",
+                "body": "Hi team",
+            },
             state={},
         )
         _install_artifact_lookup(monkeypatch, {artifact.id: artifact})
