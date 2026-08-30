@@ -145,8 +145,16 @@ class TestFactoryIdentityIsolation:
         tenant_a, tenant_b = isolated_tenants
         conv_a_id = f"conv-{uuid.uuid4().hex[:8]}"
         conv_b_id = f"conv-{uuid.uuid4().hex[:8]}"
-        await _seed_conversation(tenant_a, conversation_id=conv_a_id, user_id="auth0|user-a")
-        await _seed_conversation(tenant_b, conversation_id=conv_b_id, user_id="auth0|user-b")
+        await _seed_conversation(
+            tenant_a,
+            conversation_id=conv_a_id,
+            user_id=canonical_test_user_id("auth0|user-a"),
+        )
+        await _seed_conversation(
+            tenant_b,
+            conversation_id=conv_b_id,
+            user_id=canonical_test_user_id("auth0|user-b"),
+        )
 
         client_a = await asgi_client_as(tenant_a, user_id="user-a")
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
@@ -160,9 +168,12 @@ class TestFactoryIdentityIsolation:
         resp_b_own = await client_b.get(f"/api/v1/conversations/{conv_b_id}")
         resp_a_on_b = await client_a.get(f"/api/v1/conversations/{conv_b_id}")
 
-        # A can reach its own conversation (2xx/4xx OK — not 5xx).
-        assert resp_a_own.status_code < 500, f"client_a own: {resp_a_own.status_code} {resp_a_own.text}"
-        assert resp_b_own.status_code < 500, f"client_b own: {resp_b_own.status_code} {resp_b_own.text}"
+        # Both owners must receive the conversation they seeded, not merely a
+        # non-5xx response that could still be an authorization failure.
+        assert resp_a_own.status_code == 200, f"client_a own: {resp_a_own.status_code} {resp_a_own.text}"
+        assert resp_b_own.status_code == 200, f"client_b own: {resp_b_own.status_code} {resp_b_own.text}"
+        assert resp_a_own.json()["id"] == conv_a_id
+        assert resp_b_own.json()["id"] == conv_b_id
 
         # Cross-tenant probes MUST return 404 — if the override were shared
         # across clients, these would return 200 because both calls would
@@ -187,7 +198,11 @@ class TestConversationIsolation:
         """Pre-flight: prove the seeding mechanism is itself tenant-scoped."""
         tenant_a, tenant_b = isolated_tenants
         conv_id = f"conv-{uuid.uuid4().hex[:8]}"
-        await _seed_conversation(tenant_a, conversation_id=conv_id, user_id="auth0|user-a")
+        await _seed_conversation(
+            tenant_a,
+            conversation_id=conv_id,
+            user_id=canonical_test_user_id("auth0|user-a"),
+        )
 
         assert await _count_rows(tenant_a, "conversations", "id", conv_id) == 1
         assert await _count_rows(tenant_b, "conversations", "id", conv_id) == 0, (
@@ -198,7 +213,11 @@ class TestConversationIsolation:
     async def test_cross_tenant_get_returns_404(self, isolated_tenants: tuple[str, str], asgi_client_as):
         tenant_a, tenant_b = isolated_tenants
         conv_id = f"conv-{uuid.uuid4().hex[:8]}"
-        await _seed_conversation(tenant_a, conversation_id=conv_id, user_id="auth0|user-a")
+        await _seed_conversation(
+            tenant_a,
+            conversation_id=conv_id,
+            user_id=canonical_test_user_id("auth0|user-a"),
+        )
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
         resp = await client_b.get(f"/api/v1/conversations/{conv_id}")
@@ -210,7 +229,11 @@ class TestConversationIsolation:
     async def test_cross_tenant_delete_returns_404(self, isolated_tenants: tuple[str, str], asgi_client_as):
         tenant_a, tenant_b = isolated_tenants
         conv_id = f"conv-{uuid.uuid4().hex[:8]}"
-        await _seed_conversation(tenant_a, conversation_id=conv_id, user_id="auth0|user-a")
+        await _seed_conversation(
+            tenant_a,
+            conversation_id=conv_id,
+            user_id=canonical_test_user_id("auth0|user-a"),
+        )
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
         resp = await client_b.delete(f"/api/v1/conversations/{conv_id}")
@@ -221,24 +244,6 @@ class TestConversationIsolation:
         # The row must still exist in tenant A's DB after the probe.
         assert await _count_rows(tenant_a, "conversations", "id", conv_id) == 1, (
             "Tenant B's DELETE on a cross-tenant id must not reach tenant A's database"
-        )
-
-    async def test_positive_control_no_5xx_on_own_tenant(self, isolated_tenants: tuple[str, str], asgi_client_as):
-        """Positive control: the route itself is healthy (no 500) when
-        tenant A queries their own DB. Any 2xx/4xx is fine here — the
-        *isolation* property is covered by the negative tests above. This
-        just guards against a bug where the defense path is throwing on
-        the happy tenant (e.g. cache-scope regressions, engine-loop
-        errors), which would silently mask a broken test suite."""
-        tenant_a, _ = isolated_tenants
-        conv_id = f"conv-{uuid.uuid4().hex[:8]}"
-        await _seed_conversation(tenant_a, conversation_id=conv_id, user_id="auth0|user-a")
-
-        client_a = await asgi_client_as(tenant_a, user_id="user-a")
-        resp = await client_a.get(f"/api/v1/conversations/{conv_id}")
-        assert resp.status_code < 500, (
-            f"Tenant A GET returned 5xx ({resp.status_code}) body={resp.text!r} — the route is broken, "
-            "not the isolation property. Fix the route before trusting the isolation tests."
         )
 
 
@@ -346,7 +351,11 @@ class TestArtifactIsolation:
         conv_id = f"conv-{uuid.uuid4().hex[:8]}"
         artifact_id = f"art_{uuid.uuid4().hex[:12]}"
         # Conversation has to exist in tenant A first for the artifact FK to hold.
-        await _seed_conversation(tenant_a, conversation_id=conv_id, user_id="auth0|user-a")
+        await _seed_conversation(
+            tenant_a,
+            conversation_id=conv_id,
+            user_id=canonical_test_user_id("auth0|user-a"),
+        )
         await _seed_artifact_instance(tenant_a, artifact_id=artifact_id, conversation_id=conv_id)
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
@@ -362,7 +371,11 @@ class TestArtifactIsolation:
         tenant_a, tenant_b = isolated_tenants
         conv_id = f"conv-{uuid.uuid4().hex[:8]}"
         artifact_id = f"art_{uuid.uuid4().hex[:12]}"
-        await _seed_conversation(tenant_a, conversation_id=conv_id, user_id="auth0|user-a")
+        await _seed_conversation(
+            tenant_a,
+            conversation_id=conv_id,
+            user_id=canonical_test_user_id("auth0|user-a"),
+        )
         await _seed_artifact_instance(tenant_a, artifact_id=artifact_id, conversation_id=conv_id)
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
@@ -928,7 +941,11 @@ class TestConversationAccessControl:
     async def test_cross_user_get_same_tenant_returns_404(self, isolated_tenants: tuple[str, str], asgi_client_as):
         tenant_a, _ = isolated_tenants
         conv_id = f"conv-{uuid.uuid4().hex[:8]}"
-        await _seed_conversation(tenant_a, conversation_id=conv_id, user_id="auth0|user-a1")
+        await _seed_conversation(
+            tenant_a,
+            conversation_id=conv_id,
+            user_id=canonical_test_user_id("auth0|user-a1"),
+        )
 
         client_a2 = await asgi_client_as(tenant_a, user_id="user-a2")
         resp = await client_a2.get(f"/api/v1/conversations/{conv_id}")
@@ -940,7 +957,11 @@ class TestConversationAccessControl:
     async def test_cross_user_delete_same_tenant_returns_404(self, isolated_tenants: tuple[str, str], asgi_client_as):
         tenant_a, _ = isolated_tenants
         conv_id = f"conv-{uuid.uuid4().hex[:8]}"
-        await _seed_conversation(tenant_a, conversation_id=conv_id, user_id="auth0|user-a1")
+        await _seed_conversation(
+            tenant_a,
+            conversation_id=conv_id,
+            user_id=canonical_test_user_id("auth0|user-a1"),
+        )
 
         client_a2 = await asgi_client_as(tenant_a, user_id="user-a2")
         resp = await client_a2.delete(f"/api/v1/conversations/{conv_id}")
@@ -957,7 +978,11 @@ class TestConversationAccessControl:
         """User-A2's list must not include user-A1's conversations (default user_filter path)."""
         tenant_a, _ = isolated_tenants
         conv_id = f"conv-{uuid.uuid4().hex[:8]}"
-        await _seed_conversation(tenant_a, conversation_id=conv_id, user_id="auth0|user-a1")
+        await _seed_conversation(
+            tenant_a,
+            conversation_id=conv_id,
+            user_id=canonical_test_user_id("auth0|user-a1"),
+        )
 
         client_a2 = await asgi_client_as(tenant_a, user_id="user-a2")
         resp = await client_a2.get("/api/v1/conversations")
@@ -979,17 +1004,16 @@ class TestConversationAccessControl:
         )
 
     async def test_owner_can_still_access_own_conversation(self, isolated_tenants: tuple[str, str], asgi_client_as):
-        """Positive control: the owning user's own GET still works (no 5xx).
-
-        Guards against a bug where the access-control tightening broke the
-        happy path for the real owner. Any 2xx is fine — the negative tests
-        above carry the isolation assertion."""
+        """The owning user receives the conversation they are authorized to read."""
         tenant_a, _ = isolated_tenants
         conv_id = f"conv-{uuid.uuid4().hex[:8]}"
-        await _seed_conversation(tenant_a, conversation_id=conv_id, user_id="auth0|user-a1")
+        await _seed_conversation(
+            tenant_a,
+            conversation_id=conv_id,
+            user_id=canonical_test_user_id("auth0|user-a1"),
+        )
 
         client_a1 = await asgi_client_as(tenant_a, user_id="user-a1")
         resp = await client_a1.get(f"/api/v1/conversations/{conv_id}")
-        assert resp.status_code < 500, (
-            f"Owner GET returned 5xx ({resp.status_code}) body={resp.text!r} — route is broken, not the ACL property"
-        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["id"] == conv_id

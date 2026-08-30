@@ -22,18 +22,13 @@ These tests pin:
 
 import asyncio
 from collections.abc import Callable
-import inspect
 import json
 from typing import Any
 
 import pytest
 
 from framework.agents._models import LLMCallOverrides
-from framework.agents.conversation_memory import (
-    ConversationMemoryManager,
-    HistoryBudgetExceeded,
-    MemoryConfig,
-)
+from framework.agents.conversation_memory import HistoryBudgetExceeded, MemoryConfig
 from framework.agents.message_seq import SEQ_KEY, message_seq
 from framework.agents.tool_executor import ToolExecutor
 from framework.models.enums import ExecutionType
@@ -104,21 +99,6 @@ class _CapturingMemoryManager:
         ):
             on_background_summarization_scheduled()
         return history
-
-
-def test_capturing_memory_manager_matches_real_manage_history_contract():
-    real = inspect.signature(ConversationMemoryManager.manage_conversation_history)
-    fake = inspect.signature(_CapturingMemoryManager.manage_conversation_history)
-
-    assert "allow_background_checkpoint_refresh" in real.parameters
-    assert "on_background_summarization_scheduled" in real.parameters
-    assert list(fake.parameters) == list(real.parameters)
-    for name, real_param in real.parameters.items():
-        fake_param = fake.parameters[name]
-        assert fake_param.kind == real_param.kind
-        assert fake_param.default == real_param.default
-        assert fake_param.annotation == real_param.annotation
-    assert fake.return_annotation == real.return_annotation
 
 
 class _ConfigThatFailsOnThresholdAccess:

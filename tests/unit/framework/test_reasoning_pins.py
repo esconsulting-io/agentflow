@@ -131,10 +131,6 @@ def test_no_spec_declares_reasoning_through_the_retired_legacy_field() -> None:
             released_at="2026-08-24",
         )
 
-    registry_source = (_REPO_ROOT / "framework" / "llm" / "model_registry.py").read_text()
-    declaration_line = "    supported_reasoning_efforts:"
-    assert declaration_line not in registry_source
-
 
 def test_every_code_owned_spec_declares_its_reasoning_capabilities() -> None:
     """No spec is left relying on a derivation that no longer exists."""

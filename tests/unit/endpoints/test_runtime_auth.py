@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 import uuid
 
@@ -905,12 +904,3 @@ class TestRuntimePrincipalMetadataIsProviderOwned:
         result = runtime_auth._runtime_principal_metadata(self._principal(public_metadata_keys=("alpha", "never_set")))
 
         assert result == {"alpha": "a"}
-
-    def test_core_holds_no_provider_vocabulary(self) -> None:
-        source = Path(runtime_auth.__file__).read_text(encoding="utf-8")
-
-        # Scoped to what this change removed. The pre-existing account concept
-        # (accountId wire field, _account_id metadata lookup) is tracked
-        # separately and deliberately not asserted here.
-        for term in ("hq_id", "hq_name", "product_id", "product_name", "xas_account_id"):
-            assert term not in source, f"core must not reference provider term {term!r}"

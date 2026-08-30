@@ -643,8 +643,9 @@ def summarize(content):
 
         # Point at a dir that doesn't exist — walker should just skip and
         # return whatever's already in _DEFAULTS without raising.
+        before = load_artifact_defaults(root=tmp_path)
         defaults = load_artifact_defaults(root=tmp_path / "does_not_exist")
-        assert isinstance(defaults, list)
+        assert defaults == before
 
 
 # ---------------------------------------------------------------------------

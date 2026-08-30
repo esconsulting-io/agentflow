@@ -56,4 +56,10 @@ async def test_judge_row_auto_passes_guardrail_blocked_empty_response(monkeypatc
 
     assert row_index == 0
     assert line is not None
-    assert "\ttrue\tnone\t" in line
+    headers = eval_judge.SCORED_TSV_HEADER.split("\t")
+    fields = line.rstrip("\n").split("\t")
+    assert len(fields) == len(headers)
+    scored = dict(zip(headers, fields, strict=True))
+    assert scored["passed"] == "true"
+    assert scored["primary_failure"] == "none"
+    assert scored["verdict"] == "pass"

@@ -17,6 +17,7 @@ import pytest
 from app.asgi import app
 from app.endpoints.shared import set_agent_registry
 from app.middleware.auth0_middleware import get_current_user
+from app.middleware.public_routes import public_docs_enabled
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.database.connection import set_current_tenant
@@ -574,7 +575,21 @@ async def test_models_catalog_scope_excludes_litellm_sunset_models(client_with_s
 
 
 @pytest.mark.asyncio
-async def test_root_probe_stays_unversioned():
-    """The root mount remains available outside the versioned API."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        assert (await client.get("/")).status_code == 200
+async def test_root_probe_stays_unversioned(monkeypatch: pytest.MonkeyPatch):
+    """The root mount remains available outside the versioned API with its contract intact."""
+    monkeypatch.setenv("AGENTFLOW_ENABLE_PUBLIC_DOCS", "false")
+    public_docs_enabled.cache_clear()
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get("/")
+    finally:
+        public_docs_enabled.cache_clear()
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "ok",
+        "message": "AgentFlow API is running",
+        "version": "1.0.0",
+        "docs_url": None,
+        "redoc_url": None,
+    }

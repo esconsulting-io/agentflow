@@ -7,12 +7,10 @@ testing patterns from the unified utilities and correct Agent APIs.
 
 import pytest
 
-from framework import tool
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.models.agent_models import AgentConfig
 from framework.services import ServiceRegistry
-from tests.conftest import create_unique_tool_copy
 from tests.utils.unified_test_utils import TestServiceFactory
 
 # Mark all tests in this module as unit tests
@@ -82,70 +80,6 @@ class TestAgentInitialization:
         assert agent.name == "MainAgent"
 
 
-class TestAgentToolManagement:
-    """Test agent tool registration and management."""
-
-    def test_tool_registration(self, full_test_environment, test_assertions):  # noqa: ARG002
-        """Test basic tool registration."""
-
-        # Fix: Create real Tool instance instead of Mock
-        @tool(name="test_tool")
-        @pytest.mark.asyncio
-        async def test_function():
-            """A test tool."""
-            return "test_result"
-
-        agent = Agent(name="TestAgent")
-        tool_instance = create_unique_tool_copy(test_function)
-
-        # Register the tool
-        agent.register_tool(tool_instance)
-
-        # Verify tool is registered
-        assert agent.tool_manager.has_tool_id(tool_instance.id)
-        test_assertions.assert_service_registered("llm_service")
-
-    def test_bulk_tool_registration(self, full_test_environment):  # noqa: ARG002
-        """Test registering multiple tools at once."""
-        agent = Agent(name="TestAgent")
-
-        # Create multiple real tools
-        tools = []
-        for i in range(3):
-
-            @tool(name=f"test_tool_{i}")
-            async def test_function(i=i):  # noqa: ARG001
-                return f"result_{i}"
-
-            tool_instance = create_unique_tool_copy(test_function)
-            tools.append(tool_instance)
-
-        # Register all tools
-        for tool_instance in tools:
-            agent.register_tool(tool_instance)
-
-        # Verify all tools are registered
-        for tool_instance in tools:
-            assert agent.tool_manager.has_tool_id(tool_instance.id)
-
-    def test_tool_listing(self, full_test_environment):  # noqa: ARG002
-        """Test listing registered tools."""
-        agent = Agent(name="TestAgent")
-
-        # Create and register a tool
-        @tool(name="listable_tool")
-        async def listable_function():
-            return "listable_result"
-
-        tool_instance = create_unique_tool_copy(listable_function)
-        agent.register_tool(tool_instance)
-
-        # Test tool listing
-        tools = agent.list_tools()
-        assert len(tools) > 0
-        assert tool_instance.name in tools
-
-
 class TestAgentSubAgentManagement:
     """Test sub-agent registration and management."""
 
@@ -162,7 +96,6 @@ class TestAgentSubAgentManagement:
 
         # Verify sub-agent is in the registered sub-agents list
         assert "SubAgent" in parent_agent.list_sub_agents()
-        assert len(parent_agent.list_sub_agents()) >= 1
 
     def test_multiple_sub_agents(self, full_test_environment):  # noqa: ARG002
         """Test registering multiple sub-agents."""

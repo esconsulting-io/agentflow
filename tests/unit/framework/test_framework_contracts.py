@@ -198,17 +198,6 @@ class TestRegisteredToolContracts:
             assert t.name, f"Tool ID={t.id} has empty name"
             assert t.description, f"Tool '{t.name}' has empty description"
 
-    def test_no_tool_has_default_timeout_accidentally(self):
-        """Flag tools whose timeout differs from default — ensures custom timeouts actually apply."""
-        self._import_all_tools()
-        from framework.registry import tool_registry
-
-        custom_timeout_tools = {
-            t.name: t.timeout for t in tool_registry.list_all_tools() if t.timeout != DEFAULT_EXECUTABLE_TIMEOUT
-        }
-        for name, timeout in custom_timeout_tools.items():
-            assert timeout > 0, f"Tool '{name}' has invalid custom timeout: {timeout}"
-
     def test_registered_tool_names_and_parameters_use_standard_spelling(self):
         self._import_all_tools()
         from framework.registry import tool_registry

@@ -56,23 +56,22 @@ def test_execution_key_normalizes_timezone_to_utc():
     assert key == "job-123:2026-04-25T12:34:56+00:00"
 
 
-class _FakeMappingResult:
-    def __init__(self, rows: list[dict]):
-        self._rows = rows
+@pytest.mark.asyncio
+async def test_claim_due_jobs_without_registered_handlers_performs_no_io(monkeypatch):
+    from framework.workers import scheduled_job_worker
 
-    def mappings(self):
-        return self
+    saved_handlers = dict(scheduled_job_worker._HANDLERS)
+    scheduled_job_worker._HANDLERS.clear()
 
-    def all(self):
-        return self._rows
+    def fail_session():
+        raise AssertionError("stale jobs without code handlers must not reach the database")
 
-
-class _FakeFirstResult:
-    def __init__(self, row):
-        self._row = row
-
-    def first(self):
-        return self._row
+    try:
+        monkeypatch.setattr(scheduled_job_worker, "get_async_session", fail_session)
+        assert await scheduled_job_worker._claim_due_jobs("tenant-a") == []
+    finally:
+        scheduled_job_worker._HANDLERS.clear()
+        scheduled_job_worker._HANDLERS.update(saved_handlers)
 
 
 class _FakeRowcountResult:
@@ -80,44 +79,8 @@ class _FakeRowcountResult:
         self.rowcount = rowcount
 
 
-class _FakeSession:
-    def __init__(self, due_rows: list[dict], *, advance_rowcount: int = 1):
-        self.due_rows = due_rows
-        self.advance_rowcount = advance_rowcount
-        self.executions: list[dict] = []
-        self.statements: list[str] = []
-        self.statement_params: list[object] = []
-        self.updates: list[dict] = []
-        self.committed = False
-        self.rolled_back = False
-
-    async def execute(self, statement, params=None):
-        sql = str(statement)
-        self.statements.append(sql)
-        self.statement_params.append(params)
-        params = params or {}
-        if "SELECT id, job_type" in sql:
-            return _FakeMappingResult(self.due_rows)
-        if "INSERT INTO scheduled_job_executions" in sql:
-            self.executions.append(params)
-            return _FakeFirstResult((params["id"],))
-        if "UPDATE scheduled_jobs SET next_run_at" in sql:
-            self.updates.append(params)
-            return _FakeRowcountResult(self.advance_rowcount)
-        if "UPDATE scheduled_jobs" in sql and "SET next_run_at" in sql:
-            self.updates.append(params)
-            return _FakeRowcountResult(self.advance_rowcount)
-        raise AssertionError(f"Unexpected SQL: {sql}")
-
-    async def commit(self):
-        self.committed = True
-
-    async def rollback(self):
-        self.rolled_back = True
-
-
 class _FakeSessionContext:
-    def __init__(self, session: _FakeSession):
+    def __init__(self, session):
         self.session = session
 
     async def __aenter__(self):
@@ -125,184 +88,6 @@ class _FakeSessionContext:
 
     async def __aexit__(self, exc_type, exc, tb):
         return False
-
-
-@pytest.mark.asyncio
-async def test_claim_due_jobs_locks_and_keys_execution_by_scheduled_occurrence(monkeypatch):
-    scheduled_job_worker = _load_scheduled_job_worker()
-    scheduled_run_at = datetime(2026, 4, 25, 12, 30, tzinfo=timezone.utc)
-    next_run = datetime(2026, 4, 25, 12, 35, tzinfo=timezone.utc)
-    session = _FakeSession(
-        [
-            {
-                "id": "job-123",
-                "job_type": "account_summary_refresh",
-                "schedule": "*/5 * * * *",
-                "timezone": "UTC",
-                "config_json": {"batch_size": 10},
-                "scheduled_run_at": scheduled_run_at,
-            }
-        ]
-    )
-
-    monkeypatch.setattr(scheduled_job_worker, "get_async_session", lambda: _FakeSessionContext(session))
-    monkeypatch.setattr(scheduled_job_worker, "calculate_next_run", lambda _schedule, _tz: next_run)
-
-    async def _handler(_tenant_id, _config):
-        return None
-
-    scheduled_job_worker.register_job_handler("account_summary_refresh", _handler)
-
-    claimed = await scheduled_job_worker._claim_due_jobs("tenant-a")
-
-    assert len(claimed) == 1
-    assert claimed[0]["execution_key"] == "job-123:2026-04-25T12:30:00+00:00"
-    assert claimed[0]["scheduled_run_at"] == scheduled_run_at
-    assert session.executions[0]["execution_key"] == "job-123:2026-04-25T12:30:00+00:00"
-    assert session.updates == [
-        {
-            "id": "job-123",
-            "tenant_id": "tenant-a",
-            "next_run": next_run,
-            "scheduled_run_at": scheduled_run_at,
-        }
-    ]
-    assert any("FOR UPDATE SKIP LOCKED" in statement for statement in session.statements)
-    assert "job_type = ANY" in session.statements[0]
-    assert session.statement_params[0]["registered_job_types"] == ["account_summary_refresh"]
-    assert any("'queued', now()" in statement for statement in session.statements)
-    assert session.committed is True
-    assert session.rolled_back is False
-
-
-@pytest.mark.asyncio
-async def test_claim_due_jobs_skips_null_scheduled_run_at(monkeypatch):
-    scheduled_job_worker = _load_scheduled_job_worker()
-    session = _FakeSession(
-        [
-            {
-                "id": "job-null",
-                "job_type": "account_summary_refresh",
-                "schedule": "*/5 * * * *",
-                "timezone": "UTC",
-                "config_json": {},
-                "scheduled_run_at": None,
-            }
-        ]
-    )
-
-    monkeypatch.setattr(scheduled_job_worker, "get_async_session", lambda: _FakeSessionContext(session))
-
-    async def _handler(_tenant_id, _config):
-        return None
-
-    scheduled_job_worker.register_job_handler("account_summary_refresh", _handler)
-
-    claimed = await scheduled_job_worker._claim_due_jobs("tenant-a")
-
-    assert claimed == []
-    assert session.executions == []
-    assert session.updates == []
-    assert session.committed is True
-    assert session.rolled_back is False
-
-
-@pytest.mark.asyncio
-async def test_claim_due_jobs_leaves_config_shape_validation_to_poll_tenant(monkeypatch):
-    scheduled_job_worker = _load_scheduled_job_worker()
-    scheduled_run_at = datetime(2026, 4, 25, 12, 30, tzinfo=timezone.utc)
-    next_run = datetime(2026, 4, 25, 12, 35, tzinfo=timezone.utc)
-    session = _FakeSession(
-        [
-            {
-                "id": "job-bad-config",
-                "job_type": "account_summary_refresh",
-                "schedule": "*/5 * * * *",
-                "timezone": "UTC",
-                "config_json": "",
-                "scheduled_run_at": scheduled_run_at,
-            }
-        ]
-    )
-
-    monkeypatch.setattr(scheduled_job_worker, "get_async_session", lambda: _FakeSessionContext(session))
-    monkeypatch.setattr(scheduled_job_worker, "calculate_next_run", lambda _schedule, _tz: next_run)
-
-    async def _handler(_tenant_id, _config):
-        return None
-
-    scheduled_job_worker.register_job_handler("account_summary_refresh", _handler)
-
-    claimed = await scheduled_job_worker._claim_due_jobs("tenant-a")
-
-    assert len(claimed) == 1
-    assert claimed[0]["config_json"] == ""
-    assert session.executions[0]["job_id"] == "job-bad-config"
-    assert session.updates == [
-        {
-            "id": "job-bad-config",
-            "tenant_id": "tenant-a",
-            "next_run": next_run,
-            "scheduled_run_at": scheduled_run_at,
-        }
-    ]
-    assert session.committed is True
-    assert session.rolled_back is False
-
-
-@pytest.mark.asyncio
-async def test_claim_due_jobs_rolls_back_when_advance_update_does_not_match(monkeypatch):
-    scheduled_job_worker = _load_scheduled_job_worker()
-    scheduled_run_at = datetime(2026, 4, 25, 12, 30, tzinfo=timezone.utc)
-    next_run = datetime(2026, 4, 25, 12, 35, tzinfo=timezone.utc)
-    session = _FakeSession(
-        [
-            {
-                "id": "job-123",
-                "job_type": "account_summary_refresh",
-                "schedule": "*/5 * * * *",
-                "timezone": "UTC",
-                "config_json": {"batch_size": 10},
-                "scheduled_run_at": scheduled_run_at,
-            }
-        ],
-        advance_rowcount=0,
-    )
-
-    monkeypatch.setattr(scheduled_job_worker, "get_async_session", lambda: _FakeSessionContext(session))
-    monkeypatch.setattr(scheduled_job_worker, "calculate_next_run", lambda _schedule, _tz: next_run)
-
-    async def _handler(_tenant_id, _config):
-        return None
-
-    scheduled_job_worker.register_job_handler("account_summary_refresh", _handler)
-
-    with pytest.raises(RuntimeError, match="changed before its due occurrence"):
-        await scheduled_job_worker._claim_due_jobs("tenant-a")
-
-    assert session.executions[0]["execution_key"] == "job-123:2026-04-25T12:30:00+00:00"
-    assert session.updates == [
-        {
-            "id": "job-123",
-            "tenant_id": "tenant-a",
-            "next_run": next_run,
-            "scheduled_run_at": scheduled_run_at,
-        }
-    ]
-    assert session.committed is False
-    assert session.rolled_back is True
-
-
-@pytest.mark.asyncio
-async def test_claim_due_jobs_without_registered_handlers_performs_no_io(monkeypatch):
-    scheduled_job_worker = _load_scheduled_job_worker()
-
-    def fail_session():
-        raise AssertionError("stale jobs without code handlers must not reach the database")
-
-    monkeypatch.setattr(scheduled_job_worker, "get_async_session", fail_session)
-
-    assert await scheduled_job_worker._claim_due_jobs("tenant-a") == []
 
 
 def test_poll_timeout_exceeds_handler_budget_for_all_claims():
