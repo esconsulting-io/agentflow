@@ -4068,6 +4068,28 @@ def get_model_catalog_service() -> ModelCatalogService:
     return ModelCatalogService()
 
 
+async def reconcile_persisted_provider_rate_cards() -> tuple[str, ...]:
+    """Reconcile standard-list cards from an already validated persisted catalog head."""
+    from framework.billing.provider_rate_cards import insert_provider_global_rate_cards
+    from framework.llm.model_catalog_store import load_model_catalog_state
+
+    state = await load_model_catalog_state()
+    if state is None:
+        return ()
+    snapshot = _catalog_snapshot_from_payload(state.payload)
+    service = ModelCatalogService()
+    cards = _provider_rate_cards_for_snapshot(snapshot, overrides=service._overrides_for_snapshot(snapshot))
+    await insert_provider_global_rate_cards(cards)
+    providers = tuple(sorted(card.provider for card in cards))
+    safe_increment("model_catalog.provider_rate_card_reconcile", tags=["outcome:success"])
+    logger.info(
+        "Reconciled provider standard-list rate cards from the persisted model catalog head",
+        event="model_catalog.provider_rate_cards_reconciled",
+        data={"snapshot_id": snapshot.snapshot_id, "providers": list(providers)},
+    )
+    return providers
+
+
 def has_catalog_rate_card_pricing(model_id: str) -> bool:
     """Expose active multidimensional pricing without flattening it into one rate."""
     return get_model_catalog_service().has_catalog_rate_card_pricing(model_id)

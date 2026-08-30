@@ -29,6 +29,13 @@ from framework.billing.provider_rate_cards import (
 )
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.llm import model_catalog_store
+from framework.llm.model_catalog import (
+    CatalogFacts,
+    CatalogSnapshot,
+    _catalog_snapshot_id,
+    _catalog_snapshot_to_payload,
+)
+from framework.llm.model_registry import get_code_model_spec
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
 TEST_INSTALLATION_ID = str(uuid4())
@@ -234,6 +241,76 @@ async def test_transactional_head_cas_and_restart_safe_rollback(monkeypatch: pyt
             (3, "catalog-snapshot-0001", "rollback"),
             (4, "catalog-snapshot-0002", "rollback"),
         ]
+
+
+@pytest.mark.asyncio
+async def test_control_migration_republishes_standard_list_rates_from_a_preexisting_catalog_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model_id = "openai/gpt-5.4"
+    spec = get_code_model_spec(model_id)
+    fetched_at = "2026-08-22T12:34:56+00:00"
+    source_versions = {"litellm": f"pre-rate-card-migration-{uuid4()}"}
+    snapshot = CatalogSnapshot(
+        snapshot_id=_catalog_snapshot_id(source_versions, fetched_at),
+        fetched_at=fetched_at,
+        facts={
+            model_id: CatalogFacts(
+                cost_per_1k_tokens=dict(spec.cost_per_1k_tokens or {}),
+                long_context_token_threshold=spec.long_context_token_threshold,
+                long_context_cost_per_1k_tokens=spec.long_context_cost_per_1k_tokens,
+                service_tier_cost_per_1k_tokens=spec.service_tier_cost_per_1k_tokens,
+                long_context_service_tier_cost_per_1k_tokens=spec.long_context_service_tier_cost_per_1k_tokens,
+            )
+        },
+        provenance={model_id: "code_pricing+litellm_metadata"},
+        source_versions=source_versions,
+        available_model_ids=frozenset({model_id}),
+    )
+
+    async with _disposable_catalog_database() as database_url:
+        _run_catalog_migration(database_url, "catalog_0003_installation")
+        monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", database_url)
+        monkeypatch.setattr(config_settings, "AGENTFLOW_INSTALLATION_ID", TEST_INSTALLATION_ID)
+        await model_catalog_store.close_model_catalog_store()
+        committed = await model_catalog_store.commit_model_catalog_snapshot(
+            _catalog_snapshot_to_payload(snapshot),
+            expected_revision=0,
+        )
+        assert committed is not None and committed.committed is True
+
+        await _migrate_catalog_database(database_url)
+        await model_catalog_store.close_model_catalog_store()
+        scope = ProviderBillingScope(
+            billing_scope_id=f"pbs_{uuid4().hex}",
+            provider="openai",
+            scope_kind="byo",
+            pricing_authorization="standard_list",
+        )
+        await register_provider_billing_scope(scope)
+        restored = await get_effective_rate_card(
+            provider="openai",
+            billing_scope_id=scope.billing_scope_id,
+            effective_at=datetime.now(timezone.utc),
+        )
+
+        assert restored is not None
+        assert restored.provider == "openai"
+        assert model_id in restored.models_for_operation("chat_completion")
+
+        await _migrate_catalog_database(database_url)
+        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+        try:
+            with engine.connect() as connection:
+                global_openai_cards = connection.scalar(
+                    sa.text(
+                        "SELECT count(*) FROM provider_rate_cards "
+                        "WHERE provider = 'openai' AND billing_scope_id IS NULL"
+                    )
+                )
+        finally:
+            engine.dispose()
+        assert global_openai_cards == 1
 
 
 @pytest.mark.asyncio

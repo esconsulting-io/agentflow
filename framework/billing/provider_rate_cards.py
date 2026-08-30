@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -788,6 +788,26 @@ async def insert_provider_rate_card(rate_card: ProviderRateCard) -> None:
         raise ProviderRateCardStoreError(f"Provider rate card could not be stored: {exc}") from exc
 
 
+async def insert_provider_global_rate_cards(rate_cards: Sequence[ProviderRateCard]) -> None:
+    """Atomically reconcile a bounded set of immutable provider-global cards."""
+    cards = tuple(rate_cards)
+    if not cards:
+        return
+    _require_store()
+    await ensure_control_database_identity()
+    try:
+        async with control_database_engine().begin() as session:
+            for rate_card in cards:
+                if rate_card.billing_scope_id is not None:
+                    raise ProviderRateCardStoreError("Bulk catalog rate cards must be provider-global")
+                await insert_provider_rate_card_in_session(session, rate_card)
+        invalidate_provider_rate_card_headers()
+    except ProviderRateCardStoreError:
+        raise
+    except (IntegrityError, SQLAlchemyError, RuntimeError, ValueError) as exc:
+        raise ProviderRateCardStoreError(f"Provider rate cards could not be stored: {exc}") from exc
+
+
 async def get_effective_rate_card(
     *,
     provider: str,
@@ -1036,6 +1056,7 @@ __all__ = [
     "canonical_provider_rate_card_model_id",
     "get_effective_rate_card",
     "insert_provider_rate_card",
+    "insert_provider_global_rate_cards",
     "insert_provider_rate_card_in_session",
     "invalidate_provider_rate_card_headers",
     "price_provider_rate_card",

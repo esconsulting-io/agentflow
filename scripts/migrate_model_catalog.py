@@ -38,9 +38,14 @@ def main() -> int:
     config.set_main_option("script_location", str(PROJECT_ROOT / "catalog_migrations"))
     config.attributes["database_url"] = database_url
     command.upgrade(config, "head")
+    from framework.llm.model_catalog import reconcile_persisted_provider_rate_cards
     from framework.llm.model_catalog_store import ensure_control_database_identity
 
-    asyncio.run(ensure_control_database_identity())
+    async def finalize_control_catalog() -> None:
+        await ensure_control_database_identity()
+        await reconcile_persisted_provider_rate_cards()
+
+    asyncio.run(finalize_control_catalog())
     return 0
 
 
