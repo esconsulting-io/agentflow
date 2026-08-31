@@ -75,6 +75,31 @@ def test_current_user_is_direct_only_and_child_context_drops_personalization() -
     assert "About: I lead enterprise renewals." not in delegated
 
 
+def test_delegated_child_does_not_render_parent_owned_prompt_override() -> None:
+    parent_context = RuntimeContext(
+        agent_invocation_mode=AgentInvocationMode.DIRECT,
+        prompt_block_overrides={
+            "communication": {
+                "type": "static",
+                "content": "PARENT_OWNED_PROMPT_SENTINEL",
+                "owner_agent_id": "parent-agent-id",
+            },
+            "data_provenance": {
+                "type": "static",
+                "content": "SHARED_PROMPT_SENTINEL",
+            },
+        },
+    )
+
+    delegated_context = parent_context.for_child_agent()
+    delegated = Agent(name="DelegatedPromptAgent")._build_system_messages(request_context=delegated_context)[0][
+        "content"
+    ]
+
+    assert "PARENT_OWNED_PROMPT_SENTINEL" not in delegated
+    assert "SHARED_PROMPT_SENTINEL" in delegated
+
+
 def test_same_agent_renders_mutually_exclusive_invocation_overlays_without_leakage() -> None:
     agent = SubAgent(name="ReusableAgent", max_turns=7)
 
