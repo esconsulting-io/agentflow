@@ -3394,8 +3394,9 @@ class TestCreateResponse:
                 assert not top_p_omission_calls
 
     @pytest.mark.asyncio
-    async def test_reasoning_params_use_canonical_responses_shape(self):
-        """OpenAI Responses calls use the canonical reasoning object."""
+    @pytest.mark.parametrize("model", ["openai/gpt-5.4-mini", "xai/grok-4.20-multi-agent-0309"])
+    async def test_reasoning_params_use_canonical_responses_shape(self, model):
+        """Native Responses calls use the provider's canonical reasoning object."""
         service = LiteLLMService(enable_cost_tracking=False)
 
         async def fake_stream():
@@ -3413,7 +3414,7 @@ class TestCreateResponse:
 
             stream = await service.create_response(
                 messages=[{"role": "user", "content": "think about this"}],
-                model="openai/gpt-5.4-mini",
+                model=model,
                 temperature=0.7,
                 stream=True,
                 reasoning_effort="low",

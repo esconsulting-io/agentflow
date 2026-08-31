@@ -977,6 +977,13 @@ def test_current_grok_models_are_registered_with_pricing_and_reasoning() -> None
     assert _legacy_effort(grok_multi_agent, "xhigh") == "xhigh"
     assert _legacy_effort(get_model_spec("xai/grok-4.20-multi-agent-0309"), "xhigh") == "xhigh"
 
+    for built_in_reasoning in ("xai/grok-4.20", "xai/grok-4.20-0309-reasoning"):
+        spec = get_model_spec(built_in_reasoning)
+        assert spec is not None
+        assert model_registry.request_reasoning_efforts(spec.reasoning) is None
+        with pytest.raises(ReasoningNotSupportedError, match="does not expose an effort selector"):
+            resolve_reasoning(ReasoningConfig.from_legacy("low"), spec)
+
     for non_reasoning in ("xai/grok-4.20-non-reasoning", "xai/grok-4.20-0309-non-reasoning"):
         with pytest.raises(ReasoningNotSupportedError, match="cannot prove support"):
             resolve_reasoning(ReasoningConfig.from_legacy("high"), get_model_spec(non_reasoning))

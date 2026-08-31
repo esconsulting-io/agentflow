@@ -185,6 +185,7 @@ from framework.llm.model_registry import (
     SAMPLING_PARAMETER_NAMES,
     ReasoningConfig,
     ReasoningNotSupportedError,
+    ResponsesAPIRequiredError,
     encode_openrouter_reasoning,
     encode_openrouter_reasoning_visibility,
     get_canonical_model_id,
@@ -7789,6 +7790,8 @@ class LiteLLMService:
         # selected from execution position.
         _ = execution_role
         target_spec = get_model_spec(target_model)
+        if target_spec is not None and target_spec.requires_responses_api:
+            raise ResponsesAPIRequiredError(target_model)
         _validate_tool_support(target_model, tools)
         tool_catalog_diagnostics = _tool_catalog_diagnostics(tools)
         if reasoning is not None and reasoning_effort is not None:

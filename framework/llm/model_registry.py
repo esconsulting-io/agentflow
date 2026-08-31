@@ -99,6 +99,14 @@ class ReasoningNotSupportedError(ValueError):
     """
 
 
+class ResponsesAPIRequiredError(ValueError):
+    """A model that cannot be sent through the Chat Completions API."""
+
+    def __init__(self, model: str) -> None:
+        self.model = model
+        super().__init__(f"Model '{model}' must be called through the Responses API")
+
+
 ReasoningEffortValue: TypeAlias = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 ReasoningMode: TypeAlias = Literal["omitted", "enabled", "disabled", "effort", "budget"]
 ReasoningCapabilityState: TypeAlias = Literal["unsupported", "unknown", "supported", "mandatory"]
@@ -284,6 +292,9 @@ class ModelSpec:
     # but never budget-clamps. None: reasoning_effort passes through
     # without request reshaping.
     thinking_mechanism: Literal["budget", "adaptive"] | None = None
+    # Some models, such as xAI multi-agent, are not valid Chat Completions
+    # targets. Callers must use ``create_response`` for those models.
+    requires_responses_api: bool = field(default=False, kw_only=True)
     # Explicit provider support for each configurable sampling parameter. An
     # empty set is fail-closed: missing or malformed catalog metadata cannot
     # turn an unproven provider parameter into an allowed request.
@@ -902,6 +913,7 @@ _STATIC_BOOLEAN_FIELDS = frozenset(
         "supports_json_schema_response_format",
         "supports_prompt_caching",
         "top_p_max_inclusive",
+        "requires_responses_api",
     }
 )
 _STATIC_NUMBER_FIELDS = frozenset({"default_temperature", "min_temperature", "max_temperature"})
@@ -1219,6 +1231,7 @@ def _validate_default_reasoning_effort_contract(specs: Mapping[str, ModelSpec], 
         if spec.reasoning is not None
         and spec.reasoning.state in {"supported", "mandatory"}
         and spec.provider != OPENROUTER_PROVIDER_ID
+        and spec.reasoning.effort_support in {"allowlist", "all"}
         and (
             spec.reasoning.default_effort is None
             or (

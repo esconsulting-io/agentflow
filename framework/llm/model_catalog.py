@@ -111,7 +111,8 @@ _MODELS_DEV_PRICE_DIVISOR = 1000
 _DISCOVERY_REJECTION_LIMIT = 100
 # Schema 7 remains the only write format in the reader-first rollout. Schema 8
 # reserves the additive reasoning-default and Top P constraint fields introduced
-# by PR #1393. Readers accept both before any replica is allowed to publish 8.
+# by PR #1393 and the responses-only routing flag (#1398). Readers accept both
+# before any replica is allowed to publish 8.
 _PERSISTED_SNAPSHOT_SCHEMA_VERSION = 7
 _PERSISTED_SNAPSHOT_EXTENDED_CAPABILITIES_SCHEMA_VERSION = 8
 _PERSISTED_SNAPSHOT_READABLE_SCHEMA_VERSIONS = frozenset(
@@ -322,7 +323,7 @@ def _dataclass_payload(value: Any, *, schema_version: int | None = None) -> dict
         raw_reasoning = payload.get("reasoning")
         if isinstance(raw_reasoning, dict):
             raw_reasoning.pop("provider_default_effort", None)
-        for field_name in ("top_p_min", "top_p_max", "top_p_max_inclusive"):
+        for field_name in ("top_p_min", "top_p_max", "top_p_max_inclusive", "requires_responses_api"):
             payload.pop(field_name, None)
     if "supported_sampling_params" in payload:
         payload["supported_sampling_params"] = sorted(payload["supported_sampling_params"])
@@ -837,6 +838,7 @@ def _validate_discovered_spec_from_payload(spec: ModelSpec, *, model_id: str) ->
             spec.supports_json_object_response_format,
             spec.supports_json_schema_response_format,
             spec.supports_prompt_caching,
+            spec.requires_responses_api,
         )
     ):
         raise ModelCatalogSnapshotLoadError(f"Persisted model catalog spec for {model_id!r} has invalid bool flags")

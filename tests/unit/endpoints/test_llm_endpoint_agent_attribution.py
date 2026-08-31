@@ -23,6 +23,7 @@ import app.endpoints.llm as llm_endpoint
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from framework.context.tool_context import clear_context
 from framework.llm.litellm_service import _resolve_usage_agent_id
+from framework.llm.model_registry import ReasoningNotSupportedError, ResponsesAPIRequiredError
 from framework.services.service_registry import ServiceRegistry
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -438,6 +439,45 @@ async def test_streaming_setup_failure_logs_before_sse_generator(
             {"agent_id": AGENT_ID, "error": "provider timed out", "error_type": "TimeoutError"},
         )
     ]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ReasoningNotSupportedError("model does not expose an effort selector"),
+        ResponsesAPIRequiredError("xai/grok-4.20-multi-agent-0309"),
+    ],
+)
+async def test_chat_capability_errors_are_client_errors_not_generic_500(
+    error: Exception,
+    monkeypatch,
+):
+    service = _RecordingLLMService(error=error)
+    snapshot = dict(ServiceRegistry._services)
+    ServiceRegistry.register("llm_service", service)
+
+    async def _passthrough_model(*, tenant_id, model, requested_model, principal):  # noqa: ARG001
+        return model
+
+    monkeypatch.setattr(llm_endpoint, "_resolve_request_model", _passthrough_model)
+    app_client = _client()
+    try:
+        async with app_client as client:
+            response = await client.post(
+                "/llm/chat",
+                json={**CHAT_PAYLOAD, "agent_id": AGENT_ID, "include_reasoning": False},
+            )
+    finally:
+        ServiceRegistry._services.clear()
+        ServiceRegistry._services.update(snapshot)
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == {
+        "error_code": "model_capability_error",
+        "message": str(error),
+        "agent_id": AGENT_ID,
+    }
+    assert len(service.calls) == 1
 
 
 async def test_streaming_chat_consumes_async_provider_stream(llm_service: _RecordingLLMService):
