@@ -287,6 +287,7 @@ class FakeAgent:
         self.tool_manager = type("TM", (), {"list_tools": lambda _self, _format="openai": []})()
         self.last_input = None
         self.last_conversation_history = None
+        self.last_request_context = None
 
     def list_tools(self):
         return []
@@ -305,6 +306,7 @@ class FakeAgent:
         _ = (verbose, call_id, conversation_id, message_id)
         self.last_input = input
         self.last_conversation_history = conversation_history
+        self.last_request_context = _kwargs.get("request_context")
         if stream:
             # Yield nothing; endpoint will convert to SSE in streaming mode (not used in tests)
             if False:
@@ -314,6 +316,73 @@ class FakeAgent:
             if False:
                 yield None
         return
+
+
+@pytest.mark.asyncio
+async def test_new_chat_uses_prompt_override_owned_by_the_requested_agent(monkeypatch):
+    """A same-named block on another agent must not override this chat's body."""
+    from app.endpoints import execution as exec_mod
+
+    fake_agent = FakeAgent()
+    _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
+
+    monkeypatch.setattr(
+        prep_mod,
+        "_load_prompt_configs",
+        AsyncMock(return_value={"agent-db-id": {"block_ids": ["communication"]}}),
+    )
+    monkeypatch.setattr(
+        prep_mod,
+        "load_db_prompt_blocks",
+        AsyncMock(
+            return_value=[
+                {
+                    "name": "communication",
+                    "type": "static",
+                    "body": "Requested agent communication rules.",
+                    "enabled": True,
+                    "owner_agent_id": "agent-db-id",
+                    "agents": [],
+                },
+                {
+                    "name": "communication",
+                    "type": "static",
+                    "body": "Another agent communication rules.",
+                    "enabled": True,
+                    "owner_agent_id": "other-agent-id",
+                    "agents": [],
+                },
+            ]
+        ),
+    )
+
+    async def _fake_collect(gen, *, collection_error_policy="raise", **_kwargs):
+        assert collection_error_policy == "raise"
+        async for _ in gen:
+            pass
+        return []
+
+    monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
+    monkeypatch.setattr(exec_mod, "build_execution_kwargs", lambda _request, **_kwargs: {})
+    monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda _request: {})
+
+    response = await exec_mod.chat_with_agent(
+        exec_mod.BaseAgentRequest(
+            message="Start a new chat.",
+            conversation_id="conv-prompt-owner",
+            message_id="message-prompt-owner",
+            stream=False,
+        ),
+        id="AnyAgent",
+        current_user=TEST_USER,
+    )
+
+    assert isinstance(response, dict) and "events" in response
+    assert fake_agent.last_request_context is not None
+    assert (
+        fake_agent.last_request_context.prompt_block_overrides["communication"]["content"]
+        == "Requested agent communication rules."
+    )
 
 
 @pytest.mark.asyncio
