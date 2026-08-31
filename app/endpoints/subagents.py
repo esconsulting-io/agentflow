@@ -78,6 +78,7 @@ from framework.services.agent_tool_assignment_service import (
     get_active_agent_tool_assignments,
     require_active_agent_tool_assignments,
 )
+from framework.services.knowledge_base_assignments import runtime_visible_knowledge_base_ids
 from framework.services.subagent_service import (
     InvalidPromptCompositionError,
     InvalidToolAssignmentsError,
@@ -556,6 +557,7 @@ async def _load_sub_agent_assignments(
         get_active_agent_tool_assignments(db, [agent_id]),
     )
     artifact_ids = await exposed_artifact_assignment_ids(db, artifact_ids)
+    kb_ids = runtime_visible_knowledge_base_ids(kb_ids)
     return (
         kb_ids,
         skill_ids,
@@ -584,6 +586,9 @@ async def _load_list_sub_agent_assignments(
         get_active_agent_tool_assignments(db, agent_ids),
     )
     artifact_ids_by_agent_id = await exposed_artifact_assignment_ids_by_agent(db, artifact_ids_by_agent_id)
+    kb_ids_by_agent_id = {
+        agent_id: runtime_visible_knowledge_base_ids(kb_ids) for agent_id, kb_ids in kb_ids_by_agent_id.items()
+    }
     return {
         agent_id: (
             kb_ids_by_agent_id[agent_id],

@@ -868,6 +868,47 @@ def test_runtime_scoped_resources_preserve_empty_policy_by_type_and_leave_other_
     assert resources.artifacts == ["artifact-from-config"]
 
 
+def test_empty_governed_kb_projection_denies_direct_resource_access() -> None:
+    """A signed empty KB projection is deny-all, including direct ID paths."""
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],
+        effective_resource_bindings=[],
+        governed_resource_types=["knowledge_base"],
+    )
+
+    assert runtime_effective_resources(principal).knowledge_bases == []
+    assert not runtime_resource_is_enabled(
+        principal,
+        resource_type="knowledge_base",
+        resource_name="Tenant policy",
+        resource_id="kb-tenant-policy",
+    )
+
+
+def test_governed_kb_projection_uses_canonical_id_over_colliding_name() -> None:
+    """A denied KB name cannot impersonate another KB's allowed catalog id."""
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],
+        effective_resource_bindings=[
+            {"resource_type": "knowledge_base", "resource_id": "kb-allowed", "binding_action": "add"}
+        ],
+        governed_resource_types=["knowledge_base"],
+    )
+
+    assert runtime_resource_is_enabled(
+        principal,
+        resource_type="knowledge_base",
+        resource_name="Allowed KB",
+        resource_id="kb-allowed",
+    )
+    assert not runtime_resource_is_enabled(
+        principal,
+        resource_type="knowledge_base",
+        resource_name="kb-allowed",
+        resource_id="kb-denied",
+    )
+
+
 def test_runtime_scoped_resources_fall_back_only_when_no_binding_policy_exists() -> None:
     principal = _principal(
         scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],

@@ -1,10 +1,15 @@
+from types import SimpleNamespace
 from typing import Any
 import uuid
 
 import pytest
 from sqlalchemy.dialects import postgresql
 
-from framework.services.knowledge_base_assignments import validate_knowledge_base_ids
+from framework.context.tool_context import clear_context, set_auth_principal
+from framework.services.knowledge_base_assignments import (
+    runtime_visible_knowledge_base_ids,
+    validate_knowledge_base_ids,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -24,9 +29,11 @@ class _Session:
     def __init__(self, ids: list[uuid.UUID]) -> None:
         self.ids = ids
         self.statement: Any = None
+        self.statements: list[Any] = []
 
     async def execute(self, statement: Any) -> _Rows:
         self.statement = statement
+        self.statements.append(statement)
         return _Rows(self.ids)
 
 
@@ -44,6 +51,28 @@ class _SessionContext:
 class _Database:
     def __init__(self, session: _Session) -> None:
         self.async_session_factory = lambda: _SessionContext(session)
+
+
+def test_runtime_visible_kb_ids_hide_durable_assignments_outside_signed_projection() -> None:
+    principal = SimpleNamespace(
+        runtime_provider="external",
+        runtime_scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],
+        runtime_effective_config={},
+        runtime_context={
+            "effectiveConfigDetail": {
+                "effectiveResourceBindings": [
+                    {"resource_type": "knowledge_base", "resource_id": "kb-allowed", "binding_action": "add"}
+                ],
+                "governedResourceTypes": ["knowledge_base"],
+                "resourceDecisions": [],
+            }
+        },
+    )
+
+    assert runtime_visible_knowledge_base_ids(
+        ["kb-allowed", "kb-hidden"],
+        principal=principal,
+    ) == ["kb-allowed"]
 
 
 @pytest.mark.asyncio
@@ -78,6 +107,8 @@ async def test_existing_registration_can_retain_an_unavailable_knowledge_base() 
     assert "knowledge_bases.available IS true" in query
     assert "agent_knowledge_bases" in query
     assert "agent_knowledge_bases.is_active IS true" in query
+    assert len(session.statements) == 2
+    assert all("FOR UPDATE" not in str(statement) for statement in session.statements)
 
 
 @pytest.mark.asyncio
@@ -96,6 +127,8 @@ async def test_assignment_transaction_holds_a_shared_availability_lock() -> None
     assert result == [str(knowledge_base_id)]
     query = str(session.statement.compile(dialect=postgresql.dialect()))
     assert "FOR SHARE" in query
+    assert len(session.statements) == 2
+    assert all("FOR SHARE" in str(statement.compile(dialect=postgresql.dialect())) for statement in session.statements)
 
 
 @pytest.mark.asyncio
@@ -110,3 +143,92 @@ async def test_unavailable_new_registration_is_rejected() -> None:
             _Database(_Session([])),
             [str(knowledge_base_id)],
         )
+
+
+@pytest.mark.asyncio
+async def test_runtime_assignment_rejects_kb_outside_signed_empty_projection() -> None:
+    knowledge_base_id = uuid.uuid4()
+    set_auth_principal(
+        SimpleNamespace(
+            runtime_provider="external",
+            runtime_scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],
+            runtime_effective_config={},
+            runtime_context={
+                "effectiveConfigDetail": {
+                    "effectiveResourceBindings": [],
+                    "governedResourceTypes": ["knowledge_base"],
+                    "resourceDecisions": [],
+                }
+            },
+        )
+    )
+    try:
+        with pytest.raises(ValueError, match="unavailable in this execution scope"):
+            await validate_knowledge_base_ids(
+                _Database(_Session([knowledge_base_id])),
+                [str(knowledge_base_id)],
+            )
+    finally:
+        clear_context()
+
+
+@pytest.mark.asyncio
+async def test_runtime_scope_denial_retains_an_existing_active_registration() -> None:
+    knowledge_base_id = uuid.uuid4()
+    set_auth_principal(
+        SimpleNamespace(
+            runtime_provider="external",
+            runtime_scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],
+            runtime_effective_config={},
+            runtime_context={
+                "effectiveConfigDetail": {
+                    "effectiveResourceBindings": [],
+                    "governedResourceTypes": ["knowledge_base"],
+                    "resourceDecisions": [],
+                }
+            },
+        )
+    )
+    try:
+        result = await validate_knowledge_base_ids(
+            _Database(_Session([knowledge_base_id])),
+            [str(knowledge_base_id)],
+            agent_id="agent-1",
+        )
+    finally:
+        clear_context()
+
+    assert result == [str(knowledge_base_id)]
+
+
+@pytest.mark.asyncio
+async def test_replacement_preserves_scoped_off_existing_registration_when_omitted() -> None:
+    knowledge_base_id = uuid.uuid4()
+    session = _Session([knowledge_base_id])
+    set_auth_principal(
+        SimpleNamespace(
+            runtime_provider="external",
+            runtime_scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],
+            runtime_effective_config={},
+            runtime_context={
+                "effectiveConfigDetail": {
+                    "effectiveResourceBindings": [],
+                    "governedResourceTypes": ["knowledge_base"],
+                    "resourceDecisions": [],
+                }
+            },
+        )
+    )
+    try:
+        result = await validate_knowledge_base_ids(
+            _Database(session),
+            [],
+            agent_id="agent-1",
+        )
+    finally:
+        clear_context()
+
+    assert result == [str(knowledge_base_id)]
+    retained_query = str(session.statements[0])
+    assert "agent_knowledge_bases.agent_id" in retained_query
+    assert "agent_knowledge_bases.is_active IS true" in retained_query

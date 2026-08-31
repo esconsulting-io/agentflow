@@ -32,7 +32,7 @@ from framework.context.tool_context import (
 from framework.database.connection import get_database
 from framework.decorators import tool
 from framework.exceptions import ToolError
-from framework.execution.scoped_runtime import runtime_managed_file_is_enabled
+from framework.execution.scoped_runtime import runtime_managed_file_is_enabled, runtime_resource_is_enabled
 from framework.knowledge.access_policy import can_read_knowledge_base
 from framework.knowledge.citation_locator import parse_kb_document_locator
 from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
@@ -288,15 +288,24 @@ async def _read_kb_document(
     """Fetch a KB source document by `kb://<kb_id>/<document_id>` and return its decoded text.
 
     Authorization mirrors ``tools.internal.retrieval._get_available_kbs`` and the
-    ``app.endpoints.document_viewer`` endpoint: the calling agent must have
-    ``kb_id`` in its ``agent_knowledge_bases`` assignments AND the requesting
-    user must satisfy ``can_read_knowledge_base``. Both refusal modes return
-    the same "KB document not found" wording as a genuinely missing document
-    so the LLM can't distinguish unauthorized from missing.
+    ``app.endpoints.document_viewer`` endpoint: the KB must be inside the signed
+    runtime entitlement, the calling agent must have ``kb_id`` in its
+    ``agent_knowledge_bases`` assignments, and the requesting user must satisfy
+    ``can_read_knowledge_base``. Refusals return the same "KB document not found"
+    wording as a genuinely missing document so the LLM can't distinguish
+    unauthorized from missing.
     """
     agent_id = get_agent_id()
     if not agent_id:
         raise ToolError(tool_name=tool_name, message="Agent context required for KB document access")
+
+    if not runtime_resource_is_enabled(
+        get_auth_principal(),
+        resource_type="knowledge_base",
+        resource_name=kb_id,
+        resource_id=kb_id,
+    ):
+        raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
 
     scoped_kb_ids = get_knowledge_bases()
     if scoped_kb_ids is not None and kb_id not in scoped_kb_ids:

@@ -15,6 +15,7 @@ from framework.exceptions import ToolError
 from framework.models.agent_models import AgentConfig
 from framework.models.prompt_chips import effective_prompt_chips, prompt_chip_source
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
+from framework.services.knowledge_base_assignments import runtime_visible_knowledge_base_ids
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.settings_service import (
     SETTINGS_SECTION_MODELS,
@@ -402,6 +403,9 @@ async def _load_agent_resource_values(db: object, agent_id: str, paths: tuple[st
         if assignments is None:
             raise RuntimeError("active agent tool assignments are unavailable")
         loaded["resources.toolIds"] = list(assignments.tool_ids)
+    knowledge_base_ids = loaded.get("resources.knowledgeBaseIds")
+    if knowledge_base_ids is not None:
+        loaded["resources.knowledgeBaseIds"] = runtime_visible_knowledge_base_ids(knowledge_base_ids)
     return loaded
 
 

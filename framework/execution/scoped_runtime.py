@@ -238,6 +238,15 @@ def apply_runtime_effective_resources_to_request(request: Any, principal: Any) -
 
 def runtime_effective_resources(principal: Any) -> ScopedRuntimeResources:
     """Extract run resource allowlists from runtime effective config detail."""
+    return _runtime_effective_resources(principal, decisions=runtime_resource_decisions(principal))
+
+
+def _runtime_effective_resources(
+    principal: Any,
+    *,
+    decisions: dict[tuple[str, str], RuntimeResourceDecision],
+) -> ScopedRuntimeResources:
+    """Build effective resources while reusing an already parsed decision set."""
     if not has_runtime_scope_context(principal):
         return ScopedRuntimeResources()
 
@@ -245,8 +254,6 @@ def runtime_effective_resources(principal: Any) -> ScopedRuntimeResources:
     config_resources = _resources_document(effective_config if isinstance(effective_config, dict) else {})
     effective_bindings, governed_resource_types = _effective_resource_binding_projection(principal)
     binding_resources = _resources_from_bindings(effective_bindings, governed_resource_types)
-    decisions = runtime_resource_decisions(principal)
-
     return ScopedRuntimeResources(
         knowledge_bases=_overlay_catalog_resources(
             configured=config_resources.knowledge_bases,
@@ -359,7 +366,13 @@ def runtime_resource_is_enabled(
     resource_name: str,
     resource_id: str | None = None,
 ) -> bool:
-    """Apply a signed winning decision without allowing caller input to widen policy."""
+    """Apply the signed catalog maximum and winning decision to one resource.
+
+    ``effectiveResourceBindings=[]`` for a governed resource type is an
+    explicit deny-all projection. Direct-ID consumers cannot rely only on
+    sparse decisions because a valid empty projection has no per-resource row.
+    """
+    decisions = runtime_resource_decisions(principal)
     normalized_type = _normalize_resource_type(resource_type)
     _bindings, governed_resource_types = _effective_resource_binding_projection(principal)
     if (
@@ -368,11 +381,11 @@ def runtime_resource_is_enabled(
         and normalized_type == "knowledge_base"
     ):
         normalized_id = _optional_string(resource_id)
-        allowed = runtime_effective_resources(principal).knowledge_bases or []
+        allowed = _runtime_effective_resources(principal, decisions=decisions).knowledge_bases or []
         if normalized_id is None or normalized_id not in allowed:
             return False
     return resource_is_enabled_by_runtime_decisions(
-        runtime_resource_decisions(principal),
+        decisions,
         resource_type=normalized_type,
         resource_name=resource_name,
         resource_id=resource_id,

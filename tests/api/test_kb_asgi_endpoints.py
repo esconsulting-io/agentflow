@@ -789,6 +789,12 @@ async def test_availability_route_enforces_tenant_admin_and_updates_catalog(
     )
     get_database = AsyncMock(return_value=database)
     monkeypatch.setattr(availability_endpoints, "get_database", get_database)
+    authorize_knowledge_base = AsyncMock()
+    monkeypatch.setattr(
+        availability_endpoints,
+        "get_authorized_kb_from_database",
+        authorize_knowledge_base,
+    )
     monkeypatch.setattr(availability_endpoints.kb_registry, "evict", AsyncMock())
     monkeypatch.setattr(
         availability_endpoints,
@@ -835,6 +841,11 @@ async def test_availability_route_enforces_tenant_admin_and_updates_catalog(
         database.set_db_knowledge_base_available.assert_awaited_once_with(
             knowledge_base_id,
             False,
+        )
+        authorize_knowledge_base.assert_awaited_once_with(
+            knowledge_base_id,
+            admin_user,
+            write=True,
         )
     finally:
         app.dependency_overrides.pop(get_current_user, None)

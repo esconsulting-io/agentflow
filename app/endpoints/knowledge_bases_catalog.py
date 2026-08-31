@@ -29,8 +29,9 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.schemas.knowledge_bases import AgentKBSearchRequest as KBSearchRequest
 from framework.database.connection import get_database
+from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.knowledge.search_contract import score_kind_for_search
-from framework.knowledge_bases import KnowledgeBase, get_knowledge_base, list_knowledge_bases
+from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 
 router = APIRouter(tags=["knowledge-bases"])
@@ -40,6 +41,16 @@ _AGENT_KB_ADMIN_DETAIL = "Tenant admin permission required to manage agent knowl
 
 def _kb_to_dict(kb: KnowledgeBase) -> dict:
     return {"id": kb.id, "name": kb.name, "description": kb.description}
+
+
+def _require_runtime_kb_access(kb: KnowledgeBase, current_user: AuthenticatedPrincipal) -> None:
+    if not runtime_resource_is_enabled(
+        current_user,
+        resource_type="knowledge_base",
+        resource_name=kb.name,
+        resource_id=kb.id,
+    ):
+        raise HTTPException(status_code=404, detail=f"Knowledge base '{kb.id}' not found")
 
 
 async def _require_agent_kb_admin(current_user: AuthenticatedPrincipal) -> None:
@@ -78,7 +89,16 @@ async def get_agent_knowledge_bases(
         include_private=await _is_agent_kb_admin(current_user),
         enforce_read_policy=True,
     )
-    return [_kb_to_dict(kb) for kb in kbs]
+    return [
+        _kb_to_dict(kb)
+        for kb in kbs
+        if runtime_resource_is_enabled(
+            current_user,
+            resource_type="knowledge_base",
+            resource_name=kb.name,
+            resource_id=kb.id,
+        )
+    ]
 
 
 @router.post(
@@ -95,8 +115,13 @@ async def attach_knowledge_base_to_agent(
     agent = await get_agent_by_id(id)
     agent_db_id = _require_agent_db_id(agent, id)
     db = await get_database()
-    if await get_knowledge_base(db, knowledge_base_id) is None:
-        raise HTTPException(status_code=404, detail=f"Knowledge base '{knowledge_base_id}' not found")
+    kb = await get_authorized_kb_from_database(
+        knowledge_base_id,
+        current_user,
+        write=True,
+        require_available=True,
+    )
+    _require_runtime_kb_access(kb, current_user)
     await attach_agent_resource_with_required_tools(
         db,
         agent_db_id,
@@ -122,6 +147,12 @@ async def detach_knowledge_base_from_agent(
     agent = await get_agent_by_id(id)
     agent_db_id = _require_agent_db_id(agent, id)
     db = await get_database()
+    kb = await get_authorized_kb_from_database(
+        knowledge_base_id,
+        current_user,
+        write=True,
+    )
+    _require_runtime_kb_access(kb, current_user)
     await detach_agent_resource(
         agent_db_id,
         unassign=lambda: db.unassign_knowledge_base(agent_db_id, knowledge_base_id),

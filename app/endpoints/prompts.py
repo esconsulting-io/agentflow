@@ -65,6 +65,7 @@ from framework.execution.request_preparation import (
     _load_user_settings,
 )
 from framework.execution.runtime_context import AgentInvocationMode
+from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.extensions import RequestUserProfile
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
@@ -701,6 +702,16 @@ async def preview_prospective_system_prompt(
     knowledge_bases = (
         await list_knowledge_bases(db=db, scope=request.kb_ids, enforce_read_policy=True) if request.kb_ids else []
     )
+    knowledge_bases = [
+        kb
+        for kb in knowledge_bases
+        if runtime_resource_is_enabled(
+            current_user,
+            resource_type="knowledge_base",
+            resource_name=kb.name,
+            resource_id=kb.id,
+        )
+    ]
     selected_resources = (
         ("tool", preview_tool_ids, [tool.id for tool in tool_rows]),
         ("skill", request.skill_ids, [skill.id for skill in skills]),
@@ -805,10 +816,19 @@ async def _preview_system_prompt_for_agent(
         agent_db_id = _resolve_agent_db_id(agent, id)
 
         if prospective_agent is not None:
-            allowed_kb_ids: list[str] | None = prospective_agent.kb_ids
+            allowed_kb_ids = [
+                kb_id
+                for kb_id in prospective_agent.kb_ids
+                if runtime_resource_is_enabled(
+                    current_user,
+                    resource_type="knowledge_base",
+                    resource_name=kb_id,
+                    resource_id=kb_id,
+                )
+            ]
             set_skills(prospective_agent.skill_ids)
             set_artifacts(prospective_agent.artifact_ids)
-            set_knowledge_bases(prospective_agent.kb_ids)
+            set_knowledge_bases(allowed_kb_ids)
         else:
             allowed_kb_ids = await resolve_requested_agent_knowledge_base_scope(
                 agent_db_id=agent._db_agent_id,

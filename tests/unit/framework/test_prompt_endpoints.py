@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
+import uuid
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -13,9 +14,12 @@ from app.endpoints import prompts as prompts_endpoint
 from app.endpoints.shared import (
     PromptConfigurationRequest,
     PromptConfigurationResponse,
+    ProspectiveSystemPromptPreviewRequest,
     SystemPromptPreviewRequest,
     SystemPromptPreviewResponse,
 )
+from framework.execution.runtime_context import AgentInvocationMode
+from framework.knowledge_bases import KnowledgeBase
 from framework.models.enums import ExecutionType
 from framework.services.prompt_config_service import PromptConfigRevisionConflict
 
@@ -44,6 +48,24 @@ def _principal() -> SimpleNamespace:
         user_id="admin-1",
         tenant_name="tenant-a",
         principal_type="user",
+    )
+
+
+def _scoped_principal() -> SimpleNamespace:
+    return SimpleNamespace(
+        user_id="admin-1",
+        tenant_name="tenant-a",
+        principal_type="user",
+        runtime_provider="external",
+        runtime_scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],
+        runtime_effective_config={},
+        runtime_context={
+            "effectiveConfigDetail": {
+                "effectiveResourceBindings": [],
+                "governedResourceTypes": ["knowledge_base"],
+                "resourceDecisions": [],
+            }
+        },
     )
 
 
@@ -370,6 +392,44 @@ async def test_root_full_preview_wrapper_uses_selected_agent(monkeypatch: pytest
     preview.assert_awaited_once()
     assert preview.await_args.kwargs["agent"] is agent
     assert preview.await_args.kwargs["id"] == "route-agent"
+
+
+@pytest.mark.asyncio
+async def test_prospective_preview_rejects_kb_outside_signed_scope_before_render_or_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kb_id = str(uuid.uuid4())
+    monkeypatch.setattr(prompts_endpoint, "get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr(prompts_endpoint, "expand_required_tool_ids", AsyncMock(return_value=[]))
+    monkeypatch.setattr(prompts_endpoint.ToolService, "list_tools_by_ids", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        prompts_endpoint,
+        "list_knowledge_bases",
+        AsyncMock(return_value=[KnowledgeBase(id=kb_id, name="Denied", description=None)]),
+    )
+    preview = AsyncMock(side_effect=AssertionError("denied KB must not reach prompt rendering or search"))
+    monkeypatch.setattr(prompts_endpoint, "_preview_system_prompt_for_agent", preview)
+    request = ProspectiveSystemPromptPreviewRequest(
+        name="Draft agent",
+        description="Draft",
+        voice="default",
+        style="default",
+        verbosity="medium",
+        kb_ids=[kb_id],
+        invocation_mode=AgentInvocationMode.DIRECT,
+        prompt_config={"block_ids": [], "block_mutations": []},
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await prompts_endpoint.preview_prospective_system_prompt(
+            request,
+            current_user=_scoped_principal(),
+            credentials=None,
+        )
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == f"Selected knowledge base ids are unavailable: {kb_id}"
+    preview.assert_not_awaited()
 
 
 @pytest.mark.asyncio

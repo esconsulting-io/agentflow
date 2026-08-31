@@ -4,6 +4,7 @@ from fastapi import Depends, HTTPException, Path
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.endpoints.knowledge_bases import router
+from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import invalidate_tenant_runtime_caches
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
@@ -28,8 +29,13 @@ async def update_knowledge_base_availability(
         current_user,
         detail="Tenant admin permission required to change knowledge base availability.",
     )
-    db = await get_database()
     knowledge_base_id = str(id)
+    await get_authorized_kb_from_database(
+        knowledge_base_id,
+        current_user,
+        write=True,
+    )
+    db = await get_database()
     row = await db.set_db_knowledge_base_available(knowledge_base_id, request.available)
     if not row:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{knowledge_base_id}' not found")
