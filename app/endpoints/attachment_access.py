@@ -11,7 +11,11 @@ from fastapi import HTTPException, status
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
-from framework.attachments import collect_file_ids_from_artifact_content, get_attachment_metadata
+from framework.attachments import (
+    collect_file_ids_from_artifact_content,
+    get_attachment_metadata,
+    validate_attachment_file_id,
+)
 from framework.attachments.metadata import metadata_conversation_id
 from framework.execution.attachments import gather_attachment_contents
 from framework.services.access_control_service import require_conversation_access
@@ -50,6 +54,14 @@ def _require_unpadded_id(value: str, *, field_name: str) -> str:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"{field_name} cannot contain surrounding whitespace",
         )
+    if field_name == "file_id":
+        try:
+            validate_attachment_file_id(value)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="file_id must be a canonical UUID",
+            ) from exc
     return value
 
 
@@ -197,23 +209,3 @@ async def gather_authorized_attachment_contents(
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-
-async def filter_authorized_attachments(
-    attachments: list[dict[str, Any]],
-    current_user: AuthenticatedPrincipal,
-) -> list[dict[str, Any]]:
-    """Filter attachment metadata to rows visible to the caller."""
-    if await is_tenant_admin_principal(current_user, detail="Tenant admin required."):
-        return attachments
-
-    visible: list[dict[str, Any]] = []
-    for attachment in attachments:
-        try:
-            await require_attachment_access(attachment, current_user)
-        except HTTPException as exc:
-            if exc.status_code in {status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND}:
-                continue
-            raise
-        visible.append(attachment)
-    return visible

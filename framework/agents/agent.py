@@ -131,6 +131,7 @@ from framework.observability.llmobs import (
     resolve_ml_app,
     start_llmobs_span,
 )
+from framework.prompts.context_aggregation import defer_next_attached_document
 from framework.prompts.templates import REFINEMENT_PROMPT, REFINEMENT_PROMPT_NO_CRITIQUE
 from framework.security.redaction import redact_text
 from framework.services import ServiceRegistry
@@ -1895,6 +1896,38 @@ class Agent(PromptMixin, Executable):
             projected_tokens = await _projected_request_tokens()
             if projected_tokens <= available_tokens:
                 return
+
+            # Attachment bodies are optional inline context, while their UUID
+            # and title manifest is not. Defer whole document bodies from the
+            # latest request until the exact outbound payload fits, preserving
+            # explicit read_file retrieval for every attachment. This is the
+            # only attachment-specific fallback; non-attachment context still
+            # follows the normal history compaction/error contract below.
+            deferred_attachment_count = 0
+            while projected_tokens > available_tokens:
+                deferred_one = False
+                for message_index in range(len(working_messages) - 1, -1, -1):
+                    message = working_messages[message_index]
+                    if not isinstance(message, dict):
+                        continue
+                    if message.get("role") not in {MessageRole.USER, "user"}:
+                        continue
+                    updated_content, changed = defer_next_attached_document(message.get("content"))
+                    if not changed:
+                        continue
+                    working_messages[message_index] = {**message, "content": updated_content}
+                    create_response_kwargs["messages"] = strip_seq_keys(working_messages)
+                    deferred_attachment_count += 1
+                    deferred_one = True
+                    projected_tokens = await _projected_request_tokens()
+                    break
+                if not deferred_one:
+                    break
+
+            if deferred_attachment_count:
+                context.add_custom_metric("attachment_context_deferred_count", deferred_attachment_count)
+                if projected_tokens <= available_tokens:
+                    return
 
             if previous_response_id:
                 raise ChainedContextCompactionUnsupported(
@@ -3792,11 +3825,56 @@ class Agent(PromptMixin, Executable):
         # content-part list on vision turns) so reflection can judge the
         # answer against the actual images.
         original_user_content = input
+
+        async def _defer_attachment_bodies_for_history_budget(
+            content: str | list[dict[str, Any]],
+        ) -> str | list[dict[str, Any]]:
+            """Keep recent attachment-bearing messages below the turn-start tail budget.
+
+            The later provider guard prices the complete request, but history
+            management runs first and can reject a single oversized recent
+            message before that guard gets a chance to defer its optional
+            attachment bodies. Defer only the bodies here; every document tag
+            keeps its UUID/title manifest for explicit ``read_file`` access.
+            """
+            max_message_tokens = self.memory_manager.config.max_history_tokens_for(current_model)
+            deferred_count = 0
+
+            async def fit_message(message: dict[str, Any]) -> dict[str, Any]:
+                if message.get("role") not in {MessageRole.USER, "user"}:
+                    return message
+                nonlocal deferred_count
+                while (
+                    await self.memory_manager.count_history_tokens([message], model=current_model) > max_message_tokens
+                ):
+                    updated_content, changed = defer_next_attached_document(message.get("content"))
+                    if not changed:
+                        return message
+                    message = {**message, "content": updated_content}
+                    deferred_count += 1
+                return message
+
+            recent_history_start = max(
+                0,
+                len(context.conversation_history) - max(1, self.memory_manager.config.keep_messages * 2),
+            )
+            for index in range(recent_history_start, len(context.conversation_history)):
+                message = context.conversation_history[index]
+                if isinstance(message, dict):
+                    context.conversation_history[index] = await fit_message(message)
+
+            current_message = {"role": MessageRole.USER, "content": content}
+            current_message = await fit_message(current_message)
+            if deferred_count:
+                context.add_custom_metric("attachment_context_deferred_count", deferred_count)
+            return current_message["content"]
+
+        history_user_content = await _defer_attachment_bodies_for_history_budget(input)
         # Append before memory management (which may prune). Never gate on
         # last-message role: a trailing user-role replay (e.g. artifact
         # system_event) would silently suppress the real user input. The fresh
         # user turn has no DB part seq yet, so it carries no ``_seq``.
-        user_message: dict[str, Any] = {"role": MessageRole.USER, "content": input}
+        user_message: dict[str, Any] = {"role": MessageRole.USER, "content": history_user_content}
         # Time reaches the model only through ``<sent_at/>`` anchors, so this
         # message is always stamped -- there is no trailing datetime block left
         # to cover a run whose trigger was never persisted. The wall clock is

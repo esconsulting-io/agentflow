@@ -707,7 +707,6 @@ class Settings(BaseSettings):
     SLACK_SOCKET_MODE_CONCURRENCY: int = 8
     SLACK_SOCKET_MODE_RECONNECT_DELAY_SECONDS: int = 30
     SLACK_SOCKET_MODE_TENANT_DISCOVERY_INTERVAL_SECONDS: int = 60
-    SLACK_FILE_MAX_BYTES: int = 5 * 1024 * 1024
     SLACK_BROAD_MENTION_POLICY: str = "block"
     SLACK_BOT_SCOPES: str = (
         "app_mentions:read,assistant:write,channels:history,channels:read,chat:write,files:read,"

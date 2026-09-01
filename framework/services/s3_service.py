@@ -428,7 +428,12 @@ class S3Service:
     async def download_file(
         self, s3_key: str, local_file_path: str | None = None, return_content: bool = False
     ) -> str | bytes:
-        """Download a file from S3. Returns local path or bytes if return_content=True."""
+        """Download a file from S3.
+
+        Returns bytes when ``return_content`` is true; otherwise returns the
+        requested local path. When no local path is supplied, the caller owns
+        the generated temporary file and must remove it after consuming it.
+        """
         if return_content:
 
             def get_object_sync():
@@ -436,18 +441,31 @@ class S3Service:
 
             return await run_with_timeout(get_object_sync, timeout_type="general", wrap_errors=False)
 
+        owns_temp_file = False
         if local_file_path is None:
             import tempfile
 
-            temp_dir = tempfile.mkdtemp(prefix="agentflow_s3_")
-            local_file_path = str(Path(temp_dir) / PurePosixPath(s3_key).name)
+            fd, local_file_path = tempfile.mkstemp(
+                prefix="agentflow_s3_",
+                suffix=Path(PurePosixPath(s3_key).name).suffix,
+            )
+            os.close(fd)
+            owns_temp_file = True
 
         Path(local_file_path).parent.mkdir(parents=True, exist_ok=True)
 
         def download_sync():
             return self._get_s3_client().download_file(self.bucket_name, s3_key, local_file_path)
 
-        await run_with_timeout(download_sync, timeout_type="general", wrap_errors=False)
+        try:
+            await run_with_timeout(download_sync, timeout_type="general", wrap_errors=False)
+        except BaseException:
+            if owns_temp_file:
+                try:
+                    os.remove(local_file_path)
+                except OSError:
+                    logger.warning("Failed to clean up temporary S3 download", exc_info=True)
+            raise
         logger.info(f"Downloaded from S3: {s3_key}")
         return local_file_path
 

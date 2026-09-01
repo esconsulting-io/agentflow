@@ -2063,6 +2063,46 @@ async def test_file_mention_stays_unresolved_when_the_caller_cannot_see_it(monke
 
 
 @pytest.mark.asyncio
+async def test_file_mention_search_uses_database_scoped_visibility_before_limiting(monkeypatch):
+    """Search must page over visible rows, rather than fetch and re-authorize a larger set."""
+    from framework.mentions.core_providers import FileMentionProvider
+
+    definition = MentionDefinition(id="system:file", key="file", label="File", provider_key="file")
+    current_user = SimpleNamespace(user_id="u1", tenant_name="t1")
+    observed: dict[str, object] = {}
+
+    async def _search(**kwargs):
+        observed.update(kwargs)
+        return [
+            {"file_id": "file-1", "original_name": "Visible.pdf", "file_type": ".pdf"},
+            {"file_id": "file-2", "original_name": "Also visible.pdf", "file_type": ".pdf"},
+        ]
+
+    async def _unexpected_authorization(*_args, **_kwargs):
+        raise AssertionError("search results must already be visibility-filtered")
+
+    monkeypatch.setattr("framework.mentions.core_providers.search_attachment_files", _search)
+    monkeypatch.setattr("framework.mentions.core_providers.get_is_tenant_admin", lambda: False)
+    monkeypatch.setattr("framework.mentions.core_providers.require_conversation_access", _unexpected_authorization)
+
+    options = await FileMentionProvider().search(
+        definition,
+        query="visible",
+        limit=2,
+        context=SimpleNamespace(current_user=current_user, agent_id="agent-1"),
+    )
+
+    assert [option.id for option in options] == ["file-1", "file-2"]
+    assert observed == {
+        "query": "visible",
+        "agent_id": "agent-1",
+        "limit": 2,
+        "viewer_user_id": "u1",
+        "tenant": "t1",
+    }
+
+
+@pytest.mark.asyncio
 async def test_every_builtin_mention_type_can_hydrate():
     """A type whose provider cannot hydrate renders every one of its badges unavailable."""
     from framework.mentions.defaults import get_builtin_mention_definitions

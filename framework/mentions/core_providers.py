@@ -155,17 +155,20 @@ class FileMentionProvider(_DeveloperOwnedMentionProvider):
         if current_user is None or tenant is None:
             return []
 
-        search_limit = min(max(limit * 4, limit), 200)
+        user_id = _exact_id(getattr(current_user, "user_id", None))
+        if user_id is None:
+            return []
+
         attachments = await search_attachment_files(
             query=query.strip(),
             agent_id=(context.agent_id if context else "") or "",
-            limit=search_limit,
+            limit=limit,
+            viewer_user_id=None if get_is_tenant_admin() else user_id,
             tenant=tenant,
         )
-        visible_attachments = await self._filter_visible_attachments(attachments, current_user)
 
         options: list[MentionOption] = []
-        for attachment in visible_attachments:
+        for attachment in attachments:
             file_id = _exact_id(attachment.get("file_id"))
             name = _text(attachment.get("original_name"))
             if file_id is None or not name:

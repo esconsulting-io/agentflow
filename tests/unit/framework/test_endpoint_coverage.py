@@ -53,6 +53,8 @@ from framework.tools.tool import Tool
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
+TEST_ATTACHMENT_ID = "11111111-1111-4111-8111-111111111111"
+
 
 def _user_settings(overrides: dict[str, Any]) -> dict[str, Any]:
     return SettingsService._deep_merge(DEFAULT_SETTINGS, overrides)
@@ -1179,11 +1181,11 @@ class TestRequiredFieldValidation:
         request = BaseAgentRequest(
             message="   ",
             message_id="msg-456",
-            attachment_ids=["file-123"],
+            attachment_ids=[TEST_ATTACHMENT_ID],
         )
 
         assert request.message == ""
-        assert request.attachment_ids == ["file-123"]
+        assert request.attachment_ids == [TEST_ATTACHMENT_ID]
 
 
 class TestContextInputBounds:
@@ -1198,14 +1200,22 @@ class TestContextInputBounds:
                 knowledge_bases=[f"kb-{i}" for i in range(REQUEST_ID_LIST_MAX_ITEMS + 1)],
             )
 
-    def test_attachment_ids_keep_default_cap(self):
+    def test_attachment_ids_use_the_user_visible_per_message_cap(self):
         with pytest.raises(ValidationError, match="attachment_ids"):
             BaseAgentRequest(
                 message="Test",
                 conversation_id="conv-123",
                 message_id="msg-456",
-                attachment_ids=[f"att-{i}" for i in range(REQUEST_ID_LIST_MAX_ITEMS + 1)],
+                attachment_ids=[str(uuid.uuid5(uuid.NAMESPACE_URL, f"attachment-{i}")) for i in range(26)],
             )
+
+        request = BaseAgentRequest(
+            message="Test",
+            conversation_id="conv-123",
+            message_id="msg-456",
+            attachment_ids=[str(uuid.uuid5(uuid.NAMESPACE_URL, f"attachment-{i}")) for i in range(25)],
+        )
+        assert len(request.attachment_ids or []) == 25
 
     def test_selected_tools_accepts_main_agent_surface(self):
         request = BaseAgentRequest(

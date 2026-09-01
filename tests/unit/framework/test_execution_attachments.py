@@ -1,10 +1,13 @@
 """Unit tests for attachment execution helpers."""
 
+import asyncio
+
 import pytest
 
 from framework.execution import attachments as attachments_module
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
+FILE_ID = "11111111-1111-4111-8111-111111111111"
 
 
 @pytest.mark.asyncio
@@ -18,14 +21,14 @@ async def test_gather_attachment_contents_requires_tenant_context(monkeypatch):
     monkeypatch.setattr(attachments_module, "get_tenant_id", lambda: None)
 
     with pytest.raises(ValueError, match="Tenant context is required"):
-        await attachments_module.gather_attachment_contents(["file-1"])
+        await attachments_module.gather_attachment_contents([FILE_ID])
 
 
 @pytest.mark.asyncio
 async def test_gather_attachment_contents_rejects_blank_attachment_id(monkeypatch):
     monkeypatch.setattr(attachments_module, "get_tenant_id", lambda: "tenant-a")
 
-    with pytest.raises(ValueError, match="Attachment IDs cannot be empty"):
+    with pytest.raises(ValueError, match="Attachment ID cannot include surrounding whitespace"):
         await attachments_module.gather_attachment_contents(["   "])
 
 
@@ -44,8 +47,8 @@ async def test_gather_attachment_contents_raises_when_attachment_missing(monkeyp
 
     monkeypatch.setattr(attachments_module, "get_attachment_content", _fake_get_attachment_content)
 
-    with pytest.raises(ValueError, match="Attachment not found or unavailable: file-1"):
-        await attachments_module.gather_attachment_contents(["file-1"])
+    with pytest.raises(ValueError, match=f"Attachment not found or unavailable: {FILE_ID}"):
+        await attachments_module.gather_attachment_contents([FILE_ID])
 
 
 @pytest.mark.asyncio
@@ -68,11 +71,11 @@ async def test_gather_attachment_contents_fetches_with_tenant_context(monkeypatc
 
     monkeypatch.setattr(attachments_module, "get_attachment_content", _fake_get_attachment_content)
 
-    result = await attachments_module.gather_attachment_contents(["file-1"])
+    result = await attachments_module.gather_attachment_contents([FILE_ID])
 
-    assert seen == [("file-1", "tenant-a", False)]
+    assert seen == [(FILE_ID, "tenant-a", False)]
     assert len(result) == 1
-    assert result[0]["metadata"]["file_id"] == "file-1"
+    assert result[0]["metadata"]["file_id"] == FILE_ID
 
 
 @pytest.mark.asyncio
@@ -96,7 +99,7 @@ async def test_gather_attachment_contents_can_request_vision_payload(monkeypatch
 
     monkeypatch.setattr(attachments_module, "get_attachment_content", _fake_get_attachment_content)
 
-    result = await attachments_module.gather_attachment_contents(["file-1"], include_vision_image=True)
+    result = await attachments_module.gather_attachment_contents([FILE_ID], include_vision_image=True)
 
     assert seen == [True]
     assert result[0]["vision_image"]["url"] == "data:image/png;base64,abc"
@@ -105,7 +108,7 @@ async def test_gather_attachment_contents_can_request_vision_payload(monkeypatch
 @pytest.mark.asyncio
 async def test_gather_attachment_contents_reuses_authorized_metadata(monkeypatch):
     monkeypatch.setattr(attachments_module, "get_tenant_id", lambda: "tenant-a")
-    authorized_metadata = {"file_id": "file-1", "file_type": ".png", "s3_key": "attachments/file-1.png"}
+    authorized_metadata = {"file_id": FILE_ID, "file_type": ".png", "s3_key": f"attachments/{FILE_ID}.png"}
     seen: list[dict[str, object] | None] = []
 
     async def _fake_get_attachment_content(
@@ -124,12 +127,39 @@ async def test_gather_attachment_contents_reuses_authorized_metadata(monkeypatch
     monkeypatch.setattr(attachments_module, "get_attachment_content", _fake_get_attachment_content)
 
     result = await attachments_module.gather_attachment_contents(
-        ["file-1"],
-        authorized_metadata_by_file_id={"file-1": authorized_metadata},
+        [FILE_ID],
+        authorized_metadata_by_file_id={FILE_ID: authorized_metadata},
     )
 
     assert seen == [authorized_metadata]
     assert result[0]["metadata"] == authorized_metadata
+
+
+@pytest.mark.asyncio
+async def test_gather_attachment_contents_exposes_unavailable_metadata_without_reparsing(monkeypatch):
+    monkeypatch.setattr(attachments_module, "get_tenant_id", lambda: "tenant-a")
+    authorized_metadata = {
+        "file_id": FILE_ID,
+        "file_type": ".txt",
+        "processing_status": "unavailable",
+        "processing_error": "Parsed content exceeds the automatic context limit.",
+    }
+
+    result = await attachments_module.gather_attachment_contents(
+        [FILE_ID],
+        authorized_metadata_by_file_id={FILE_ID: authorized_metadata},
+    )
+
+    assert result == [
+        {
+            "metadata": authorized_metadata,
+            "content": {
+                "text": "",
+                "structured": None,
+                "summary": "Parsed content exceeds the automatic context limit.",
+            },
+        }
+    ]
 
 
 @pytest.mark.asyncio
@@ -147,8 +177,8 @@ async def test_gather_attachment_contents_rejects_padded_attachment_id_before_fe
 
     monkeypatch.setattr(attachments_module, "get_attachment_content", _fake_get_attachment_content)
 
-    with pytest.raises(ValueError, match="Attachment IDs must be canonical"):
-        await attachments_module.gather_attachment_contents([" file-1 "])
+    with pytest.raises(ValueError, match="Attachment ID cannot include surrounding whitespace"):
+        await attachments_module.gather_attachment_contents([f" {FILE_ID} "])
 
 
 @pytest.mark.asyncio
@@ -174,9 +204,9 @@ async def test_gather_attachment_contents_authorizes_before_content_fetch(monkey
 
     monkeypatch.setattr(attachments_module, "get_attachment_content", _fake_get_attachment_content)
 
-    await attachments_module.gather_attachment_contents(["file-1"], authorize_file_id=_authorize)
+    await attachments_module.gather_attachment_contents([FILE_ID], authorize_file_id=_authorize)
 
-    assert calls == [("authorize", "file-1"), ("content", "file-1")]
+    assert calls == [("authorize", FILE_ID), ("content", FILE_ID)]
 
 
 @pytest.mark.asyncio
@@ -198,4 +228,17 @@ async def test_gather_attachment_contents_does_not_fetch_after_authorization_fai
     monkeypatch.setattr(attachments_module, "get_attachment_content", _fake_get_attachment_content)
 
     with pytest.raises(PermissionError, match="denied"):
-        await attachments_module.gather_attachment_contents(["file-1"], authorize_file_id=_authorize)
+        await attachments_module.gather_attachment_contents([FILE_ID], authorize_file_id=_authorize)
+
+
+@pytest.mark.asyncio
+async def test_gather_attachment_contents_propagates_task_cancellation(monkeypatch):
+    monkeypatch.setattr(attachments_module, "get_tenant_id", lambda: "tenant-a")
+
+    async def _cancelled(*_args, **_kwargs):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(attachments_module, "get_attachment_content", _cancelled)
+
+    with pytest.raises(asyncio.CancelledError):
+        await attachments_module.gather_attachment_contents([FILE_ID])

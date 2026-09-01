@@ -459,7 +459,7 @@ async def test_rebuild_user_prefers_persisted_structured_turn_input():
         history = await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
 
     assert len(history) == 1
-    assert history[0]["content"] == turn_parts
+    assert history[0]["content"] == [turn_parts[0]]
 
 
 @pytest.mark.asyncio

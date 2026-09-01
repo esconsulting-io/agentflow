@@ -47,6 +47,7 @@ from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts import invalidate_agent_artifact_names
 from framework.artifacts.markers import artifact_marker_ids
+from framework.attachments.policy import MAX_ATTACHMENT_FILE_COUNT, validate_attachment_file_id
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_GRANT_ACCESS_ORDER,
@@ -281,6 +282,17 @@ def _validate_optional_id_list(
             raise ValueError(f"'{field_name}' contains duplicate value {raw!r}")
         seen.add(raw)
         validated.append(raw)
+    return validated
+
+
+def _validate_attachment_id_list(v: list[str] | None) -> list[str] | None:
+    """Apply the single user-visible attachment quota to every request surface."""
+    validated = _validate_optional_id_list(v, "attachment_ids", max_items=MAX_ATTACHMENT_FILE_COUNT)
+    for attachment_id in validated or []:
+        try:
+            validate_attachment_file_id(attachment_id)
+        except ValueError as exc:
+            raise ValueError("'attachment_ids' entries must be canonical UUIDs") from exc
     return validated
 
 
@@ -1303,6 +1315,8 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     @classmethod
     def validate_optional_id_lists(cls, v: list[str] | None, info):
         """Validate optional ID lists to avoid blank values crossing boundaries."""
+        if info.field_name == "attachment_ids":
+            return _validate_attachment_id_list(v)
         return _validate_optional_id_list(v, info.field_name)
 
     @field_validator("chat_configuration_changes")
@@ -1716,6 +1730,11 @@ class ToolGenerationRequest(BaseModel):
     attachment_ids: list[str] | None = None
     knowledge_bases: list[str] | None = None
 
+    @field_validator("attachment_ids")
+    @classmethod
+    def validate_attachment_ids(cls, v: list[str] | None):
+        return _validate_attachment_id_list(v)
+
     @field_validator("inputs")
     @classmethod
     def validate_inputs(cls, v: list[dict[str, Any]] | None):
@@ -1763,6 +1782,11 @@ class ToolDryRunRequest(BaseModel):
     knowledge_bases: list[str] | None = None
     # Optional LLM usage in sandbox (Phase 2 for proxying; accepted now for forward-compat)
     llm_usage: dict[str, Any] | None = None
+
+    @field_validator("attachment_ids")
+    @classmethod
+    def validate_attachment_ids(cls, v: list[str] | None):
+        return _validate_attachment_id_list(v)
 
     @field_validator("arguments")
     @classmethod
@@ -2115,6 +2139,8 @@ class SystemPromptPreviewRequest(BaseModel):
     @field_validator("attachment_ids", "knowledge_bases", "skills", "artifacts")
     @classmethod
     def validate_optional_id_lists(cls, v: list[str] | None, info):
+        if info.field_name == "attachment_ids":
+            return _validate_attachment_id_list(v)
         return _validate_optional_id_list(v, info.field_name)
 
     @field_validator("context_refs")

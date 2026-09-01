@@ -52,6 +52,8 @@ TEST_MACHINE = authenticated_principal_fixture(
     token_scopes=["agentflow:agent:chat"],
 )
 
+FILE_1_ID = "11111111-1111-4111-8111-111111111111"
+
 
 @pytest.fixture(autouse=True)
 def _direct_run_authority(monkeypatch):
@@ -664,11 +666,11 @@ async def test_persist_user_message_links_attachments_before_return(monkeypatch)
         content="see attached",
         seq=7,
         log_label="test",
-        attachment_ids=["file-1", "file-2"],
+        attachment_ids=[FILE_1_ID, "file-2"],
     )
 
     add_message_mock.assert_awaited_once()
-    assert add_message_mock.await_args.kwargs["attachment_ids"] == ["file-1", "file-2"]
+    assert add_message_mock.await_args.kwargs["attachment_ids"] == [FILE_1_ID, "file-2"]
     fire_and_forget_mock.assert_not_called()
 
 
@@ -1530,7 +1532,7 @@ async def test_direct_subagent_cancels_started_pre_llm_tasks_when_prompt_configs
                 message="Need earlier context",
                 message_id="msg-scope",
                 stream=False,
-                attachment_ids=["file-1"],
+                attachment_ids=[FILE_1_ID],
             ),
             id="ParentAgent",
             subagent_id="TestSubAgent",
@@ -1556,7 +1558,7 @@ async def test_chat_releases_lock_on_http_exception_before_handoff(monkeypatch):
 
     with pytest.raises(HTTPException, match="attachment lookup failed") as exc_info:
         await exec_mod.chat_with_agent(
-            _build_request(exec_mod, attachment_ids=["file-1"]),
+            _build_request(exec_mod, attachment_ids=[FILE_1_ID]),
             id="AnyAgent",
             current_user=TEST_USER,
             credentials=None,
@@ -1617,7 +1619,7 @@ async def test_chat_cancels_started_pre_llm_tasks_when_prompt_configs_fail(monke
 
     with pytest.raises(HTTPException) as exc_info:
         await exec_mod.chat_with_agent(
-            _build_request(exec_mod, attachment_ids=["file-1"]),
+            _build_request(exec_mod, attachment_ids=[FILE_1_ID]),
             id="AnyAgent",
             current_user=TEST_USER,
             credentials=None,
@@ -2579,7 +2581,7 @@ async def test_chat_stream_duplicate_insert_returns_recovery_event_after_loading
     gather_attachments_mock = AsyncMock(
         return_value=[
             {
-                "metadata": {"file_id": "file-1", "original_name": "notes.md", "file_type": ".md"},
+                "metadata": {"file_id": FILE_1_ID, "original_name": "notes.md", "file_type": ".md"},
                 "content": {"text": "notes"},
             }
         ]
@@ -2608,7 +2610,7 @@ async def test_chat_stream_duplicate_insert_returns_recovery_event_after_loading
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", AsyncMock(return_value=([], [])))
 
     response = await exec_mod.chat_with_agent(
-        _build_request(exec_mod, stream=True, attachment_ids=["file-1"]),
+        _build_request(exec_mod, stream=True, attachment_ids=[FILE_1_ID]),
         id="AnyAgent",
         current_user=TEST_USER,
         credentials=None,
@@ -2694,7 +2696,7 @@ async def test_chat_stream_duplicate_insert_race_returns_recovery_event(monkeypa
         return [
             {
                 "metadata": {
-                    "file_id": "file-1",
+                    "file_id": FILE_1_ID,
                     "original_name": "artifactfs_implementation_plan.md",
                     "file_type": ".md",
                 },
@@ -2728,7 +2730,7 @@ async def test_chat_stream_duplicate_insert_race_returns_recovery_event(monkeypa
             conversation_id=None,
             origin_type="user_chat",
             origin_id="client-created-conversation",
-            attachment_ids=["file-1"],
+            attachment_ids=[FILE_1_ID],
         ),
         id="AnyAgent",
         current_user=TEST_USER,

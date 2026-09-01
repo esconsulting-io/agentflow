@@ -1,9 +1,12 @@
 """File operation tools for reading, writing, and listing files."""
 
+import base64
+import binascii
 import contextlib
 from datetime import datetime
 import glob
 import itertools
+import json
 import logging
 import mimetypes
 import os
@@ -16,10 +19,18 @@ from typing import Annotated, Any, Literal, get_args
 from fastapi import HTTPException
 from pydantic import Field
 
-from config.settings import settings
+from config.settings import DEFAULT_AGENT_LLM_MODEL, settings
 from framework.artifacts.attachment_formats import WORKSPACE_FILE_SOURCE_TAG
-from framework.attachments import get_attachment_content, get_attachment_metadata, ingest_bytes, search_attachment_files
+from framework.attachments import (
+    fetch_attachment_bytes,
+    get_attachment_content,
+    get_attachment_metadata,
+    ingest_bytes,
+    search_attachment_files,
+)
+from framework.attachments.ingestion import count_attachment_tokens
 from framework.attachments.metadata import metadata_conversation_id
+from framework.attachments.policy import MAX_ATTACHMENT_CONTEXT_TOKENS, validate_attachment_file_id
 from framework.context.tool_context import (
     get_agent_id,
     get_auth_principal,
@@ -74,6 +85,7 @@ TOOL_WORKSPACE_BASE = Path(
     os.getenv("AGENTFLOW_TOOL_WORKSPACE_ROOT", str(Path(tempfile.gettempdir()) / "agentflow-tool-workspaces"))
 ).resolve()
 MAX_FILE_READ_CHARS = int(os.getenv("AGENTFLOW_FILE_TOOL_MAX_READ_CHARS", "262144"))
+RAW_TEXT_ATTACHMENT_TYPES = frozenset({".txt", ".md", ".csv", ".json", ".html"})
 MAX_KB_DOCUMENT_READ_CHARS = settings.AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_CHARS
 MAX_FILE_WRITE_CHARS = int(os.getenv("AGENTFLOW_FILE_TOOL_MAX_WRITE_CHARS", "262144"))
 MAX_FILE_PATH_CHARS = 512
@@ -101,6 +113,7 @@ FileToolPath = Annotated[str, Field(min_length=1, max_length=MAX_FILE_PATH_CHARS
 FileToolContent = Annotated[str, Field(max_length=MAX_FILE_WRITE_CHARS)]
 FileToolMaxLines = Annotated[int, Field(ge=0, le=MAX_FILE_MAX_LINES)]
 FileToolStartLine = Annotated[int, Field(ge=1, le=MAX_FILE_START_LINE)]
+FileToolCursor = Annotated[str, Field(max_length=512)]
 AttachmentSearchText = Annotated[str, Field(max_length=MAX_ATTACHMENT_SEARCH_CHARS)]
 AttachmentConversationId = Annotated[str, Field(max_length=MAX_ATTACHMENT_CONVERSATION_ID_CHARS)]
 AttachmentFileId = Annotated[str, Field(max_length=MAX_ATTACHMENT_FILE_ID_CHARS)]
@@ -165,40 +178,6 @@ def _workspace_root() -> Path:
     return root
 
 
-async def _filter_authorized_attachment_results(results: list[dict]) -> list[dict]:
-    """Apply request-scoped attachment visibility for tool results."""
-    if get_is_tenant_admin():
-        return results
-
-    user_id = get_user_id()
-    if not user_id:
-        raise ToolError(tool_name="search_attachments", message="User context is required to search attachments")
-
-    visible: list[dict] = []
-    conversation_visibility: dict[str, bool] = {}
-    for file_info in results:
-        conversation_id = metadata_conversation_id(file_info)
-        if conversation_id:
-            allowed = conversation_visibility.get(conversation_id)
-            if allowed is None:
-                try:
-                    await require_conversation_access(conversation_id, user_id)
-                    allowed = True
-                except HTTPException as exc:
-                    logger.debug(f"Hiding unauthorized attachment from search results: {exc}")
-                    allowed = False
-                conversation_visibility[conversation_id] = allowed
-            if not allowed:
-                continue
-            visible.append(file_info)
-            continue
-
-        if file_info.get("uploaded_by_user_id") == user_id:
-            visible.append(file_info)
-
-    return visible
-
-
 def _attachment_not_found_message(file_id: str) -> str:
     return (
         f"Attachment not found for UUID '{file_id}'. "
@@ -206,6 +185,75 @@ def _attachment_not_found_message(file_id: str) -> str:
         "Do not invent UUIDs or pass entity/record IDs as paths. "
         "For KB use kb://<kb_id>/<document_id>; for workspace use a relative path."
     )
+
+
+def _attachment_access_denied_error(file_id: str, *, tool_name: str) -> ToolError:
+    return ToolError(
+        tool_name=tool_name,
+        message=f"Attachment access denied for UUID '{file_id}'.",
+        error_type="ACCESS_DENIED",
+        is_retryable=False,
+    )
+
+
+def _encode_attachment_cursor(file_id: str, offset: int) -> str:
+    payload = json.dumps({"file_id": file_id, "offset": offset}, separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(payload).decode().rstrip("=")
+
+
+def _decode_attachment_cursor(cursor: str, file_id: str) -> int:
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode()).decode())
+    except (binascii.Error, ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError):
+        raise ToolError(
+            tool_name="read_file",
+            message="cursor is invalid; use the continuation cursor returned by read_file",
+            error_type="VALIDATION_ERROR",
+            is_retryable=False,
+        ) from None
+    if not isinstance(payload, dict) or type(payload.get("offset")) is not int or payload["offset"] < 0:
+        raise ToolError(
+            tool_name="read_file",
+            message="cursor is invalid; use the continuation cursor returned by read_file",
+            error_type="VALIDATION_ERROR",
+            is_retryable=False,
+        )
+    if payload.get("file_id") != file_id:
+        raise ToolError(
+            tool_name="read_file",
+            message="cursor does not belong to this attachment",
+            error_type="VALIDATION_ERROR",
+            is_retryable=False,
+        )
+    return payload["offset"]
+
+
+def _render_attachment_read(
+    *,
+    metadata: dict[str, Any],
+    file_id: str,
+    content: dict[str, Any],
+    content_text: str,
+    next_offset: int,
+    total_length: int,
+) -> str:
+    result_parts = [
+        f"**Uploaded File:** {metadata['original_name']} ({metadata['file_type']})",
+        f"**UUID:** {file_id}",
+        f"**Size:** {metadata['file_size']:,} bytes",
+        f"**Uploaded:** {metadata['uploaded_at'][:19].replace('T', ' ')}",
+        f"**Summary:** {content.get('summary') or metadata.get('summary') or ''}",
+        "",
+        "**Content:**",
+        content_text,
+    ]
+    if next_offset < total_length:
+        result_parts.append(
+            f"... [more content available: call read_file with cursor="
+            f"{_encode_attachment_cursor(file_id, next_offset)}] ..."
+        )
+    return "\n".join(result_parts)
 
 
 _KB_DOCUMENT_NOT_FOUND_MESSAGE = (
@@ -240,17 +288,19 @@ async def _require_attachment_read_access(metadata: dict, *, file_id: str, tool_
     conversation_id = metadata_conversation_id(metadata)
     if conversation_id:
         if not user_id:
-            raise _not_found_error(tool_name=tool_name, message=_attachment_not_found_message(file_id))
+            raise _attachment_access_denied_error(file_id, tool_name=tool_name)
         try:
             await require_conversation_access(conversation_id, user_id)
         except HTTPException as exc:
-            raise _not_found_error(tool_name=tool_name, message=_attachment_not_found_message(file_id)) from exc
+            if exc.status_code in {401, 403, 404}:
+                raise _attachment_access_denied_error(file_id, tool_name=tool_name) from exc
+            raise
         return
 
     if user_id and metadata.get("uploaded_by_user_id") == user_id:
         return
 
-    raise _not_found_error(tool_name=tool_name, message=_attachment_not_found_message(file_id))
+    raise _attachment_access_denied_error(file_id, tool_name=tool_name)
 
 
 def _validate_workspace_file_path(candidate: Path, *, original_path: str, require_extension: bool) -> None:
@@ -547,8 +597,8 @@ async def read_kb_document(
         "UUID (shown in document headers like 'UUID: abc-123-def'), NOT the filename; use the UUID from an "
         "attachment search result or document header, and never invent entity UUIDs or filenames. For KB source "
         "documents, copy the `source` field returned by a knowledge-base search result verbatim. "
-        "Large KB sources are automatically "
-        "truncated to the model's available context; use max_lines and start_line for smaller sequential reads."
+        "Large KB sources are automatically truncated to the model's available context; use max_lines and start_line "
+        "for smaller sequential reads. For large attachments, use the continuation cursor returned by this tool."
     ),
     tags=["file", "filesystem", "read", "uuid", "attachment", "kb", "knowledge_base"],
     group="File Operations",
@@ -559,6 +609,7 @@ async def read_file(
     path: FileToolPath,
     max_lines: FileToolMaxLines = 0,
     start_line: FileToolStartLine = 1,
+    cursor: FileToolCursor = "",
 ) -> str:
     """Read a file from disk, an attachment, an SQL query result, or a KB source document.
 
@@ -571,6 +622,7 @@ async def read_file(
             or a workspace file path.
         max_lines: Maximum number of lines to read (0 means read entire file).
         start_line: First extracted line for a KB source document (1-based).
+        cursor: Continuation cursor returned for a large attachment read.
 
     Returns:
         File contents as string
@@ -608,6 +660,13 @@ async def read_file(
             minimum=1,
             maximum=MAX_FILE_START_LINE,
         )
+        cursor = _validate_text_field(
+            cursor,
+            field_name="cursor",
+            tool_name="read_file",
+            max_chars=512,
+            reject_surrounding_whitespace=True,
+        )
         if path.startswith("kb://"):
             try:
                 kb_id, doc_id = parse_kb_document_locator(path)
@@ -636,6 +695,15 @@ async def read_file(
                 file_type = "CSV query result"
             else:
                 # If not a query result UUID, treat as attachment UUID.
+                try:
+                    validate_attachment_file_id(path)
+                except ValueError as exc:
+                    raise ToolError(
+                        tool_name="read_file",
+                        message="Attachment path must be a canonical UUID",
+                        error_type="VALIDATION_ERROR",
+                        is_retryable=False,
+                    ) from exc
                 tenant_id = get_tenant_id()
                 if not tenant_id:
                     raise ToolError(
@@ -650,39 +718,121 @@ async def read_file(
                         message=_attachment_not_found_message(path),
                     )
                 await _require_attachment_read_access(metadata, file_id=path, tool_name="read_file")
-                file_content = await get_attachment_content(path, tenant=tenant_id)
-                if not file_content:
-                    raise _not_found_error(
+                processing_status = metadata.get("processing_status") or (
+                    "processing" if metadata.get("processing", False) else "ready"
+                )
+                if processing_status == "processing":
+                    raise ToolError(
                         tool_name="read_file",
-                        message=_attachment_not_found_message(path),
+                        message=(
+                            f"Attachment '{path}' is still processing. Retry read_file shortly; "
+                            "the original remains available once processing completes."
+                        ),
+                        error_type="FILE_PROCESSING",
+                        is_retryable=True,
                     )
-                content = file_content["content"]
-                content_text = str(content.get("text") or "")
-                truncated = len(content_text) > MAX_FILE_READ_CHARS
-                if truncated:
-                    content_text = content_text[:MAX_FILE_READ_CHARS]
-
-                result_parts = [
-                    f"**Uploaded File:** {metadata['original_name']} ({metadata['file_type']})",
-                    f"**Size:** {metadata['file_size']:,} bytes",
-                    f"**Uploaded:** {metadata['uploaded_at'][:19].replace('T', ' ')}",
-                    f"**Summary:** {content['summary']}",
-                    "",
-                    "**Content:**",
-                    content_text,
-                ]
-                if truncated:
-                    result_parts.append(f"... [truncated to first {MAX_FILE_READ_CHARS} chars] ...")
-
-                full_content = "\n".join(result_parts)
-
-                # Apply max_lines limit if specified
+                if processing_status != "ready":
+                    if str(metadata.get("file_type") or "").lower() not in RAW_TEXT_ATTACHMENT_TYPES:
+                        raise ToolError(
+                            tool_name="read_file",
+                            message=(
+                                metadata.get("processing_error")
+                                or f"Attachment '{path}' content is unavailable; the original remains downloadable."
+                            ),
+                            error_type="ATTACHMENT_UNAVAILABLE",
+                            is_retryable=False,
+                        )
+                    try:
+                        raw_bytes = await fetch_attachment_bytes(path, tenant=tenant_id)
+                        full_text = raw_bytes.decode("utf-8", errors="replace")
+                    except Exception as exc:  # noqa: BLE001 - preserve the attachment error contract
+                        raise ToolError(
+                            tool_name="read_file",
+                            message=(
+                                f"Attachment '{path}' text could not be read from the original; "
+                                "the original remains downloadable."
+                            ),
+                            error_type="ATTACHMENT_UNAVAILABLE",
+                            is_retryable=False,
+                        ) from exc
+                    content = {
+                        "text": full_text,
+                        "summary": metadata.get("processing_error") or "Original attachment text",
+                    }
+                offset = _decode_attachment_cursor(cursor, path) if cursor else 0
+                if processing_status == "ready":
+                    file_content = await get_attachment_content(path, tenant=tenant_id, full=True, metadata=metadata)
+                    if not file_content:
+                        raise _not_found_error(
+                            tool_name="read_file",
+                            message=_attachment_not_found_message(path),
+                        )
+                    content = file_content["content"]
+                    full_text = str(content.get("text") or "")
+                if offset > len(full_text):
+                    raise ToolError(
+                        tool_name="read_file",
+                        message="cursor is past the end of this attachment",
+                        error_type="VALIDATION_ERROR",
+                        is_retryable=False,
+                    )
+                read_chars = MAX_FILE_READ_CHARS
+                content_text = full_text[offset : offset + read_chars]
                 if max_lines > 0:
-                    lines = full_content.split("\n")
-                    if len(lines) > max_lines:
-                        limited_lines = lines[:max_lines]
-                        limited_lines.append(f"... [truncated, showing first {max_lines} lines] ...")
-                        full_content = "\n".join(limited_lines)
+                    content_lines = content_text.splitlines(keepends=True)
+                    if len(content_lines) > max_lines:
+                        # Advance from the content actually returned. A
+                        # cursor must never skip lines hidden by max_lines.
+                        content_text = "".join(content_lines[:max_lines])
+
+                def render_bounded(content_length: int) -> str:
+                    return _render_attachment_read(
+                        metadata=metadata,
+                        file_id=path,
+                        content=content,
+                        content_text=content_text[:content_length],
+                        next_offset=offset + content_length,
+                        total_length=len(full_text),
+                    )
+
+                try:
+                    full_content = render_bounded(len(content_text))
+                    if (
+                        await count_attachment_tokens(full_content, model=DEFAULT_AGENT_LLM_MODEL)
+                        > MAX_ATTACHMENT_CONTEXT_TOKENS
+                    ):
+                        low, high = 0, len(content_text)
+                        while low < high:
+                            middle = (low + high + 1) // 2
+                            candidate = render_bounded(middle)
+                            if (
+                                await count_attachment_tokens(candidate, model=DEFAULT_AGENT_LLM_MODEL)
+                                <= MAX_ATTACHMENT_CONTEXT_TOKENS
+                            ):
+                                low = middle
+                            else:
+                                high = middle - 1
+                        full_content = render_bounded(low)
+                        if (
+                            await count_attachment_tokens(full_content, model=DEFAULT_AGENT_LLM_MODEL)
+                            > MAX_ATTACHMENT_CONTEXT_TOKENS
+                        ):
+                            raise ToolError(
+                                tool_name="read_file",
+                                message="Attachment metadata exceeds the available context budget",
+                                error_type="CONTEXT_BUDGET_UNAVAILABLE",
+                                is_retryable=False,
+                            )
+                except ToolError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - surface budget enforcement failures
+                    logger.error("Could not enforce attachment read context limit", exc_info=True)
+                    raise ToolError(
+                        tool_name="read_file",
+                        message="Unable to enforce the attachment context limit; try again later",
+                        error_type="CONTEXT_BUDGET_UNAVAILABLE",
+                        is_retryable=True,
+                    ) from exc
 
                 logger.info("Read uploaded attachment", event="file.read.uploaded_attachment")
                 return full_content
@@ -1091,13 +1241,15 @@ async def search_attachments(
                     error_type="VALIDATION_ERROR",
                     is_retryable=False,
                 )
-            if not UUID_PATTERN.match(file_id):
+            try:
+                validate_attachment_file_id(file_id)
+            except ValueError as exc:
                 raise ToolError(
                     tool_name=tool_name,
-                    message="file_id must be an attachment UUID",
+                    message="file_id must be a canonical attachment UUID",
                     error_type="VALIDATION_ERROR",
                     is_retryable=False,
-                )
+                ) from exc
             metadata = await get_attachment_metadata(file_id, tenant=tenant_id)
             if not metadata:
                 raise ToolError(
@@ -1120,15 +1272,24 @@ async def search_attachments(
                     error_type="VALIDATION_ERROR",
                     is_retryable=False,
                 )
+            is_tenant_admin = get_is_tenant_admin()
+            viewer_user_id = None if is_tenant_admin else get_user_id()
+            if not is_tenant_admin and viewer_user_id is None:
+                raise ToolError(
+                    tool_name=tool_name,
+                    message="User context is required to search attachments",
+                    error_type="ACCESS_DENIED",
+                    is_retryable=False,
+                )
             results = await search_attachment_files(
                 query=query,
                 file_type=file_type,
                 conversation_id=attachment_conversation_id,
                 agent_id="",
                 limit=limit,
+                viewer_user_id=viewer_user_id,
                 tenant=tenant_id,
             )
-            results = await _filter_authorized_attachment_results(results)
 
         if not results:
             if not query and not file_type and not attachment_conversation_id:
@@ -1160,13 +1321,17 @@ async def search_attachments(
                 size_str = f"{size / (1024 * 1024 * 1024):.1f}GB"
 
             upload_date = file_info["uploaded_at"][:19].replace("T", " ")
+            summary = file_info.get("summary") or "No extracted summary."
             result_lines.append(
                 f"{i}. **{file_info['original_name']}** ({file_info['file_type']})\n"
                 f"   File ID: `{file_info['file_id']}`\n"
                 f"   Size: {size_str} (~{tokens_display} tokens)\n"
-                f"   Summary: {file_info['summary']}\n"
+                f"   State: {file_info.get('processing_status') or 'ready'}\n"
+                f"   Summary: {summary}\n"
                 f"   Uploaded: {upload_date}\n"
             )
+            if file_info.get("processing_error"):
+                result_lines.append(f"   Attachment note: {file_info['processing_error']}\n")
         result_lines.append('Use read_file("<file_id>") to read any of these files.')
         return "\n".join(result_lines)
 

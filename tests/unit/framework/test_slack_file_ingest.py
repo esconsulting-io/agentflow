@@ -3,7 +3,7 @@ from typing import Any
 
 import pytest
 
-from framework.attachments.ingestion import MAX_FILE_SIZE
+from framework.attachments.policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
 from framework.slack import file_ingest
 
 
@@ -120,7 +120,7 @@ async def test_ingest_slack_file_rejects_unsupported_type_before_download() -> N
 
 @pytest.mark.asyncio
 async def test_ingest_slack_file_rejects_oversized_metadata_before_download() -> None:
-    session = _FakeSession(file_info=_files_info(size=MAX_FILE_SIZE + 1))
+    session = _FakeSession(file_info=_files_info(size=MAX_ATTACHMENT_FILE_SIZE_BYTES + 1))
 
     with pytest.raises(file_ingest.SlackFileIngestError, match="too large"):
         await file_ingest.ingest_slack_file(

@@ -104,7 +104,7 @@ from framework.services.conversation_service import (
 from framework.services.goal_service import GoalService
 from framework.utils.async_tasks import fire_and_forget
 from framework.vision import get_default_vision_model, supports_vision_model
-from framework.vision.message_formatter import is_vision_file
+from framework.vision.message_formatter import is_ready_vision_file
 from tools.conversations._render import format_conversation_recall_best_effort
 
 # Per-task timeouts for the parallel pre-LLM gather. Critical tasks
@@ -906,7 +906,7 @@ def _prepare_enriched_llm_input(
     unavailable: list[dict[str, str]],
 ) -> tuple[str, dict[str, Any] | None, bool]:
     """Build context-tagged text and choose a vision model when needed."""
-    has_images = any(is_vision_file(content) for content in file_contents)
+    has_images = any(is_ready_vision_file(content) for content in file_contents)
     if has_images and (not request.model or not supports_vision_model(request.model)):
         request.model = get_default_vision_model()
 
@@ -930,7 +930,7 @@ def _select_chat_vision_payload_inclusion(
     attachment_metadata: list[dict[str, Any]],
 ) -> bool:
     """Return whether chat attachment fetches should include transient image bytes."""
-    has_image_attachments = any(is_vision_file({"metadata": metadata}) for metadata in attachment_metadata)
+    has_image_attachments = any(is_ready_vision_file({"metadata": metadata}) for metadata in attachment_metadata)
     if not has_image_attachments:
         return False
 

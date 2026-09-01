@@ -129,7 +129,7 @@ from framework.services.prompt_config_service import (
 from framework.services.tool_service import ToolService, tool_runtime_from_data
 from framework.skills import filter_skills_for_available_tools, list_skills
 from framework.vision import get_default_vision_model, supports_vision_model
-from framework.vision.message_formatter import is_vision_file
+from framework.vision.message_formatter import is_ready_vision_file
 from tools.conversations._render import format_conversation_recall_best_effort
 
 # Router with authentication required for all routes
@@ -1027,7 +1027,7 @@ async def _preview_system_prompt_for_agent(
         message_text = request.message or ""
         model = request.model
 
-        has_images = any(is_vision_file(content) for content in file_contents)
+        has_images = any(is_ready_vision_file(content) for content in file_contents)
         if has_images and (not model or not supports_vision_model(model)):
             model = get_default_vision_model()
 

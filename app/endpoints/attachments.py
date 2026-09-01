@@ -8,7 +8,7 @@ Handles file upload, processing, and management for agent conversations.
 import os
 import shutil
 import tempfile
-from typing import Literal, overload
+from typing import Any, Literal, overload
 from urllib.parse import quote
 import uuid
 
@@ -17,16 +17,20 @@ from fastapi.params import Form as FormParam
 from pydantic import BaseModel
 
 from app.endpoints.attachment_access import (
-    filter_authorized_attachments,
     get_authorized_attachment_metadata,
     require_attachment_access_via_artifact,
 )
 from app.endpoints.document_viewer import get_attachment_document_view
-from app.endpoints.shared import MessageResponse, get_agent_by_id
+from app.endpoints.principal_guards import is_tenant_admin_principal
+from app.endpoints.shared import MessageResponse, get_agent_by_id, require_conversation_agent_scope
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.artifacts.attachment_formats import attachment_source_tags
 from framework.attachments import (
+    MAX_ATTACHMENT_FILE_SIZE_BYTES,
+    AttachmentProcessingStatus,
+    attachment_policy_payload,
     build_attachment_excerpt,
+    count_attachment_files,
     delete_attachment,
     get_attachment_content,
     ingest_file,
@@ -35,10 +39,11 @@ from framework.attachments import (
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services.access_control_service import require_conversation_access
+from framework.services.conversation_service import ConversationService
 
 # Module-level singleton to avoid B008 linting error
 _FILE_UPLOAD = File(..., description="File to upload")
-MAX_UPLOAD_SIZE = 5 * 1024 * 1024  # 5MB
+MAX_UPLOAD_SIZE = MAX_ATTACHMENT_FILE_SIZE_BYTES
 
 logger = get_logger()
 
@@ -60,6 +65,34 @@ class AttachmentResponse(BaseModel):
     estimated_tokens: int
     summary: str
     uploaded_at: str
+    processing_status: AttachmentProcessingStatus = "ready"
+    processing_error_code: str | None = None
+    processing_error: str | None = None
+    content_preview_truncated: bool = False
+
+
+def _attachment_response(metadata: dict[str, Any]) -> AttachmentResponse:
+    return AttachmentResponse(
+        file_id=metadata["file_id"],
+        original_name=metadata["original_name"],
+        file_type=metadata["file_type"],
+        file_size=metadata["file_size"],
+        estimated_tokens=metadata["estimated_tokens"],
+        summary=metadata["summary"],
+        uploaded_at=metadata["uploaded_at"],
+        processing_status=metadata.get("processing_status", "ready"),
+        processing_error_code=metadata.get("processing_error_code"),
+        processing_error=metadata.get("processing_error"),
+        content_preview_truncated=metadata.get("content_preview_truncated", False),
+    )
+
+
+class AttachmentPolicyResponse(BaseModel):
+    """Public attachment limits used by upload and chat clients."""
+
+    max_file_size_bytes: int
+    max_file_count: int
+    max_context_tokens_per_file: int
 
 
 class AttachmentListResponse(BaseModel):
@@ -124,6 +157,17 @@ def _validate_upload_source(source: object) -> str | None:
     return source
 
 
+def _validate_size_category(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if value not in {"small", "medium", "large"}:
+        raise HTTPException(
+            status_code=400,
+            detail="size_category must be one of: small, medium, large",
+        )
+    return value
+
+
 def _safe_attachment_filename(value: str | None) -> str:
     """Validate attachment filenames before using them in temp paths or storage keys."""
     filename = str(value or "").strip()
@@ -164,9 +208,37 @@ def _download_headers(filename: str, media_type: str | None) -> dict[str, str]:
     disposition = "attachment" if media_type and media_type.startswith("text/html") else "inline"
     return {
         "Content-Disposition": _content_disposition(filename, disposition=disposition),
-        "Cache-Control": "public, max-age=3600",
+        "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
     }
+
+
+def _upload_size_error(file_size: int) -> HTTPException:
+    return HTTPException(
+        status_code=400,
+        detail=(f"File too large: {file_size / 1024 / 1024:.1f}MB (max: {MAX_UPLOAD_SIZE / 1024 / 1024:.0f}MB)"),
+    )
+
+
+async def _write_upload_to_temp(file: UploadFile, original_filename: str) -> tuple[str, str]:
+    """Stream an upload to a temporary file while enforcing the byte limit."""
+    if file.size is not None and file.size > MAX_UPLOAD_SIZE:
+        raise _upload_size_error(file.size)
+
+    temp_dir = tempfile.mkdtemp(prefix="agentflow_upload_")
+    file_path = os.path.join(temp_dir, f"{uuid.uuid4()}_{original_filename}")
+    bytes_written = 0
+    try:
+        with open(file_path, "wb") as buffer:
+            while chunk := await file.read(1024 * 1024):
+                bytes_written += len(chunk)
+                if bytes_written > MAX_UPLOAD_SIZE:
+                    raise _upload_size_error(bytes_written)
+                buffer.write(chunk)
+    except BaseException:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
+    return temp_dir, file_path
 
 
 @router.post("/{id}/attachments", response_model=AttachmentResponse)
@@ -188,6 +260,10 @@ async def upload_attachment(
 
     agent = await get_agent_by_id(id)
     agent_metadata_id = _agent_metadata_id(agent, id)
+    conversation = await ConversationService.get_conversation(conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail=f"conversation_id not found: {conversation_id}")
+    require_conversation_agent_scope(conversation, agent_metadata_id)
     logger.debug(f"Upload for agent: {agent.name}")
 
     # Validate file type
@@ -201,30 +277,8 @@ async def upload_attachment(
             detail=f"Unsupported file type: {file_ext}. Supported types: {supported_types}",
         )
 
-    # Validate file size (check content-length if available)
-    if file.size and file.size > MAX_UPLOAD_SIZE:
-        raise HTTPException(
-            status_code=400,
-            detail=f"File too large: {file.size / 1024 / 1024:.1f}MB (max: 5MB)",
-        )
-
-    # Write to temp file for parsing, then upload to S3
-    content = await file.read()
-
-    # Double-check file size
-    if len(content) > MAX_UPLOAD_SIZE:
-        raise HTTPException(
-            status_code=400,
-            detail=f"File too large: {len(content) / 1024 / 1024:.1f}MB (max: 5MB)",
-        )
-
-    # Write to temp file for parsing
-    unique_filename = f"{uuid.uuid4()}_{original_filename}"
-    temp_dir = tempfile.mkdtemp(prefix="agentflow_upload_")
-    file_path = os.path.join(temp_dir, unique_filename)
-
-    with open(file_path, "wb") as buffer:
-        buffer.write(content)
+    # Stream to temp for parsing, then upload to S3.
+    temp_dir, file_path = await _write_upload_to_temp(file, original_filename)
 
     logger.info(f"Saved uploaded file to temp: {file_path}")
 
@@ -242,15 +296,7 @@ async def upload_attachment(
         metadata = result["metadata"]
 
         # Return response
-        return AttachmentResponse(
-            file_id=metadata["file_id"],
-            original_name=metadata["original_name"],
-            file_type=metadata["file_type"],
-            file_size=metadata["file_size"],
-            estimated_tokens=metadata["estimated_tokens"],
-            summary=metadata["summary"],
-            uploaded_at=metadata["uploaded_at"],
-        )
+        return _attachment_response(metadata)
 
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -266,8 +312,11 @@ async def list_attachments(
     id: str = Path(..., description="The agent ID"),
     conversation_id: str | None = None,
     file_type: str | None = None,
+    file_types: list[str] | None = Query(None),
     query: str | None = None,
-    limit: int = 20,
+    size_category: str | None = None,
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
 ):
     """
     List attachments for an agent, optionally filtered by conversation, type, or name.
@@ -275,20 +324,38 @@ async def list_attachments(
 
     agent_metadata_id = await _get_agent_metadata_id(id)
     conversation_id = _validate_conversation_id(conversation_id, required=False)
+    size_category = _validate_size_category(size_category)
     if conversation_id:
         await require_conversation_access(conversation_id, current_user.user_id)
+
+    viewer_user_id = (
+        None if await is_tenant_admin_principal(current_user, detail="Tenant admin required.") else current_user.user_id
+    )
 
     try:
         # Search attachments
         results = await search_attachment_files(
             query=query if query is not None else "",
             file_type=file_type if file_type is not None else "",
+            file_types=file_types,
+            size_category=size_category,
             conversation_id=conversation_id or "",
             agent_id=agent_metadata_id,
             limit=limit,
+            offset=offset,
+            viewer_user_id=viewer_user_id,
             tenant=current_user.tenant_name,
         )
-        results = await filter_authorized_attachments(results, current_user)
+        total_count = await count_attachment_files(
+            query=query if query is not None else "",
+            file_type=file_type if file_type is not None else "",
+            file_types=file_types,
+            size_category=size_category,
+            conversation_id=conversation_id or "",
+            agent_id=agent_metadata_id,
+            viewer_user_id=viewer_user_id,
+            tenant=current_user.tenant_name,
+        )
 
         # Convert to response format
         attachments = [AttachmentResponse.model_validate(att) for att in results]
@@ -298,13 +365,16 @@ async def list_attachments(
 
     return AttachmentListResponse(
         attachments=attachments,
-        total_count=len(attachments),
+        total_count=total_count,
         query_params={
             "agent_id": id,
             "conversation_id": conversation_id,
             "file_type": file_type,
+            "file_types": file_types,
             "query": query,
+            "size_category": size_category,
             "limit": limit,
+            "offset": offset,
         },
     )
 
@@ -325,7 +395,11 @@ async def get_attachment_details(
     if metadata.get("agent_id") != agent_metadata_id:
         raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
 
-    file_content = await get_attachment_content(file_id, tenant=current_user.tenant_name)
+    file_content = await get_attachment_content(
+        file_id,
+        tenant=current_user.tenant_name,
+        metadata=metadata,
+    )
     if not file_content:
         raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
     content = file_content["content"]
@@ -339,6 +413,10 @@ async def get_attachment_details(
             "conversation_id": metadata["conversation_id"],
             "uploaded_at": metadata["uploaded_at"],
             "estimated_tokens": metadata["estimated_tokens"],
+            "processing_status": metadata.get("processing_status", "ready"),
+            "processing_error_code": metadata.get("processing_error_code"),
+            "processing_error": metadata.get("processing_error"),
+            "content_preview_truncated": metadata.get("content_preview_truncated", False),
         },
         "content": {
             "summary": content["summary"],
@@ -505,29 +583,8 @@ async def upload_universal_attachment(
             detail=f"source=chart_png requires a .png upload, got {file_ext}",
         )
 
-    # Validate file size (check content-length if available)
-    if file.size and file.size > MAX_UPLOAD_SIZE:
-        raise HTTPException(
-            status_code=400,
-            detail=f"File too large: {file.size / 1024 / 1024:.1f}MB (max: 5MB)",
-        )
-
-    content = await file.read()
-
-    # Double-check file size
-    if len(content) > MAX_UPLOAD_SIZE:
-        raise HTTPException(
-            status_code=400,
-            detail=f"File too large: {len(content) / 1024 / 1024:.1f}MB (max: 5MB)",
-        )
-
-    # Write to temp file for parsing
-    unique_filename = f"{uuid.uuid4()}_{original_filename}"
-    temp_dir = tempfile.mkdtemp(prefix="agentflow_upload_")
-    file_path = os.path.join(temp_dir, unique_filename)
-
-    with open(file_path, "wb") as buffer:
-        buffer.write(content)
+    # Stream to temp for parsing, then upload to S3.
+    temp_dir, file_path = await _write_upload_to_temp(file, original_filename)
 
     logger.info(f"Saved universal uploaded file to temp: {file_path}")
 
@@ -546,15 +603,7 @@ async def upload_universal_attachment(
         metadata = result["metadata"]
 
         # Return response
-        return AttachmentResponse(
-            file_id=metadata["file_id"],
-            original_name=metadata["original_name"],
-            file_type=metadata["file_type"],
-            file_size=metadata["file_size"],
-            estimated_tokens=metadata["estimated_tokens"],
-            summary=metadata["summary"],
-            uploaded_at=metadata["uploaded_at"],
-        )
+        return _attachment_response(metadata)
 
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -564,45 +613,76 @@ async def upload_universal_attachment(
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
+@universal_router.get("/policy", response_model=AttachmentPolicyResponse)
+async def get_universal_attachment_policy(
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),  # noqa: ARG001
+):
+    """Return the attachment limits shared by the uploader and chat request."""
+    return attachment_policy_payload()
+
+
 # Universal attachment listing (no agent requirement)
 @universal_router.get("", response_model=AttachmentListResponse)
 async def list_universal_attachments(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),  # Required for tenant context
     conversation_id: str | None = None,
     file_type: str | None = None,
+    file_types: list[str] | None = Query(None),
     query: str | None = None,
-    limit: int = 20,
+    size_category: str | None = None,
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
 ):
     """
     List all attachments universally, optionally filtered by conversation, type, or name.
     """
     conversation_id = _validate_conversation_id(conversation_id, required=False)
+    size_category = _validate_size_category(size_category)
     if conversation_id:
         await require_conversation_access(conversation_id, current_user.user_id)
+
+    viewer_user_id = (
+        None if await is_tenant_admin_principal(current_user, detail="Tenant admin required.") else current_user.user_id
+    )
 
     # Search attachments without agent_id filter
     results = await search_attachment_files(
         query=query if query is not None else "",
         file_type=file_type if file_type is not None else "",
+        file_types=file_types,
+        size_category=size_category,
         conversation_id=conversation_id or "",
         agent_id="",  # Empty agent_id means search all
         limit=limit,
+        offset=offset,
+        viewer_user_id=viewer_user_id,
         tenant=current_user.tenant_name,
     )
-    results = await filter_authorized_attachments(results, current_user)
+    total_count = await count_attachment_files(
+        query=query if query is not None else "",
+        file_type=file_type if file_type is not None else "",
+        file_types=file_types,
+        size_category=size_category,
+        conversation_id=conversation_id or "",
+        viewer_user_id=viewer_user_id,
+        tenant=current_user.tenant_name,
+    )
 
     # Convert to response format
     attachments = [AttachmentResponse.model_validate(att) for att in results]
 
     return AttachmentListResponse(
         attachments=attachments,
-        total_count=len(attachments),
+        total_count=total_count,
         query_params={
             "agent_id": "universal",
             "conversation_id": conversation_id,
             "file_type": file_type,
+            "file_types": file_types,
             "query": query,
+            "size_category": size_category,
             "limit": limit,
+            "offset": offset,
         },
     )
 
@@ -616,7 +696,11 @@ async def get_universal_attachment_details(
     """Get detailed information about a specific attachment."""
 
     metadata = await get_authorized_attachment_metadata(file_id, current_user)
-    file_content = await get_attachment_content(file_id, tenant=current_user.tenant_name)
+    file_content = await get_attachment_content(
+        file_id,
+        tenant=current_user.tenant_name,
+        metadata=metadata,
+    )
     if not file_content:
         raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
     content = file_content["content"]
@@ -630,6 +714,10 @@ async def get_universal_attachment_details(
             "conversation_id": metadata["conversation_id"],
             "uploaded_at": metadata["uploaded_at"],
             "estimated_tokens": metadata["estimated_tokens"],
+            "processing_status": metadata.get("processing_status", "ready"),
+            "processing_error_code": metadata.get("processing_error_code"),
+            "processing_error": metadata.get("processing_error"),
+            "content_preview_truncated": metadata.get("content_preview_truncated", False),
         },
         "content": {
             "summary": content["summary"],

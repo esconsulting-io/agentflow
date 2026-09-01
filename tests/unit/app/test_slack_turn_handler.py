@@ -14,8 +14,10 @@ from app.slack_turn_handler import (
     _replace_assistant_context_refs,
 )
 from config.settings import MAIN_AGENT_NAME
+from framework.attachments.policy import MAX_ATTACHMENT_FILE_COUNT
 from framework.identity.principal import PrincipalRef
 from framework.slack.events import SlackAssistantContext, normalize_slack_event
+from framework.slack.file_ingest import SlackFileIngestError
 from framework.slack.interactive import (
     INTERRUPTED_NOTICE_TEXT,
     REGENERATE_ACTION_ID,
@@ -71,6 +73,59 @@ class FakeSlackClient:
         if channel is None:
             return {"ok": False, "error": "channel_not_found"}
         return {"ok": True, "channel": channel}
+
+
+async def test_slack_turn_rejects_too_many_files_before_download():
+    handler = SlackAgentTurnHandler(tenant_id="tenant-a", slack_client=FakeSlackClient())
+    turn = replace(_message_turn(), file_ids=tuple(f"F{index}" for index in range(MAX_ATTACHMENT_FILE_COUNT + 1)))
+
+    with pytest.raises(SlackFileIngestError, match=f"at most {MAX_ATTACHMENT_FILE_COUNT} attachments"):
+        await handler._ingest_files(
+            turn,
+            auth0_user_id="auth0|alice",
+            bot_token="xoxb-token",
+            slack_client=FakeSlackClient(),
+            conversation_id="conv-1",
+        )
+
+
+async def test_slack_turn_ingestion_forwards_canonical_attachment_ids(monkeypatch: pytest.MonkeyPatch) -> None:
+    attachment_id = "550e8400-e29b-41d4-a716-446655440000"
+
+    async def _ingest_slack_file(*_args, **_kwargs):
+        return {"file_id": attachment_id}
+
+    monkeypatch.setattr("app.slack_turn_handler.ingest_slack_file", _ingest_slack_file)
+
+    handler = SlackAgentTurnHandler(tenant_id="tenant-a", slack_client=FakeSlackClient())
+
+    result = await handler._ingest_files(
+        replace(_message_turn(), file_ids=("F123",)),
+        auth0_user_id="auth0|alice",
+        bot_token="xoxb-token",
+        slack_client=FakeSlackClient(),
+        conversation_id="conv-1",
+    )
+
+    assert result == [attachment_id]
+
+
+async def test_slack_turn_ingestion_rejects_noncanonical_ingestion_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _ingest_slack_file(*_args, **_kwargs):
+        return {"attachment_id": "legacy-id"}
+
+    monkeypatch.setattr("app.slack_turn_handler.ingest_slack_file", _ingest_slack_file)
+
+    handler = SlackAgentTurnHandler(tenant_id="tenant-a", slack_client=FakeSlackClient())
+
+    with pytest.raises(SlackFileIngestError, match="returned no file_id"):
+        await handler._ingest_files(
+            replace(_message_turn(), file_ids=("F123",)),
+            auth0_user_id="auth0|alice",
+            bot_token="xoxb-token",
+            slack_client=FakeSlackClient(),
+            conversation_id="conv-1",
+        )
 
 
 def _regenerate_action() -> SlackRegenerateAction:

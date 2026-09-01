@@ -7,9 +7,21 @@ exercise tag stripping, title extraction, and the script/style scrub.
 
 from __future__ import annotations
 
+import sys
+from types import SimpleNamespace
+
 import pytest
 
-from framework.attachments.parsers import PARSER_REGISTRY, HTMLParser, JSONParser, TextParser, get_parser
+from framework.attachments.parsers import (
+    MAX_TEXT_LENGTH,
+    PARSER_REGISTRY,
+    DocxParser,
+    HTMLParser,
+    JSONParser,
+    PDFParser,
+    TextParser,
+    get_parser,
+)
 from framework.models.enums import FileType
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -39,6 +51,42 @@ async def test_md_parser_returns_raw_text(tmp_path) -> None:
     # TextParser surfaces a word-count summary so the agent's context window
     # gets at least a one-line breadcrumb about size.
     assert "words" in result["summary"]
+
+
+@pytest.mark.asyncio
+async def test_full_text_parser_path_preserves_content_beyond_prompt_preview(tmp_path) -> None:
+    src = ("a" * (MAX_TEXT_LENGTH + 10)) + " retrieval tail"
+    text_path = tmp_path / "large.txt"
+    text_path.write_text(src, encoding="utf-8")
+
+    result = await TextParser().parse_full(str(text_path))
+
+    assert result["text"].endswith("retrieval tail")
+    assert len(result["text"]) == len(src)
+
+
+@pytest.mark.asyncio
+async def test_preview_parser_marks_content_truncated(tmp_path) -> None:
+    text_path = tmp_path / "large.txt"
+    text_path.write_text("x" * (MAX_TEXT_LENGTH + 1), encoding="utf-8")
+
+    result = await TextParser().parse(str(text_path))
+
+    assert result["content_preview_truncated"] is True
+
+
+@pytest.mark.asyncio
+async def test_docx_preview_marks_content_truncated_before_the_preview_is_cut(tmp_path) -> None:
+    from docx import Document
+
+    doc = Document()
+    doc.add_paragraph("x" * (MAX_TEXT_LENGTH + 1))
+    docx_path = tmp_path / "large.docx"
+    doc.save(docx_path)
+
+    result = await DocxParser().parse(str(docx_path))
+
+    assert result["content_preview_truncated"] is True
 
 
 @pytest.mark.asyncio
@@ -72,6 +120,20 @@ async def test_html_parser_extracts_title(tmp_path) -> None:
 
     assert result["summary"].endswith(": Quarterly Magazine")
     assert result["structured"] == {"title": "Quarterly Magazine"}
+
+
+@pytest.mark.asyncio
+async def test_html_preview_marks_truncated_source_even_when_removed_markup_has_no_text(tmp_path) -> None:
+    html_path = tmp_path / "large.html"
+    html_path.write_text(
+        f"<html><body>visible<script>{'x' * (MAX_TEXT_LENGTH + 1)}</script></body></html>",
+        encoding="utf-8",
+    )
+
+    result = await HTMLParser().parse(str(html_path))
+
+    assert result["text"] == "visible"
+    assert result["content_preview_truncated"] is True
 
 
 @pytest.mark.asyncio
@@ -188,6 +250,29 @@ async def test_json_parser_handles_missing_file(tmp_path) -> None:
 
     assert result["summary"] == "Error reading JSON file"
     assert "No such file" in result["text"] or "cannot find" in result["text"]
+
+
+@pytest.mark.asyncio
+async def test_pdf_parser_closes_document_when_page_parsing_fails(monkeypatch, tmp_path) -> None:
+    class _Document:
+        page_count = 1
+
+        def __init__(self) -> None:
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+        def load_page(self, _page_number: int):
+            raise RuntimeError("page parse failed")
+
+    document = _Document()
+    monkeypatch.setitem(sys.modules, "fitz", SimpleNamespace(open=lambda _path: document))
+
+    with pytest.raises(RuntimeError, match="page parse failed"):
+        await PDFParser().parse(str(tmp_path / "broken.pdf"))
+
+    assert document.closed is True
 
 
 def test_filetype_enum_includes_html_and_md() -> None:

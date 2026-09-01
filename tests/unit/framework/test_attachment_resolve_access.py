@@ -9,17 +9,21 @@ from framework.exceptions import ToolError
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
+_FILE_ID = "550e8400-e29b-41d4-a716-446655440000"
+
 
 async def test_resolve_file_attachments_requires_context_access_before_download(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[tuple[str, str]] = []
+    metadata_tenants: list[str | None] = []
 
     monkeypatch.setattr(resolve_module, "get_tenant_id", lambda: "tenant-a")
     monkeypatch.setattr(resolve_module, "get_user_id", lambda: "auth0|owner")
     monkeypatch.setattr(resolve_module, "get_is_tenant_admin", lambda: False)
 
-    async def _metadata(file_id: str) -> dict[str, Any]:
+    async def _metadata(file_id: str, tenant: str | None = None) -> dict[str, Any]:
+        metadata_tenants.append(tenant)
         return {"s3_key": "attachments/file.txt", "original_name": "file.txt", "uploaded_by_user_id": "auth0|owner"}
 
     class _S3:
@@ -30,9 +34,10 @@ async def test_resolve_file_attachments_requires_context_access_before_download(
     monkeypatch.setattr(resolve_module, "get_attachment_metadata", _metadata)
     monkeypatch.setattr(resolve_module, "get_s3_service", lambda _tenant: _S3())
 
-    resolved = await resolve_module.resolve_file_attachments(["file-1"], tool_name="tool")
+    resolved = await resolve_module.resolve_file_attachments([_FILE_ID], tool_name="tool")
 
     assert calls == [("attachments/file.txt", "True")]
+    assert metadata_tenants == ["tenant-a"]
     assert resolved[0]["contentBase64"] == "aGVsbG8="
 
 
@@ -41,12 +46,12 @@ async def test_resolve_file_attachments_rejects_non_string_ids_before_lookup(
 ) -> None:
     monkeypatch.setattr(resolve_module, "get_tenant_id", lambda: "tenant-a")
 
-    async def _metadata(_file_id: str) -> dict[str, Any]:
+    async def _metadata(_file_id: str, tenant: str | None = None) -> dict[str, Any]:  # noqa: ARG001
         raise AssertionError("metadata lookup should not run for invalid file IDs")
 
     monkeypatch.setattr(resolve_module, "get_attachment_metadata", _metadata)
 
-    with pytest.raises(ToolError, match="file_ids entries must be strings"):
+    with pytest.raises(ToolError, match="attachment file_id must be a string"):
         await resolve_module.resolve_file_attachments([123], tool_name="tool")  # type: ignore[list-item]
 
 
@@ -55,13 +60,13 @@ async def test_resolve_file_attachments_rejects_padded_ids_before_lookup(
 ) -> None:
     monkeypatch.setattr(resolve_module, "get_tenant_id", lambda: "tenant-a")
 
-    async def _metadata(_file_id: str) -> dict[str, Any]:
+    async def _metadata(_file_id: str, tenant: str | None = None) -> dict[str, Any]:  # noqa: ARG001
         raise AssertionError("metadata lookup should not run for padded file IDs")
 
     monkeypatch.setattr(resolve_module, "get_attachment_metadata", _metadata)
 
-    with pytest.raises(ToolError, match="file_ids entries must be canonical"):
-        await resolve_module.resolve_file_attachments([" file-1 "], tool_name="tool")
+    with pytest.raises(ToolError, match="attachment file_id cannot include surrounding whitespace"):
+        await resolve_module.resolve_file_attachments([f" {_FILE_ID} "], tool_name="tool")
 
 
 async def test_resolve_file_attachments_rejects_blank_ids_before_lookup(
@@ -69,12 +74,12 @@ async def test_resolve_file_attachments_rejects_blank_ids_before_lookup(
 ) -> None:
     monkeypatch.setattr(resolve_module, "get_tenant_id", lambda: "tenant-a")
 
-    async def _metadata(_file_id: str) -> dict[str, Any]:
+    async def _metadata(_file_id: str, tenant: str | None = None) -> dict[str, Any]:  # noqa: ARG001
         raise AssertionError("metadata lookup should not run for blank file IDs")
 
     monkeypatch.setattr(resolve_module, "get_attachment_metadata", _metadata)
 
-    with pytest.raises(ToolError, match="file_ids cannot contain empty values"):
+    with pytest.raises(ToolError, match="attachment file_id cannot include surrounding whitespace"):
         await resolve_module.resolve_file_attachments(["   "], tool_name="tool")
 
 
@@ -87,7 +92,7 @@ async def test_resolve_file_attachments_does_not_download_unauthorized_attachmen
     monkeypatch.setattr(resolve_module, "get_user_id", lambda: "auth0|other")
     monkeypatch.setattr(resolve_module, "get_is_tenant_admin", lambda: False)
 
-    async def _metadata(file_id: str) -> dict[str, Any]:
+    async def _metadata(file_id: str, tenant: str | None = None) -> dict[str, Any]:  # noqa: ARG001
         return {"s3_key": "attachments/file.txt", "original_name": "file.txt", "uploaded_by_user_id": "auth0|owner"}
 
     def _get_s3_service(_tenant: str) -> Any:
@@ -98,8 +103,9 @@ async def test_resolve_file_attachments_does_not_download_unauthorized_attachmen
     monkeypatch.setattr(resolve_module, "get_attachment_metadata", _metadata)
     monkeypatch.setattr(resolve_module, "get_s3_service", _get_s3_service)
 
-    with pytest.raises(ToolError, match="Attachment file-1 not found"):
-        await resolve_module.resolve_file_attachments(["file-1"], tool_name="tool")
+    with pytest.raises(ToolError, match="Attachment access denied for UUID") as exc_info:
+        await resolve_module.resolve_file_attachments([_FILE_ID], tool_name="tool")
+    assert exc_info.value.error_type == "ACCESS_DENIED"
     assert s3_requested is False
 
 
@@ -112,7 +118,7 @@ async def test_resolve_file_attachments_does_not_trim_padded_metadata_conversati
     monkeypatch.setattr(resolve_module, "get_user_id", lambda: "auth0|owner")
     monkeypatch.setattr(resolve_module, "get_is_tenant_admin", lambda: False)
 
-    async def _metadata(file_id: str) -> dict[str, Any]:
+    async def _metadata(file_id: str, tenant: str | None = None) -> dict[str, Any]:  # noqa: ARG001
         return {
             "s3_key": "attachments/file.txt",
             "original_name": "file.txt",
@@ -132,6 +138,7 @@ async def test_resolve_file_attachments_does_not_trim_padded_metadata_conversati
     monkeypatch.setattr(resolve_module, "require_conversation_access", _require_conversation_access)
     monkeypatch.setattr(resolve_module, "get_s3_service", _get_s3_service)
 
-    with pytest.raises(ToolError, match="Attachment file-1 not found"):
-        await resolve_module.resolve_file_attachments(["file-1"], tool_name="tool")
+    with pytest.raises(ToolError, match="Attachment access denied for UUID") as exc_info:
+        await resolve_module.resolve_file_attachments([_FILE_ID], tool_name="tool")
+    assert exc_info.value.error_type == "ACCESS_DENIED"
     assert s3_requested is False

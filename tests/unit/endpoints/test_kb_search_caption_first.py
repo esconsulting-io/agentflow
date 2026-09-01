@@ -12,6 +12,8 @@ from app.endpoints.shared import BaseAgentRequest
 
 pytestmark = [pytest.mark.unit]
 
+TEST_ATTACHMENT_ID = "11111111-1111-4111-8111-111111111111"
+
 
 def _request(message: str = "what does this show?", attachment_ids=None) -> BaseAgentRequest:
     return BaseAgentRequest(
@@ -47,7 +49,7 @@ async def test_image_caption_is_embedded_in_kb_search_query(monkeypatch, _captur
     monkeypatch.setattr(chat_preparation_module, "build_retrieval_query_text", _fake_build)
 
     outcome = await chat_preparation_module._search_knowledge_bases_best_effort(
-        _request(attachment_ids=["att-1"]),
+        _request(attachment_ids=[TEST_ATTACHMENT_ID]),
         ["kb-1"],
         conversation_history_for_rewrite=None,
         image_contents=[_image_content()],
