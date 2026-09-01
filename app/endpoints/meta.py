@@ -39,6 +39,7 @@ from framework.llm.model_registry import (
 from framework.llm.provider_model_access import ProviderModelAccess, resolve_provider_model_access
 from framework.logging.enhanced_logger import get_logger
 from framework.models.prompt_chips import DEFAULT_PROMPT_CHIPS, effective_prompt_chips, prompt_chip_source
+from framework.services.bedrock_llm import BEDROCK_PROVIDER_ID, BedrockModelDiscoveryError
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 from framework.services.tenant_llm_service import (
     ResolvedModelPricing,
@@ -170,6 +171,7 @@ def _model_info_dict(
     pricing: ResolvedModelPricing | None = None,
     credential_mode: Literal["platform", "byo"] = "platform",
     provider_access: ProviderModelAccess | None = None,
+    require_provider_access: bool = False,
 ) -> dict | None:
     spec = get_model_spec(model_str)
     provider = get_model_provider(model_str, default="unknown")
@@ -181,6 +183,7 @@ def _model_info_dict(
         pricing=pricing,
         credential_mode=credential_mode,
         provider_access=provider_access,
+        require_provider_access=require_provider_access,
     )
     model_name = spec.name
     reasoning = spec.reasoning
@@ -191,7 +194,8 @@ def _model_info_dict(
         "provider": provider,
         "description": spec.description or f"{model_name} model",
         # Raw probe verdict alongside the folded availability: null means the
-        # probe reached no verdict (fail-open), never that access was denied.
+        # probe reached no verdict. Execution-qualified callers fail closed on
+        # that unknown state while broader configuration surfaces may retain it.
         "providerAccessible": provider_access.accessible if provider_access is not None else None,
         "providerAccessReason": provider_access.reason if provider_access is not None else None,
         "capabilities": {
@@ -252,11 +256,6 @@ async def tenant_model_payloads(principal: AuthenticatedPrincipal) -> list[dict]
     tenant_policy, helper_models = await tenant_service.get_model_policy_with_helpers(principal.tenant_name)
     policy = merge_runtime_effective_model_policy(tenant_policy, principal)
     model_ids = sort_model_ids_for_display(get_available_chat_model_ids(policy))
-    pricing_by_model = await tenant_service.resolve_model_pricing_details(
-        principal.tenant_name,
-        model_ids,
-        credential_mode=policy.mode,
-    )
     helpers_by_model: dict[str, list[str]] = {}
     for helper in AgentFlowLLMHelper:
         resolved = TenantLLMService.helper_model_for_policy(policy, helper_models, helper)
@@ -264,13 +263,62 @@ async def tenant_model_payloads(principal: AuthenticatedPrincipal) -> list[dict]
             helpers_by_model.setdefault(resolved.model, []).append(helper.value)
 
     # One probe per provider, bounded so a slow provider cannot hold up the
-    # picker: whatever has not answered is unknown, and unknown changes nothing.
-    access_by_model = await resolve_provider_model_access(
-        tenant_id=principal.tenant_name,
-        model_ids=list(model_ids),
-        credential_mode=policy.mode,
-        deadline_s=_PROVIDER_ACCESS_PICKER_DEADLINE_SECONDS,
+    # picker. This execution-qualified surface fails closed when a supported
+    # provider cannot establish positive access.
+    access_by_model, pricing_by_model = await asyncio.gather(
+        resolve_provider_model_access(
+            tenant_id=principal.tenant_name,
+            model_ids=list(model_ids),
+            credential_mode=policy.mode,
+            deadline_s=_PROVIDER_ACCESS_PICKER_DEADLINE_SECONDS,
+        ),
+        tenant_service.resolve_model_pricing_details(
+            principal.tenant_name,
+            model_ids,
+            credential_mode=policy.mode,
+        ),
     )
+    bedrock_model_ids = [
+        model_id for model_id in model_ids if get_model_provider(model_id, default="") == BEDROCK_PROVIDER_ID
+    ]
+    if bedrock_model_ids:
+        try:
+            accessible_bedrock_ids = await tenant_service.get_bedrock_accessible_model_ids(
+                principal.tenant_name,
+                credential_mode=policy.mode,
+                deadline_s=_PROVIDER_ACCESS_PICKER_DEADLINE_SECONDS,
+            )
+        except (BedrockModelDiscoveryError, RuntimeError, ValueError) as exc:
+            logger.warning(
+                "Bedrock access could not be verified while building the tenant model catalog",
+                data={"tenant_id": principal.tenant_name, "error": str(exc)},
+            )
+            access_by_model.update(
+                {
+                    model_id: ProviderModelAccess(
+                        accessible=None,
+                        reason="Bedrock access could not be verified for this exact inference target.",
+                    )
+                    for model_id in bedrock_model_ids
+                }
+            )
+        else:
+            access_by_model.update(
+                {
+                    model_id: ProviderModelAccess(
+                        accessible=model_id in accessible_bedrock_ids,
+                        reason=(
+                            None
+                            if model_id in accessible_bedrock_ids
+                            else (
+                                "Bedrock did not list this exact inference target for the resolved credentials "
+                                "and region."
+                            )
+                        ),
+                    )
+                    for model_id in bedrock_model_ids
+                }
+            )
 
     available_models: list[dict] = []
     for model_str in sort_model_ids_for_display(model_ids):
@@ -280,6 +328,7 @@ async def tenant_model_payloads(principal: AuthenticatedPrincipal) -> list[dict]
             pricing=pricing_by_model.get(model_str),
             credential_mode=policy.mode,
             provider_access=access_by_model.get(model_str),
+            require_provider_access=True,
         )
         if model_info is not None:
             available_models.append(model_info)

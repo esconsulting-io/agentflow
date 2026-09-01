@@ -76,6 +76,14 @@ def _provider_name_for_model(model_id: str) -> str:
     return get_model_provider(model_id, default="unknown") or "unknown"
 
 
+def is_provider_model_access_probe_supported(model_id: str) -> bool:
+    """Return whether Core can verify this model through provider inventory."""
+    provider = _provider_name_for_model(model_id)
+    # Bedrock uses its credential- and region-scoped discovery service rather
+    # than the generic HTTP model-list probes below.
+    return provider == "bedrock" or provider in _PROVIDER_LIST_URLS
+
+
 def _normalize_provider_model_ids(provider: str, payload: Any) -> set[str]:
     if not isinstance(payload, dict):
         return set()
@@ -307,6 +315,27 @@ def _store_provider_model_access_cache(key: _ProviderProbeKey, provider_model_id
         _provider_model_access_cache.popitem(last=False)
 
 
+def remember_provider_model_access(
+    *,
+    tenant_id: str,
+    provider: str,
+    credential_version_id: str,
+    credential_mode: ProviderCredentialMode,
+    model_ids: set[str],
+) -> None:
+    """Publish an exact inventory produced by a provider-specific verifier.
+
+    Bedrock cannot use the generic HTTP list endpoint, but its exact profile
+    discovery should still feed the same cache-only dispatch entitlement gate.
+    """
+    if not credential_version_id.strip():
+        return
+    _store_provider_model_access_cache(
+        (tenant_id, provider, credential_version_id.strip(), credential_mode),
+        set(model_ids),
+    )
+
+
 async def _fetch_and_cache_provider_model_ids(
     *,
     key: _ProviderProbeKey,
@@ -400,8 +429,6 @@ async def _cached_only_provider_model_ids(
     answer costs nothing there: the gate fails open, so a cold cache simply
     leaves dispatch exactly as it was before the probe existed.
     """
-    if provider not in _PROVIDER_LIST_URLS:
-        return None
     # Resolving credentials just to build the cache key would itself be a
     # database read on a cold credential cache -- a cost paid on the dispatch
     # path for a lookup that is about to miss anyway. Nothing has been probed

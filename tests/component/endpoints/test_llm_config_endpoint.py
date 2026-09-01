@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import pytest
 
 from app.endpoints import llm
 from app.middleware import auth0_middleware
@@ -24,6 +25,7 @@ from framework.llm.model_registry import (
     set_model_catalog_ready,
     sort_model_ids_for_display,
 )
+from framework.llm.provider_model_access import is_provider_model_access_probe_supported
 from framework.services.bedrock_llm import BEDROCK_DISCOVERED_MODEL_IDS_KEY, BedrockDiscoveredModel
 from framework.services.tenant_llm_service import ResolvedModelPricing
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -35,6 +37,20 @@ _MACHINE_USER_ID = PrincipalRef(
     kind="service",
 ).user_id
 _HELPER_MODELS = default_agentflow_helper_models()
+
+
+@pytest.fixture(autouse=True)
+def _stub_provider_model_access(monkeypatch):
+    async def resolve_access(*, model_ids, **_kwargs):
+        return {
+            model_id: llm.ProviderModelAccess(
+                accessible=True if is_provider_model_access_probe_supported(model_id) else None,
+                reason=None,
+            )
+            for model_id in model_ids
+        }
+
+    monkeypatch.setattr(llm, "resolve_provider_model_access", resolve_access)
 
 
 def _build_test_app() -> FastAPI:
@@ -242,6 +258,15 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
         )
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+    monkeypatch.setattr(
+        llm,
+        "resolve_provider_model_access",
+        AsyncMock(
+            side_effect=lambda **kwargs: {
+                model_id: llm.ProviderModelAccess(accessible=True) for model_id in kwargs["model_ids"]
+            }
+        ),
+    )
 
     response = client.get("/llm/config")
 
@@ -266,6 +291,53 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
     assert "perplexity" not in returned_providers
     assert "reddit" not in returned_providers
     assert "theirstack" not in returned_providers
+
+
+def test_get_llm_configuration_excludes_provider_denied_model_from_executable_set(monkeypatch):
+    clear_spec_overrides()
+    set_model_catalog_ready(True)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_principal
+    client = TestClient(app)
+    model_id = "openai/gpt-5.4-mini"
+    tenant_service = AsyncMock()
+    _allow_all_scoped_pricing(tenant_service)
+    tenant_service.get_model_configuration_snapshot = AsyncMock(
+        return_value=(
+            [],
+            SimpleNamespace(
+                mode="platform",
+                allowed_models=frozenset(),
+                default_reflection_model=None,
+                enabled_models=frozenset({model_id}),
+                enabled_embedding_models=frozenset(llm.SUPPORTED_EMBEDDING_MODEL_IDS),
+                disabled_providers=frozenset(),
+                disabled_models=frozenset(),
+                is_model_enabled=lambda candidate: candidate == model_id,
+            ),
+            _HELPER_MODELS,
+        )
+    )
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+    monkeypatch.setattr(
+        llm,
+        "resolve_provider_model_access",
+        AsyncMock(
+            side_effect=lambda **kwargs: {
+                candidate: llm.ProviderModelAccess(
+                    accessible=False,
+                    reason="The resolved provider credentials do not include this model.",
+                )
+                for candidate in kwargs["model_ids"]
+            }
+        ),
+    )
+
+    response = client.get("/llm/config")
+
+    assert response.status_code == 200
+    assert response.json()["enabled_models"] == [model_id]
+    assert response.json()["available_chat_models"] == []
 
 
 def test_rotated_byo_scope_keeps_retained_model_visible_but_not_invocable_without_a_card(monkeypatch):
@@ -349,6 +421,15 @@ def test_get_llm_configuration_hides_stale_helper_and_reflection_models(monkeypa
         )
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+    monkeypatch.setattr(
+        llm,
+        "resolve_provider_model_access",
+        AsyncMock(
+            side_effect=lambda **kwargs: {
+                model_id: llm.ProviderModelAccess(accessible=True) for model_id in kwargs["model_ids"]
+            }
+        ),
+    )
     set_catalog_model_specs(
         overrides={},
         discovered={},
@@ -1146,6 +1227,11 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
     tenant_service = MagicMock()
     _allow_scoped_pricing_except(tenant_service, {"openai/example-unpriced"})
     tenant_service.get_tenant_bedrock_discovered_model_ids = AsyncMock(return_value=frozenset())
+    tenant_service.get_bedrock_accessible_model_ids = AsyncMock(
+        side_effect=lambda *_args, **_kwargs: frozenset(
+            model_id for model_id in get_supported_model_ids() if model_id.startswith("bedrock/")
+        )
+    )
     tenant_service.discover_tenant_bedrock_models = AsyncMock()
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
 
@@ -1326,13 +1412,14 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
     tenant_service.discover_tenant_bedrock_models.assert_not_called()
 
 
-def test_model_options_keeps_unpriced_models_visible_without_provider_probe(monkeypatch):
+def test_model_options_keeps_unpriced_models_visible_with_provider_verdict(monkeypatch):
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
     tenant_service = MagicMock()
     _allow_scoped_pricing_except(tenant_service, {"openai/example-unpriced"})
     tenant_service.get_tenant_bedrock_discovered_model_ids = AsyncMock(return_value=frozenset())
+    tenant_service.get_bedrock_accessible_model_ids = AsyncMock(return_value=frozenset())
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
     specs = {
         "xai/example-receipt-settled": ModelSpec(
@@ -1370,13 +1457,13 @@ def test_model_options_keeps_unpriced_models_visible_without_provider_probe(monk
     assert catalog_models["xai/example-receipt-settled"]["cost_per_1k_tokens"] is None
     assert catalog_models["xai/example-receipt-settled"]["available"] is True
     assert catalog_models["xai/example-receipt-settled"]["availability_reason"] is None
-    assert catalog_models["xai/example-receipt-settled"]["provider_accessible"] is None
+    assert catalog_models["xai/example-receipt-settled"]["provider_accessible"] is True
     assert catalog_models["xai/example-receipt-settled"]["provider_access_reason"] is None
     assert catalog_models["openai/example-unpriced"]["available"] is False
     assert catalog_models["openai/example-unpriced"]["availability_reason"] == (
         "Exact pricing metadata is unavailable; this model is retained for visibility."
     )
-    assert catalog_models["openai/example-unpriced"]["provider_accessible"] is None
+    assert catalog_models["openai/example-unpriced"]["provider_accessible"] is True
     assert catalog_models["openai/example-unpriced"]["provider_access_reason"] is None
     credential_model_ids = {model["id"] for model in body["byo_credential_models"]}
     assert "xai/example-receipt-settled" in credential_model_ids
@@ -1512,6 +1599,14 @@ def test_model_options_uses_saved_bedrock_catalog_without_refresh(monkeypatch):
             }
         )
     )
+    tenant_service.get_bedrock_accessible_model_ids = AsyncMock(
+        return_value=frozenset(
+            {
+                "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+                "bedrock/amazon.nova-pro-v1:0",
+            }
+        )
+    )
     tenant_service.discover_tenant_bedrock_models = AsyncMock()
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
 
@@ -1554,6 +1649,14 @@ def test_model_options_refreshes_saved_bedrock_catalog(monkeypatch):
             BedrockDiscoveredModel(id="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"),
             BedrockDiscoveredModel(id="bedrock/amazon.nova-pro-v1:0"),
         ]
+    )
+    tenant_service.get_bedrock_accessible_model_ids = AsyncMock(
+        return_value=frozenset(
+            {
+                "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+                "bedrock/amazon.nova-pro-v1:0",
+            }
+        )
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
 

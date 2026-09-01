@@ -74,11 +74,13 @@ from framework.services.bedrock_llm import (
     BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
     BEDROCK_AUTH_MODE_KEY,
     BEDROCK_DISCOVERED_MODEL_IDS_KEY,
+    BEDROCK_MODEL_DISCOVERY_DEADLINE_SECONDS,
     BEDROCK_PROVIDER_ID,
     BEDROCK_REGION_KEY,
     BedrockCredentialPayload,
     BedrockDiscoveredModel,
     BedrockModelDiscovery,
+    BedrockModelDiscoveryError,
     bedrock_auth_mode_from_preferences,
     bedrock_discovered_model_id_set,
     bedrock_discovered_model_ids_from_preferences,
@@ -300,6 +302,7 @@ class ResolvedModelPricing:
 ModelPricingMode = Literal["provider_receipt", "rate_card", "unavailable"]
 _UNVERIFIED_TOOL_SUPPORT_REASON = "AgentFlow has not verified tool-calling support for this provider model."
 _NO_RESOLVED_PRICING_REASON = "Exact pricing metadata is unavailable; this model is retained for visibility."
+_UNVERIFIED_PROVIDER_ACCESS_REASON = "Provider access could not be verified for this model."
 
 
 def provider_entitlement_reason(model_id: str) -> str:
@@ -327,6 +330,7 @@ def resolve_model_dispatch_availability(
     pricing: ResolvedModelPricing | None,
     credential_mode: Literal["platform", "byo"],
     provider_access: "ProviderModelAccess | None" = None,
+    require_provider_access: bool = False,
 ) -> ModelDispatchAvailability:
     """Return the verdict the dispatch gate will enforce for one model.
 
@@ -336,10 +340,9 @@ def resolve_model_dispatch_availability(
     model picker and the gate cannot disagree about what is dispatchable.
 
     ``provider_access`` folds the per-credential provider model list into the
-    same verdict. Only a definitive exclusion -- the probe succeeded and the
-    model was absent from the list -- makes a model unavailable. An unknown or
-    failed probe (``accessible is None``) changes nothing, so a network blip
-    can never empty the model picker.
+    same verdict. Broad configuration surfaces may retain unknown probe state,
+    while execution-qualified selectors set ``require_provider_access`` and
+    fail closed for providers Core knows how to verify.
     """
     if get_model_category(model_id) == "chat" and not supports_tools(model_id):
         return ModelDispatchAvailability(False, _UNVERIFIED_TOOL_SUPPORT_REASON, "unavailable")
@@ -349,6 +352,19 @@ def resolve_model_dispatch_availability(
             provider_access.reason or provider_entitlement_reason(model_id),
             "unavailable",
         )
+    if require_provider_access:
+        from framework.llm.provider_model_access import is_provider_model_access_probe_supported
+
+        if is_provider_model_access_probe_supported(model_id) and (
+            provider_access is None or provider_access.accessible is not True
+        ):
+            return ModelDispatchAvailability(
+                False,
+                provider_access.reason
+                if provider_access is not None and provider_access.reason
+                else _UNVERIFIED_PROVIDER_ACCESS_REASON,
+                "unavailable",
+            )
     if requires_exact_provider_cost_receipt(model_id):
         return ModelDispatchAvailability(True, None, "provider_receipt")
     spec = get_model_spec(model_id)
@@ -1898,11 +1914,20 @@ class TenantLLMService:
             effective_policy=effective_policy,
         )
         if tenant_id:
-            await self._require_provider_model_entitlement(tenant_id, resolved.model)
+            await self._require_provider_model_entitlement(
+                tenant_id,
+                resolved.model,
+                credential_mode=resolved.policy.mode,
+            )
         return resolved
 
     @staticmethod
-    async def _require_provider_model_entitlement(tenant_id: str, model_id: str) -> None:
+    async def _require_provider_model_entitlement(
+        tenant_id: str,
+        model_id: str,
+        *,
+        credential_mode: Literal["active", "platform", "byo"] = "active",
+    ) -> None:
         """Refuse a model the provider has already said this credential cannot reach.
 
         Without this the provider answers the same question with a raw 404
@@ -1916,6 +1941,7 @@ class TenantLLMService:
         access = await resolve_provider_model_access(
             tenant_id=tenant_id,
             model_ids=[model_id],
+            credential_mode=credential_mode,
             cached_only=True,
         )
         entry = access.get(model_id)
@@ -2060,7 +2086,14 @@ class TenantLLMService:
         helper: AgentFlowLLMHelper,
     ) -> ResolvedTenantModel | None:
         policy, helper_models = await self.get_model_policy_with_helpers(tenant_id)
-        return self.helper_model_for_policy(policy, helper_models, helper)
+        resolved = self.helper_model_for_policy(policy, helper_models, helper)
+        if resolved is not None:
+            await self._require_provider_model_entitlement(
+                tenant_id,
+                resolved.model,
+                credential_mode=resolved.policy.mode,
+            )
+        return resolved
 
     @staticmethod
     def helper_model_for_policy(
@@ -2202,6 +2235,86 @@ class TenantLLMService:
             return frozenset()
         preferences = getattr(config, "model_preferences", None)
         return bedrock_discovered_model_ids_from_preferences(preferences)
+
+    async def get_bedrock_accessible_model_ids(
+        self,
+        tenant_id: str,
+        *,
+        credential_mode: Literal["platform", "byo"],
+        deadline_s: float = BEDROCK_MODEL_DISCOVERY_DEADLINE_SECONDS,
+    ) -> frozenset[str]:
+        """Discover exact Bedrock targets for the credential scope that pays.
+
+        The resolved billing scope is also the discovery-cache owner, so
+        platform credentials share one inventory while BYO configurations stay
+        isolated. A bounded caller may time out, but the shielded discovery
+        keeps warming the cache for the next catalog request.
+        """
+        try:
+            return await asyncio.wait_for(
+                asyncio.shield(
+                    self._discover_bedrock_accessible_model_ids(
+                        tenant_id,
+                        credential_mode=credential_mode,
+                    )
+                ),
+                timeout=deadline_s,
+            )
+        except TimeoutError as exc:
+            raise BedrockModelDiscoveryError(
+                "Bedrock model discovery timed out while reading the exact provider inventory."
+            ) from exc
+
+    async def _discover_bedrock_accessible_model_ids(
+        self,
+        tenant_id: str,
+        *,
+        credential_mode: Literal["platform", "byo"],
+    ) -> frozenset[str]:
+        resolved = await self.resolve_litellm_credentials(
+            tenant_id,
+            f"{BEDROCK_PROVIDER_ID}/probe",
+            credential_mode=credential_mode,
+        )
+        params = resolved.params
+        raw_region = params.get("aws_region_name")
+        if not isinstance(raw_region, str) or not raw_region:
+            raise BedrockModelDiscoveryError("Resolved Bedrock credentials do not include an AWS region.")
+        raw_api_key = params.get("api_key")
+        auth_mode = (
+            BEDROCK_AUTH_MODE_API_KEY
+            if isinstance(raw_api_key, str) and raw_api_key
+            else BEDROCK_AUTH_MODE_AWS_CREDENTIALS
+        )
+        payload = BedrockCredentialPayload(
+            auth_mode=auth_mode,
+            aws_region=raw_region,
+            api_key=raw_api_key if isinstance(raw_api_key, str) and raw_api_key else None,
+            aws_access_key_id=(
+                params.get("aws_access_key_id") if isinstance(params.get("aws_access_key_id"), str) else None
+            ),
+            aws_secret_access_key=(
+                params.get("aws_secret_access_key") if isinstance(params.get("aws_secret_access_key"), str) else None
+            ),
+            aws_session_token=(
+                params.get("aws_session_token") if isinstance(params.get("aws_session_token"), str) else None
+            ),
+        )
+        cache_owner = resolved.billing_scope_id or tenant_id
+        discovered = await self._bedrock_discovery.discover_cached(cache_owner, payload)
+        accessible_ids = bedrock_discovered_model_id_set(discovered)
+        credential_version_id = resolved.credential_version_id
+        if isinstance(credential_version_id, str) and credential_version_id.strip():
+            from framework.llm.provider_model_access import remember_provider_model_access
+
+            remember_provider_model_access(
+                tenant_id=tenant_id,
+                provider=BEDROCK_PROVIDER_ID,
+                credential_version_id=credential_version_id,
+                credential_mode=credential_mode,
+                model_ids=accessible_ids,
+            )
+        return frozenset(accessible_ids)
 
     async def discover_tenant_bedrock_models(
         self,
@@ -3107,8 +3220,15 @@ async def resolve_reflection_model(
             )
         return preferred
 
-    policy = await get_tenant_llm_service().get_model_policy(tenant_id)
-    return resolve_reflection_model_from_policy(policy, agent_reflection_model, tenant_id=tenant_id)
+    service = get_tenant_llm_service()
+    policy = await service.get_model_policy(tenant_id)
+    resolved = resolve_reflection_model_from_policy(policy, agent_reflection_model, tenant_id=tenant_id)
+    await service._require_provider_model_entitlement(
+        tenant_id,
+        resolved,
+        credential_mode=policy.mode,
+    )
+    return resolved
 
 
 def resolve_reflection_model_from_policy(

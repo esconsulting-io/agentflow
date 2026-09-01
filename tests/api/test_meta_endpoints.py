@@ -78,6 +78,9 @@ class _StubTenantLLMService:
     async def resolve_model_pricing_details(self, tenant_id, model_ids, *, credential_mode):  # noqa: ARG002
         return {model_id: ResolvedModelPricing(priceable=True) for model_id in model_ids}
 
+    async def get_bedrock_accessible_model_ids(self, tenant_id, *, credential_mode, deadline_s):  # noqa: ARG002
+        return frozenset(model_id for model_id in get_supported_model_ids() if model_id.startswith("bedrock/"))
+
 
 class _AgentLike:
     def __init__(self, name: str, *, label: str | None = None) -> None:
@@ -138,6 +141,12 @@ def client_with_stub_registry(monkeypatch):
     set_agent_registry(_StubRegistry())
     set_current_tenant("syncly")
     monkeypatch.setattr("app.endpoints.meta.get_tenant_llm_service", lambda: _StubTenantLLMService())
+    from framework.llm.provider_model_access import ProviderModelAccess
+
+    async def allow_provider_access(*, model_ids, **_kwargs):
+        return {model_id: ProviderModelAccess(accessible=True) for model_id in model_ids}
+
+    monkeypatch.setattr("app.endpoints.meta.resolve_provider_model_access", allow_provider_access)
     monkeypatch.setattr("app.endpoints.meta.get_agent_display_name_overrides", AsyncMock(return_value={}))
     monkeypatch.setattr("app.endpoints.meta.get_database", AsyncMock(return_value=object()))
     monkeypatch.setattr(
@@ -296,7 +305,66 @@ async def test_models_annotates_provider_access_without_removing_models(
     assert models["openrouter/poolside/laguna-s-2.1"]["providerAccessible"] is None
     assert models["xai/grok-4.3"]["providerAccessible"] is False
     assert models["xai/grok-4.3"]["providerAccessReason"] == "credential rejected"
+    assert models["openai/gpt-5.4-mini"]["available"] is True
+    assert models["openrouter/poolside/laguna-s-2.1"]["available"] is False
+    assert models["openrouter/poolside/laguna-s-2.1"]["availabilityReason"]
+    assert models["xai/grok-4.3"]["available"] is False
     resolve_access.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_models_requires_exact_bedrock_profile_inventory_even_when_generic_access_is_positive(
+    client_with_stub_registry,
+    monkeypatch,
+):
+    from framework.llm.provider_model_access import ProviderModelAccess
+
+    profile_id = "bedrock/us.anthropic.claude-sonnet-4-6"
+    set_catalog_model_specs(
+        overrides={},
+        discovered={
+            profile_id: ModelSpec(
+                "Bedrock Claude Sonnet 4.6",
+                1_000_000,
+                "bedrock",
+                supports_tools=True,
+                released_at="2026-02-17",
+                catalog_source="bedrock_inventory",
+            )
+        },
+        available_model_ids={profile_id},
+        snapshot_id="catalog:bedrock-profile",
+    )
+    monkeypatch.setattr(
+        _StubTenantLLMService,
+        "policy",
+        TenantModelPolicy(
+            "platform",
+            frozenset(),
+            frozenset(),
+            enabled_models=frozenset({profile_id}),
+        ),
+    )
+    monkeypatch.setattr(
+        _StubTenantLLMService,
+        "get_bedrock_accessible_model_ids",
+        AsyncMock(return_value=frozenset()),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "app.endpoints.meta.resolve_provider_model_access",
+        AsyncMock(return_value={profile_id: ProviderModelAccess(accessible=True)}),
+    )
+
+    async with client_with_stub_registry as client:
+        response = await client.get("/api/v1/models")
+
+    assert response.status_code == 200
+    model = response.json()[0]
+    assert model["id"] == profile_id
+    assert model["available"] is False
+    assert model["providerAccessible"] is False
+    assert "exact inference target" in model["providerAccessReason"]
 
 
 @pytest.mark.asyncio

@@ -907,6 +907,74 @@ class TestResolveLiteLLMCredentials:
                 )
             )
 
+    def test_bedrock_discovery_includes_exact_active_inference_profiles_with_pagination(
+        self,
+        service,
+        monkeypatch,
+    ):
+        from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+
+        calls: list[dict[str, object]] = []
+
+        class FakeBedrockClient:
+            def list_foundation_models(self):
+                return {"modelSummaries": []}
+
+            def list_inference_profiles(self, **kwargs):
+                calls.append(kwargs)
+                if "nextToken" not in kwargs:
+                    return {
+                        "inferenceProfileSummaries": [
+                            {
+                                "inferenceProfileId": "us.anthropic.claude-sonnet-4-6",
+                                "status": "ACTIVE",
+                            },
+                            {
+                                "inferenceProfileId": "us.anthropic.retired",
+                                "status": "INACTIVE",
+                            },
+                        ],
+                        "nextToken": "page-2",
+                    }
+                return {
+                    "inferenceProfileSummaries": [
+                        {
+                            "inferenceProfileId": "us.amazon.nova-lite-v1:0",
+                            "status": "ACTIVE",
+                        }
+                    ]
+                }
+
+        monkeypatch.setattr(
+            "framework.services.bedrock_llm.boto3.client",
+            lambda *_args, **_kwargs: FakeBedrockClient(),
+        )
+        monkeypatch.setattr(
+            "framework.services.bedrock_llm._is_supported_bedrock_model",
+            lambda model_id: (
+                model_id
+                in {
+                    "bedrock/us.anthropic.claude-sonnet-4-6",
+                    "bedrock/us.amazon.nova-lite-v1:0",
+                }
+            ),
+        )
+
+        models = service._bedrock_discovery._discover_bedrock_foundation_models_sync(
+            BedrockCredentialPayload(
+                auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+                aws_region="us-west-2",
+                aws_access_key_id="AKIATEST",
+                aws_secret_access_key="secret-test",
+            )
+        )
+
+        assert [model.id for model in models] == [
+            "bedrock/us.amazon.nova-lite-v1:0",
+            "bedrock/us.anthropic.claude-sonnet-4-6",
+        ]
+        assert calls == [{"maxResults": 1000}, {"maxResults": 1000, "nextToken": "page-2"}]
+
     async def test_discover_tenant_bedrock_models_requires_saved_credentials(self, service):
         service._get_tenant_bedrock_credentials = AsyncMock(return_value=None)
 
