@@ -1585,6 +1585,45 @@ def test_scope_rate_card_never_reuses_catalog_global_flattened_prices() -> None:
     assert annotated.long_context_cost_per_1k_tokens_exact is None
 
 
+def test_provider_denial_does_not_publish_inactive_rate_card_identity() -> None:
+    option = llm._model_option_from_id("openai/gpt-5.5")
+    scope_entry = ProviderRateEntry(
+        model="openai/gpt-5.5",
+        operation="chat_completion",
+        meter="input_tokens",
+        unit="token",
+        unit_size=Decimal("1000"),
+        unit_price=Decimal("0.00425"),
+        dimensions={"service_tier": "default", "long_context_tier": "standard"},
+    )
+
+    annotated = llm._annotate_scope_pricing(
+        option,
+        pricing=ResolvedModelPricing(
+            priceable=True,
+            rate_card_id="rate-card:platform:custom",
+            rate_card_source="platform-contract",
+            rate_card_source_version="contract-2026-09-01",
+            rate_card_effective_from=datetime(2026, 9, 1, tzinfo=UTC),
+            rate_card_entries=(scope_entry,),
+        ),
+        credential_mode="platform",
+        provider_access=llm.ProviderModelAccess(
+            accessible=False,
+            reason="The resolved provider credentials do not include this model.",
+        ),
+        require_provider_access=True,
+    )
+
+    assert annotated.available is False
+    assert annotated.pricing_mode == "unavailable"
+    assert annotated.rate_card_id is None
+    assert annotated.rate_card_source is None
+    assert annotated.rate_card_source_version is None
+    assert annotated.rate_card_effective_from is None
+    assert annotated.rate_card_entries is None
+
+
 def test_model_options_uses_saved_bedrock_catalog_without_refresh(monkeypatch):
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal

@@ -1313,7 +1313,11 @@ def _annotate_scope_pricing(
     }
     if requires_exact_provider_cost_receipt(option.id):
         return option.model_copy(update=updates)
-    if pricing is not None and pricing.priceable:
+    # Rate-card identity describes the pricing mode that can actually settle a
+    # dispatch.  A model denied by the resolved provider credentials is kept
+    # visible, but its folded mode is ``unavailable``; pairing that verdict
+    # with a rate-card id creates a contradictory wire record for clients.
+    if availability.pricing_mode == "rate_card" and pricing is not None and pricing.priceable:
         updates.update(
             rate_card_id=pricing.rate_card_id,
             rate_card_source=pricing.rate_card_source,
