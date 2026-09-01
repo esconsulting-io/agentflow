@@ -168,6 +168,8 @@ async def test_status_before_first_refresh_reports_code_registry(service):
     assert response.discovered_count == 0
     assert response.persisted_snapshot_loaded is False
     assert response.persisted_snapshot_last_error is None
+    assert response.persisted_snapshot_readable_schema_versions == [7, 8]
+    assert response.persisted_snapshot_write_schema_version == 7
     assert response.rollback_available is False
     assert response.drift == []
 

@@ -5,7 +5,7 @@ from fastapi import FastAPI
 import pytest
 
 from app import lifespan as lifespan_module
-from framework.llm.model_registry import set_model_catalog_ready
+from framework.llm.model_registry import is_model_catalog_ready, set_model_catalog_ready
 
 
 @pytest.mark.parametrize("environment", ["dev", "development", "test", "testing", "local"])
@@ -217,6 +217,21 @@ async def test_web_lifespan_skips_background_workers(monkeypatch):
         assert app.state.worker_tasks == []
         for worker_loop in worker_loops:
             worker_loop.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_web_lifespan_keeps_restored_catalog_ready_when_auto_refresh_is_disabled(monkeypatch):
+    app, _initialize_worker_tenants, _worker_loops = _configure_lifespan_test(monkeypatch, worker_mode="web")
+    service = MagicMock(active_snapshot_id="catalog:restored")
+    monkeypatch.setattr(lifespan_module, "_initialize_model_catalog_readiness", AsyncMock())
+    monkeypatch.setattr("framework.llm.model_catalog.get_model_catalog_service", lambda: service)
+    monkeypatch.setattr("framework.llm.model_catalog_store.database_catalog_persistence_configured", lambda: False)
+    set_model_catalog_ready(False)
+
+    async with lifespan_module.lifespan(app):
+        assert is_model_catalog_ready() is True
+
+    set_model_catalog_ready(True)
 
 
 @pytest.mark.asyncio

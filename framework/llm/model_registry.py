@@ -110,13 +110,19 @@ GEMINI_REASONING_EFFORTS: list[str] = ["none", "low", "medium", "high"]
 
 @dataclass(frozen=True)
 class ReasoningCapabilities:
-    """Presence-aware reasoning controls for one effective model route."""
+    """Presence-aware reasoning controls for one effective model route.
+
+    ``default_effort`` is AgentFlow's explicit-enable default. It is separate
+    from the provider behavior when the reasoning field is omitted, which is
+    recorded by ``provider_default_effort`` when the provider publishes it.
+    """
 
     state: ReasoningCapabilityState = "unknown"
     effort_support: ReasoningEffortSupport = "unknown"
     supported_efforts: tuple[ReasoningEffortValue, ...] = ()
     supports_max_tokens: bool | None = None
     default_effort: ReasoningEffortValue | None = None
+    provider_default_effort: ReasoningEffortValue | None = None
     supports_enabled: bool = False
     supports_disabled: bool = False
 
@@ -139,6 +145,8 @@ class ReasoningCapabilities:
             raise ValueError("supports_enabled and supports_disabled must be booleans")
         if self.default_effort is not None and self.default_effort not in REASONING_EFFORT_VALUES:
             raise ValueError(f"Invalid default reasoning effort: {self.default_effort!r}")
+        if self.provider_default_effort is not None and self.provider_default_effort not in REASONING_EFFORT_VALUES:
+            raise ValueError(f"Invalid provider default reasoning effort: {self.provider_default_effort!r}")
         if self.default_effort is not None and self.effort_support == "none":
             raise ValueError("A default reasoning effort requires effort support")
         if (
@@ -267,6 +275,11 @@ class ModelSpec:
     # empty set is fail-closed: missing or malformed catalog metadata cannot
     # turn an unproven provider parameter into an allowed request.
     supported_sampling_params: frozenset[SamplingParameter] = field(default_factory=frozenset, kw_only=True)
+    # Some providers support Top P only in a restricted interval. These fields
+    # are reader-compatible metadata until the schema-8 writer is activated.
+    top_p_min: float | None = field(default=None, kw_only=True)
+    top_p_max: float | None = field(default=None, kw_only=True)
+    top_p_max_inclusive: bool = field(default=True, kw_only=True)
     # ISO public release/snapshot date used for user-facing display order.
     released_at: str = field(kw_only=True)
     # Dynamic catalog metadata. Code-owned models keep this unset. Discovered
@@ -310,6 +323,19 @@ class ModelSpec:
         if invalid:
             raise ValueError(f"Unsupported sampling parameter names: {sorted(invalid)}")
         self.supported_sampling_params = supported
+        for bound_name, bound in (("top_p_min", self.top_p_min), ("top_p_max", self.top_p_max)):
+            if bound is not None and (isinstance(bound, bool) or not isinstance(bound, int | float)):
+                raise ValueError(f"{bound_name} must be a number or null")
+            if bound is not None and not 0 <= float(bound) <= 1:
+                raise ValueError(f"{bound_name} must be between 0 and 1")
+        if (
+            self.top_p_min is not None
+            and self.top_p_max is not None
+            and (self.top_p_min > self.top_p_max or (self.top_p_min == self.top_p_max and not self.top_p_max_inclusive))
+        ):
+            raise ValueError("top_p_min/top_p_max must describe a non-empty interval")
+        if not isinstance(self.top_p_max_inclusive, bool):
+            raise ValueError("top_p_max_inclusive must be a boolean")
         cache_ttls = frozenset(self.supported_prompt_cache_ttls)
         if invalid_cache_ttls := cache_ttls - {"5m", "1h"}:
             raise ValueError(f"Unsupported prompt-cache TTLs: {sorted(invalid_cache_ttls)}")
@@ -321,6 +347,19 @@ class ModelSpec:
     def supports_top_p(self) -> bool:
         """Whether this model explicitly supports a Top P override."""
         return "top_p" in self.supported_sampling_params
+
+    def accepts_top_p(self, value: float) -> bool:
+        """Whether ``value`` is inside this model's published Top P range."""
+        if not self.supports_top_p:
+            return False
+        if self.top_p_min is not None and value < self.top_p_min:
+            return False
+        if self.top_p_max is not None:
+            if self.top_p_max_inclusive and value > self.top_p_max:
+                return False
+            if not self.top_p_max_inclusive and value >= self.top_p_max:
+                return False
+        return True
 
 
 TEXT_VERBOSITY_VALUES: tuple[str, ...] = ("low", "medium", "high")

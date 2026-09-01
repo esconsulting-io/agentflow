@@ -80,6 +80,13 @@ The catalog lineage records its head in `model_catalog_alembic_version`, so its
 migration metadata cannot collide with AgentFlow's main `alembic_version` table.
 Replicas poll the committed global snapshot every 30 seconds by default; tune
 that convergence bound with `MODEL_CATALOG_REPLICA_SYNC_INTERVAL_SECONDS`.
+Persisted catalog schema changes use a reader-first expand/contract rollout.
+`MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION` defaults to `7`; do not set it to
+`8` until every serving replica's catalog status reports readable versions
+`[7, 8]`. Deploying the reader does not activate the writer. After activation,
+rollback may return to the compatible reader release but must not return to a
+release that reads only schema 7. Treat changing the setting as a separately
+authorized rollout action, not as part of an application image deployment.
 LiteLLM supplies discovery, routing, deprecation, and capability metadata. It
 does not own prices for direct OpenAI, Anthropic, Bedrock, or Google models;
 those rates remain reviewed code-owned copies of first-party provider rate
@@ -604,6 +611,7 @@ so attempted changes fail with a clear message.
 | `AGENTFLOW_INSTALLATION_ID` | With control database | API, workers, control migration | Stable canonical non-nil UUID identifying this AgentFlow installation and owning its provider billing scopes, credential versions, rate cards, and execution charges. |
 | `AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS` | For platform direct-provider accounts billed at public list prices | API, workers | Exact comma-separated subset of `anthropic,bedrock,google,openai,xai`. There is no production default. Omitted platform providers use `scope_bound` pricing and require an imported scoped card before paid dispatch. BYO authorization is stored per provider configuration. OpenRouter and xAI chat use provider receipts, while xAI TTS requires a published-rate card. Local development may set this explicitly to use standard-list compatibility. |
 | `MODEL_CATALOG_REPLICA_SYNC_INTERVAL_SECONDS` | Optional | API, workers | Positive polling interval for converging every replica to the latest committed global catalog snapshot. Defaults to `30`. |
+| `MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION` | Optional activation boundary | API, workers | Exact value `7` or `8`; defaults to `7`. Keep `7` until every replica reports schema-8 reader support, then activate `8` only through the separately authorized catalog rollout. Invalid values fail startup. |
 | `MODEL_CATALOG_LITELLM_PROJECTION_ENABLED` | Optional | API, workers | Defaults to `true`; installs exact provider-qualified custom LiteLLM cost entries derived from the active catalog snapshot. LiteLLM remains an adapter, not the billing authority. |
 | `DB_HEALTHCHECK_DATABASE` | Optional | API | Database used by `/ready` before a tenant is bound. Defaults to `postgres`; it does not exclude that database from tenant discovery. |
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | Optional | API, workers | Per-tenant SQLAlchemy pool budget per process. Worst-case slots are roughly `replicas * warm tenants * DB_POOL_SIZE` held while idle, plus `replicas * bursting tenants * DB_MAX_OVERFLOW` borrowed during bursts (overflow connections close on return), plus one readiness slot per process. Defaults: `5` and `10`. Size against ~80% of the server's `max_connections`; past that, add pgbouncer rather than lowering tenant capacity. Pool env vars are strict: malformed values fail startup instead of silently falling back. |

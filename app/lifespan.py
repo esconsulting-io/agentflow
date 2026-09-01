@@ -275,9 +275,15 @@ async def lifespan(app: FastAPI):
         app.state.worker_tasks.append(asyncio.create_task(_run_model_catalog_refresh()))
         logger.info("Model catalog refresh task started")
     else:
-        set_model_catalog_ready(False)
+        from framework.llm.model_catalog import get_model_catalog_service
+
+        catalog_ready = get_model_catalog_service().active_snapshot_id is not None
+        set_model_catalog_ready(catalog_ready)
         set_initial_catalog_refresh_complete(True)
-        logger.info("Model catalog auto-refresh disabled; catalog lists stay gated")
+        if catalog_ready:
+            logger.info("Model catalog auto-refresh disabled; serving the restored validated snapshot")
+        else:
+            logger.info("Model catalog auto-refresh disabled; catalog lists stay gated")
 
     if database_catalog_persistence_configured():
         app.state.worker_tasks.append(asyncio.create_task(_run_model_catalog_replica_sync()))

@@ -31,6 +31,15 @@ def _positive_int_env(name: str, default: str) -> int:
     return value
 
 
+def _model_catalog_snapshot_write_schema_version_env() -> int:
+    """Select the reviewed persisted-catalog writer without implicit coercion."""
+    name = "MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION"
+    raw = os.getenv(name, "7")
+    if raw not in {"7", "8"}:
+        raise ValueError(f"{name} must be exactly 7 or 8")
+    return int(raw)
+
+
 def _bounded_positive_int_env(name: str, default: str, *, maximum: int) -> int:
     """Read a positive integer capped by a code-owned operational safety limit."""
     value = _positive_int_env(name, default)
@@ -372,6 +381,10 @@ MODEL_CATALOG_AUTO_REFRESH = os.getenv("MODEL_CATALOG_AUTO_REFRESH", "true").str
 }
 MODEL_CATALOG_REFRESH_INTERVAL_SECONDS = _positive_int_env("MODEL_CATALOG_REFRESH_INTERVAL_SECONDS", "21600")
 MODEL_CATALOG_REPLICA_SYNC_INTERVAL_SECONDS = _positive_int_env("MODEL_CATALOG_REPLICA_SYNC_INTERVAL_SECONDS", "30")
+# Expand/contract activation boundary. Keep every deployment on schema 7 until
+# all serving replicas report schema-8 reader support; setting this to 8 is a
+# separately authorized rollout action.
+MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION = _model_catalog_snapshot_write_schema_version_env()
 # LiteLLM is a compatibility adapter for provider-rate-card facts, not the
 # accounting authority. Keep this enabled so unsupported LiteLLM model IDs can
 # still be priced by code paths that consume ``litellm.model_cost``.
@@ -955,6 +968,7 @@ __all__ = [
     "AGENTFLOW_INSTALLATION_ID",
     "AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS",
     "MODEL_CATALOG_SNAPSHOT_PATH",
+    "MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION",
     "MODEL_CATALOG_LITELLM_PROJECTION_ENABLED",
     "MODEL_CATALOG_REPLICA_SYNC_INTERVAL_SECONDS",
     "AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED",

@@ -131,7 +131,14 @@ _XAI_PRICE_DIVISOR = 10_000_000
 # models.dev costs are USD per 1M tokens; $/1k = value / 1000.
 _MODELS_DEV_PRICE_DIVISOR = 1000
 _DISCOVERY_REJECTION_LIMIT = 100
+# Schema 7 remains the only write format in the reader-first rollout. Schema 8
+# reserves the additive reasoning-default and Top P constraint fields introduced
+# by PR #1393. Readers accept both before any replica is allowed to publish 8.
 _PERSISTED_SNAPSHOT_SCHEMA_VERSION = 7
+_PERSISTED_SNAPSHOT_EXTENDED_CAPABILITIES_SCHEMA_VERSION = 8
+_PERSISTED_SNAPSHOT_READABLE_SCHEMA_VERSIONS = frozenset(
+    {_PERSISTED_SNAPSHOT_SCHEMA_VERSION, _PERSISTED_SNAPSHOT_EXTENDED_CAPABILITIES_SCHEMA_VERSION}
+)
 _PERSISTED_SNAPSHOT_MAX_BYTES = 10 * 1024 * 1024
 _RATE_BUCKET_KEYS = frozenset({"input", "output", "cached", "cache_write"})
 _RATE_CARD_METERS = {
@@ -308,8 +315,22 @@ def _catalog_json_value(item: Any) -> Any:
     return item
 
 
-def _dataclass_payload(value: Any) -> dict[str, Any]:
+def _persisted_snapshot_write_schema_version() -> int:
+    schema_version = config_settings.MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION
+    if schema_version not in _PERSISTED_SNAPSHOT_READABLE_SCHEMA_VERSIONS:
+        raise ValueError(f"Unsupported model catalog snapshot write schema version: {schema_version!r}")
+    return schema_version
+
+
+def _dataclass_payload(value: Any, *, schema_version: int | None = None) -> dict[str, Any]:
+    schema_version = _persisted_snapshot_write_schema_version() if schema_version is None else schema_version
     payload = {key: _catalog_json_value(item) for key, item in asdict(value).items() if item is not None}
+    if schema_version < _PERSISTED_SNAPSHOT_EXTENDED_CAPABILITIES_SCHEMA_VERSION:
+        raw_reasoning = payload.get("reasoning")
+        if isinstance(raw_reasoning, dict):
+            raw_reasoning.pop("provider_default_effort", None)
+        for field_name in ("top_p_min", "top_p_max", "top_p_max_inclusive"):
+            payload.pop(field_name, None)
     if "supported_sampling_params" in payload:
         payload["supported_sampling_params"] = sorted(payload["supported_sampling_params"])
     if "supported_prompt_cache_ttls" in payload:
@@ -317,9 +338,9 @@ def _dataclass_payload(value: Any) -> dict[str, Any]:
     return payload
 
 
-def _model_spec_payload(spec: ModelSpec) -> dict[str, Any]:
+def _model_spec_payload(spec: ModelSpec, *, schema_version: int | None = None) -> dict[str, Any]:
     """Serialize required nullable metadata without collapsing unknown to absent."""
-    payload = _dataclass_payload(spec)
+    payload = _dataclass_payload(spec, schema_version=schema_version)
     payload["context_window"] = spec.context_window
     payload["supports_tools"] = spec.supports_tools
     return payload
@@ -339,9 +360,15 @@ def _source_version(value: Any, *, fallback: str = "unavailable") -> str:
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()[:24]
 
 
-def _catalog_snapshot_id(source_versions: dict[str, str], fetched_at: str) -> str:
+def _catalog_snapshot_id(
+    source_versions: dict[str, str],
+    fetched_at: str,
+    *,
+    schema_version: int | None = None,
+) -> str:
+    schema_version = _persisted_snapshot_write_schema_version() if schema_version is None else schema_version
     identity = {
-        "schema_version": _PERSISTED_SNAPSHOT_SCHEMA_VERSION,
+        "schema_version": schema_version,
         "sources": source_versions,
         "fetched_at": fetched_at,
     }
@@ -350,20 +377,27 @@ def _catalog_snapshot_id(source_versions: dict[str, str], fetched_at: str) -> st
 
 
 def _catalog_snapshot_to_payload(snapshot: CatalogSnapshot) -> dict[str, Any]:
+    schema_version = _persisted_snapshot_write_schema_version()
     return {
-        "schema_version": _PERSISTED_SNAPSHOT_SCHEMA_VERSION,
+        "schema_version": schema_version,
         "stored_at": _utc_now_iso(),
         "snapshot": {
             "snapshot_id": snapshot.snapshot_id,
             "fetched_at": snapshot.fetched_at,
-            "facts": {model_id: _dataclass_payload(facts) for model_id, facts in snapshot.facts.items()},
+            "facts": {
+                model_id: _dataclass_payload(facts, schema_version=schema_version)
+                for model_id, facts in snapshot.facts.items()
+            },
             "provenance": snapshot.provenance,
             "source_versions": snapshot.source_versions,
             "bedrock_pricing": {
                 "source_version": snapshot.bedrock_rate_source_version,
                 "rates": [rate.to_payload() for rate in snapshot.bedrock_rates],
             },
-            "discovered": {model_id: _model_spec_payload(spec) for model_id, spec in snapshot.discovered.items()},
+            "discovered": {
+                model_id: _model_spec_payload(spec, schema_version=schema_version)
+                for model_id, spec in snapshot.discovered.items()
+            },
             "available_model_ids": sorted(snapshot.available_model_ids),
             "warnings": snapshot.warnings,
             "rejected": snapshot.rejected,
@@ -917,7 +951,12 @@ def _model_spec_from_payload(value: Any, *, model_id: str) -> ModelSpec:
 
 def _catalog_snapshot_from_payload(payload: Any) -> CatalogSnapshot:
     root = _require_mapping(payload, field_name="root")
-    if root.get("schema_version") != _PERSISTED_SNAPSHOT_SCHEMA_VERSION:
+    schema_version = root.get("schema_version")
+    if (
+        isinstance(schema_version, bool)
+        or not isinstance(schema_version, int)
+        or schema_version not in _PERSISTED_SNAPSHOT_READABLE_SCHEMA_VERSIONS
+    ):
         raise ModelCatalogSnapshotLoadError("Persisted model catalog snapshot schema version is unsupported")
 
     snapshot_payload = _require_mapping(root.get("snapshot"), field_name="snapshot")
@@ -1010,7 +1049,11 @@ def _catalog_snapshot_from_payload(payload: Any) -> CatalogSnapshot:
         raise ModelCatalogSnapshotLoadError(
             f"Persisted model catalog discovered models must all be available: {', '.join(unavailable_discovered_ids)}"
         )
-    expected_snapshot_id = _catalog_snapshot_id(source_versions, fetched_at)
+    expected_snapshot_id = _catalog_snapshot_id(
+        source_versions,
+        fetched_at,
+        schema_version=schema_version,
+    )
     if snapshot_id != expected_snapshot_id:
         raise ModelCatalogSnapshotLoadError("Persisted model catalog snapshot_id does not match source_versions")
     warnings = _require_finding_list(snapshot_payload.get("warnings"), field_name="warnings")
@@ -3526,6 +3569,8 @@ class ModelCatalogService:
                         )
         return {
             "auto_refresh_enabled": bool(config_settings.MODEL_CATALOG_AUTO_REFRESH),
+            "persisted_snapshot_readable_schema_versions": sorted(_PERSISTED_SNAPSHOT_READABLE_SCHEMA_VERSIONS),
+            "persisted_snapshot_write_schema_version": _persisted_snapshot_write_schema_version(),
             "snapshot_active": active is not None,
             "snapshot_id": active.snapshot_id if active is not None else None,
             "source_versions": dict(active.source_versions) if active is not None else {},

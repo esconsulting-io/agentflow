@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock
 
 import httpx
@@ -32,9 +33,11 @@ from framework.llm.model_catalog import (
     ModelCatalogDisabledError,
     ModelCatalogRefreshError,
     ModelCatalogService,
+    ModelCatalogSnapshotLoadError,
 )
 from framework.llm.model_registry import (
     ModelSpec,
+    ReasoningCapabilities,
     SupportedModelId,
     clear_spec_overrides,
     get_active_catalog_snapshot_id,
@@ -1608,13 +1611,15 @@ async def test_rollback_cas_loser_converges_to_winner_and_returns_false(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_committed_global_database_snapshot_loads_and_serves_public_catalog(monkeypatch):
+async def test_cold_replica_loads_schema_eight_database_head_and_serves_public_catalog(monkeypatch):
+    """Fails when a replica without an LKG cannot install the additive schema-8 head."""
     from framework.llm import model_catalog_store
 
     _patch_sources(monkeypatch, ref="global-db-ref0002")
     source_service = ModelCatalogService()
     snapshot = await source_service.refresh()
-    payload = model_catalog._catalog_snapshot_to_payload(snapshot)
+    payload = _schema_eight_payload(snapshot)
+    Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH).unlink()
     clear_spec_overrides()
     monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://catalog/catalog")
 
@@ -1625,9 +1630,14 @@ async def test_committed_global_database_snapshot_loads_and_serves_public_catalo
     restored = ModelCatalogService()
 
     assert await restored.load_persisted_snapshot_from_database() is True
-    assert restored.active_snapshot_id == snapshot.snapshot_id
+    assert restored.active_snapshot_id == payload["snapshot"]["snapshot_id"]
     assert restored.status()["persisted_snapshot_path"] == "database:model_catalog_snapshots"
     assert "openai/gpt-5.5" in get_agentflow_model_catalog_ids()
+    restored_spec = get_model_spec("openrouter/positive/model")
+    assert restored_spec is not None
+    assert restored_spec.top_p_min == 0.99
+    assert restored_spec.top_p_max_inclusive is False
+    assert restored_spec.reasoning.provider_default_effort == "none"
 
 
 @pytest.mark.asyncio
@@ -1753,6 +1763,34 @@ async def test_registry_incompatible_database_head_uses_local_lkg_and_preserves_
     assert status["snapshot_stale"] is True
     assert "duplicate code-owned canonical model" in status["catalog_degraded_reason"]
     assert "duplicate code-owned canonical model" in status["persisted_snapshot_last_error"]
+
+
+@pytest.mark.asyncio
+async def test_warm_replica_keeps_local_lkg_for_unsupported_future_schema(monkeypatch):
+    """Fails when an unreadable database head replaces or withdraws a validated local LKG."""
+    from framework.llm import model_catalog_store
+
+    _patch_sources(monkeypatch, ref="local-before-future-schema")
+    local_snapshot = await ModelCatalogService().refresh()
+    database_payload = model_catalog._catalog_snapshot_to_payload(local_snapshot)
+    database_payload["schema_version"] = 9
+    clear_spec_overrides()
+    monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://catalog/catalog")
+
+    async def unsupported_head():
+        return model_catalog_store.CatalogStoreState(database_payload, 24, datetime.now(timezone.utc))
+
+    monkeypatch.setattr(model_catalog_store, "load_model_catalog_state", unsupported_head)
+    restored = ModelCatalogService()
+
+    assert await restored.load_persisted_snapshot_from_database() is True
+    assert restored.active_snapshot_id == local_snapshot.snapshot_id
+    status = restored.status()
+    assert status["catalog_ready"] is True
+    assert status["database_revision"] == 24
+    assert status["snapshot_stale"] is True
+    assert "schema version is unsupported" in status["catalog_degraded_reason"]
+    assert "schema version is unsupported" in status["persisted_snapshot_last_error"]
 
 
 @pytest.mark.asyncio
@@ -2988,6 +3026,136 @@ def test_refresh_persists_snapshot_and_startup_load_restores_it(monkeypatch):
     assert restored.status()["persisted_snapshot_loaded"] is False
 
 
+def _schema_eight_payload(snapshot: CatalogSnapshot) -> dict[str, Any]:
+    payload = model_catalog._catalog_snapshot_to_payload(snapshot)
+    payload["schema_version"] = model_catalog._PERSISTED_SNAPSHOT_EXTENDED_CAPABILITIES_SCHEMA_VERSION
+    snapshot_payload = payload["snapshot"]
+    snapshot_payload["snapshot_id"] = model_catalog._catalog_snapshot_id(
+        snapshot.source_versions,
+        snapshot.fetched_at,
+        schema_version=model_catalog._PERSISTED_SNAPSHOT_EXTENDED_CAPABILITIES_SCHEMA_VERSION,
+    )
+    discovered = snapshot_payload["discovered"]["openrouter/positive/model"]
+    discovered["top_p_min"] = 0.99
+    discovered["top_p_max"] = 1.0
+    discovered["top_p_max_inclusive"] = False
+    discovered["reasoning"] = {
+        "state": "supported",
+        "effort_support": "allowlist",
+        "supported_efforts": ["low", "none"],
+        "supports_max_tokens": False,
+        "default_effort": "low",
+        "provider_default_effort": "none",
+        "supports_enabled": True,
+        "supports_disabled": True,
+    }
+    return payload
+
+
+def test_schema_seven_writer_omits_schema_eight_capability_fields(monkeypatch):
+    monkeypatch.setattr(config_settings, "MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION", 7)
+    _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
+    snapshot = _refresh(ModelCatalogService())
+    capabilities = ReasoningCapabilities(
+        state="supported",
+        effort_support="allowlist",
+        supported_efforts=("low", "none"),
+        default_effort="low",
+        provider_default_effort="none",
+        supports_enabled=True,
+        supports_disabled=True,
+    )
+    discovered = dict(snapshot.discovered)
+    discovered["openrouter/positive/model"] = replace(
+        discovered["openrouter/positive/model"],
+        reasoning=capabilities,
+        top_p_min=0.99,
+        top_p_max=1.0,
+        top_p_max_inclusive=False,
+    )
+    facts = dict(snapshot.facts)
+    facts_model_id = next(iter(facts))
+    facts[facts_model_id] = replace(facts[facts_model_id], reasoning=capabilities)
+
+    payload = model_catalog._catalog_snapshot_to_payload(replace(snapshot, facts=facts, discovered=discovered))
+
+    assert payload["schema_version"] == 7
+    persisted_spec = payload["snapshot"]["discovered"]["openrouter/positive/model"]
+    assert "top_p_min" not in persisted_spec
+    assert "top_p_max" not in persisted_spec
+    assert "top_p_max_inclusive" not in persisted_spec
+    assert "provider_default_effort" not in persisted_spec["reasoning"]
+    assert "provider_default_effort" not in payload["snapshot"]["facts"][facts_model_id]["reasoning"]
+
+
+def test_schema_eight_writer_emits_extended_capabilities_only_when_activated(monkeypatch):
+    """Fails when the explicit schema-8 activation does not publish the reviewed fields."""
+    monkeypatch.setattr(config_settings, "MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION", 8)
+    _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
+    snapshot = _refresh(ModelCatalogService())
+    capabilities = ReasoningCapabilities(
+        state="supported",
+        effort_support="allowlist",
+        supported_efforts=("low", "none"),
+        default_effort="low",
+        provider_default_effort="none",
+        supports_enabled=True,
+        supports_disabled=True,
+    )
+    discovered = dict(snapshot.discovered)
+    discovered["openrouter/positive/model"] = replace(
+        discovered["openrouter/positive/model"],
+        reasoning=capabilities,
+        top_p_min=0.99,
+        top_p_max=1.0,
+        top_p_max_inclusive=False,
+    )
+
+    payload = model_catalog._catalog_snapshot_to_payload(replace(snapshot, discovered=discovered))
+
+    assert payload["schema_version"] == 8
+    persisted_spec = payload["snapshot"]["discovered"]["openrouter/positive/model"]
+    assert persisted_spec["top_p_min"] == 0.99
+    assert persisted_spec["top_p_max"] == 1.0
+    assert persisted_spec["top_p_max_inclusive"] is False
+    assert persisted_spec["reasoning"]["provider_default_effort"] == "none"
+    assert model_catalog._catalog_snapshot_from_payload(payload).snapshot_id == snapshot.snapshot_id
+
+
+def test_reader_preserves_recognized_schema_eight_capability_fields(monkeypatch):
+    _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
+    snapshot = _refresh(ModelCatalogService())
+
+    restored = model_catalog._catalog_snapshot_from_payload(_schema_eight_payload(snapshot))
+
+    spec = restored.discovered["openrouter/positive/model"]
+    assert spec.top_p_min == 0.99
+    assert spec.top_p_max == 1.0
+    assert spec.top_p_max_inclusive is False
+    assert spec.reasoning.default_effort == "low"
+    assert spec.reasoning.provider_default_effort == "none"
+
+
+def test_schema_eight_reader_rejects_unknown_model_spec_fields(monkeypatch):
+    _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
+    snapshot = _refresh(ModelCatalogService())
+    payload = _schema_eight_payload(snapshot)
+    payload["snapshot"]["discovered"]["openrouter/positive/model"]["unreviewed_capability"] = True
+
+    with pytest.raises(ModelCatalogSnapshotLoadError, match="is invalid"):
+        model_catalog._catalog_snapshot_from_payload(payload)
+
+
+def test_schema_eight_reader_rejects_invalid_top_p_interval(monkeypatch):
+    _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
+    snapshot = _refresh(ModelCatalogService())
+    payload = _schema_eight_payload(snapshot)
+    payload["snapshot"]["discovered"]["openrouter/positive/model"]["top_p_min"] = 1.0
+
+    with pytest.raises(ModelCatalogSnapshotLoadError, match="invalid rate metadata"):
+        model_catalog._catalog_snapshot_from_payload(payload)
+
+
 def test_snapshot_identity_changes_when_openrouter_payload_changes(monkeypatch):
     _patch_sources(monkeypatch, ref="same-litellm-ref", openrouter=dict(_OPENROUTER_MODELS))
     service = ModelCatalogService()
@@ -3333,6 +3501,25 @@ def test_catalog_refresh_interval_env_requires_positive_integer(monkeypatch):
 def test_catalog_refresh_interval_env_accepts_positive_integer(monkeypatch):
     monkeypatch.setenv("MODEL_CATALOG_REFRESH_INTERVAL_SECONDS", "60")
     assert config_settings._positive_int_env("MODEL_CATALOG_REFRESH_INTERVAL_SECONDS", "21600") == 60
+
+
+def test_catalog_snapshot_writer_schema_defaults_to_seven_and_rejects_unreviewed_values(monkeypatch):
+    monkeypatch.delenv("MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION", raising=False)
+    assert config_settings._model_catalog_snapshot_write_schema_version_env() == 7
+
+    for invalid in ("", "07", "9", " 8"):
+        monkeypatch.setenv("MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION", invalid)
+        with pytest.raises(ValueError, match="must be exactly 7 or 8"):
+            config_settings._model_catalog_snapshot_write_schema_version_env()
+
+
+def test_catalog_status_exposes_reader_fleet_and_writer_activation_versions(monkeypatch):
+    monkeypatch.setattr(config_settings, "MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION", 7)
+
+    status = ModelCatalogService().status()
+
+    assert status["persisted_snapshot_readable_schema_versions"] == [7, 8]
+    assert status["persisted_snapshot_write_schema_version"] == 7
 
 
 def test_status_reports_drift_with_provenance(monkeypatch):
