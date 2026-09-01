@@ -26,11 +26,13 @@ from framework.execution.scoped_runtime import merge_runtime_effective_model_pol
 from framework.goals.feature_policy import is_goal_feature_enabled
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import (
+    MODEL_CAPABILITIES_CONTRACT_VERSION,
     get_agentflow_model_catalog_ids,
     get_model_provider,
     get_model_spec,
     public_rate_table,
     reasoning_capability_payload,
+    sampling_constraints_payload,
     serialize_rate_table,
     sort_model_ids_for_display,
     supported_reasoning_efforts_payload,
@@ -212,7 +214,9 @@ def _model_info_dict(
             "supportsTextVerbosity": spec.supported_text_verbosity is not None,
             "supportsJsonSchemaResponseFormat": spec.supports_json_schema_response_format,
             "supportedSamplingParameters": sorted(spec.supported_sampling_params),
+            "samplingConstraints": sampling_constraints_payload(spec),
         },
+        "capabilityContractVersion": MODEL_CAPABILITIES_CONTRACT_VERSION,
         "supportedReasoningEfforts": supported_reasoning_efforts,
         "defaultReasoningEffort": reasoning.default_effort if reasoning is not None else None,
         "supportedTextVerbosity": list(spec.supported_text_verbosity) if spec.supported_text_verbosity else None,

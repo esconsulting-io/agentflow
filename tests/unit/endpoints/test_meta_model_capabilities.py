@@ -79,8 +79,48 @@ async def test_agent_model_selector_filters_models_without_tool_support(monkeypa
         "presence_penalty",
         "temperature",
     ]
+    assert models[0]["capabilityContractVersion"] == 2
+    assert models[0]["capabilities"]["samplingConstraints"]["temperature"] == {
+        "minimum": "1",
+        "maximum": "1",
+        "minimum_inclusive": True,
+        "maximum_inclusive": True,
+        "default": "1",
+    }
     assert "supportsSamplingParameters" not in models[0]["capabilities"]
     assert "supportsTopP" not in models[0]["capabilities"]
+
+
+async def test_model_payload_publishes_exclusive_top_p_constraint() -> None:
+    model_id = "test/restricted-top-p"
+    set_catalog_model_specs(
+        overrides={},
+        discovered={
+            model_id: ModelSpec(
+                name="Restricted Top P",
+                context_window=128000,
+                provider="test",
+                supports_tools=True,
+                supported_sampling_params=frozenset({"top_p"}),
+                top_p_min=0.99,
+                top_p_max=1.0,
+                top_p_max_inclusive=False,
+                released_at="2026-09-01",
+            )
+        },
+        snapshot_id="catalog:restricted-top-p",
+    )
+    payload = meta._model_info_dict(model_id)
+
+    assert payload is not None
+    assert payload["capabilityContractVersion"] == 2
+    assert payload["capabilities"]["samplingConstraints"]["top_p"] == {
+        "minimum": "0.99",
+        "maximum": "1",
+        "minimum_inclusive": True,
+        "maximum_inclusive": False,
+        "default": "0.99",
+    }
 
 
 async def test_tenant_model_selector_keeps_unpriceable_model_visible_with_a_reason(monkeypatch) -> None:

@@ -41,6 +41,7 @@ from framework.billing.provider_receipts import requires_exact_provider_cost_rec
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_catalog import get_model_catalog_provenance
 from framework.llm.model_registry import (
+    MODEL_CAPABILITIES_CONTRACT_VERSION,
     ReasoningConfig,
     ReasoningEffortValue,
     background_reasoning_for_model,
@@ -53,6 +54,7 @@ from framework.llm.model_registry import (
     is_model_currently_available,
     public_rate_table,
     reasoning_capability_payload,
+    sampling_constraints_payload,
     serialize_rate_table,
     sort_model_ids_for_display,
     supported_reasoning_efforts_payload,
@@ -976,6 +978,7 @@ class LLMReflectionDefaultRequest(BaseModel):
 
 
 class LLMModelOption(BaseModel):
+    capability_contract_version: int = MODEL_CAPABILITIES_CONTRACT_VERSION
     id: str
     provider: str
     name: str
@@ -983,6 +986,10 @@ class LLMModelOption(BaseModel):
     catalog_source: str | None = None
     supports_vision: bool
     supports_tools: bool
+    supports_json_schema_response_format: bool
+    supported_sampling_parameters: list[str]
+    sampling_constraints: dict[str, dict[str, str | bool | None]]
+    supported_text_verbosity: list[str] | None = None
     pricing_mode: Literal["rate_card", "provider_receipt", "unavailable"]
     rate_card_id: str | None = None
     rate_card_source: str | None = None
@@ -1265,6 +1272,12 @@ def _model_option_from_id(
         catalog_source=get_model_catalog_provenance(model_id) or (spec.catalog_source if spec else None),
         supports_vision=supports_vision(model_id),
         supports_tools=supports_tools(model_id),
+        supports_json_schema_response_format=bool(spec and spec.supports_json_schema_response_format),
+        supported_sampling_parameters=sorted(spec.supported_sampling_params) if spec else [],
+        sampling_constraints=sampling_constraints_payload(spec) if spec else {},
+        supported_text_verbosity=(
+            list(spec.supported_text_verbosity) if spec and spec.supported_text_verbosity else None
+        ),
         pricing_mode=availability.pricing_mode,
         cost_per_1k_tokens=public_rate_table(spec.cost_per_1k_tokens) if spec else None,
         cost_per_1k_tokens_exact=(
