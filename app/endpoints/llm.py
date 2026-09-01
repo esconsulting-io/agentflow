@@ -62,6 +62,7 @@ from framework.llm.model_registry import (
 )
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.provider_model_access import (
+    PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
     ProviderCredentialValidationError,
     ProviderModelAccess,
     resolve_provider_model_access,
@@ -1011,9 +1012,6 @@ class LLMModelOptionsResponse(BaseModel):
     byo_credential_models: list[LLMModelOption]
 
 
-_MODEL_OPTIONS_PROVIDER_ACCESS_DEADLINE_SECONDS = 0.75
-
-
 async def _resolve_scope_provider_access(
     service: TenantLLMService,
     *,
@@ -1025,7 +1023,7 @@ async def _resolve_scope_provider_access(
         tenant_id=tenant_id,
         model_ids=model_ids,
         credential_mode=credential_mode,
-        deadline_s=_MODEL_OPTIONS_PROVIDER_ACCESS_DEADLINE_SECONDS,
+        deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
     )
     bedrock_model_ids = [
         model_id for model_id in model_ids if get_model_provider(model_id, default="") == BEDROCK_PROVIDER_ID
@@ -1036,7 +1034,7 @@ async def _resolve_scope_provider_access(
         accessible_ids = await service.get_bedrock_accessible_model_ids(
             tenant_id,
             credential_mode=credential_mode,
-            deadline_s=_MODEL_OPTIONS_PROVIDER_ACCESS_DEADLINE_SECONDS,
+            deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
         )
     except (BedrockModelDiscoveryError, RuntimeError, ValueError):
         access.update(

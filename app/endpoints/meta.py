@@ -36,7 +36,11 @@ from framework.llm.model_registry import (
     supported_reasoning_efforts_payload,
     supports_vision,
 )
-from framework.llm.provider_model_access import ProviderModelAccess, resolve_provider_model_access
+from framework.llm.provider_model_access import (
+    PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
+    ProviderModelAccess,
+    resolve_provider_model_access,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.models.prompt_chips import DEFAULT_PROMPT_CHIPS, effective_prompt_chips, prompt_chip_source
 from framework.services.bedrock_llm import BEDROCK_PROVIDER_ID, BedrockModelDiscoveryError
@@ -230,11 +234,6 @@ def _model_info_dict(
     return model_info
 
 
-# The picker must not wait on a cold provider probe. The fetch is shielded, so
-# a caller that gives up still warms the 30s cache for the next request.
-_PROVIDER_ACCESS_PICKER_DEADLINE_SECONDS = 0.75
-
-
 def catalog_model_payloads() -> list[dict]:
     """Return the full AgentFlow chat catalog without tenant filtering or access probes."""
     available_models: list[dict] = []
@@ -270,7 +269,7 @@ async def tenant_model_payloads(principal: AuthenticatedPrincipal) -> list[dict]
             tenant_id=principal.tenant_name,
             model_ids=list(model_ids),
             credential_mode=policy.mode,
-            deadline_s=_PROVIDER_ACCESS_PICKER_DEADLINE_SECONDS,
+            deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
         ),
         tenant_service.resolve_model_pricing_details(
             principal.tenant_name,
@@ -286,7 +285,7 @@ async def tenant_model_payloads(principal: AuthenticatedPrincipal) -> list[dict]
             accessible_bedrock_ids = await tenant_service.get_bedrock_accessible_model_ids(
                 principal.tenant_name,
                 credential_mode=policy.mode,
-                deadline_s=_PROVIDER_ACCESS_PICKER_DEADLINE_SECONDS,
+                deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
             )
         except (BedrockModelDiscoveryError, RuntimeError, ValueError) as exc:
             logger.warning(
