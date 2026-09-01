@@ -2875,7 +2875,12 @@ def get_known_model_ids() -> list[str]:
 def get_model_category(model: str) -> ModelCategory:
     """Return the runtime and display category for an exact model ID."""
     normalized = model.split("/", 1)[-1].lower()
-    if "embedding" in normalized or normalized.startswith("embed-") or "-embed-" in normalized:
+    if (
+        "embedding" in normalized
+        or normalized.startswith("embed-")
+        or "-embed-" in normalized
+        or ".embed-" in normalized
+    ):
         return "embedding"
     if "rerank" in normalized:
         return "rerank"

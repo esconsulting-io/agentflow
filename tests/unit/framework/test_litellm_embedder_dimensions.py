@@ -33,6 +33,17 @@ def test_default_dimension_resolves_provider_prefixed_model_via_suffix(monkeypat
     assert LiteLLMEmbedder._default_dimension("bedrock/amazon.titan-embed-text-v2:0") == 1024
 
 
+def test_default_dimension_normalizes_bedrock_geo_profile_for_metadata(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(
+        litellm_embedder_module.litellm,
+        "model_cost",
+        {"cohere.embed-v4:0": {"output_vector_size": 1536}},
+        raising=False,
+    )
+
+    assert LiteLLMEmbedder._default_dimension("bedrock/eu.cohere.embed-v4:0") == 1536
+
+
 def test_default_dimension_titan_v2_fallback_without_metadata(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(litellm_embedder_module.litellm, "model_cost", {}, raising=False)
 
@@ -50,3 +61,25 @@ async def test_prepare_model_updates_dimension_after_policy_remap() -> None:
     await embedder.prepare_model("tenant-a")
 
     assert embedder.get_embedding_dimension() == 1024
+
+
+def test_embedding_request_shape_uses_resolved_cohere_model_capabilities() -> None:
+    embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small", dimensions=1536)
+    resolved_model = "bedrock/eu.cohere.embed-v4:0"
+
+    document_kwargs = embedder._document_embedding_kwargs(resolved_model, ["document"])
+    query_kwargs = embedder._query_embedding_kwargs(resolved_model, ["query"])
+
+    assert document_kwargs["dimensions"] == 1536
+    assert document_kwargs["input_type"] == "search_document"
+    assert query_kwargs["dimensions"] == 1536
+    assert query_kwargs["input_type"] == "search_query"
+
+
+def test_embedding_request_shape_drops_configured_input_type_after_symmetric_remap() -> None:
+    embedder = LiteLLMEmbedder(model="cohere/embed-english-v3.0", dimensions=1536)
+
+    kwargs = embedder._query_embedding_kwargs("openai/text-embedding-3-small", ["query"])
+
+    assert kwargs["dimensions"] == 1536
+    assert "input_type" not in kwargs

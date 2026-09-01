@@ -93,11 +93,11 @@ from framework.services.tenant_external_api_key_service import (
     is_external_api_key_provider,
 )
 from framework.services.tenant_llm_service import (
-    SUPPORTED_EMBEDDING_MODEL_IDS,
     ResolvedModelPricing,
     TenantLLMService,
     TenantModelPolicyError,
     get_supported_byo_model_ids,
+    get_supported_embedding_model_ids,
     get_supported_provider_ids,
     get_tenant_llm_service,
     is_supported_provider_id,
@@ -1345,6 +1345,7 @@ async def _model_options_for_tenant(
 ) -> tuple[list[LLMModelOption], list[LLMModelOption]]:
     service = get_tenant_llm_service()
     supported_model_ids = get_supported_byo_model_ids()
+    supported_embedding_model_ids = set(get_supported_embedding_model_ids())
     if refresh_bedrock:
         discovered_model_ids = {
             model.id for model in await service.discover_tenant_bedrock_models(tenant_id, refresh=True)
@@ -1365,12 +1366,12 @@ async def _model_options_for_tenant(
         model_id
         for model_id in credential_candidates
         if (
-            model_id in SUPPORTED_EMBEDDING_MODEL_IDS
+            model_id in supported_embedding_model_ids
             or is_model_currently_available(model_id)
             or is_catalog_model(model_id)
             or model_id in discovered_model_ids
         )
-        and (get_model_category(model_id) != "embedding" or model_id in SUPPORTED_EMBEDDING_MODEL_IDS)
+        and (get_model_category(model_id) != "embedding" or model_id in supported_embedding_model_ids)
         and (get_model_category(model_id) != "chat" or supports_tools(model_id))
     }
     agentflow_catalog_models = [_model_option_from_id(model_id) for model_id in get_model_access_catalog_ids()]

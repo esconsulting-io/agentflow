@@ -131,11 +131,15 @@ _OPENAI_EMBEDDING_MODEL_IDS = (
     "openai/text-embedding-3-large",
     "openai/text-embedding-ada-002",
 )
-SUPPORTED_EMBEDDING_MODEL_IDS = (
+_CURATED_EMBEDDING_MODEL_IDS = (
     *_OPENAI_EMBEDDING_MODEL_IDS,
     "bedrock/amazon.titan-embed-text-v2:0",
     "openrouter/openai/text-embedding-3-small",
 )
+# Backward-compatible snapshot of the framework-owned embedding IDs. Runtime
+# consumers must use get_supported_embedding_model_ids() so extension models
+# registered after this module is imported are visible.
+SUPPORTED_EMBEDDING_MODEL_IDS = _CURATED_EMBEDDING_MODEL_IDS
 
 
 def _platform_bedrock_default_chain_components(region: str) -> dict[str, str]:
@@ -180,11 +184,6 @@ EXTRA_BYO_MODELS_BY_PROVIDER: dict[str, frozenset[str]] = {
     "bedrock": frozenset({"bedrock/amazon.titan-embed-text-v2:0"}),
     "openrouter": frozenset({"openrouter/openai/text-embedding-3-small"}),
 }
-_PLATFORM_NON_CHAT_MODEL_IDS = frozenset(
-    model
-    for model in [*get_supported_model_ids(), DEFAULT_EMBEDDING_MODEL]
-    if model and get_model_category(model) != "chat"
-)
 __all__ = [
     "BEDROCK_AUTH_MODE_API_KEY",
     "BEDROCK_AUTH_MODE_AWS_CREDENTIALS",
@@ -207,6 +206,7 @@ __all__ = [
     "bedrock_litellm_params",
     "cached_tenant_litellm_credentials",
     "get_supported_byo_model_ids",
+    "get_supported_embedding_model_ids",
     "get_supported_provider_ids",
     "get_tenant_llm_service",
     "invalidate_tenant_litellm_credentials",
@@ -520,6 +520,7 @@ def resolve_guardrail_model_from_policy(
 
 def get_supported_byo_model_ids(provider: str | None = None) -> list[str]:
     """Return model IDs accepted in persisted BYO policy allowlists."""
+    supported_embedding_model_ids = set(get_supported_embedding_model_ids())
     model_ids = set(get_known_model_ids())
     for extra_models in EXTRA_BYO_MODELS_BY_PROVIDER.values():
         model_ids.update(extra_models)
@@ -530,14 +531,30 @@ def get_supported_byo_model_ids(provider: str | None = None) -> list[str]:
         model_ids = {
             model
             for model in model_ids
-            if get_model_provider(model, default="") != BEDROCK_PROVIDER_ID or model in SUPPORTED_EMBEDDING_MODEL_IDS
+            if get_model_provider(model, default="") != BEDROCK_PROVIDER_ID or model in supported_embedding_model_ids
         }
     model_ids = {
         model
         for model in model_ids
-        if model in SUPPORTED_EMBEDDING_MODEL_IDS or is_model_currently_available(model) or is_catalog_model(model)
+        if model in supported_embedding_model_ids or is_model_currently_available(model) or is_catalog_model(model)
     }
     return sort_model_ids_for_display(model_ids)
+
+
+def get_supported_embedding_model_ids() -> tuple[str, ...]:
+    """Return framework and extension code-owned embedding model IDs."""
+    model_ids = set(_CURATED_EMBEDDING_MODEL_IDS)
+    model_ids.update(model for model in get_supported_model_ids() if get_model_category(model) == "embedding")
+    return tuple(sort_model_ids_for_display(model_ids))
+
+
+def _get_platform_non_chat_model_ids() -> frozenset[str]:
+    """Return code-owned non-chat IDs, including models registered by extensions."""
+    return frozenset(
+        model
+        for model in [*get_supported_model_ids(), *get_supported_embedding_model_ids()]
+        if model and get_model_category(model) != "chat"
+    )
 
 
 def get_supported_provider_ids() -> frozenset[str]:
@@ -858,7 +875,7 @@ class TenantLLMService:
             models,
             field_name="enabled_embedding_models",
             item_label="enabled embedding model",
-            supported_ids=set(SUPPORTED_EMBEDDING_MODEL_IDS),
+            supported_ids=set(get_supported_embedding_model_ids()),
         )
         if len(validated) != 1:
             raise ValueError("Select exactly one embedding model.")
@@ -870,7 +887,7 @@ class TenantLLMService:
 
     async def validate_explicit_embedding_model(self, tenant_id: str | None, model: str) -> None:
         """Validate a KB-pinned embedding model without applying the tenant default."""
-        if model not in SUPPORTED_EMBEDDING_MODEL_IDS:
+        if model not in get_supported_embedding_model_ids():
             raise TenantModelPolicyError(f"Unsupported embedding model '{model}'.")
 
         if not tenant_id:
@@ -1375,7 +1392,7 @@ class TenantLLMService:
 
         if not any(
             get_model_category(model) == "embedding" and policy.is_model_enabled(model)
-            for model in SUPPORTED_EMBEDDING_MODEL_IDS
+            for model in get_supported_embedding_model_ids()
         ):
             raise ValueError(
                 "BYO mode requires at least one supported embedding model so knowledge base ingestion and search "
@@ -1975,8 +1992,8 @@ class TenantLLMService:
         policy = effective_policy if effective_policy is not None else await self.get_model_policy(tenant_id)
         requested_category = get_model_category(requested)
         requested_known = (
-            requested in _PLATFORM_NON_CHAT_MODEL_IDS
-            or requested in SUPPORTED_EMBEDDING_MODEL_IDS
+            requested in _get_platform_non_chat_model_ids()
+            or requested in get_supported_embedding_model_ids()
             or is_agentflow_model_catalog_id(requested)
             or (policy.uses_byo and requested in policy.allowed_models)
         )
@@ -2037,7 +2054,7 @@ class TenantLLMService:
         elif requested_category == "embedding":
             candidate_model_ids = policy.enabled_embedding_models
         else:
-            candidate_model_ids = _PLATFORM_NON_CHAT_MODEL_IDS
+            candidate_model_ids = _get_platform_non_chat_model_ids()
         candidates = [
             candidate
             for candidate in sort_model_ids_for_display(candidate_model_ids)

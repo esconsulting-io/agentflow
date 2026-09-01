@@ -20,6 +20,7 @@ Benefits:
 
 import asyncio
 from collections import OrderedDict
+import contextlib
 from datetime import datetime, timezone
 import time
 from typing import Any
@@ -28,6 +29,10 @@ import uuid
 import litellm
 from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 
+from framework.billing.bedrock_billing_dimensions import (
+    BedrockBillingDimensionError,
+    bedrock_pricing_model_id,
+)
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.billing.provider_receipts import (
     PROVIDER_COST_RECEIPT_HIDDEN_KEY,
@@ -138,7 +143,9 @@ class LiteLLMEmbedder(BaseEmbedder):
         self.resolve_tenant_model_policy = resolve_tenant_model_policy
         self._embedding_dim = self._dimension_for_model(model)
 
-        # Detect if model supports asymmetric embeddings
+        # Retain configured-model introspection for compatibility. Request
+        # shaping checks the resolved effective model on every call because a
+        # tenant policy can remap this model to a different provider.
         self.supports_input_type = self._check_input_type_support(model)
 
         # LRU cache for query embeddings, keyed by (model, query). Including
@@ -358,8 +365,16 @@ class LiteLLMEmbedder(BaseEmbedder):
         Prefer LiteLLM's model metadata when available to avoid stale hardcoded
         mappings as providers add new embedding model variants.
         """
-        # Prefer LiteLLM metadata first (works for provider-prefixed model ids too).
-        for candidate in model_cost_candidates(model):
+        # Prefer LiteLLM metadata first (works for provider-prefixed model ids
+        # and Bedrock geo/global inference-profile ids).
+        metadata_models = [model]
+        if model.startswith(("bedrock/", "bedrock/converse/")):
+            with contextlib.suppress(BedrockBillingDimensionError):
+                metadata_models.append(bedrock_pricing_model_id(model))
+        candidates = dict.fromkeys(
+            candidate for metadata_model in metadata_models for candidate in model_cost_candidates(metadata_model)
+        )
+        for candidate in candidates:
             data = litellm.model_cost.get(candidate, {})
             output_vector_size = data.get("output_vector_size")
             if isinstance(output_vector_size, int) and output_vector_size > 0:
@@ -384,7 +399,8 @@ class LiteLLMEmbedder(BaseEmbedder):
 
     @staticmethod
     def _supports_dimensions(model: str) -> bool:
-        return "text-embedding-3" in model.lower()
+        normalized = model.lower()
+        return "text-embedding-3" in normalized or "cohere.embed-v4" in normalized
 
     async def initialize(self) -> None:
         """Initialize embedder (no-op — dimension is resolved from model name)."""
@@ -489,21 +505,7 @@ class LiteLLMEmbedder(BaseEmbedder):
         """
 
         require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
-        kwargs = {
-            "model": resolved_model.model,
-            "input": documents,
-            "encoding_format": self.encoding_format,
-        }
-
-        if self.dimensions and self._supports_dimensions(resolved_model.model):
-            kwargs["dimensions"] = self.dimensions
-
-        # Add input_type for asymmetric models (improves recall 10-15%)
-        if self.supports_input_type:
-            if "cohere" in resolved_model.model.lower():
-                kwargs["input_type"] = "search_document"
-            elif "voyage" in resolved_model.model.lower():
-                kwargs["input_type"] = "document"
+        kwargs = self._document_embedding_kwargs(resolved_model.model, documents)
 
         if budget_reservations is None:
             budget_reservations = await reserve_tenant_budget_capacity(tenant_id)
@@ -599,7 +601,7 @@ class LiteLLMEmbedder(BaseEmbedder):
                 raise_on_exhaustion=False,
             )
 
-    def _query_embedding_kwargs(self, resolved_model: str, inputs: list[str]) -> dict[str, Any]:
+    def _embedding_kwargs(self, resolved_model: str, inputs: list[str]) -> dict[str, Any]:
         kwargs: dict[str, Any] = {
             "model": resolved_model,
             "input": inputs,
@@ -609,7 +611,23 @@ class LiteLLMEmbedder(BaseEmbedder):
         if self.dimensions and self._supports_dimensions(resolved_model):
             kwargs["dimensions"] = self.dimensions
 
-        if self.supports_input_type:
+        return kwargs
+
+    def _document_embedding_kwargs(self, resolved_model: str, inputs: list[str]) -> dict[str, Any]:
+        kwargs = self._embedding_kwargs(resolved_model, inputs)
+
+        if self._check_input_type_support(resolved_model):
+            if "cohere" in resolved_model.lower():
+                kwargs["input_type"] = "search_document"
+            elif "voyage" in resolved_model.lower():
+                kwargs["input_type"] = "document"
+
+        return kwargs
+
+    def _query_embedding_kwargs(self, resolved_model: str, inputs: list[str]) -> dict[str, Any]:
+        kwargs = self._embedding_kwargs(resolved_model, inputs)
+
+        if self._check_input_type_support(resolved_model):
             if "cohere" in resolved_model.lower():
                 kwargs["input_type"] = "search_query"
             elif "voyage" in resolved_model.lower():
@@ -745,7 +763,7 @@ class LiteLLMEmbedder(BaseEmbedder):
 
         logger.debug(
             f"Embedded query via LiteLLM ({self.model})"
-            + (f" with input_type={kwargs.get('input_type')}" if self.supports_input_type else "")
+            + (f" with input_type={kwargs.get('input_type')}" if "input_type" in kwargs else "")
         )
 
         return embedding
