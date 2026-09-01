@@ -5,18 +5,26 @@ Provides utilities for image processing, encoding, and analysis for vision model
 """
 
 import base64
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlparse
+import warnings
 
 from PIL import Image
 
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.timeout_utils import run_with_timeout
 from framework.vision.types import (
     AUTO_HIGH_DETAIL_FILE_SIZE_THRESHOLD,
     AUTO_HIGH_DETAIL_SIZE_THRESHOLD,
     IMAGE_MIME_TYPES,
+    IMAGE_PROCESSING_TIMEOUT_SECONDS,
+    MAX_IMAGE_DIMENSION,
+    MAX_IMAGE_FRAMES,
+    MAX_IMAGE_PIXELS,
     MAX_IMAGE_SIZE,
+    MAX_IMAGE_TOTAL_PIXELS,
 )
 
 logger = get_logger()
@@ -25,6 +33,96 @@ logger = get_logger()
 # without evicting between turns. Worst case: 16 * MAX_IMAGE_SIZE * 1.33 ≈ 425 MB;
 # typical images keep this well under 50 MB.
 _ENCODE_CACHE_MAXSIZE = 16
+
+_PIL_FORMAT_BY_EXTENSION = {
+    ".jpg": "JPEG",
+    ".jpeg": "JPEG",
+    ".png": "PNG",
+    ".webp": "WEBP",
+    ".gif": "GIF",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ImageMetadata:
+    """Validated metadata for an image that is safe to forward to vision."""
+
+    width: int
+    height: int
+    format: str
+    frame_count: int
+
+
+def inspect_image_file(file_path: str, *, max_file_size: int = MAX_IMAGE_SIZE) -> ImageMetadata:
+    """Decode and validate an image within AgentFlow's resource ceilings.
+
+    The extension selects the only Pillow decoder allowed for the file. Header
+    checks run before pixel allocation, then ``verify`` and ``load`` reject
+    malformed or truncated content before it can be forwarded to a provider.
+    """
+    path = Path(file_path)
+    if not path.exists():
+        raise ValueError("Image file does not exist")
+
+    file_size = path.stat().st_size
+    if file_size <= 0:
+        raise ValueError("Image file is empty")
+    if file_size > max_file_size:
+        raise ValueError(f"Image exceeds the {max_file_size:,}-byte limit")
+
+    expected_format = _PIL_FORMAT_BY_EXTENSION.get(path.suffix.lower())
+    if expected_format is None:
+        raise ValueError("Unsupported image format")
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(path, formats=[expected_format]) as image:
+                width, height = image.size
+                format_name = image.format or "unknown"
+                frame_count = int(getattr(image, "n_frames", 1))
+
+                if format_name != expected_format:
+                    raise ValueError("Image content does not match its file extension")
+                if width <= 0 or height <= 0:
+                    raise ValueError("Image dimensions must be positive")
+                if width > MAX_IMAGE_DIMENSION or height > MAX_IMAGE_DIMENSION:
+                    raise ValueError(f"Image dimensions exceed {MAX_IMAGE_DIMENSION:,} pixels")
+
+                pixels_per_frame = width * height
+                if pixels_per_frame > MAX_IMAGE_PIXELS:
+                    raise ValueError(f"Image exceeds the {MAX_IMAGE_PIXELS:,}-pixel limit")
+                if frame_count <= 0 or frame_count > MAX_IMAGE_FRAMES:
+                    raise ValueError(f"Image exceeds the {MAX_IMAGE_FRAMES}-frame limit")
+                if pixels_per_frame * frame_count > MAX_IMAGE_TOTAL_PIXELS:
+                    raise ValueError(f"Image exceeds the {MAX_IMAGE_TOTAL_PIXELS:,}-total-pixel limit")
+
+                image.verify()
+
+            # ``verify`` intentionally invalidates its image object. Reopen and
+            # decode every accepted frame so truncated pixel data cannot pass a
+            # header-only check and reach the vision provider.
+            with Image.open(path, formats=[expected_format]) as image:
+                for frame_index in range(frame_count):
+                    image.seek(frame_index)
+                    image.load()
+
+    except Exception as exc:  # noqa: BLE001 - the untrusted decoder boundary must fail closed
+        raise ValueError("Invalid or unsafe image file") from exc
+
+    return ImageMetadata(width=width, height=height, format=format_name, frame_count=frame_count)
+
+
+async def inspect_image_file_async(file_path: str, *, max_file_size: int = MAX_IMAGE_SIZE) -> ImageMetadata:
+    """Inspect an image off the event loop with a bounded request wait."""
+    return await run_with_timeout(
+        inspect_image_file,
+        file_path,
+        max_file_size=max_file_size,
+        timeout=IMAGE_PROCESSING_TIMEOUT_SECONDS,
+        timeout_type="file_operations",
+        wrap_errors=False,
+    )
 
 
 @lru_cache(maxsize=_ENCODE_CACHE_MAXSIZE)
@@ -67,8 +165,8 @@ def get_image_size(file_path: str) -> tuple[int, int]:
         Tuple of (width, height). Returns (1024, 1024) as fallback.
     """
     try:
-        with Image.open(file_path) as img:
-            return img.size
+        metadata = inspect_image_file(file_path)
+        return (metadata.width, metadata.height)
     except (OSError, ValueError) as e:
         # Real decode/read failure — surface so it's diagnosable rather than
         # silently pretending the image is 1024x1024.
@@ -152,25 +250,18 @@ def validate_image_file(file_path: str) -> bool:
         True if file is valid for vision processing
     """
     try:
-        # Check file exists
-        path = Path(file_path)
-        if not path.exists():
-            return False
-
-        # Check file size
-        file_size = path.stat().st_size
-        if file_size > MAX_IMAGE_SIZE:
-            logger.warning(f"Image too large for vision API: {file_size:,} bytes")
-            return False
-
-        # Check file extension
-        ext = Path(file_path).suffix.lower()
-        if ext not in IMAGE_MIME_TYPES:
-            logger.warning(f"Unsupported image format: {ext}")
-            return False
-
+        inspect_image_file(file_path)
         return True
+    except (ConnectionError, TimeoutError, ValueError, OSError):
+        logger.warning(f"Image file failed validation: {file_path}")
+        return False
 
-    except (ConnectionError, TimeoutError, ValueError, OSError) as e:
-        logger.error(f"Error validating image file: {e}")
+
+async def validate_image_file_async(file_path: str) -> bool:
+    """Validate image contents without blocking the request event loop."""
+    try:
+        await inspect_image_file_async(file_path)
+        return True
+    except (ConnectionError, TimeoutError, ValueError, OSError):
+        logger.warning(f"Image file failed validation: {file_path}")
         return False

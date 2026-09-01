@@ -7,7 +7,8 @@ from PIL import Image
 import pytest
 
 from framework.attachments.ingestion import count_attachment_tokens
-from framework.attachments.parsers import MAX_IMAGE_SIZE, CSVParser, ImageParser, JSONParser, TextParser, get_parser
+from framework.attachments.parsers import CSVParser, ImageParser, JSONParser, TextParser, get_parser
+from framework.vision.types import MAX_IMAGE_SIZE
 
 pytestmark = [pytest.mark.core]
 
@@ -106,7 +107,8 @@ async def test_image_parser_skips_vision_for_images_over_provider_limit(tmp_path
 
     result = await parser.parse(str(file_path))
 
-    assert result["summary"].startswith("Image: large.png")
+    assert result["summary"] == "Image: large.png (100x100, PNG)"
+    assert result["structured"] == {"width": 100, "height": 100, "format": "PNG"}
 
 
 def test_get_parser_rejects_unsupported_file_type():
