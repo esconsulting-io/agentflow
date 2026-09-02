@@ -80,10 +80,14 @@ def _policy(*, enabled: set[str], default_reflection_model: str | None = None) -
 
 def _patch_policy(monkeypatch: pytest.MonkeyPatch, policy: TenantModelPolicy) -> AsyncMock:
     get_policy = AsyncMock(return_value=policy)
+    require_entitlement = AsyncMock(return_value=None)
     monkeypatch.setattr(
         tenant_llm_service_module,
         "get_tenant_llm_service",
-        lambda: SimpleNamespace(get_model_policy=get_policy),
+        lambda: SimpleNamespace(
+            get_model_policy=get_policy,
+            _require_provider_model_entitlement=require_entitlement,
+        ),
     )
     return get_policy
 

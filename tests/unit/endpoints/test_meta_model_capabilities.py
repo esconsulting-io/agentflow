@@ -12,9 +12,14 @@ from framework.llm.model_registry import (
     set_catalog_model_specs,
     set_model_catalog_ready,
 )
+from framework.llm.provider_model_access import ProviderModelAccess
 from framework.services.tenant_llm_service import ResolvedModelPricing, TenantModelPolicy
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.mock_only, pytest.mark.asyncio]
+
+
+async def _allow_provider_access(*, model_ids: list[str], **_kwargs) -> dict[str, ProviderModelAccess]:
+    return {model_id: ProviderModelAccess(accessible=True) for model_id in model_ids}
 
 
 async def test_agent_model_selector_filters_models_without_tool_support(monkeypatch) -> None:
@@ -59,6 +64,7 @@ async def test_agent_model_selector_filters_models_without_tool_support(monkeypa
             return {model_id: ResolvedModelPricing(priceable=True) for model_id in model_ids}
 
     monkeypatch.setattr(meta, "get_tenant_llm_service", lambda: _TenantService())
+    monkeypatch.setattr(meta, "resolve_provider_model_access", _allow_provider_access)
 
     models = await meta.list_available_models(
         scope="tenant",
@@ -109,6 +115,7 @@ async def test_tenant_model_selector_keeps_unpriceable_model_visible_with_a_reas
             return {model_id: ResolvedModelPricing(priceable=model_id == priced_model) for model_id in model_ids}
 
     monkeypatch.setattr(meta, "get_tenant_llm_service", lambda: _TenantService())
+    monkeypatch.setattr(meta, "resolve_provider_model_access", _allow_provider_access)
 
     models = await meta.list_available_models(
         scope="tenant",

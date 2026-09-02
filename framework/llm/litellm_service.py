@@ -2055,7 +2055,15 @@ def _provider_request_rate_dimensions(
     service_tier: str | None,
 ) -> dict[str, str]:
     """Capture provider price selectors before any network dispatch."""
-    dimensions = {"service_tier": service_tier} if service_tier is not None else {}
+    # An omitted provider tier means ordinary synchronous/default pricing.  It
+    # must still be explicit at the rate-card boundary: providers such as
+    # Anthropic publish both default and batch rows, so leaving the dimension
+    # absent makes an otherwise valid card look ambiguous and blocks dispatch
+    # even though catalog eligibility resolved the same card as priceable.
+    normalized_tier = (service_tier or "default").lower()
+    dimensions = {
+        "service_tier": ("default" if normalized_tier in {"auto", "default", "standard"} else normalized_tier)
+    }
     reasoning_effort = params.get("reasoning_effort")
     if reasoning_effort is None and isinstance(params.get("reasoning"), dict):
         reasoning_effort = params["reasoning"].get("effort")
@@ -2072,8 +2080,6 @@ def _provider_request_rate_dimensions(
     except BedrockBillingDimensionError as exc:
         raise LLMUsageAccountingError(str(exc)) from exc
     dimensions.update(bedrock_dimensions.as_request_dimensions())
-    normalized_tier = dimensions.get("service_tier", "default").lower()
-    dimensions["service_tier"] = "default" if normalized_tier in {"auto", "default", "standard"} else normalized_tier
     return dimensions
 
 

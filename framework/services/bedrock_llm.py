@@ -8,7 +8,7 @@ import time
 from typing import Any, Literal, cast
 
 import boto3
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 import httpx
 
 from framework.llm.model_registry import (
@@ -21,6 +21,7 @@ from framework.security.fingerprints import credential_fingerprint
 
 _BEDROCK_MODEL_DISCOVERY_CACHE_TTL = 300
 _BEDROCK_MODEL_DISCOVERY_CACHE_MAX = 500
+BEDROCK_MODEL_DISCOVERY_DEADLINE_SECONDS = 5.0
 
 BEDROCK_PROVIDER_ID = "bedrock"
 BEDROCK_AUTH_MODE_API_KEY = "api_key"
@@ -44,6 +45,10 @@ class BedrockCredentialPayload:
 @dataclass(frozen=True)
 class BedrockDiscoveredModel:
     id: str
+
+
+class BedrockModelDiscoveryError(ValueError):
+    """A configured Bedrock provider failed while its exact inventory was read."""
 
 
 def validate_bedrock_auth_mode(
@@ -373,12 +378,16 @@ class BedrockModelDiscovery:
         try:
             client = boto3.client("bedrock", **client_kwargs)
             response = client.list_foundation_models()
+        except NoCredentialsError as exc:
+            raise BedrockModelDiscoveryError("Bedrock AWS credentials are unavailable for model discovery.") from exc
         except (BotoCoreError, ClientError) as exc:
-            raise ValueError("Bedrock model discovery failed for AWS credentials.") from exc
+            raise BedrockModelDiscoveryError("Bedrock model discovery failed for AWS credentials.") from exc
 
         raw_models = response.get("modelSummaries")
         if not isinstance(raw_models, list):
-            raise ValueError("Bedrock model discovery response did not include modelSummaries.")
+            raise BedrockModelDiscoveryError(
+                "Bedrock foundation-model discovery response did not include modelSummaries."
+            )
 
         discovered: list[BedrockDiscoveredModel] = []
         for summary in raw_models:
@@ -410,7 +419,56 @@ class BedrockModelDiscovery:
             if not _is_supported_bedrock_model(model_id):
                 continue
             discovered.append(BedrockDiscoveredModel(id=model_id))
+        discovered.extend(self._discover_bedrock_inference_profiles_sync(client))
         return sort_bedrock_discovered_models(discovered)
+
+    def _discover_bedrock_inference_profiles_sync(self, client: Any) -> list[BedrockDiscoveredModel]:
+        """Return exact active profile IDs visible to these credentials.
+
+        Foundation-model visibility is not evidence that a cross-region
+        inference profile such as ``us.anthropic.*`` is available. Bedrock's
+        ListInferenceProfiles response is already credential- and
+        region-scoped and explicitly describes profiles the caller can use.
+        """
+        list_profiles = getattr(client, "list_inference_profiles", None)
+        if not callable(list_profiles):
+            # Older SDKs cannot establish exact profile access. They may still
+            # discover foundation models, but profile IDs remain unavailable.
+            return []
+
+        discovered: list[BedrockDiscoveredModel] = []
+        next_token: str | None = None
+        while True:
+            request: dict[str, Any] = {"maxResults": 1000}
+            if next_token is not None:
+                request["nextToken"] = next_token
+            try:
+                response = list_profiles(**request)
+            except (BotoCoreError, ClientError) as exc:
+                raise BedrockModelDiscoveryError(
+                    "Bedrock inference-profile discovery failed for AWS credentials."
+                ) from exc
+            summaries = response.get("inferenceProfileSummaries") if isinstance(response, dict) else None
+            if not isinstance(summaries, list):
+                raise BedrockModelDiscoveryError(
+                    "Bedrock inference-profile discovery response did not include inferenceProfileSummaries."
+                )
+            for summary in summaries:
+                if not isinstance(summary, dict) or summary.get("status") != "ACTIVE":
+                    continue
+                raw_profile_id = summary.get("inferenceProfileId")
+                if not isinstance(raw_profile_id, str) or not raw_profile_id:
+                    continue
+                model_id = bedrock_model_id_from_provider_id(raw_profile_id)
+                if _is_supported_bedrock_model(model_id):
+                    discovered.append(BedrockDiscoveredModel(id=model_id))
+            raw_next_token = response.get("nextToken")
+            if raw_next_token is None:
+                break
+            if not isinstance(raw_next_token, str) or not raw_next_token:
+                raise BedrockModelDiscoveryError("Bedrock inference-profile discovery returned an invalid nextToken.")
+            next_token = raw_next_token
+        return discovered
 
     @staticmethod
     def _bedrock_foundation_model_is_available(client: Any, model_id: str) -> bool:

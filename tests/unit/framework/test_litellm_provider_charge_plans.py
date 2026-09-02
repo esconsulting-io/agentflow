@@ -382,6 +382,19 @@ def test_provider_request_rate_dimensions_include_reasoning_effort():
     }
 
 
+def test_provider_request_rate_dimensions_make_omitted_tier_default_explicit():
+    from framework.llm.litellm_service import _provider_request_rate_dimensions
+
+    assert _provider_request_rate_dimensions(
+        model="anthropic/claude-opus-4-6",
+        params={"reasoning_effort": "low"},
+        service_tier=None,
+    ) == {
+        "reasoning_effort": "low",
+        "service_tier": "default",
+    }
+
+
 def test_bedrock_request_dimensions_defer_long_context_tier_until_usage_is_known():
     from framework.llm.litellm_service import _provider_request_rate_dimensions
 

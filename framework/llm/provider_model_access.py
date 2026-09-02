@@ -34,6 +34,9 @@ _OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/key"
 _PROVIDER_MODEL_ACCESS_SUCCESS_TTL_SECONDS = 30.0
 _PROVIDER_MODEL_ACCESS_FAILURE_TTL_SECONDS = 1.0
 _PROVIDER_MODEL_ACCESS_CACHE_MAX_ENTRIES = 512
+# Cold provider probes run concurrently. Three seconds bounds the whole picker
+# request while allowing ordinary TLS/model-list calls to establish access.
+PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS = 3.0
 
 ProviderCredentialMode = Literal["active", "platform", "byo"]
 _ProviderProbeKey = tuple[str, str, str, ProviderCredentialMode]
@@ -74,6 +77,14 @@ class ProviderCredentialValidationError(ValueError):
 
 def _provider_name_for_model(model_id: str) -> str:
     return get_model_provider(model_id, default="unknown") or "unknown"
+
+
+def is_provider_model_access_probe_supported(model_id: str) -> bool:
+    """Return whether Core can verify this model through provider inventory."""
+    provider = _provider_name_for_model(model_id)
+    # Bedrock uses its credential- and region-scoped discovery service rather
+    # than the generic HTTP model-list probes below.
+    return provider == "bedrock" or provider in _PROVIDER_LIST_URLS
 
 
 def _normalize_provider_model_ids(provider: str, payload: Any) -> set[str]:
@@ -307,6 +318,27 @@ def _store_provider_model_access_cache(key: _ProviderProbeKey, provider_model_id
         _provider_model_access_cache.popitem(last=False)
 
 
+def remember_provider_model_access(
+    *,
+    tenant_id: str,
+    provider: str,
+    credential_version_id: str,
+    credential_mode: ProviderCredentialMode,
+    model_ids: set[str],
+) -> None:
+    """Publish an exact inventory produced by a provider-specific verifier.
+
+    Bedrock cannot use the generic HTTP list endpoint, but its exact profile
+    discovery should still feed the same cache-only dispatch entitlement gate.
+    """
+    if not credential_version_id.strip():
+        return
+    _store_provider_model_access_cache(
+        (tenant_id, provider, credential_version_id.strip(), credential_mode),
+        set(model_ids),
+    )
+
+
 async def _fetch_and_cache_provider_model_ids(
     *,
     key: _ProviderProbeKey,
@@ -400,8 +432,6 @@ async def _cached_only_provider_model_ids(
     answer costs nothing there: the gate fails open, so a cold cache simply
     leaves dispatch exactly as it was before the probe existed.
     """
-    if provider not in _PROVIDER_LIST_URLS:
-        return None
     # Resolving credentials just to build the cache key would itself be a
     # database read on a cold credential cache -- a cost paid on the dispatch
     # path for a lookup that is about to miss anyway. Nothing has been probed
@@ -443,9 +473,11 @@ async def resolve_provider_model_access(
 
     ``cached_only`` never issues a provider request, so the caller pays no
     network latency and simply gets ``None`` for anything not already probed.
-    ``deadline_s`` bounds how long a probing caller waits; the in-flight fetch
-    is shielded, so a caller that gives up still warms the cache for the next
-    one. Both degrade to ``None`` -- unknown -- and never to ``False``.
+    ``deadline_s`` bounds how long a probing caller waits for the provider
+    probes collectively, while preserving results from providers that finish
+    before the deadline. Each unfinished in-flight fetch is shielded, so a
+    caller that gives up still warms the cache for the next one. A timed-out
+    provider degrades to ``None`` -- unknown -- and never to ``False``.
     """
     if not model_ids:
         return {}
@@ -453,30 +485,37 @@ async def resolve_provider_model_access(
     providers = {_provider_name_for_model(model_id) for model_id in model_ids}
     sorted_providers = sorted(providers)
     probe = _cached_only_provider_model_ids if cached_only else _cached_provider_model_ids
-    gathered = asyncio.gather(
-        *[
+    probe_tasks = {
+        provider: asyncio.create_task(
             probe(
                 tenant_id=tenant_id,
                 provider=provider,
                 credential_mode=credential_mode,
             )
-            for provider in sorted_providers
-        ],
-        return_exceptions=True,
-    )
+        )
+        for provider in sorted_providers
+    }
     try:
-        provider_lists: list[Any] = (
-            await gathered if deadline_s is None else await asyncio.wait_for(gathered, timeout=deadline_s)
+        completed, pending = await asyncio.wait(probe_tasks.values(), timeout=deadline_s)
+    except asyncio.CancelledError:
+        for task in probe_tasks.values():
+            task.cancel()
+        await asyncio.gather(*probe_tasks.values(), return_exceptions=True)
+        raise
+    for task in pending:
+        task.cancel()
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+
+    listed_by_provider: dict[str, set[str] | None] = {}
+    for provider, task in probe_tasks.items():
+        if task not in completed or task.cancelled():
+            listed_by_provider[provider] = None
+            continue
+        exception = task.exception()
+        listed_by_provider[provider] = _provider_list_probe_result(
+            exception if exception is not None else task.result()
         )
-    except (TimeoutError, asyncio.TimeoutError):
-        provider_lists = [None] * len(sorted_providers)
-    listed_by_provider = dict(
-        zip(
-            sorted_providers,
-            (_provider_list_probe_result(result) for result in provider_lists),
-            strict=True,
-        )
-    )
 
     access: dict[str, ProviderModelAccess] = {}
     for model_id in model_ids:

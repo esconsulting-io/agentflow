@@ -6,10 +6,10 @@ provider excludes stayed in the picker and failed as a raw 404 after dispatch.
 Folding the probe into `resolve_model_dispatch_availability` and the resolve
 gate makes both surfaces agree, and makes the failure actionable before spend.
 
-The direction of that fold matters more than the fold: a definitive exclusion
-hides and blocks, but an unknown answer must change nothing at all. A network
-blip that emptied the model picker would be far worse than the 404 this
-replaces, which is why the probe's failure TTL is one second.
+The direction of that fold depends on the surface: broad configuration views
+retain unknown state, while execution-qualified catalogs fail closed until a
+supported provider returns positive access. Dispatch itself performs no
+provider round trip and enforces any definitive cached exclusion.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from framework.llm.provider_model_access import (
     ProviderModelAccess,
     _provider_model_access_cache,
     _provider_model_access_inflight,
+    remember_provider_model_access,
     resolve_provider_model_access,
 )
 from framework.services.agent_chat_error_classifier import _source_for_category, classify_agent_chat_error
@@ -38,6 +39,7 @@ from framework.services.tenant_llm_service import (
 )
 
 _MODEL = "openai/gpt-5.4-mini"
+_BEDROCK_PROFILE = "bedrock/us.anthropic.claude-sonnet-4-6"
 
 
 def _credentials(version: str = "credential-v1") -> ResolvedLiteLLMCredentials:
@@ -105,6 +107,20 @@ def test_an_unknown_probe_leaves_availability_exactly_as_it_was(
     assert with_probe.available is True
 
 
+def test_execution_catalog_fails_closed_when_supported_provider_access_is_unknown() -> None:
+    availability = resolve_model_dispatch_availability(
+        _MODEL,
+        pricing=_priceable(),
+        credential_mode="byo",
+        provider_access=ProviderModelAccess(accessible=None, reason="probe timed out"),
+        require_provider_access=True,
+    )
+
+    assert availability.available is False
+    assert availability.pricing_mode == "unavailable"
+    assert availability.reason == "probe timed out"
+
+
 @pytest.mark.asyncio
 async def test_dispatch_is_refused_before_the_provider_call_when_the_probe_excludes_the_model() -> None:
     service = TenantLLMService()
@@ -136,6 +152,31 @@ async def test_dispatch_is_refused_before_the_provider_call_when_the_probe_exclu
     )
     assert classification["error_category"] == "model_policy"
     assert classification["error_source"] == _source_for_category("model_policy")
+
+
+@pytest.mark.asyncio
+async def test_exact_bedrock_profile_inventory_feeds_the_cache_only_dispatch_gate() -> None:
+    service = TenantLLMService()
+    remember_provider_model_access(
+        tenant_id="tenant-a",
+        provider="bedrock",
+        credential_version_id="credential-v1",
+        credential_mode="platform",
+        model_ids={"bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0"},
+    )
+
+    with (
+        patch(
+            "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
+            new=AsyncMock(return_value=_credentials()),
+        ),
+        pytest.raises(TenantModelPolicyError, match="claude-sonnet-4-6"),
+    ):
+        await service._require_provider_model_entitlement(
+            "tenant-a",
+            _BEDROCK_PROFILE,
+            credential_mode="platform",
+        )
 
 
 @pytest.mark.asyncio
@@ -227,7 +268,11 @@ async def test_the_resolve_gate_itself_enforces_provider_entitlement() -> None:
         ),
         patch.object(TenantLLMService, "_resolve_policy_model", new=AsyncMock(return_value=resolved)),
     ):
-        await resolve_provider_model_access(tenant_id="tenant-a", model_ids=[_MODEL])
+        await resolve_provider_model_access(
+            tenant_id="tenant-a",
+            model_ids=[_MODEL],
+            credential_mode="platform",
+        )
 
         with pytest.raises(TenantModelPolicyError, match="do not include"):
             await service.resolve_model("tenant-a", _MODEL)
