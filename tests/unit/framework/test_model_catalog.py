@@ -14,7 +14,7 @@ from decimal import Decimal
 import json
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import litellm
@@ -97,6 +97,7 @@ _OPENROUTER_MODELS = {
     },
 }
 _UNSET = object()
+_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS = frozenset({"openai", "anthropic", "google", "xai", "openrouter"})
 _BEDROCK_SOURCE_VERSION = (
     "AmazonBedrockFoundationModels@2026-08-22T00:00:00Z;"
     "pricing-page-extended-access@2025-12-01;sha256:0123456789abcdef01234567"
@@ -187,6 +188,11 @@ def _patch_sources(
     the snapshot-rejection tests keep the production defaults.
     """
     effective_map = dict(_LITELLM_MAP) if raw_map is None else raw_map
+    monkeypatch.setattr(
+        config_settings,
+        "AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS",
+        _PLATFORM_CATALOG_CREDENTIAL_PROVIDERS,
+    )
 
     async def fake_litellm(client):
         return effective_map, ref
@@ -224,15 +230,40 @@ def _refresh(service: ModelCatalogService) -> CatalogSnapshot:
     return asyncio.run(service.refresh())
 
 
-def test_catalog_refresh_uses_platform_secret_authority_for_every_http_provider(monkeypatch):
+def test_catalog_refresh_does_not_resolve_unconfigured_credentials_and_keeps_public_sources(monkeypatch):
+    _patch_sources(monkeypatch, models_dev=_MODELS_DEV)
+    monkeypatch.setattr(config_settings, "AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS", frozenset())
+    resolve_key = AsyncMock(side_effect=AssertionError("unconfigured provider credential resolved"))
+    fetch_xai = AsyncMock(side_effect=AssertionError("unconfigured xAI inventory fetched"))
+    fetch_direct_provider_inventories = Mock(
+        side_effect=AssertionError("unconfigured direct-provider inventory fetched")
+    )
+    received_openrouter_key: list[str | None] = []
+
+    async def fetch_openrouter(_client, *, api_key: str | None):
+        received_openrouter_key.append(api_key)
+        return _OPENROUTER_MODELS
+
+    monkeypatch.setattr(model_catalog, "resolve_platform_provider_api_key", resolve_key)
+    monkeypatch.setattr(model_catalog, "_fetch_xai_models", fetch_xai)
+    monkeypatch.setattr(model_catalog, "_fetch_openrouter_models", fetch_openrouter)
+    monkeypatch.setattr(model_catalog, "_fetch_direct_provider_inventories", fetch_direct_provider_inventories)
+
+    snapshot = _refresh(ModelCatalogService())
+
+    resolve_key.assert_not_awaited()
+    fetch_xai.assert_not_awaited()
+    fetch_direct_provider_inventories.assert_not_called()
+    assert received_openrouter_key == [None]
+    assert snapshot.source_versions["litellm"] != "unavailable"
+    assert snapshot.source_versions["aws_bedrock_price_list"] == _BEDROCK_SOURCE_VERSION
+    assert snapshot.source_versions["openrouter"] != "unavailable"
+    assert snapshot.source_versions["models_dev"] != "unavailable"
+
+
+def test_catalog_refresh_resolves_and_fetches_only_opted_in_authenticated_inventory(monkeypatch):
     _patch_sources(monkeypatch)
-    secret_keys = {
-        "openai": "secret-openai",
-        "anthropic": "secret-anthropic",
-        "google": "secret-google",
-        "xai": "secret-xai",
-        "openrouter": "secret-openrouter",
-    }
+    monkeypatch.setattr(config_settings, "AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS", frozenset({"openai"}))
     resolved_providers: list[str] = []
     secret_managers: list[object] = []
     received_keys: dict[str, str | None] = {}
@@ -240,11 +271,9 @@ def test_catalog_refresh_uses_platform_secret_authority_for_every_http_provider(
     async def resolve_key(provider: str, *, secrets_manager) -> str:
         resolved_providers.append(provider)
         secret_managers.append(secrets_manager)
-        return secret_keys[provider]
+        return "secret-openai"
 
-    async def fetch_xai(_client, *, api_key: str | None):
-        received_keys["xai"] = api_key
-        return _XAI_MODELS
+    fetch_xai = AsyncMock(side_effect=AssertionError("unconfigured xAI inventory fetched"))
 
     async def fetch_openrouter(_client, *, api_key: str | None):
         received_keys["openrouter"] = api_key
@@ -272,9 +301,15 @@ def test_catalog_refresh_uses_platform_secret_authority_for_every_http_provider(
 
     _refresh(ModelCatalogService())
 
-    assert resolved_providers == ["openai", "anthropic", "google", "xai", "openrouter"]
-    assert secret_managers == [secret_managers[0]] * len(secret_keys)
-    assert received_keys == secret_keys
+    assert resolved_providers == ["openai"]
+    assert secret_managers == [secret_managers[0]]
+    fetch_xai.assert_not_awaited()
+    assert received_keys == {
+        "openai": "secret-openai",
+        "anthropic": None,
+        "google": None,
+        "openrouter": None,
+    }
 
 
 @asynccontextmanager

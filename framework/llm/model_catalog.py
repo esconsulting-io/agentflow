@@ -195,6 +195,7 @@ _OVERLAY_FIELDS = (
 # says a provider has no billable cache-creation operation at all.
 _ANTHROPIC_BILLED_PROVIDERS = frozenset({"anthropic", "bedrock"})
 _DIRECT_INVENTORY_PREFIX = {"openai": "openai", "anthropic": "anthropic", "google": "gemini"}
+_PLATFORM_CATALOG_CREDENTIAL_PROVIDER_ORDER = ("openai", "anthropic", "google", "xai", OPENROUTER_PROVIDER_ID)
 _LITELLM_METADATA_ONLY_PROVIDERS = frozenset({"openai", "anthropic", "bedrock", "google", "xai"})
 _LITELLM_DISCOVERY_PROVIDERS = frozenset({"openai", "anthropic", "gemini", "xai", "bedrock", "openrouter"})
 _LITELLM_APP_PROVIDER_BY_ROUTE_PROVIDER = {"gemini": "google"}
@@ -3620,23 +3621,33 @@ class ModelCatalogService:
                 raise ModelCatalogRefreshError(
                     f"LiteLLM map has {len(raw_map)} entries; expected at least {_MIN_LITELLM_MAP_ENTRIES}"
                 )
-            platform_providers = ("openai", "anthropic", "google", "xai", OPENROUTER_PROVIDER_ID)
-            platform_api_keys = dict(
-                zip(
-                    platform_providers,
-                    await asyncio.gather(
-                        *(
-                            resolve_platform_provider_api_key(
-                                provider,
-                                secrets_manager=self._platform_secrets_manager,
-                            )
-                            for provider in platform_providers
-                        )
-                    ),
-                    strict=True,
-                )
+            credential_providers = tuple(
+                provider
+                for provider in _PLATFORM_CATALOG_CREDENTIAL_PROVIDER_ORDER
+                if provider in config_settings.AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS
             )
-            xai_models = await _fetch_xai_models(client, api_key=platform_api_keys["xai"])
+            platform_api_keys: dict[str, str | None] = dict.fromkeys(_PLATFORM_CATALOG_CREDENTIAL_PROVIDER_ORDER)
+            if credential_providers:
+                platform_api_keys.update(
+                    zip(
+                        credential_providers,
+                        await asyncio.gather(
+                            *(
+                                resolve_platform_provider_api_key(
+                                    provider,
+                                    secrets_manager=self._platform_secrets_manager,
+                                )
+                                for provider in credential_providers
+                            )
+                        ),
+                        strict=True,
+                    )
+                )
+            xai_models = (
+                await _fetch_xai_models(client, api_key=platform_api_keys["xai"])
+                if "xai" in credential_providers
+                else None
+            )
             openrouter_models = await _fetch_openrouter_models(
                 client,
                 api_key=platform_api_keys[OPENROUTER_PROVIDER_ID],
@@ -3656,21 +3667,22 @@ class ModelCatalogService:
                 safe_increment("model_catalog.provider_pricing_unavailable", tags=["provider:bedrock"])
                 bedrock_price_list = None
 
-        try:
-            direct_provider_inventories = await asyncio.to_thread(
-                _fetch_direct_provider_inventories,
-                openai_api_key=platform_api_keys["openai"],
-                anthropic_api_key=platform_api_keys["anthropic"],
-                gemini_api_key=platform_api_keys["google"],
-            )
-        except Exception as exc:  # noqa: BLE001 - source failures retain the committed provider partitions
-            logger.warning(
-                f"First-party direct-provider inventory refresh failed: {exc}",
-                event="model_catalog.source_error",
-                data={"source": "direct_provider_inventories"},
-            )
-            safe_increment("model_catalog.source_error", tags=["source:direct_provider_inventories"])
-            direct_provider_inventories = {}
+        direct_provider_inventories: dict[str, ProviderCatalogSourceResult] = {}
+        if any(provider in credential_providers for provider in _DIRECT_INVENTORY_PREFIX):
+            try:
+                direct_provider_inventories = await asyncio.to_thread(
+                    _fetch_direct_provider_inventories,
+                    openai_api_key=platform_api_keys["openai"],
+                    anthropic_api_key=platform_api_keys["anthropic"],
+                    gemini_api_key=platform_api_keys["google"],
+                )
+            except Exception as exc:  # noqa: BLE001 - source failures retain the committed provider partitions
+                logger.warning(
+                    f"First-party direct-provider inventory refresh failed: {exc}",
+                    event="model_catalog.source_error",
+                    data={"source": "direct_provider_inventories"},
+                )
+                safe_increment("model_catalog.source_error", tags=["source:direct_provider_inventories"])
 
         canonical_ids = get_supported_model_ids()
         static_model_ids = set(canonical_ids)

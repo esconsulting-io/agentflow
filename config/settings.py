@@ -78,6 +78,7 @@ def _installation_id_env(control_database_url: str) -> str:
 
 
 _STANDARD_LIST_DIRECT_PROVIDER_IDS = frozenset({"anthropic", "bedrock", "google", "openai", "xai"})
+_PLATFORM_CATALOG_CREDENTIAL_PROVIDER_IDS = frozenset({"anthropic", "google", "openai", "openrouter", "xai"})
 
 
 def _platform_standard_list_pricing_providers() -> frozenset[str]:
@@ -102,6 +103,26 @@ def _platform_standard_list_pricing_providers() -> frozenset[str]:
 def platform_provider_pricing_authorization(provider: str) -> Literal["standard_list", "scope_bound"]:
     """Return the operator-authorized pricing policy for one platform provider account."""
     return "standard_list" if provider in AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS else "scope_bound"
+
+
+def _platform_catalog_credential_providers() -> frozenset[str]:
+    """Read providers whose platform credentials may enrich the global model catalog."""
+    name = "AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS"
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return frozenset()
+    providers = raw.split(",")
+    if any(not provider or provider != provider.strip() or provider != provider.lower() for provider in providers):
+        raise ValueError(f"{name} must be a comma-separated list of exact lowercase provider IDs")
+    if len(set(providers)) != len(providers):
+        raise ValueError(f"{name} cannot contain duplicate provider IDs")
+    unsupported = sorted(set(providers) - _PLATFORM_CATALOG_CREDENTIAL_PROVIDER_IDS)
+    if unsupported:
+        raise ValueError(
+            f"{name} supports only authenticated catalog providers "
+            f"{sorted(_PLATFORM_CATALOG_CREDENTIAL_PROVIDER_IDS)}; got {unsupported}"
+        )
+    return frozenset(providers)
 
 
 def _positive_finite_float_env(name: str, default: str) -> float:
@@ -396,6 +417,7 @@ MODEL_CATALOG_LITELLM_PROJECTION_ENABLED = os.getenv(
 AGENTFLOW_CONTROL_DATABASE_URL = os.getenv("AGENTFLOW_CONTROL_DATABASE_URL", "").strip()
 AGENTFLOW_INSTALLATION_ID = _installation_id_env(AGENTFLOW_CONTROL_DATABASE_URL)
 AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS = _platform_standard_list_pricing_providers()
+AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS = _platform_catalog_credential_providers()
 AGENTFLOW_RUNTIME_DIR = os.getenv("AGENTFLOW_RUNTIME_DIR", "/tmp/agentflow").strip() or "/tmp/agentflow"
 MODEL_CATALOG_SNAPSHOT_PATH = os.getenv(
     "MODEL_CATALOG_SNAPSHOT_PATH", os.path.join(AGENTFLOW_RUNTIME_DIR, "model_catalog_snapshot.json")
@@ -966,6 +988,7 @@ __all__ = [
     "AGENTFLOW_RUNTIME_DIR",
     "AGENTFLOW_CONTROL_DATABASE_URL",
     "AGENTFLOW_INSTALLATION_ID",
+    "AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS",
     "AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS",
     "MODEL_CATALOG_SNAPSHOT_PATH",
     "MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION",
