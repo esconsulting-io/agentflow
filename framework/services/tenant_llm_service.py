@@ -2240,6 +2240,7 @@ class TenantLLMService:
         self,
         tenant_id: str,
         *,
+        model_ids: Sequence[str],
         credential_mode: Literal["platform", "byo"],
         deadline_s: float = BEDROCK_MODEL_DISCOVERY_DEADLINE_SECONDS,
     ) -> frozenset[str]:
@@ -2255,6 +2256,7 @@ class TenantLLMService:
                 asyncio.shield(
                     self._discover_bedrock_accessible_model_ids(
                         tenant_id,
+                        model_ids=model_ids,
                         credential_mode=credential_mode,
                     )
                 ),
@@ -2269,6 +2271,7 @@ class TenantLLMService:
         self,
         tenant_id: str,
         *,
+        model_ids: Sequence[str],
         credential_mode: Literal["platform", "byo"],
     ) -> frozenset[str]:
         resolved = await self.resolve_litellm_credentials(
@@ -2301,7 +2304,11 @@ class TenantLLMService:
             ),
         )
         cache_owner = resolved.billing_scope_id or tenant_id
-        discovered = await self._bedrock_discovery.discover_cached(cache_owner, payload)
+        discovered = await self._bedrock_discovery.discover_cached(
+            cache_owner,
+            payload,
+            target_model_ids=model_ids,
+        )
         accessible_ids = bedrock_discovered_model_id_set(discovered)
         credential_version_id = resolved.credential_version_id
         if isinstance(credential_version_id, str) and credential_version_id.strip():

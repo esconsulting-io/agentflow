@@ -284,6 +284,7 @@ async def tenant_model_payloads(principal: AuthenticatedPrincipal) -> list[dict]
         try:
             accessible_bedrock_ids = await tenant_service.get_bedrock_accessible_model_ids(
                 principal.tenant_name,
+                model_ids=bedrock_model_ids,
                 credential_mode=policy.mode,
                 deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
             )

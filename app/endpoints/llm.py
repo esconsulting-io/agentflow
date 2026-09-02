@@ -1033,6 +1033,7 @@ async def _resolve_scope_provider_access(
     try:
         accessible_ids = await service.get_bedrock_accessible_model_ids(
             tenant_id,
+            model_ids=bedrock_model_ids,
             credential_mode=credential_mode,
             deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
         )

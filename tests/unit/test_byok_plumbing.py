@@ -535,7 +535,10 @@ class TestResolveLiteLLMCredentials:
         assert resolved.params == {"aws_region_name": "us-east-1", "api_key": "bedrock-api-key"}
 
     async def test_bedrock_byo_aws_credentials_return_aws_fields(self, service):
-        from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+        from framework.services.tenant_llm_service import (
+            BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+            BedrockCredentialPayload,
+        )
 
         service._tenant_uses_custom_keys = AsyncMock(return_value=True)
         service._fetch_active_provider_config = AsyncMock(
@@ -974,6 +977,177 @@ class TestResolveLiteLLMCredentials:
             "bedrock/us.anthropic.claude-sonnet-4-6",
         ]
         assert calls == [{"maxResults": 1000}, {"maxResults": 1000, "nextToken": "page-2"}]
+
+    def test_bedrock_target_verification_uses_exact_apis_without_scanning_inventory(
+        self,
+        service,
+        monkeypatch,
+    ):
+        from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+
+        calls: list[tuple[str, str]] = []
+
+        class FakeBedrockClient:
+            def list_foundation_models(self):
+                raise AssertionError("runtime access verification must not scan the provider inventory")
+
+            def list_inference_profiles(self, **kwargs):
+                calls.append(("profiles", str(kwargs["maxResults"])))
+                return {
+                    "inferenceProfileSummaries": [
+                        {
+                            "inferenceProfileId": "us.anthropic.claude-sonnet-4-6",
+                            "status": "ACTIVE",
+                        },
+                        {
+                            "inferenceProfileId": "us.anthropic.unrelated",
+                            "status": "ACTIVE",
+                        },
+                    ]
+                }
+
+            def get_foundation_model_availability(self, *, modelId):
+                calls.append(("foundation", modelId))
+                return {
+                    "authorizationStatus": "AUTHORIZED",
+                    "entitlementAvailability": "AVAILABLE",
+                    "regionAvailability": "AVAILABLE",
+                    "agreementAvailability": {"status": "AVAILABLE"},
+                }
+
+        monkeypatch.setattr(
+            "framework.services.bedrock_llm.boto3.client",
+            lambda *_args, **_kwargs: FakeBedrockClient(),
+        )
+        target_ids = [
+            "bedrock/us.anthropic.claude-sonnet-4-6",
+            "bedrock/us.anthropic.not-visible",
+            "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+        ]
+        monkeypatch.setattr(
+            "framework.services.bedrock_llm._is_supported_bedrock_model",
+            lambda model_id: model_id in target_ids,
+        )
+
+        models = service._bedrock_discovery._discover_bedrock_model_targets_sync(
+            BedrockCredentialPayload(
+                auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+                aws_region="us-west-2",
+                aws_access_key_id="AKIATEST",
+                aws_secret_access_key="secret-test",
+            ),
+            target_ids,
+        )
+
+        assert {model.id for model in models} == {
+            "bedrock/us.anthropic.claude-sonnet-4-6",
+            "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+        }
+        assert calls == [
+            ("profiles", "1000"),
+            ("foundation", "anthropic.claude-3-5-haiku-20241022-v1:0"),
+        ]
+
+    async def test_bedrock_target_verification_cache_is_scoped_to_exact_target_set(
+        self,
+        service,
+        monkeypatch,
+    ):
+        from framework.services.tenant_llm_service import (
+            BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+            BedrockCredentialPayload,
+            BedrockDiscoveredModel,
+        )
+
+        calls: list[frozenset[str]] = []
+
+        async def discover(_credentials, *, target_model_ids=None):
+            targets = frozenset(target_model_ids or ())
+            calls.append(targets)
+            return [BedrockDiscoveredModel(id=model_id) for model_id in sorted(targets)]
+
+        monkeypatch.setattr(service._bedrock_discovery, "discover_from_payload", discover)
+        credentials = BedrockCredentialPayload(
+            auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+            aws_region="us-west-2",
+            aws_access_key_id="AKIATEST",
+            aws_secret_access_key="secret-test",
+        )
+        first_targets = ["bedrock/us.anthropic.claude-sonnet-4-6"]
+        second_targets = ["bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0"]
+
+        first = await service._bedrock_discovery.discover_cached(
+            "tenant-a",
+            credentials,
+            target_model_ids=first_targets,
+        )
+        repeated = await service._bedrock_discovery.discover_cached(
+            "tenant-a",
+            credentials,
+            target_model_ids=list(reversed(first_targets)),
+        )
+        second = await service._bedrock_discovery.discover_cached(
+            "tenant-a",
+            credentials,
+            target_model_ids=second_targets,
+        )
+
+        assert [model.id for model in first] == first_targets
+        assert repeated is first
+        assert [model.id for model in second] == second_targets
+        assert calls == [frozenset(first_targets), frozenset(second_targets)]
+
+    def test_bedrock_foundation_target_verification_bounds_remote_concurrency(
+        self,
+        service,
+        monkeypatch,
+    ):
+        import threading
+
+        from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+
+        target_ids = [f"bedrock/vendor.model-{index}" for index in range(16)]
+        barrier = threading.Barrier(8)
+        lock = threading.Lock()
+        active = 0
+        max_active = 0
+        calls = 0
+
+        def verify_foundation(_client, _raw_model_id):
+            nonlocal active, calls, max_active
+            with lock:
+                active += 1
+                calls += 1
+                max_active = max(max_active, active)
+            barrier.wait(timeout=1)
+            with lock:
+                active -= 1
+            return True
+
+        monkeypatch.setattr(
+            "framework.services.bedrock_llm.boto3.client",
+            lambda *_args, **_kwargs: object(),
+        )
+        monkeypatch.setattr("framework.services.bedrock_llm._is_supported_bedrock_model", lambda _model_id: True)
+        monkeypatch.setattr(
+            service._bedrock_discovery,
+            "_bedrock_foundation_model_is_available",
+            verify_foundation,
+        )
+
+        models = service._bedrock_discovery._discover_bedrock_model_targets_sync(
+            BedrockCredentialPayload(
+                auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+                aws_region="us-west-2",
+                aws_access_key_id="AKIATEST",
+                aws_secret_access_key="secret-test",
+            ),
+            target_ids,
+        )
+
+        assert {model.id for model in models} == set(target_ids)
+        assert calls == 16
+        assert max_active == 8
 
     async def test_discover_tenant_bedrock_models_requires_saved_credentials(self, service):
         service._get_tenant_bedrock_credentials = AsyncMock(return_value=None)

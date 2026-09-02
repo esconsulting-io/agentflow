@@ -557,6 +557,7 @@ async def test_bedrock_access_inventory_uses_exact_billing_scope_and_profile_id(
     with patch("framework.llm.provider_model_access.remember_provider_model_access") as remember_access:
         accessible = await service.get_bedrock_accessible_model_ids(
             "tenant-a",
+            model_ids=[_BEDROCK_PROFILE_ID],
             credential_mode="platform",
         )
 
@@ -570,6 +571,7 @@ async def test_bedrock_access_inventory_uses_exact_billing_scope_and_profile_id(
     assert cache_owner == "platform:bedrock:shared"
     assert payload.aws_region == "us-west-2"
     assert payload.aws_access_key_id == "AKIATEST"
+    assert service._bedrock_discovery.discover_cached.await_args.kwargs == {"target_model_ids": [_BEDROCK_PROFILE_ID]}
     remember_access.assert_called_once_with(
         tenant_id="tenant-a",
         provider="bedrock",
@@ -594,7 +596,7 @@ async def test_bedrock_access_inventory_times_out_without_cancelling_cache_warm(
     )
     finished = asyncio.Event()
 
-    async def delayed_discovery(*_args: object) -> list[BedrockDiscoveredModel]:
+    async def delayed_discovery(*_args: object, **_kwargs: object) -> list[BedrockDiscoveredModel]:
         await asyncio.sleep(0.02)
         finished.set()
         return [BedrockDiscoveredModel(id=_BEDROCK_PROFILE_ID)]
@@ -604,6 +606,7 @@ async def test_bedrock_access_inventory_times_out_without_cancelling_cache_warm(
     with pytest.raises(BedrockModelDiscoveryError, match="timed out"):
         await service.get_bedrock_accessible_model_ids(
             "tenant-a",
+            model_ids=[_BEDROCK_PROFILE_ID],
             credential_mode="platform",
             deadline_s=0.001,
         )

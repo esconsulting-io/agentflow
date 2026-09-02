@@ -78,7 +78,14 @@ class _StubTenantLLMService:
     async def resolve_model_pricing_details(self, tenant_id, model_ids, *, credential_mode):  # noqa: ARG002
         return {model_id: ResolvedModelPricing(priceable=True) for model_id in model_ids}
 
-    async def get_bedrock_accessible_model_ids(self, tenant_id, *, credential_mode, deadline_s):  # noqa: ARG002
+    async def get_bedrock_accessible_model_ids(  # noqa: ARG002
+        self,
+        tenant_id,
+        *,
+        model_ids,
+        credential_mode,
+        deadline_s,
+    ):
         return frozenset(model_id for model_id in get_supported_model_ids() if model_id.startswith("bedrock/"))
 
 
