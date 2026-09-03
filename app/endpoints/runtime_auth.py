@@ -26,6 +26,7 @@ from app.middleware.auth0_middleware import (
     _runtime_session_audiences,
     _runtime_session_issuers,
     _runtime_session_secret,
+    get_current_principal,
 )
 import config.settings as config_settings
 from framework.budget import BudgetContext
@@ -728,6 +729,63 @@ async def _issue_runtime_session(
     )
 
 
+def _refresh_principal(
+    current_principal: AuthenticatedPrincipal,
+) -> tuple[AuthPrincipal, dict[str, Any], BudgetContext, uuid.UUID]:
+    """Recover refresh authority from a verified, live runtime snapshot."""
+
+    if current_principal.token_use != RUNTIME_SESSION_TOKEN_USE:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="A live runtime session is required.",
+        )
+    scoped_context = runtime_scoped_context_from_principal(current_principal)
+    raw_principal = scoped_context.get("principal")
+    if not isinstance(raw_principal, dict):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Runtime session identity is unavailable.",
+        )
+    raw_metadata = raw_principal.get("metadata")
+    metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
+    raw_scopes = raw_principal.get("scopes")
+    if not isinstance(raw_scopes, list) or not all(isinstance(scope, str) for scope in raw_scopes):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Runtime session identity is invalid.",
+        )
+    try:
+        principal = AuthPrincipal.model_validate(
+            {
+                "provider": raw_principal.get("provider"),
+                "issuer": raw_principal.get("issuer"),
+                "subject": raw_principal.get("subject"),
+                "principal_type": raw_principal.get("principalType"),
+                "tenant_name": raw_principal.get("tenantName"),
+                "tenant_id": raw_principal.get("tenantId"),
+                "user_id": raw_principal.get("userId"),
+                "email": raw_principal.get("email"),
+                "display_name": raw_principal.get("displayName"),
+                "scopes": tuple(raw_scopes),
+                "metadata": metadata,
+                "public_metadata_keys": tuple(metadata),
+            }
+        )
+        session_family = uuid.UUID(str(current_principal.token_claims["session_family"]))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Runtime session identity is invalid.",
+        ) from exc
+    budget_context = current_principal.runtime_budget_context
+    if budget_context is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Runtime session budget authority is unavailable.",
+        )
+    return principal, scoped_context, budget_context, session_family
+
+
 @router.post("/auth/runtime/exchange", response_model=RuntimeAuthExchangeResponse)
 async def exchange_runtime_auth(
     request: Request,
@@ -762,4 +820,20 @@ async def exchange_runtime_auth(
         scoped_context=scoped_context,
         budget_context=budget_context,
         session_family=body.sessionFamily,
+    )
+
+
+@router.post("/auth/runtime/refresh", response_model=RuntimeAuthExchangeResponse)
+async def refresh_runtime_auth(
+    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> RuntimeAuthExchangeResponse:
+    """Rotate a live AgentFlow runtime session without reusing its external assertion."""
+
+    principal, scoped_context, budget_context, session_family = _refresh_principal(current_principal)
+    return await _issue_runtime_session(
+        principal=principal,
+        tenant_name=current_principal.tenant_name,
+        scoped_context=scoped_context,
+        budget_context=budget_context,
+        session_family=session_family,
     )

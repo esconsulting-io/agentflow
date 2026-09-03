@@ -532,6 +532,59 @@ async def test_runtime_exchange_rotation_invalidates_old_token_in_same_session_f
 
 
 @pytest.mark.asyncio
+async def test_runtime_refresh_requires_live_session(configured_runtime, monkeypatch):
+    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", False)
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post("/api/v1/auth/runtime/refresh")
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Authentication required"}
+    assert configured_runtime.calls == []
+
+
+@pytest.mark.asyncio
+async def test_runtime_refresh_rotates_live_session_without_reusing_external_assertion(configured_runtime):
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post(
+            "/api/v1/auth/runtime/exchange",
+            json={"token": "external-runtime-token"},
+        )
+        refreshed = await client.post(
+            "/api/v1/auth/runtime/refresh",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+        assert refreshed.status_code == 200, refreshed.text
+        stale = await client.get(
+            "/api/v1/probe",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+        stale_refresh = await client.post(
+            "/api/v1/auth/runtime/refresh",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+        current = await client.get(
+            "/api/v1/probe",
+            headers={"Authorization": f"Bearer {refreshed.json()['accessToken']}"},
+        )
+
+    assert exchanged.status_code == 200
+    assert refreshed.json()["sessionFamily"] == exchanged.json()["sessionFamily"]
+    assert len(configured_runtime.calls) == 1
+    assert configured_runtime.calls[0]["token"] == "external-runtime-token"
+    assert stale.status_code == 401
+    assert stale.json() == {"detail": "Runtime session is stale or invalid."}
+    assert stale_refresh.status_code == 401
+    assert stale_refresh.json() == {"detail": "Runtime session is stale or invalid."}
+    assert current.status_code == 200
+    claims = jwt.decode(refreshed.json()["accessToken"], options={"verify_signature": False})
+    assert claims["generation"] == 2
+
+
+@pytest.mark.asyncio
 async def test_runtime_exchange_projects_effective_resource_policy_into_chat_request(configured_runtime):
     inherited_kb_add = _resource_binding(
         binding_id="binding-kb-product",
