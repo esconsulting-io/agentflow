@@ -3021,7 +3021,7 @@ def test_clear_spec_overrides_restores_code_values(monkeypatch):
     service.clear()
     assert get_model_spec("openai/gpt-5.5").context_window == code_context_window
     assert get_active_catalog_snapshot_id() is None
-    assert get_agentflow_model_catalog_ids() == []
+    assert set(get_agentflow_model_catalog_ids()) == set(get_supported_model_ids())
     assert service.status()["snapshot_active"] is False
 
 

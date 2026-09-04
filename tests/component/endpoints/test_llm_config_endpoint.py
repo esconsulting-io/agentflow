@@ -394,14 +394,14 @@ def test_rotated_byo_scope_keeps_retained_model_visible_but_not_invocable_withou
     )
 
 
-def test_get_llm_configuration_hides_stale_helper_and_reflection_models(monkeypatch):
+def test_get_llm_configuration_keeps_static_helpers_and_hides_unknown_models(monkeypatch):
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _machine_principal
     client = TestClient(app)
-    stale_model = "anthropic/claude-sonnet-4-20250514"
+    static_model = "anthropic/claude-sonnet-4-20250514"
     current_model = "openai/gpt-5.4-mini"
     removed_model = "openai/model-removed-from-catalog"
-    helper_models = dict.fromkeys(_HELPER_MODELS, stale_model)
+    helper_models = dict.fromkeys(_HELPER_MODELS, static_model)
     tenant_service = AsyncMock()
     _allow_all_scoped_pricing(tenant_service)
     tenant_service.get_model_configuration_snapshot = AsyncMock(
@@ -410,12 +410,12 @@ def test_get_llm_configuration_hides_stale_helper_and_reflection_models(monkeypa
             SimpleNamespace(
                 mode="platform",
                 allowed_models=frozenset(),
-                default_reflection_model=stale_model,
-                enabled_models=frozenset({current_model, stale_model, removed_model}),
+                default_reflection_model=static_model,
+                enabled_models=frozenset({current_model, static_model, removed_model}),
                 enabled_embedding_models=frozenset(llm.SUPPORTED_EMBEDDING_MODEL_IDS),
                 disabled_providers=frozenset(),
                 disabled_models=frozenset(),
-                is_model_enabled=lambda model_id: model_id in {current_model, stale_model, removed_model},
+                is_model_enabled=lambda model_id: model_id in {current_model, static_model, removed_model},
             ),
             helper_models,
         )
@@ -440,11 +440,11 @@ def test_get_llm_configuration_hides_stale_helper_and_reflection_models(monkeypa
 
     assert response.status_code == 200
     body = response.json()
-    assert body["enabled_models"] == llm.sort_model_ids_for_display({current_model, stale_model, removed_model})
-    assert body["available_chat_models"] == [current_model]
-    assert all(model is None for model in body["helper_models"].values())
-    assert body["default_reflection_model"] is None
-    assert body["resolved_reflection_model"] is None
+    assert body["enabled_models"] == llm.sort_model_ids_for_display({current_model, static_model, removed_model})
+    assert body["available_chat_models"] == llm.sort_model_ids_for_display({current_model, static_model})
+    assert set(body["helper_models"].values()) == {static_model}
+    assert body["default_reflection_model"] == static_model
+    assert body["resolved_reflection_model"] == static_model
 
 
 def test_configuration_response_does_not_claim_missing_tenant_key():
@@ -1311,7 +1311,11 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
         *laguna_specs,
         *discovered_specs,
     }
-    expected_model_access_ids = {model_id for model_id in available_model_ids if get_model_category(model_id) == "chat"}
+    expected_model_access_ids = {
+        model_id
+        for model_id in set(get_supported_model_ids()) | available_model_ids
+        if get_model_category(model_id) == "chat"
+    }
     set_catalog_model_specs(
         overrides={
             "openrouter/poolside/laguna-s-2.1": laguna_specs["openrouter/poolside/laguna-s-2.1"],
@@ -1390,7 +1394,7 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
     assert no_tools_model["cost_per_1k_tokens_exact"]["cache_write"] is None
     assert zero_write_model["cost_per_1k_tokens"]["cache_write"] == 0.0
     assert zero_write_model["cost_per_1k_tokens_exact"]["cache_write"] == "0"
-    assert not any(model["id"] == "anthropic/claude-sonnet-4-20250514" for model in body["agentflow_catalog_models"])
+    assert any(model["id"] == "anthropic/claude-sonnet-4-20250514" for model in body["agentflow_catalog_models"])
     assert not any(model["id"] == "openrouter/example/no-tools" for model in body["byo_credential_models"])
     bedrock_model = next(
         model

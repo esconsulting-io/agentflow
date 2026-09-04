@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.llm.model_catalog import CatalogSnapshot, get_model_catalog_service
 from framework.llm.provider_model_access import (
     ProviderModelAccess,
     _provider_model_access_cache,
@@ -39,6 +40,7 @@ from framework.services.tenant_llm_service import (
 )
 
 _MODEL = "openai/gpt-5.4-mini"
+_ANTHROPIC_MODEL = "anthropic/claude-sonnet-4-20250514"
 _BEDROCK_PROFILE = "bedrock/us.anthropic.claude-sonnet-4-6"
 
 
@@ -279,7 +281,7 @@ async def test_the_resolve_gate_itself_enforces_provider_entitlement() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_cold_probe_cache_costs_the_dispatch_path_no_io() -> None:
+async def test_a_cold_probe_cache_costs_the_dispatch_path_no_io(monkeypatch: pytest.MonkeyPatch) -> None:
     """Building the cache key must not itself become a database read.
 
     The probe cache is keyed by credential version, so resolving credentials is
@@ -289,11 +291,64 @@ async def test_a_cold_probe_cache_costs_the_dispatch_path_no_io() -> None:
     a key already exists, so that check comes first.
     """
     service = TenantLLMService()
+    monkeypatch.setattr(
+        get_model_catalog_service(),
+        "_active",
+        CatalogSnapshot(
+            snapshot_id="catalog:inventory-unknown",
+            fetched_at="2026-09-03T00:00:00+00:00",
+            facts={},
+            provenance={},
+            source_versions={"openai_inventory": "unavailable"},
+            available_model_ids=frozenset(),
+        ),
+    )
     resolve_credentials = AsyncMock(return_value=_credentials())
     with patch(
         "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
         new=resolve_credentials,
     ):
-        await service._require_provider_model_entitlement("tenant-never-probed", _MODEL)
+        await service._require_provider_model_entitlement(
+            "tenant-never-probed",
+            _MODEL,
+            credential_mode="platform",
+        )
+
+    resolve_credentials.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cold_platform_dispatch_denies_model_omitted_by_authoritative_catalog_inventory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cold direct request must not bypass an already-materialized platform inventory."""
+    service = TenantLLMService()
+    resolved = ResolvedTenantModel(
+        model=_ANTHROPIC_MODEL,
+        policy=TenantModelPolicy("platform", frozenset({_ANTHROPIC_MODEL}), frozenset()),
+    )
+    catalog_service = get_model_catalog_service()
+    monkeypatch.setattr(
+        catalog_service,
+        "_active",
+        CatalogSnapshot(
+            snapshot_id="catalog:platform-inventory",
+            fetched_at="2026-09-03T00:00:00+00:00",
+            facts={},
+            provenance={},
+            source_versions={"anthropic_inventory": "inventory-v1"},
+            available_model_ids=frozenset({_MODEL}),
+        ),
+    )
+    resolve_credentials = AsyncMock(return_value=_credentials())
+    with (
+        patch(
+            "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
+            new=resolve_credentials,
+        ),
+        patch.object(TenantLLMService, "_resolve_policy_model", new=AsyncMock(return_value=resolved)),
+        pytest.raises(TenantModelPolicyError, match="claude-sonnet-4-20250514"),
+    ):
+        await service.resolve_model("tenant-a", _ANTHROPIC_MODEL)
 
     resolve_credentials.assert_not_awaited()

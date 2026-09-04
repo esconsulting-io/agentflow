@@ -195,6 +195,13 @@ _OVERLAY_FIELDS = (
 # says a provider has no billable cache-creation operation at all.
 _ANTHROPIC_BILLED_PROVIDERS = frozenset({"anthropic", "bedrock"})
 _DIRECT_INVENTORY_PREFIX = {"openai": "openai", "anthropic": "anthropic", "google": "gemini"}
+_PLATFORM_INVENTORY_SOURCE_BY_MODEL_PROVIDER = {
+    "openai": "openai_inventory",
+    "anthropic": "anthropic_inventory",
+    "gemini": "google_inventory",
+    "xai": "xai",
+    OPENROUTER_PROVIDER_ID: "openrouter",
+}
 _PLATFORM_CATALOG_CREDENTIAL_PROVIDER_ORDER = ("openai", "anthropic", "google", "xai", OPENROUTER_PROVIDER_ID)
 _LITELLM_METADATA_ONLY_PROVIDERS = frozenset({"openai", "anthropic", "bedrock", "google", "xai"})
 _LITELLM_DISCOVERY_PROVIDERS = frozenset({"openai", "anthropic", "gemini", "xai", "bedrock", "openrouter"})
@@ -3094,7 +3101,7 @@ class ModelCatalogService:
             safe_increment("model_catalog.snapshot_load", tags=["outcome:failed"])
             logger.warning(
                 f"Persisted model catalog snapshot failed registry validation; "
-                f"catalog endpoints stay empty until refresh: {exc}",
+                f"serving static candidates until refresh: {exc}",
                 event="model_catalog.snapshot_load_failed",
                 data={"path": source, "snapshot_id": snapshot.snapshot_id},
             )
@@ -3128,8 +3135,8 @@ class ModelCatalogService:
         Called during FastAPI lifespan before the app yields and starts serving
         traffic, so model policy/admin endpoints see the latest known catalog
         immediately after a process restart. Invalid/corrupt snapshots are
-        rejected as a whole and the catalog remains gated until the refresh loop
-        applies a valid snapshot.
+        rejected as a whole; the static code-owned candidates remain available
+        while the refresh loop attempts to apply a valid dynamic snapshot.
         """
         if self._active is None:
             set_model_catalog_ready(False)
@@ -3142,8 +3149,7 @@ class ModelCatalogService:
             self._persisted_snapshot_last_error = str(exc)
             safe_increment("model_catalog.snapshot_load", tags=["outcome:failed"])
             logger.warning(
-                "Persisted model catalog snapshot could not be loaded; "
-                f"catalog endpoints stay empty until refresh: {exc}",
+                f"Persisted model catalog snapshot could not be loaded; serving static candidates until refresh: {exc}",
                 event="model_catalog.snapshot_load_failed",
                 data={"path": str(path)},
             )
@@ -3604,6 +3610,24 @@ class ModelCatalogService:
             return None
         canonical_id = get_canonical_model_id(model_id) or model_id
         return self._active.provenance.get(canonical_id)
+
+    def platform_inventory_access(self, model_id: str) -> bool | None:
+        """Return an authoritative platform-inventory verdict when one exists.
+
+        The active catalog snapshot is assembled once per refresh, so this is
+        an in-memory membership check rather than another provider request.
+        ``None`` preserves fail-open behavior when the platform provider did
+        not publish a usable inventory. Bedrock is intentionally excluded: its
+        region- and credential-scoped discovery feeds the tenant access cache.
+        """
+        if self._active is None:
+            return None
+        provider = model_id.partition("/")[0]
+        source = _PLATFORM_INVENTORY_SOURCE_BY_MODEL_PROVIDER.get(provider)
+        if source is None or self._active.source_versions.get(source, "unavailable") == "unavailable":
+            return None
+        canonical_id = get_canonical_model_id(model_id) or model_id
+        return canonical_id in self._active.available_model_ids
 
     async def _build_snapshot(self) -> CatalogSnapshot:
         fetched_at = _utc_now_iso()
@@ -4154,3 +4178,8 @@ def has_catalog_rate_card_pricing(model_id: str) -> bool:
 
 def get_model_catalog_provenance(model_id: str) -> str | None:
     return get_model_catalog_service().model_provenance(model_id)
+
+
+def get_platform_model_inventory_access(model_id: str) -> bool | None:
+    """Return the active platform credential inventory verdict, if known."""
+    return get_model_catalog_service().platform_inventory_access(model_id)

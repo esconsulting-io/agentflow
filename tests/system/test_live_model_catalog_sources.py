@@ -47,7 +47,7 @@ from framework.llm.model_registry import (
     get_model_provider,
     get_model_spec,
     is_catalog_model,
-    is_model_currently_available,
+    is_model_catalog_candidate,
     serialize_rate_table,
     supports_tools,
 )
@@ -687,8 +687,8 @@ async def test_live_catalog_refresh_persists_restarts_and_keeps_both_model_apis_
 
             await model_catalog_store.close_model_catalog_store()
             refreshed_service.clear()
-            assert get_model_access_catalog_ids() == []
-            assert get_agentflow_model_catalog_ids() == []
+            assert get_model_access_catalog_ids()
+            assert get_agentflow_model_catalog_ids()
 
             assert await restarted_service.load_persisted_snapshot_from_database() is True
             assert restarted_service.active_snapshot_id == snapshot.snapshot_id
@@ -732,7 +732,7 @@ async def test_live_catalog_refresh_persists_restarts_and_keeps_both_model_apis_
                 for model_id in get_supported_byo_model_ids()
                 if (
                     model_id in SUPPORTED_EMBEDDING_MODEL_IDS
-                    or is_model_currently_available(model_id)
+                    or is_model_catalog_candidate(model_id)
                     or is_catalog_model(model_id)
                 )
                 and (get_model_category(model_id) != "embedding" or model_id in SUPPORTED_EMBEDDING_MODEL_IDS)

@@ -50,7 +50,7 @@ from framework.llm.model_registry import (
     get_model_provider,
     get_model_spec,
     is_catalog_model,
-    is_model_currently_available,
+    is_model_catalog_candidate,
     public_rate_table,
     reasoning_capability_payload,
     serialize_rate_table,
@@ -1367,7 +1367,7 @@ async def _model_options_for_tenant(
         for model_id in credential_candidates
         if (
             model_id in SUPPORTED_EMBEDDING_MODEL_IDS
-            or is_model_currently_available(model_id)
+            or is_model_catalog_candidate(model_id)
             or is_catalog_model(model_id)
             or model_id in discovered_model_ids
         )

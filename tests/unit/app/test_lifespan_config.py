@@ -300,7 +300,7 @@ async def test_replica_sync_runs_when_auto_refresh_is_disabled(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_catalog_startup_fails_closed_when_configured_store_has_no_validated_snapshot(monkeypatch):
+async def test_catalog_startup_uses_static_catalog_when_configured_store_is_unavailable(monkeypatch):
     from framework.llm import model_catalog, model_catalog_store
 
     class EmptyCatalogService:
@@ -315,12 +315,15 @@ async def test_catalog_startup_fails_closed_when_configured_store_has_no_validat
     monkeypatch.setattr(model_catalog, "get_model_catalog_service", EmptyCatalogService)
     monkeypatch.setattr(model_catalog_store, "database_catalog_persistence_configured", lambda: True)
     monkeypatch.setattr("framework.control_database.health_check_control_database", AsyncMock(return_value=False))
+    warning = MagicMock()
+    monkeypatch.setattr(lifespan_module.logger, "warning", warning)
 
     try:
-        with pytest.raises(RuntimeError, match="no validated catalog snapshot"):
-            await lifespan_module._initialize_model_catalog_readiness()
+        await lifespan_module._initialize_model_catalog_readiness()
     finally:
         set_model_catalog_ready(True)
+
+    assert warning.call_args.kwargs["event"] == "model_catalog.startup_static_fallback"
 
 
 @pytest.mark.asyncio
@@ -411,7 +414,7 @@ async def test_fresh_control_database_bootstraps_when_empty_head_is_reported_as_
 
 
 @pytest.mark.asyncio
-async def test_fresh_control_database_fails_startup_when_initial_refresh_fails(monkeypatch):
+async def test_fresh_control_database_uses_static_catalog_when_initial_refresh_fails(monkeypatch):
     from framework.llm import model_catalog, model_catalog_store
 
     class FreshCatalogService:
@@ -428,9 +431,12 @@ async def test_fresh_control_database_fails_startup_when_initial_refresh_fails(m
 
     monkeypatch.setattr(model_catalog, "get_model_catalog_service", FreshCatalogService)
     monkeypatch.setattr(model_catalog_store, "database_catalog_persistence_configured", lambda: True)
+    warning = MagicMock()
+    monkeypatch.setattr(lifespan_module.logger, "warning", warning)
 
     try:
-        with pytest.raises(RuntimeError, match="initial catalog refresh failed"):
-            await lifespan_module._initialize_model_catalog_readiness()
+        await lifespan_module._initialize_model_catalog_readiness()
     finally:
         set_model_catalog_ready(True)
+
+    assert warning.call_args.kwargs["event"] == "model_catalog.startup_static_fallback"

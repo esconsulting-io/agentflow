@@ -543,7 +543,7 @@ async def test_control_database_is_fenced_to_one_installation(monkeypatch: pytes
 
 
 @pytest.mark.asyncio
-async def test_lifespan_fails_closed_for_unmigrated_store_then_serves_validated_local_lkg(
+async def test_lifespan_serves_static_catalog_for_unmigrated_store_then_validated_local_lkg(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -561,10 +561,9 @@ async def test_lifespan_fails_closed_for_unmigrated_store_then_serves_validated_
         monkeypatch.setattr(model_catalog, "get_model_catalog_service", lambda: service)
         await model_catalog_store.close_model_catalog_store()
 
-        with pytest.raises(RuntimeError, match="no validated catalog snapshot"):
-            await lifespan_module._initialize_model_catalog_readiness()
+        await lifespan_module._initialize_model_catalog_readiness()
         assert service.active_snapshot_id is None
-        assert get_agentflow_model_catalog_ids() == []
+        assert get_agentflow_model_catalog_ids()
 
         fetched_at = "2026-08-21T12:00:00+00:00"
         source_versions = {"test": "validated-local-lkg"}

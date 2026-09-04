@@ -195,6 +195,7 @@ class ExtensionContributionRegistry:
         model_specs: Mapping[str, ModelSpec],
         platform_model_replacements: Mapping[str, str],
     ) -> None:
+        """Collect one policy; completed-union validation runs after all extension callbacks."""
         if not isinstance(policy_id, str) or not _HOOK_ID_RE.fullmatch(policy_id):
             raise ExtensionContributionError("policy_id must be a lowercase identifier using dots or dashes")
         if not isinstance(model_specs, Mapping) or not isinstance(platform_model_replacements, Mapping):
@@ -207,8 +208,6 @@ class ExtensionContributionRegistry:
 
         from framework.llm.model_registry import (
             ModelSpec,
-            get_code_model_spec,
-            get_model_category,
             get_supported_model_ids,
             is_provider_qualified_catalog_model_id,
             validate_model_specs,
@@ -264,41 +263,63 @@ class ExtensionContributionRegistry:
             existing_specs = {
                 model_id for registered in self._platform_model_policies.values() for model_id in registered.model_specs
             }
-            duplicate_specs = sorted(set(specs) & (set(get_supported_model_ids()) | existing_specs))
+            core_model_ids = set(get_supported_model_ids()) - existing_specs
+            duplicate_core_specs = sorted(set(specs) & core_model_ids)
+            if duplicate_core_specs:
+                raise ExtensionContributionError(
+                    f"extension model specs duplicate existing code-owned model ids: {duplicate_core_specs}"
+                )
+            self._platform_model_policies[policy_id] = contribution
+
+    def validate_platform_model_policies(self) -> None:
+        """Validate cross-extension model ownership against the completed union."""
+        from framework.llm.model_registry import get_code_model_spec, get_model_category, get_supported_model_ids
+
+        with self._lock:
+            policies = tuple(
+                self._platform_model_policies[policy_id] for policy_id in sorted(self._platform_model_policies)
+            )
+
+            spec_owners: dict[str, list[str]] = {}
+            replacement_owners: dict[str, list[str]] = {}
+            replacements: dict[str, str] = {}
+            for policy in policies:
+                for model_id in policy.model_specs:
+                    spec_owners.setdefault(model_id, []).append(policy.policy_id)
+                for source_id, target_id in policy.platform_model_replacements.items():
+                    replacement_owners.setdefault(source_id, []).append(policy.policy_id)
+                    replacements[source_id] = target_id
+
+            duplicate_specs = {model_id: owners for model_id, owners in spec_owners.items() if len(owners) > 1}
             if duplicate_specs:
                 raise ExtensionContributionError(
-                    f"extension model specs duplicate existing code-owned model ids: {duplicate_specs}"
+                    f"extension model specs already have an owner in the completed union: {duplicate_specs}"
                 )
-            existing_sources = {
-                source_id
-                for registered in self._platform_model_policies.values()
-                for source_id in registered.platform_model_replacements
+            duplicate_sources = {
+                source_id: owners for source_id, owners in replacement_owners.items() if len(owners) > 1
             }
-            duplicate_sources = sorted(set(replacements) & existing_sources)
             if duplicate_sources:
                 raise ExtensionContributionError(
                     f"platform model replacement sources already have an owner: {duplicate_sources}"
                 )
 
-            available_ids = set(get_supported_model_ids()) | set(specs)
+            available_ids = set(get_supported_model_ids())
             unknown_sources = sorted(set(replacements) - available_ids)
             unknown_targets = sorted(set(replacements.values()) - available_ids)
             if unknown_sources or unknown_targets:
                 raise ExtensionContributionError(
-                    "platform model replacements reference unknown model ids: "
+                    "platform model replacements reference unknown model ids in the completed union: "
                     f"unknown_sources={unknown_sources}, unknown_targets={unknown_targets}"
                 )
             invalid_targets = sorted(
                 target_id
                 for target_id in set(replacements.values())
-                if get_model_category(target_id) != "chat"
-                or not (specs.get(target_id) or get_code_model_spec(target_id)).supports_tools
+                if get_model_category(target_id) != "chat" or not get_code_model_spec(target_id).supports_tools
             )
             if invalid_targets:
                 raise ExtensionContributionError(
                     f"platform model replacement targets must be tool-capable chat models: {invalid_targets}"
                 )
-            self._platform_model_policies[policy_id] = contribution
 
     def register_agent_tool_defaults(self, agent_name: str, tool_names: Iterable[str]) -> None:
         if not isinstance(agent_name, str) or not agent_name or agent_name != agent_name.strip():
