@@ -361,10 +361,18 @@ def default_prompt_block_ids(
     Static blocks are ``configurable`` by default, so
     ``project_prompt_block_ids`` never re-inserts them on its own — a seeded
     composition must list them explicitly or they silently never render for
-    that agent. Agent-scoped blocks are positioned by their registration
-    ``order`` alongside the global defaults' own registered orders; ties keep
-    the global defaults' relative order. Callers that omit ``agent_name``
-    get exactly the global-only composition, unchanged.
+    that agent. ``DEFAULT_AGENT_PROMPT_BLOCK_IDS`` is a fixed, hand-authored
+    sequence whose entries' registered ``order`` values do not themselves
+    increase monotonically (``execution_protocol`` is order 50 but leads
+    ``communication`` at order 40), so re-sorting the combined list by
+    ``order`` would silently reshuffle the global defaults. Instead, the
+    global defaults keep their exact fixed sequence, and each agent-scoped
+    block is inserted immediately before the first global default (walked in
+    that fixed sequence) whose own registered order exceeds it — a tie keeps
+    the global default first. A block whose order is not less than any
+    global default's lands after all of them. Multiple agent-scoped blocks
+    are placed among themselves by that same order. Callers that omit
+    ``agent_name`` get exactly the global-only composition, unchanged.
     """
     by_id = {item.id: item for item in items}
     default_ids = [
@@ -397,8 +405,16 @@ def default_prompt_block_ids(
         reg = prompt_block_registry.get_block(block_id)
         return reg.order if reg is not None and reg.order is not None else 10_000
 
-    combined = default_ids + agent_scoped_ids
-    combined.sort(key=order_of)
+    pending = sorted(agent_scoped_ids, key=order_of)
+    combined: list[str] = []
+    pending_index = 0
+    for block_id in default_ids:
+        block_order = order_of(block_id)
+        while pending_index < len(pending) and order_of(pending[pending_index]) < block_order:
+            combined.append(pending[pending_index])
+            pending_index += 1
+        combined.append(block_id)
+    combined.extend(pending[pending_index:])
     return combined
 
 

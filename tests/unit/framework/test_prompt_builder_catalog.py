@@ -421,7 +421,15 @@ def test_default_prompt_block_ids_includes_agent_scoped_static_block_at_register
         assert agentx_ids.index("agentx_role") < agentx_ids.index("execution_protocol")
         assert "agentx_role" not in other_ids
         # Omitting agent_name keeps the exact global-only composition.
-        assert "agentx_role" not in default_prompt_block_ids(agentx_catalog)
+        global_only = default_prompt_block_ids(agentx_catalog)
+        assert "agentx_role" not in global_only
+        # The global defaults keep their exact fixed relative order — some of
+        # their registered ``order`` values do not themselves increase in
+        # that fixed sequence (``execution_protocol`` is 50 but leads
+        # ``communication`` at 40), so a naive sort-by-order over the
+        # combined list would silently reorder them; inserting the
+        # agent-scoped block must not.
+        assert [block_id for block_id in agentx_ids if block_id != "agentx_role"] == global_only
     finally:
         prompt_block_registry._blocks = prompt_block_snapshot
 
