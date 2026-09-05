@@ -308,7 +308,7 @@ def tool(
         timeout: Per-tool execution timeout in seconds (overrides DEFAULT_EXECUTABLE_TIMEOUT).
         auth: Optional execution auth contract ("user", "service", or "internal").
         supports_async: Whether to expose the framework-owned blocking control for background execution.
-        runtime_visibility: Whether the tool is always visible or only visible in goal-mode runs.
+        runtime_visibility: Whether the tool is always visible, goal-mode only, or direct-run only.
         require_approval: Whether tool requires user approval before execution.
         client_dependencies: Registered client singleton names this tool depends on.
         integration_dependencies: First-party provider integrations this tool can use.

@@ -279,7 +279,7 @@ def test_tool_info_runtime_visibility_schema_is_exact() -> None:
     field_schema = management.ToolInfo.model_json_schema()["properties"]["runtime_visibility"]
 
     assert field_schema["default"] == "always"
-    assert field_schema["enum"] == ["always", "goal_mode"]
+    assert field_schema["enum"] == ["always", "goal_mode", "direct_only"]
 
 
 @pytest.mark.asyncio

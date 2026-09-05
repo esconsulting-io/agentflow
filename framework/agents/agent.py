@@ -152,7 +152,11 @@ from framework.streaming.artifact_middleware import (
 )
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE, ToolProgress, get_live_stream_content_type
 from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_GOAL_MODE, Tool
+from framework.tools.tool import (
+    TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY,
+    TOOL_RUNTIME_VISIBILITY_GOAL_MODE,
+    Tool,
+)
 from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none, utc_now_aware
@@ -1426,6 +1430,8 @@ class Agent(PromptMixin, Executable):
                 executable=tool,
                 resource_name=tool_name,
             ):
+                continue
+            if getattr(tool, "runtime_visibility", "always") == TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY:
                 continue
             if (
                 not goal_mode_active

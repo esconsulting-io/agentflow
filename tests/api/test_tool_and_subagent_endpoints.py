@@ -1790,7 +1790,8 @@ async def test_subagent_run_direct_does_not_branch_on_salesforce_name(test_regis
 
 
 @pytest.mark.asyncio
-async def test_tool_run_aggregated_events_returns_events_key(test_registry, monkeypatch):
+@pytest.mark.parametrize("runtime_visibility", ["always", "direct_only"])
+async def test_tool_run_aggregated_events_returns_events_key(test_registry, monkeypatch, runtime_visibility):
     # Reuse same agent; register a trivial tool that returns a dict
     from framework.context.tool_context import get_agent_id
     from framework.tools.tool import Tool
@@ -1803,7 +1804,7 @@ async def test_tool_run_aggregated_events_returns_events_key(test_registry, monk
 
     master = Agent(name="MainAgent", description="test2")
     master._db_agent_id = "db-agent-tool-test"
-    t = Tool(name="simple_tool", description="d", func=simple_tool)
+    t = Tool(name="simple_tool", description="d", func=simple_tool, runtime_visibility=runtime_visibility)
     master.register_tool(t)
     agent_id = test_registry.register(master)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", AsyncMock(return_value=None))
@@ -1833,7 +1834,8 @@ async def test_tool_run_aggregated_events_returns_events_key(test_registry, monk
 
 
 @pytest.mark.asyncio
-async def test_tool_run_rejects_tool_disabled_after_cached_lookup(test_registry, monkeypatch):
+@pytest.mark.parametrize("runtime_visibility", ["always", "direct_only"])
+async def test_tool_run_rejects_tool_disabled_after_cached_lookup(test_registry, monkeypatch, runtime_visibility):
     from framework.services.agent_tool_assignment_service import AgentToolAuthorityError
     from framework.tools.tool import Tool
 
@@ -1846,7 +1848,9 @@ async def test_tool_run_rejects_tool_disabled_after_cached_lookup(test_registry,
 
     master = Agent(name="MainAgent", description="stale direct tool")
     master._db_agent_id = "db-agent-tool-race"
-    master.register_tool(Tool(name="stale_tool", description="stale", func=stale_tool))
+    master.register_tool(
+        Tool(name="stale_tool", description="stale", func=stale_tool, runtime_visibility=runtime_visibility)
+    )
     agent_id = test_registry.register(master)
     monkeypatch.setattr(
         direct_run_endpoints,
@@ -1873,7 +1877,8 @@ async def test_tool_run_rejects_tool_disabled_after_cached_lookup(test_registry,
 
 
 @pytest.mark.asyncio
-async def test_tool_run_direct_rejects_signed_runtime_scope_denial(test_registry, monkeypatch):
+@pytest.mark.parametrize("runtime_visibility", ["always", "direct_only"])
+async def test_tool_run_direct_rejects_signed_runtime_scope_denial(test_registry, monkeypatch, runtime_visibility):
     from framework.tools.tool import Tool
 
     ran = False
@@ -1884,7 +1889,9 @@ async def test_tool_run_direct_rejects_signed_runtime_scope_denial(test_registry
         return {"ok": True}
 
     master = Agent(name="MainAgent", description="scoped direct tool")
-    master.register_tool(Tool(name="scoped_off_tool", description="scoped", func=scoped_off_tool))
+    master.register_tool(
+        Tool(name="scoped_off_tool", description="scoped", func=scoped_off_tool, runtime_visibility=runtime_visibility)
+    )
     agent_id = test_registry.register(master)
     monkeypatch.setattr(
         direct_run_endpoints,

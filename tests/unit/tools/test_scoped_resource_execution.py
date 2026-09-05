@@ -89,6 +89,27 @@ def test_scoped_add_preserves_baseline_tool_dispatch() -> None:
     assert resolved is tool
 
 
+@pytest.mark.parametrize("goal_mode_active", [False, True])
+def test_direct_only_tool_cannot_be_dispatched_by_model_executor(goal_mode_active: bool) -> None:
+    tool = Mock(spec=Tool)
+    tool.id = "direct-tool-id"
+    tool.name = "direct_service_tool"
+    tool.role = ExecutionType.TOOL
+    tool.runtime_visibility = "direct_only"
+    manager = ToolManager("MainAgent")
+    manager.register_tool(tool)
+    executor = ToolExecutor(tool_manager=manager, memory_manager=SimpleNamespace(), agent_name="MainAgent")
+
+    set_auth_principal(_scoped_principal(resource_type="tool", resource_id=tool.id, enabled=True))
+    try:
+        with pytest.raises(ValueError, match="only available through direct tool execution"):
+            executor._resolve_tool_call_for_execution(tool_name=tool.name, raw_args="{}")
+    finally:
+        set_auth_principal(None)
+
+    tool.run.assert_not_called()
+
+
 @pytest.mark.parametrize("dependency_type", ["mcp_server", "integration"])
 def test_scoped_dependency_remove_denies_imported_tool_dispatch(dependency_type: str) -> None:
     tool = Mock(spec=Tool)
