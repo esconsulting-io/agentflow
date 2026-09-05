@@ -347,32 +347,13 @@ def project_prompt_block_ids(
 
 def default_prompt_block_ids(
     items: list[PromptBlockCatalogItem],
-    agent_name: str | None = None,
+    *,
+    agent_name: str,
 ) -> list[str]:
-    """Return the exact neutral composition for every new agent.
-
-    Registered blocks with ``default_enabled=False`` are excluded here — they
-    stay catalog-visible and explicitly enableable, but never join a default
-    composition.
-
-    When ``agent_name`` is given, also folds in every *static* block
-    registered with an explicit ``agents=[...]`` that names this agent (e.g.
-    a ``recommendations_role`` block scoped to ``RecommendationsAgent``).
-    Static blocks are ``configurable`` by default, so
-    ``project_prompt_block_ids`` never re-inserts them on its own — a seeded
-    composition must list them explicitly or they silently never render for
-    that agent. ``DEFAULT_AGENT_PROMPT_BLOCK_IDS`` is a fixed, hand-authored
-    sequence whose entries' registered ``order`` values do not themselves
-    increase monotonically (``execution_protocol`` is order 50 but leads
-    ``communication`` at order 40), so re-sorting the combined list by
-    ``order`` would silently reshuffle the global defaults. Instead, the
-    global defaults keep their exact fixed sequence, and each agent-scoped
-    block is inserted immediately before the first global default (walked in
-    that fixed sequence) whose own registered order exceeds it — a tie keeps
-    the global default first. A block whose order is not less than any
-    global default's lands after all of them. Multiple agent-scoped blocks
-    are placed among themselves by that same order. Callers that omit
-    ``agent_name`` get exactly the global-only composition, unchanged.
+    """Return the fixed global defaults plus every default-enabled,
+    configurable block registered for ``agent_name``, inserted by catalog
+    ``(lane, order, id)`` position without reordering the global defaults or
+    crossing a lane boundary.
     """
     by_id = {item.id: item for item in items}
     default_ids = [
@@ -383,38 +364,42 @@ def default_prompt_block_ids(
     unavailable = [block_id for block_id in default_ids if block_id not in by_id or not by_id[block_id].enabled]
     if unavailable:
         raise PromptBlockContractError(f"Default prompt blocks are unavailable: {', '.join(unavailable)}")
-    if agent_name is None:
-        return default_ids
 
     seen = set(default_ids)
     agent_scoped_ids: list[str] = []
     for item in items:
-        if item.id in seen or not item.enabled:
+        # ``can_remove`` is ``configurable`` (locked blocks are re-inserted
+        # automatically by ``project_prompt_block_ids`` and must never appear
+        # in a seeded selection — see ``project_prompt_composition``).
+        if item.id in seen or not item.enabled or not item.capabilities.can_remove:
             continue
         reg = prompt_block_registry.get_block(item.id)
-        if reg is None or reg.block_type != "static" or not reg.default_enabled:
-            continue
-        if not reg.agents or agent_name not in reg.agents:
+        if reg is None or not reg.default_enabled or not reg.agents or agent_name not in reg.agents:
             continue
         agent_scoped_ids.append(item.id)
         seen.add(item.id)
     if not agent_scoped_ids:
         return default_ids
 
-    def order_of(block_id: str) -> int:
-        reg = prompt_block_registry.get_block(block_id)
-        return reg.order if reg is not None and reg.order is not None else 10_000
+    def sort_key(block_id: str) -> tuple[int, int, str]:
+        catalog_item = by_id[block_id]
+        order = catalog_item.order if catalog_item.order is not None else 10_000
+        return (_PROMPT_BLOCK_LANE_RANK[catalog_item.lane], order, catalog_item.id)
 
-    pending = sorted(agent_scoped_ids, key=order_of)
-    combined: list[str] = []
-    pending_index = 0
-    for block_id in default_ids:
-        block_order = order_of(block_id)
-        while pending_index < len(pending) and order_of(pending[pending_index]) < block_order:
-            combined.append(pending[pending_index])
-            pending_index += 1
+    default_keys = [sort_key(block_id) for block_id in default_ids]
+    inserted_after: dict[int, list[str]] = {}
+    for agent_block_id in sorted(agent_scoped_ids, key=sort_key):
+        agent_key = sort_key(agent_block_id)
+        insert_after = -1
+        for index, default_key in enumerate(default_keys):
+            if default_key < agent_key:
+                insert_after = index
+        inserted_after.setdefault(insert_after, []).append(agent_block_id)
+
+    combined = list(inserted_after.get(-1, []))
+    for index, block_id in enumerate(default_ids):
         combined.append(block_id)
-    combined.extend(pending[pending_index:])
+        combined.extend(inserted_after.get(index, []))
     return combined
 
 

@@ -375,7 +375,7 @@ def test_prospective_agent_defaults_are_the_exact_neutral_composition(role: Exec
     # from the neutral composition.
     assert "error_handling" in available_ids
     assert next(item.label for item in catalog if item.id == "data_provenance") == "Data Provenance"
-    assert default_prompt_block_ids(catalog) == [
+    assert default_prompt_block_ids(catalog, agent_name="__prospective_agent__") == [
         "execution_protocol",
         "communication",
         "answer_format",
@@ -389,7 +389,9 @@ def test_prospective_agent_defaults_are_the_exact_neutral_composition(role: Exec
         "available_skills",
         "available_wiki",
     ]
-    assert {"role", "instructions", "sub_agent_context", "error_handling"}.isdisjoint(default_prompt_block_ids(catalog))
+    assert {"role", "instructions", "sub_agent_context", "error_handling"}.isdisjoint(
+        default_prompt_block_ids(catalog, agent_name="__prospective_agent__")
+    )
 
 
 def test_default_prompt_block_ids_includes_agent_scoped_static_block_at_registered_order() -> None:
@@ -420,16 +422,15 @@ def test_default_prompt_block_ids_includes_agent_scoped_static_block_at_register
         assert "agentx_role" in agentx_ids
         assert agentx_ids.index("agentx_role") < agentx_ids.index("execution_protocol")
         assert "agentx_role" not in other_ids
-        # Omitting agent_name keeps the exact global-only composition.
-        global_only = default_prompt_block_ids(agentx_catalog)
-        assert "agentx_role" not in global_only
         # The global defaults keep their exact fixed relative order — some of
         # their registered ``order`` values do not themselves increase in
         # that fixed sequence (``execution_protocol`` is 50 but leads
         # ``communication`` at 40), so a naive sort-by-order over the
         # combined list would silently reorder them; inserting the
-        # agent-scoped block must not.
-        assert [block_id for block_id in agentx_ids if block_id != "agentx_role"] == global_only
+        # agent-scoped block must not. ``other_ids`` (an agent this block does
+        # not target) is the exact global-only reference.
+        assert [block_id for block_id in agentx_ids if block_id != "agentx_role"] == other_ids
+        assert project_prompt_block_ids(agentx_catalog, agentx_ids)
     finally:
         prompt_block_registry._blocks = prompt_block_snapshot
 
@@ -454,6 +455,109 @@ def test_default_prompt_block_ids_excludes_disabled_agent_scoped_static_block() 
 
         assert "agentx_disabled_extra" in {item.id for item in catalog}
         assert "agentx_disabled_extra" not in default_prompt_block_ids(catalog, agent_name="AgentX")
+    finally:
+        prompt_block_registry._blocks = prompt_block_snapshot
+
+
+def test_default_prompt_block_ids_agent_scoped_block_with_no_order_stays_in_its_lane() -> None:
+    """An agent-scoped static block with no ``order`` (P0 regression).
+
+    ``available_artifacts``/``available_skills``/``available_wiki`` are
+    dynamic, ``conversation_context``-lane global defaults with ``order`` of
+    ``None`` too. A block positioned purely by a numeric-order fallback (with
+    no lane awareness) would tie with them and could land after them despite
+    being a static ``agent_instructions``-lane block — a cross-lane move that
+    ``project_prompt_block_ids`` rejects with "block_ids cannot reorder
+    blocks across locked slots" on every subsequent chat turn. Positioning by
+    the catalog's own ``(lane, order, id)`` key keeps it inside its lane.
+    """
+    prompt_block_snapshot = dict(prompt_block_registry._blocks)
+    prompt_block_registry._register(
+        PromptBlockRegistration(
+            name="agentx_no_order_role",
+            content="AgentX no-order role content",
+            agents=["AgentX"],
+            configurable=True,
+        )
+    )
+    try:
+        catalog = build_prompt_block_catalog(agent_name="AgentX", role=ExecutionType.SUB_AGENT)
+        block_ids = default_prompt_block_ids(catalog, agent_name="AgentX")
+
+        assert "agentx_no_order_role" in block_ids
+        assert block_ids.index("citations") < block_ids.index("agentx_no_order_role")
+        assert block_ids.index("agentx_no_order_role") < block_ids.index("available_artifacts")
+        # The invariant that actually matters: the seeded selection must
+        # still be a legal composition, not just a plausible-looking sequence.
+        assert project_prompt_block_ids(catalog, block_ids)
+    finally:
+        prompt_block_registry._blocks = prompt_block_snapshot
+
+
+def test_default_prompt_block_ids_agent_scoped_block_order_between_fixed_defaults() -> None:
+    """An agent-scoped block at ``order=45`` lands by catalog position, not by
+    the first fixed default whose *own* order happens to exceed it.
+
+    The global defaults' registered orders don't increase monotonically in
+    their fixed sequence (``execution_protocol`` is 50 but leads
+    ``communication`` at 40), so a naive "insert before the first bigger
+    fixed order" walk stops at ``execution_protocol`` and pushes an
+    order-45 block to the very front — ahead of ``communication`` (40) and
+    ``data_provenance`` (21), which are themselves smaller than 45. Catalog
+    position places it after every fixed default whose order is smaller,
+    landing between ``data_provenance`` and ``tool_guidance``.
+    """
+    prompt_block_snapshot = dict(prompt_block_registry._blocks)
+    prompt_block_registry._register(
+        PromptBlockRegistration(
+            name="agentx_mid_order_role",
+            content="AgentX mid-order role content",
+            agents=["AgentX"],
+            configurable=True,
+            order=45,
+        )
+    )
+    try:
+        catalog = build_prompt_block_catalog(agent_name="AgentX", role=ExecutionType.SUB_AGENT)
+        block_ids = default_prompt_block_ids(catalog, agent_name="AgentX")
+
+        assert "agentx_mid_order_role" in block_ids
+        assert block_ids.index("communication") < block_ids.index("agentx_mid_order_role")
+        assert block_ids.index("data_provenance") < block_ids.index("agentx_mid_order_role")
+        assert block_ids.index("agentx_mid_order_role") < block_ids.index("tool_guidance")
+        assert project_prompt_block_ids(catalog, block_ids)
+    finally:
+        prompt_block_registry._blocks = prompt_block_snapshot
+
+
+def test_default_prompt_block_ids_includes_agent_scoped_configurable_dynamic_block() -> None:
+    """A *dynamic* agent-scoped block joins defaults too, when configurable.
+
+    Real example: ``prompts/dynamic/company_context/PROMPT.py`` registers
+    ``@prompt_block(agents=[MAIN_AGENT_NAME], configurable=True,
+    default_enabled=True)`` — it never rendered on a freshly bootstrapped
+    tenant because it was excluded from ``default_prompt_block_ids`` by a
+    static-only filter despite meeting every other criterion. Locked
+    (``configurable=False``) dynamic blocks are unaffected — those are
+    already re-inserted automatically by ``project_prompt_block_ids`` and
+    must never appear in a seeded selection, which is why eligibility keys
+    on ``capabilities.can_remove`` (configurable) rather than ``block_type``.
+    """
+    prompt_block_snapshot = dict(prompt_block_registry._blocks)
+    prompt_block_registry._register(
+        PromptBlockRegistration(
+            name="agentx_dynamic_context",
+            builder=lambda: None,
+            agents=["AgentX"],
+            configurable=True,
+        )
+    )
+    try:
+        catalog = build_prompt_block_catalog(agent_name="AgentX", role=ExecutionType.SUB_AGENT)
+        block_ids = default_prompt_block_ids(catalog, agent_name="AgentX")
+
+        assert "agentx_dynamic_context" in block_ids
+        assert project_prompt_block_ids(catalog, block_ids)
     finally:
         prompt_block_registry._blocks = prompt_block_snapshot
 

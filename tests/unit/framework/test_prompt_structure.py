@@ -119,7 +119,7 @@ def test_default_disabled_block_stays_catalog_visible_and_out_of_default_composi
 
     assert item.enabled is True
     assert item.capabilities.can_remove is True  # explicitly selectable, not a locked managed block
-    assert "error_handling" not in default_prompt_block_ids(catalog)
+    assert "error_handling" not in default_prompt_block_ids(catalog, agent_name=MAIN_AGENT_NAME)
 
 
 def test_default_disabled_block_renders_when_prompt_config_explicitly_includes_it() -> None:
@@ -140,7 +140,7 @@ def test_default_disabled_block_renders_when_prompt_config_explicitly_includes_i
             self._db_agent_id = None
 
     catalog = build_prompt_block_catalog(agent_name=MAIN_AGENT_NAME, role=ExecutionType.AGENT)
-    block_ids = default_prompt_block_ids(catalog)
+    block_ids = default_prompt_block_ids(catalog, agent_name=MAIN_AGENT_NAME)
     block_ids.insert(block_ids.index("citations") + 1, "error_handling")
 
     rendered = _Host()._build_configured_system_prompt({"block_ids": block_ids})
@@ -154,7 +154,7 @@ def test_block_without_default_enabled_key_stays_in_default_composition() -> Non
     assert reg is not None
     assert reg.default_enabled is True
     catalog = build_prompt_block_catalog(agent_name=MAIN_AGENT_NAME, role=ExecutionType.AGENT)
-    assert "cached_results" in default_prompt_block_ids(catalog)
+    assert "cached_results" in default_prompt_block_ids(catalog, agent_name=MAIN_AGENT_NAME)
     assert "<cached_results>" in _resolve_system_prompt(MAIN_AGENT_NAME)
 
 
@@ -170,7 +170,7 @@ def test_prospective_default_composition_renders_in_selected_order() -> None:
         agent_name="__prospective_agent__",
         role=ExecutionType.SUB_AGENT,
     )
-    block_ids = default_prompt_block_ids(catalog)
+    block_ids = default_prompt_block_ids(catalog, agent_name="__prospective_agent__")
     static_block_ids = [
         block_id
         for block_id in block_ids
