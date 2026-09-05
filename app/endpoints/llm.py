@@ -6,13 +6,22 @@ from datetime import datetime
 import json
 import logging
 import time
-from typing import Any, Literal, TypeAlias, cast
+from typing import Annotated, Any, Literal, TypeAlias, cast
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Security
 from fastapi.responses import JSONResponse
 import litellm
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_serializer, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    ValidationError,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
@@ -41,6 +50,7 @@ from framework.billing.provider_receipts import requires_exact_provider_cost_rec
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_catalog import get_model_catalog_provenance
 from framework.llm.model_registry import (
+    LLMGenerationConfig,
     ReasoningConfig,
     ReasoningEffortValue,
     background_reasoning_for_model,
@@ -116,6 +126,31 @@ internal_router = APIRouter(
     prefix="/internal/llm",
     tags=["llm"],
 )
+
+
+class GenerationConfigValidationRequest(BaseModel):
+    """A batch of framework-owned generation configurations to validate."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    configs: list[dict[str, Any]] = Field(min_length=1, max_length=100)
+
+
+class GenerationConfigValidationError(BaseModel):
+    """One exact config path rejected by the canonical model registry."""
+
+    index: int = Field(ge=0)
+    path: str = Field(min_length=1)
+    message: str = Field(min_length=1)
+
+
+class GenerationConfigValidationResponse(BaseModel):
+    """The result of validating every config in a request."""
+
+    valid: bool
+    errors: list[GenerationConfigValidationError]
+
+
 logger = get_logger()
 API_KEY_TEST_MAX_MODELS = 2
 _LLM_ENDPOINT_ERRORS = (ConnectionError, TimeoutError, litellm.exceptions.OpenAIError)
@@ -1938,3 +1973,40 @@ async def resolve_llm_api_key(provider: str, current_user: AuthenticatedPrincipa
             exc_info=True,
         )
         raise HTTPException(status_code=500, detail="Failed to resolve API key") from e
+
+
+@internal_router.post(
+    "/config/validate",
+    response_model=GenerationConfigValidationResponse,
+)
+async def validate_generation_configs(
+    request: GenerationConfigValidationRequest,
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+) -> GenerationConfigValidationResponse:
+    """Validate workflow generation settings against the canonical model registry.
+
+    This endpoint intentionally performs no provider call and does not resolve
+    tenant credentials. It gives workflow owners one strict validation seam for
+    model capabilities before they persist an immutable workflow definition.
+    """
+    require_scoped_machine_principal(
+        current_user,
+        required_scope=MACHINE_AGENT_CHAT_SCOPE,
+        detail="This endpoint requires a machine principal.",
+    )
+
+    errors: list[GenerationConfigValidationError] = []
+    for index, config in enumerate(request.configs):
+        try:
+            LLMGenerationConfig.model_validate(config)
+        except ValidationError as exc:
+            for error in exc.errors():
+                location = ".".join(str(part) for part in error["loc"])
+                errors.append(
+                    GenerationConfigValidationError(
+                        index=index,
+                        path=location or "config",
+                        message=str(error["msg"]),
+                    )
+                )
+    return GenerationConfigValidationResponse(valid=not errors, errors=errors)

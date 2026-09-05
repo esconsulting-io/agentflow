@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import llm
+from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
 from app.middleware import auth0_middleware
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.billing.provider_rate_cards import ProviderRateEntry
@@ -107,6 +108,11 @@ async def _machine_principal() -> AuthenticatedPrincipal:
     )
 
 
+async def _machine_generation_config_principal() -> AuthenticatedPrincipal:
+    principal = await _machine_principal()
+    return principal.model_copy(update={"token_scopes": [*principal.token_scopes, MACHINE_AGENT_CHAT_SCOPE]})
+
+
 async def _user_principal() -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|user_123"),
@@ -185,6 +191,105 @@ def test_resolve_llm_api_key_rejects_user_principal():
 
     assert response.status_code == 403
     assert response.json() == {"detail": "This endpoint requires a machine principal."}
+
+
+def test_validate_generation_configs_uses_canonical_model_registry():
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_generation_config_principal
+    client = TestClient(app)
+
+    response = client.post(
+        "/internal/llm/config/validate",
+        json={"configs": [{"model": "openai/gpt-5.4-mini", "temperature": 1.0}]},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"valid": True, "errors": []}
+
+
+def test_validate_generation_configs_reports_model_capability_errors():
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_generation_config_principal
+    client = TestClient(app)
+
+    response = client.post(
+        "/internal/llm/config/validate",
+        json={"configs": [{"model": "openai/gpt-5.4-mini", "temperature": 0.2}]},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["valid"] is False
+    assert body["errors"]
+    assert body["errors"][0]["index"] == 0
+    assert body["errors"][0]["path"] == "config"
+
+
+def test_validate_generation_configs_rejects_unsupported_reasoning_controls():
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_generation_config_principal
+    client = TestClient(app)
+
+    response = client.post(
+        "/internal/llm/config/validate",
+        json={"configs": [{"model": "openrouter/openai/gpt-5.4-mini", "reasoning_effort": "low"}]},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["valid"] is False
+    assert body["errors"][0]["index"] == 0
+    assert body["errors"][0]["path"] == "config"
+    assert "cannot prove support" in body["errors"][0]["message"]
+
+
+def test_validate_generation_configs_requires_machine_scope():
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_principal
+    client = TestClient(app)
+
+    response = client.post(
+        "/internal/llm/config/validate",
+        json={"configs": [{"model": "openai/gpt-5.4-mini"}]},
+    )
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": f"Machine token is missing required scope: {MACHINE_AGENT_CHAT_SCOPE}"}
+
+
+def test_validate_generation_configs_preserves_batch_error_indices_and_rejects_unknown_controls():
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_generation_config_principal
+    client = TestClient(app)
+
+    response = client.post(
+        "/internal/llm/config/validate",
+        json={
+            "configs": [
+                {"model": "openai/gpt-5.4-mini", "temperature": 1.0},
+                {"model": "openai/gpt-5.4-mini", "temperature": 0.2},
+                {"model": "openai/gpt-5.4-mini", "unknown_control": True},
+            ]
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["valid"] is False
+    assert [(error["index"], error["path"]) for error in response.json()["errors"]] == [
+        (1, "config"),
+        (2, "config"),
+    ]
+    assert "unknown_control" in response.json()["errors"][1]["message"]
+
+
+@pytest.mark.parametrize("count", [0, 101])
+def test_validate_generation_configs_enforces_batch_bounds(count: int):
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_generation_config_principal
+    response = TestClient(app).post("/internal/llm/config/validate", json={"configs": [{}] * count})
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "configs"]
 
 
 def test_save_llm_configuration_allows_machine_principal(monkeypatch):
