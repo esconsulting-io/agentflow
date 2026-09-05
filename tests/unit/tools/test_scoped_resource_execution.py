@@ -89,8 +89,7 @@ def test_scoped_add_preserves_baseline_tool_dispatch() -> None:
     assert resolved is tool
 
 
-@pytest.mark.parametrize("goal_mode_active", [False, True])
-def test_direct_only_tool_cannot_be_dispatched_by_model_executor(goal_mode_active: bool) -> None:
+def test_direct_only_tool_cannot_be_dispatched_by_model_executor() -> None:
     tool = Mock(spec=Tool)
     tool.id = "direct-tool-id"
     tool.name = "direct_service_tool"
