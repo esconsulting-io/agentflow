@@ -20,7 +20,7 @@ from framework.bootstrap.tenant_bootstrap import (
 )
 from framework.database.base import PromptBlockData
 from framework.database.connection import get_current_tenant, set_current_tenant
-from framework.prompts.block_registry import prompt_block, prompt_block_registry
+from framework.prompts.block_registry import PromptBlockRegistration, prompt_block, prompt_block_registry
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 
@@ -473,7 +473,7 @@ async def test_sync_prompt_defaults_snapshots_all_active_agents_without_shared_a
     )
     monkeypatch.setattr(
         "framework.prompts.catalog.default_prompt_block_ids",
-        lambda _catalog: ["default_user_agent"],
+        lambda _catalog, **_kwargs: ["default_user_agent"],
     )
     monkeypatch.setattr(
         "framework.prompts.catalog.prompt_block_snapshots",
@@ -562,7 +562,7 @@ async def test_sync_prompt_defaults_converges_system_default_composition(monkeyp
     )
     monkeypatch.setattr(
         "framework.prompts.catalog.default_prompt_block_ids",
-        lambda _catalog: ["neutral_default"],
+        lambda _catalog, **_kwargs: ["neutral_default"],
     )
     monkeypatch.setattr(
         "framework.prompts.catalog.prompt_block_snapshots",
@@ -628,6 +628,111 @@ async def test_sync_prompt_defaults_honors_tenant_prompt_block_overrides(monkeyp
         assert seeded == 1
         assert fake_db.ensure_calls[0]["agent_id"] == NEW_AGENT_ID
         assert "disabled_context" not in fake_db.ensure_calls[0]["block_ids"]
+    finally:
+        prompt_block_registry._blocks = prompt_block_snapshot
+
+
+@pytest.mark.asyncio
+async def test_sync_prompt_defaults_reseeds_agent_scoped_static_block_for_system_default_row(monkeypatch, tenant_scope):
+    """A static block registered with ``agents=["MainAgent"]`` joins MainAgent's
+    ``system_default`` composition on re-sync, positioned by its registered
+    ``order`` (20) ahead of ``execution_protocol`` (order 50) — the exact gap
+    this fix closes: static agent-scoped blocks are ``configurable`` by
+    default, so ``project_prompt_block_ids`` never re-inserts them on its
+    own; a seeded ``block_ids`` list must name them explicitly.
+    """
+
+    class _ConfiguredAgent:
+        _agent_config = SimpleNamespace(name="MainAgent")
+
+    prompt_block_snapshot = dict(prompt_block_registry._blocks)
+    prompt_block_registry._register(
+        PromptBlockRegistration(
+            name="agent_scoped_extra",
+            content="Agent-scoped extra content",
+            agents=["MainAgent"],
+            configurable=True,
+            order=20,
+        )
+    )
+
+    fake_session = _FakePromptSyncSession(
+        rows=[
+            SimpleNamespace(
+                name="MainAgent",
+                id=NEW_AGENT_ID,
+                is_system_agent=True,
+                block_ids=None,
+                configuration_source=None,
+            )
+        ],
+        insert_rowcounts=[],
+    )
+    fake_db = _FakePromptSnapshotDb(fake_session)
+
+    monkeypatch.setattr(
+        "framework.bootstrap.tenant_bootstrap.AgentFactory.list_implementations",
+        lambda: {"MainAgent": _ConfiguredAgent},
+    )
+    try:
+        seeded = await _sync_prompt_defaults(fake_db)
+
+        assert seeded == 1
+        block_ids = fake_db.ensure_calls[0]["block_ids"]
+        assert "agent_scoped_extra" in block_ids
+        assert block_ids.index("agent_scoped_extra") < block_ids.index("execution_protocol")
+        assert fake_db.ensure_calls[0]["configuration_source"] == "system_default"
+    finally:
+        prompt_block_registry._blocks = prompt_block_snapshot
+
+
+@pytest.mark.asyncio
+async def test_sync_prompt_defaults_leaves_tenant_authored_row_untouched_by_new_agent_scoped_block(
+    monkeypatch, tenant_scope
+):
+    """A ``tenant_custom`` row's saved composition is not re-derived — it must
+    not silently gain a newly-registered agent-scoped block just because the
+    block now targets that agent.
+    """
+
+    class _ConfiguredAgent:
+        _agent_config = SimpleNamespace(name="MainAgent")
+
+    prompt_block_snapshot = dict(prompt_block_registry._blocks)
+    prompt_block_registry._register(
+        PromptBlockRegistration(
+            name="agent_scoped_extra",
+            content="Agent-scoped extra content",
+            agents=["MainAgent"],
+            configurable=True,
+            order=20,
+        )
+    )
+
+    saved_block_ids = ["execution_protocol", "communication"]
+    fake_session = _FakePromptSyncSession(
+        rows=[
+            SimpleNamespace(
+                name="MainAgent",
+                id=NEW_AGENT_ID,
+                is_system_agent=True,
+                block_ids=list(saved_block_ids),
+                configuration_source="tenant_custom",
+            )
+        ],
+        insert_rowcounts=[],
+    )
+    fake_db = _FakePromptSnapshotDb(fake_session)
+
+    monkeypatch.setattr(
+        "framework.bootstrap.tenant_bootstrap.AgentFactory.list_implementations",
+        lambda: {"MainAgent": _ConfiguredAgent},
+    )
+    try:
+        await _sync_prompt_defaults(fake_db)
+
+        assert fake_db.ensure_calls[0]["block_ids"] == saved_block_ids
+        assert fake_db.ensure_calls[0]["configuration_source"] == "tenant_custom"
     finally:
         prompt_block_registry._blocks = prompt_block_snapshot
 

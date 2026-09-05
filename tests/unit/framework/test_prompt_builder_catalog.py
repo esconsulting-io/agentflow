@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from framework.models.enums import ExecutionType
-from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
+from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry, prompt_block_registry
 from framework.prompts.catalog import (
     assign_prompt_block_slots,
     build_agent_prompt_block_catalog,
@@ -390,6 +390,64 @@ def test_prospective_agent_defaults_are_the_exact_neutral_composition(role: Exec
         "available_wiki",
     ]
     assert {"role", "instructions", "sub_agent_context", "error_handling"}.isdisjoint(default_prompt_block_ids(catalog))
+
+
+def test_default_prompt_block_ids_includes_agent_scoped_static_block_at_registered_order() -> None:
+    """A static block registered with ``agents=["AgentX"]`` and ``order=20``
+    joins AgentX's default composition ahead of ``execution_protocol``
+    (order 50, the first global default), and never appears in another
+    agent's defaults. Static blocks are ``configurable`` by default, so
+    ``project_prompt_block_ids`` never re-inserts them on its own — a seeded
+    composition must name them explicitly or they never render.
+    """
+    prompt_block_snapshot = dict(prompt_block_registry._blocks)
+    prompt_block_registry._register(
+        PromptBlockRegistration(
+            name="agentx_role",
+            content="AgentX role content",
+            agents=["AgentX"],
+            configurable=True,
+            order=20,
+        )
+    )
+    try:
+        agentx_catalog = build_prompt_block_catalog(agent_name="AgentX", role=ExecutionType.SUB_AGENT)
+        other_catalog = build_prompt_block_catalog(agent_name="OtherAgent", role=ExecutionType.SUB_AGENT)
+
+        agentx_ids = default_prompt_block_ids(agentx_catalog, agent_name="AgentX")
+        other_ids = default_prompt_block_ids(other_catalog, agent_name="OtherAgent")
+
+        assert "agentx_role" in agentx_ids
+        assert agentx_ids.index("agentx_role") < agentx_ids.index("execution_protocol")
+        assert "agentx_role" not in other_ids
+        # Omitting agent_name keeps the exact global-only composition.
+        assert "agentx_role" not in default_prompt_block_ids(agentx_catalog)
+    finally:
+        prompt_block_registry._blocks = prompt_block_snapshot
+
+
+def test_default_prompt_block_ids_excludes_disabled_agent_scoped_static_block() -> None:
+    """``default_enabled=False`` keeps an agent-scoped block catalog-visible
+    but out of the default composition, matching the global-default rule.
+    """
+    prompt_block_snapshot = dict(prompt_block_registry._blocks)
+    prompt_block_registry._register(
+        PromptBlockRegistration(
+            name="agentx_disabled_extra",
+            content="AgentX disabled extra content",
+            agents=["AgentX"],
+            configurable=True,
+            order=20,
+            default_enabled=False,
+        )
+    )
+    try:
+        catalog = build_prompt_block_catalog(agent_name="AgentX", role=ExecutionType.SUB_AGENT)
+
+        assert "agentx_disabled_extra" in {item.id for item in catalog}
+        assert "agentx_disabled_extra" not in default_prompt_block_ids(catalog, agent_name="AgentX")
+    finally:
+        prompt_block_registry._blocks = prompt_block_snapshot
 
 
 def test_agent_catalog_prefers_snapshot_over_later_shared_edit() -> None:

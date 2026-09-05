@@ -345,12 +345,26 @@ def project_prompt_block_ids(
     )
 
 
-def default_prompt_block_ids(items: list[PromptBlockCatalogItem]) -> list[str]:
+def default_prompt_block_ids(
+    items: list[PromptBlockCatalogItem],
+    agent_name: str | None = None,
+) -> list[str]:
     """Return the exact neutral composition for every new agent.
 
     Registered blocks with ``default_enabled=False`` are excluded here — they
     stay catalog-visible and explicitly enableable, but never join a default
     composition.
+
+    When ``agent_name`` is given, also folds in every *static* block
+    registered with an explicit ``agents=[...]`` that names this agent (e.g.
+    a ``recommendations_role`` block scoped to ``RecommendationsAgent``).
+    Static blocks are ``configurable`` by default, so
+    ``project_prompt_block_ids`` never re-inserts them on its own — a seeded
+    composition must list them explicitly or they silently never render for
+    that agent. Agent-scoped blocks are positioned by their registration
+    ``order`` alongside the global defaults' own registered orders; ties keep
+    the global defaults' relative order. Callers that omit ``agent_name``
+    get exactly the global-only composition, unchanged.
     """
     by_id = {item.id: item for item in items}
     default_ids = [
@@ -361,7 +375,31 @@ def default_prompt_block_ids(items: list[PromptBlockCatalogItem]) -> list[str]:
     unavailable = [block_id for block_id in default_ids if block_id not in by_id or not by_id[block_id].enabled]
     if unavailable:
         raise PromptBlockContractError(f"Default prompt blocks are unavailable: {', '.join(unavailable)}")
-    return default_ids
+    if agent_name is None:
+        return default_ids
+
+    seen = set(default_ids)
+    agent_scoped_ids: list[str] = []
+    for item in items:
+        if item.id in seen or not item.enabled:
+            continue
+        reg = prompt_block_registry.get_block(item.id)
+        if reg is None or reg.block_type != "static" or not reg.default_enabled:
+            continue
+        if not reg.agents or agent_name not in reg.agents:
+            continue
+        agent_scoped_ids.append(item.id)
+        seen.add(item.id)
+    if not agent_scoped_ids:
+        return default_ids
+
+    def order_of(block_id: str) -> int:
+        reg = prompt_block_registry.get_block(block_id)
+        return reg.order if reg is not None and reg.order is not None else 10_000
+
+    combined = default_ids + agent_scoped_ids
+    combined.sort(key=order_of)
+    return combined
 
 
 def prompt_block_snapshots(
