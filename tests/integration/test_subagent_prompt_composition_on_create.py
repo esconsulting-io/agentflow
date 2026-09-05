@@ -71,8 +71,8 @@ async def _create_parent_agent(db) -> str:
     return agent_id
 
 
-def _removable_block_ids(catalog) -> list[str]:
-    return _get_default_prompt_config(catalog, _PROSPECTIVE_AGENT_NAME)["block_ids"]
+def _removable_block_ids(catalog, agent_name: str = _PROSPECTIVE_AGENT_NAME) -> list[str]:
+    return _get_default_prompt_config(catalog, agent_name)["block_ids"]
 
 
 async def _prospective_sub_agent_defaults() -> list[str]:
@@ -218,6 +218,43 @@ async def test_create_with_code_agent_name_and_customized_composition_is_rejecte
         # The guard fires before any write, so nothing persists and no code agent is shadowed.
         assert await _row_count(db, "agents") == agents_before
         assert await _row_count(db, "prompt_configs") == configs_before
+    finally:
+        await close_database()
+
+
+@pytest.mark.asyncio
+async def test_default_composition_includes_a_real_registered_agent_scoped_static_block() -> None:
+    """A production agent-scoped static block joins that agent's defaults.
+
+    ``agents/research_agent.py`` registers ``research_role`` with
+    ``agents=["ResearchAgent"]`` and ``order=20`` — a real, already-shipped
+    fixture, not one added for this test. This does not go through
+    ``SubAgentService.create_sub_agent`` for ``ResearchAgent`` itself: the
+    preceding test proves that name is unconditionally rejected as a
+    built-in-agent collision (before or after this fix, regardless of
+    ``block_ids``), so no sub-agent can ever be *created* under a name that
+    carries a registered agent-scoped block. This instead exercises the same
+    ``_get_default_prompt_config`` / ``default_prompt_block_ids`` call that
+    ``create_sub_agent``'s untouched-defaults path (and tenant bootstrap) run
+    for every agent, built from the real DB-backed catalog.
+    """
+    set_current_tenant(TENANT)
+    try:
+        AgentFactory.ensure_implementations_registered()
+        assert AgentFactory.is_registered("ResearchAgent"), "expected ResearchAgent to be a registered code agent"
+
+        research_catalog = await build_agent_prompt_catalog(
+            "ResearchAgent",
+            owner_agent_id=None,
+            role=ExecutionType.SUB_AGENT.value,
+        )
+        research_defaults = _removable_block_ids(research_catalog, "ResearchAgent")
+        assert "research_role" in research_defaults
+        assert research_defaults.index("research_role") < research_defaults.index("execution_protocol")
+
+        # A different agent's defaults must not pick up ResearchAgent's block.
+        prospective_defaults = await _prospective_sub_agent_defaults()
+        assert "research_role" not in prospective_defaults
     finally:
         await close_database()
 
