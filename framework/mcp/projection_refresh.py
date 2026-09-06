@@ -44,7 +44,7 @@ async def refresh_user_projection(
     assert credential.oauth_grant_id is not None
 
     current = credential
-    if current.refreshable and oauth_token_needs_refresh(current):
+    if oauth_token_needs_refresh(current):
         current = await refresh_oauth_credential(
             server=server,
             credential=current,

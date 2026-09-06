@@ -1757,7 +1757,7 @@ async def _discover_mcp_server(
             )
         # Proactively refresh an expiring oauth credential before connecting, the
         # same locked refresh the runtime path uses.
-        if credential.auth_type == "oauth" and credential.refreshable and oauth_token_needs_refresh(credential):
+        if credential.auth_type == "oauth" and oauth_token_needs_refresh(credential):
             credential = await refresh_oauth_credential(
                 server=server,
                 credential=credential,

@@ -499,7 +499,11 @@ async def test_resolve_client_prefers_pre_registered(monkeypatch: pytest.MonkeyP
     assert resolved.client_info.token_endpoint_auth_method == "client_secret_basic"
 
 
-async def test_resolve_client_dynamic_registration() -> None:
+@pytest.mark.parametrize(
+    "grants,requested",
+    [(None, ["authorization_code", "refresh_token"]), (("authorization_code",), ["authorization_code"])],
+)
+async def test_resolve_client_dynamic_registration(grants, requested) -> None:
     # DCR servers carry no pre-registered client config (oauth_scopes requires an
     # issuer per the server contract, so scope flows from AS metadata instead).
     server = _server()
@@ -508,6 +512,7 @@ async def test_resolve_client_dynamic_registration() -> None:
         assert str(request.url) == f"{AUTH_ISSUER}/register"
         body = json.loads(request.content)
         assert body["client_name"] == "AgentFlow"
+        assert body["grant_types"] == requested
         assert body["redirect_uris"] == [REDIRECT_URI]
         return _json_response(
             {
@@ -523,7 +528,7 @@ async def test_resolve_client_dynamic_registration() -> None:
     async with _client_from_handler(handler) as client:
         resolved = await resolve_client(
             server=server,
-            discovered=_discovered(registration_endpoint=f"{AUTH_ISSUER}/register"),
+            discovered=_discovered(registration_endpoint=f"{AUTH_ISSUER}/register", grant_types_supported=grants),
             redirect_uri=REDIRECT_URI,
             client=client,
         )
@@ -647,6 +652,7 @@ def _seed_state(
     expires_in: int = 600,
     consumed: bool = False,
     scopes: str | None = "read write",
+    grant_types_supported: list[str] | None = None,
 ) -> _FakeState:
     payload = encrypt_mcp_credential_payload(
         {
@@ -662,6 +668,7 @@ def _seed_state(
             "authorization_server": AUTH_ISSUER,
             "resource": server.endpoint_url,
             "scopes": scopes,
+            "grant_types_supported": grant_types_supported,
         }
     )
     now = utc_now_naive()
@@ -701,10 +708,14 @@ def _capture_upsert(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return captured
 
 
-async def test_exchange_happy_path_persists_credential(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "grants,refreshable",
+    [(None, True), (["authorization_code"], False), (["authorization_code", "refresh_token"], True)],
+)
+async def test_exchange_happy_path_persists_credential(monkeypatch: pytest.MonkeyPatch, grants, refreshable) -> None:
     server = _server()
     store: dict[str, _FakeState] = {}
-    _seed_state(store, server=server, credential_scope="user", user_id="auth0|owner")
+    _seed_state(store, server=server, credential_scope="user", user_id="auth0|owner", grant_types_supported=grants)
     captured = _capture_upsert(monkeypatch)
     session = _FakeSession(store)
 
@@ -739,11 +750,19 @@ async def test_exchange_happy_path_persists_credential(monkeypatch: pytest.Monke
 
     assert result.credential.auth_type == "oauth"
     assert captured["auth_type"] == "oauth"
-    assert captured["refreshable"] is True
+    assert captured["refreshable"] is refreshable
+    assert captured["payload"]["grant_types_supported"] == grants
     assert captured["background_safe"] is False
     assert captured["status"] == "pending_projection"
     payload = captured["payload"]
-    assert set(payload) == {"tokens", "client_info", "authorization_server", "resource", "token_endpoint"}
+    assert set(payload) == {
+        "tokens",
+        "client_info",
+        "authorization_server",
+        "resource",
+        "token_endpoint",
+        "grant_types_supported",
+    }
     assert payload["tokens"]["access_token"] == "tok-access"
     assert payload["tokens"]["token_type"] == "Bearer"
     assert payload["tokens"]["refresh_token"] == "tok-refresh"

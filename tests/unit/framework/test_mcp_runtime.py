@@ -1187,6 +1187,11 @@ def test_mcp_rejects_unimplemented_auth_types() -> None:
 
 
 def test_mcp_oauth_payload_rejects_malformed_shapes() -> None:
+    for malformed_grants in ("refresh_token", [123], [""], {"refresh_token": True}):
+        with pytest.raises(ValueError, match="grant_types_supported must be a list"):
+            validate_mcp_credential_payload(
+                auth_type="oauth", payload=_oauth_payload(grant_types_supported=malformed_grants)
+            )
     with pytest.raises(ValueError, match="tokens is missing required keys"):
         validate_mcp_credential_payload(
             auth_type="oauth",
@@ -2097,7 +2102,9 @@ async def test_mcp_batch_visible_credential_summaries_use_one_query_and_preserve
     assert "credential_scope = 'user' AND user_id = CAST(:user_id AS text)" in sql
     assert "encrypted_payload" not in sql
     assert "ORDER BY server_id ASC, credential_scope ASC, created_at DESC" in sql
-    assert params == {"server_ids": server_ids, "user_id": caller_user_id}
+    assert params["server_ids"] == server_ids
+    assert params["user_id"] == caller_user_id
+    assert params["now"] is not None
 
 
 @pytest.mark.asyncio
