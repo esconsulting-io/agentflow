@@ -75,6 +75,8 @@ class ToolDraftState(BaseModel):
     created_at: str | None = None
     tool_id: str | None = None
     assigned: StrictBool = False
+    discarded: StrictBool = False
+    discarded_at: str | None = None
 
 
 __all__ = ["ToolDraftContent", "ToolDraftState"]
