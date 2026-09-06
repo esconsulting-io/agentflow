@@ -203,6 +203,38 @@ def register_budget_policy_template_default(template_id: str, document: BudgetPo
         _policy_template_defaults[template_id] = document
 
 
+def _authenticated_actor_subject(*, principal: AuthPrincipal) -> BudgetSubject:
+    """Project one verified principal into the immutable budget snapshot."""
+
+    actor_id = getattr(principal, "user_id", None) or getattr(principal, "subject", None)
+    if not isinstance(actor_id, str) or not actor_id:
+        raise ExtensionContributionError("authenticated principal has no stable budget actor identity")
+    actor_provider = getattr(principal, "provider", None)
+    if not isinstance(actor_provider, str) or not actor_provider:
+        identity = getattr(principal, "identity", None)
+        actor_provider = getattr(identity, "provider", None)
+    if not isinstance(actor_provider, str) or not actor_provider:
+        raise ExtensionContributionError("authenticated principal has no stable budget actor provider")
+    display_name = getattr(principal, "display_name", None) or getattr(principal, "name", None)
+    return BudgetSubject(
+        provider=actor_provider,
+        subjectType=principal.principal_type,
+        subjectId=actor_id,
+        displayName=display_name,
+    )
+
+
+def attach_budget_actor(*, principal: AuthPrincipal, context: BudgetContext) -> BudgetContext:
+    """Bind the authenticated actor without allowing an extension to replace it."""
+
+    actor = _authenticated_actor_subject(principal=principal)
+    if context.actor_subject is not None:
+        if context.actor_subject.identity_key != actor.identity_key:
+            raise ExtensionContributionError("budget context actor does not match the authenticated principal")
+        return context
+    return context.model_copy(update={"actor_subject": actor})
+
+
 def get_budget_policy_template_default(template_id: str) -> BudgetPolicyDocument | None:
     with _policy_template_defaults_lock:
         return _policy_template_defaults.get(template_id)
@@ -241,18 +273,19 @@ async def attach_budget_guardrail_identity(
     every provider attempt is refused rather than silently uncapped.
     """
 
+    context = attach_budget_actor(principal=principal, context=context)
     contributor = budget_guardrail_identity_contributor_registry.get()
     if contributor is None:
         user_id = principal.user_id or (principal.subject if principal.principal_type == "user" else None)
         identity = (
             BudgetGuardrailIdentity.resolved(
-                context.primary_subject,
+                context.funder_subject,
                 user_id=user_id,
                 source_version="agentflow-core/v1",
             )
             if user_id
             else BudgetGuardrailIdentity.resolved_empty(
-                context.primary_subject,
+                context.funder_subject,
                 source_version="agentflow-core/v1",
             )
         )
@@ -260,7 +293,7 @@ async def attach_budget_guardrail_identity(
         identity = await contributor(principal=principal, budget_context=context)
         if not isinstance(identity, BudgetGuardrailIdentity):
             raise TypeError("budget guardrail-identity contributor must return BudgetGuardrailIdentity")
-    if identity.primary_subject.identity_key != context.primary_subject.identity_key:
+    if identity.primary_subject.identity_key != context.funder_subject.identity_key:
         raise ExtensionContributionError("budget guardrail identity is bound to a different primary subject")
     return context.model_copy(update={"guardrail_identity": identity})
 
@@ -338,6 +371,7 @@ __all__ = [
     "BudgetReportingEntitlement",
     "BudgetReportingEntitlementProvider",
     "BudgetReportingSubjectLabelProvider",
+    "attach_budget_actor",
     "attach_budget_guardrail_identity",
     "budget_guardrail_identity_contributor_registry",
     "budget_primary_context_provider_registry",

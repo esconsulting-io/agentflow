@@ -4500,7 +4500,7 @@ def test_start_conversation_goal_creates_active_goal_and_returns_panel_ready_res
     assert create_payload.objective == "Book a meeting with Contact A at Account 1"
     assert create_payload.criteria[0].title == "Confirm Contact A's availability"
     assert create_payload.metadata["autonomy"] == "supervised"
-    assert create_payload.metadata[GOAL_BUDGET_CONTEXT_METADATA_KEY]["primarySubject"]["subjectId"] == "syncly"
+    assert create_payload.metadata[GOAL_BUDGET_CONTEXT_METADATA_KEY]["funderSubject"]["subjectId"] == "syncly"
     create_follow_up_mock.assert_awaited_once_with(
         snapshot=snapshot,
         user_id=canonical_test_user_id("auth0|user_test"),

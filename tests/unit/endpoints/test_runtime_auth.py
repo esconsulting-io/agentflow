@@ -462,11 +462,18 @@ async def test_runtime_exchange_issues_scoped_session_for_existing_principal(con
     assert len(claims["context_digest"]) == 64
     persisted_snapshot = configured_runtime.snapshot_service.snapshots[uuid.UUID(claims["snapshot_id"])]
     persisted_context = persisted_snapshot.context_document["runtime"]
-    assert persisted_context["budgetContext"]["primarySubject"] == {
+    assert persisted_context["budgetContext"]["funderSubject"] == {
         "provider": "default",
         "subjectType": "tenant",
         "subjectId": "runtime_tenant",
         "displayName": "runtime_tenant",
+    }
+    assert "primarySubject" not in persisted_context["budgetContext"]
+    assert persisted_context["budgetContext"]["actorSubject"] == {
+        "provider": "fake",
+        "subjectType": "user",
+        "subjectId": "plugin-mapped-user-99",
+        "displayName": "Runtime User",
     }
     assert "budgetContext" not in body["scopedContext"]
     assert "principal" not in body["scopedContext"]

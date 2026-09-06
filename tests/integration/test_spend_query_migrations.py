@@ -425,6 +425,7 @@ async def test_0212_backfills_legacy_attribution_during_upgrade() -> None:
     rows join against the same ``budget_subjects`` the runtime writes.
     """
     from framework.budget.activation import _legacy_context
+    from framework.budget.context import BudgetContext
     from framework.budget.identity import canonical_budget_subject_key
 
     async for tenant in _disposable_database_at("0211_exact_provider_cost_precision"):
@@ -474,13 +475,14 @@ async def test_0212_backfills_legacy_attribution_during_upgrade() -> None:
             assert row["operation_name"] == "legacy"
         no_user, with_user = rows
         assert no_user["usage_event_key"].startswith("legacy:")
-        assert no_user["budget_context_snapshot"] == _legacy_context(tenant, None).model_dump(
-            mode="json", by_alias=True
-        )
         assert with_user["usage_event_key"] == "evt-user"
-        assert with_user["budget_context_snapshot"] == _legacy_context(tenant, "auth0|legacy-user").model_dump(
-            mode="json", by_alias=True
-        )
+        for row in rows:
+            context = _legacy_context(tenant, row["user_id"])
+            expected_snapshot = context.model_dump(mode="json", by_alias=True)
+            expected_snapshot["primarySubject"] = expected_snapshot.pop("funderSubject")
+            assert expected_snapshot.pop("actorSubject") is None
+            assert row["budget_context_snapshot"] == expected_snapshot
+            assert BudgetContext.model_validate(row["budget_context_snapshot"]) == context
         assert {(row["subject_key"], row["subject_id"]) for row in subject_rows} == {(expected_subject_key, tenant)}
 
 

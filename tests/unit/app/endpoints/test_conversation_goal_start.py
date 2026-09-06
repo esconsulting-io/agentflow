@@ -131,7 +131,7 @@ async def test_start_conversation_goal_schedules_title_from_goal_seed(monkeypatc
         }
     ]
     create_payload = create_goal.await_args.args[0]
-    assert create_payload.metadata[GOAL_BUDGET_CONTEXT_METADATA_KEY]["primarySubject"]["subjectId"] == "syncly"
+    assert create_payload.metadata[GOAL_BUDGET_CONTEXT_METADATA_KEY]["funderSubject"]["subjectId"] == "syncly"
 
 
 async def test_start_conversation_goal_fails_closed_without_budget_context(

@@ -707,7 +707,7 @@ def _usage_event_for_attempt(
     if usage_event.usage_event_key != attempt.plan.event_key:
         raise ValueError("Usage event key must equal the admitted provider-attempt key")
     context = attempt.budget_context
-    subject = context.primary_subject
+    subject = context.funder_subject
     attribution = context.effective_attribution_subject
     return replace(
         usage_event,

@@ -225,11 +225,11 @@ def test_upgrade_backfills_stranded_legacy_usage_instead_of_refusing(
 def test_frozen_legacy_identity_matches_the_framework_derivation() -> None:
     """The migration freezes its identity derivation; this is the drift tripwire.
 
-    A framework refactor that changes subject keys, lineage keys, or the
-    context snapshot shape must not silently diverge from what 0212 stamped
-    into applied databases.
+    Subject and lineage keys must stay stable, and the current reader must
+    understand the frozen snapshot without rewriting historical evidence.
     """
     from framework.budget.activation import _legacy_context
+    from framework.budget.context import BudgetContext
     from framework.budget.identity import canonical_budget_subject_key, canonical_reporting_lineage_key
 
     migration = _migration()
@@ -238,7 +238,14 @@ def test_frozen_legacy_identity_matches_the_framework_derivation() -> None:
         context = _legacy_context("acme", user_id)
         assert migration._legacy_subject_key("acme") == canonical_budget_subject_key(context)
         assert migration._legacy_lineage_key() == canonical_reporting_lineage_key(context)
-        assert migration._legacy_context_document("acme", user_id) == context.model_dump(mode="json", by_alias=True)
+        document = migration._legacy_context_document("acme", user_id)
+        # 0212 predates the explicit funder/actor wire contract. Keep its
+        # persisted shape frozen while proving semantic reader compatibility.
+        expected_document = context.model_dump(mode="json", by_alias=True)
+        expected_document["primarySubject"] = expected_document.pop("funderSubject")
+        assert expected_document.pop("actorSubject") is None
+        assert document == expected_document
+        assert BudgetContext.model_validate(document) == context
 
 
 def test_upgrade_leaves_historical_rows_untouched_and_fences_every_new_write(

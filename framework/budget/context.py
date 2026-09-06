@@ -146,10 +146,22 @@ class BudgetGuardrailIdentity(BaseModel):
 
 
 class BudgetContext(BaseModel):
-    """Trusted immutable budget identity and inheritance snapshot for one operation."""
+    """Trusted immutable funding, actor, and attribution snapshot for one operation.
+
+    ``funder_subject`` is the one and only subject whose balance admits the
+    operation.  ``actor_subject`` identifies who initiated it, while
+    ``attribution_subject`` identifies the business scope that receives the
+    usage.  Those identities are deliberately independent: for example, an
+    Xplor account may be attributed to itself while consuming its HQ pool.
+
+    ``primarySubject`` remains a read-only input alias for runtime snapshots
+    created before the one-funder contract was named explicitly.  New
+    snapshots always serialize ``funderSubject``.
+    """
 
     provider: str = Field(min_length=1, max_length=128)
-    primary_subject: BudgetSubject = Field(alias="primarySubject")
+    funder_subject: BudgetSubject = Field(alias="funderSubject")
+    actor_subject: BudgetSubject | None = Field(default=None, alias="actorSubject")
     attribution_subject: BudgetSubject | None = Field(default=None, alias="attributionSubject")
     policy_template_id: str = Field(default="default", alias="policyTemplateId", min_length=1, max_length=128)
     override_path: tuple[ScopeRef, ...] = Field(default=(), alias="overridePath", max_length=32)
@@ -179,6 +191,17 @@ class BudgetContext(BaseModel):
         if not isinstance(value, Mapping):
             return value
         normalized = dict(value)
+        funder_keys = tuple(
+            key for key in ("funderSubject", "funder_subject", "primarySubject", "primary_subject") if key in normalized
+        )
+        if not funder_keys:
+            return normalized
+        canonical_funder = normalized[funder_keys[0]]
+        if any(normalized[key] != canonical_funder for key in funder_keys[1:]):
+            raise ValueError("budget context cannot contain multiple funder subjects")
+        for key in funder_keys:
+            normalized.pop(key)
+        normalized["funderSubject"] = canonical_funder
         for key in ("overridePath", "override_path"):
             raw_path = normalized.get(key)
             if not isinstance(raw_path, Sequence) or isinstance(raw_path, (str, bytes)):
@@ -228,8 +251,8 @@ class BudgetContext(BaseModel):
 
     @model_validator(mode="after")
     def _validate_paths(self) -> BudgetContext:
-        if self.primary_subject.provider != self.provider:
-            raise ValueError("primary_subject.provider must match the budget context provider")
+        if self.funder_subject.provider != self.provider:
+            raise ValueError("funder_subject.provider must match the budget context provider")
         if self.attribution_subject is not None and self.attribution_subject.provider != self.provider:
             raise ValueError("attribution_subject.provider must match the budget context provider")
         if any(ref.provider != self.provider for ref in self.override_path):
@@ -246,9 +269,9 @@ class BudgetContext(BaseModel):
             raise ValueError("allowance_override_usd and allowance_source_version must be provided together")
         if (
             self.guardrail_identity is not None
-            and self.guardrail_identity.primary_subject.identity_key != self.primary_subject.identity_key
+            and self.guardrail_identity.primary_subject.identity_key != self.funder_subject.identity_key
         ):
-            raise ValueError("guardrail_identity must be bound to the primary subject")
+            raise ValueError("guardrail_identity must be bound to the funder subject")
         lineage_keys = [entry.identity_key for entry in self.reporting_lineage]
         if len(lineage_keys) != len(set(lineage_keys)):
             raise ValueError("reporting_lineage entries must be unique")
@@ -256,7 +279,13 @@ class BudgetContext(BaseModel):
 
     @property
     def effective_attribution_subject(self) -> BudgetSubject:
-        return self.attribution_subject or self.primary_subject
+        return self.attribution_subject or self.funder_subject
+
+    @property
+    def primary_subject(self) -> BudgetSubject:
+        """Compatibility accessor for code being migrated to ``funder_subject``."""
+
+        return self.funder_subject
 
 
 _current_budget_context: ContextVar[BudgetContext | None] = ContextVar("agentflow_budget_context", default=None)

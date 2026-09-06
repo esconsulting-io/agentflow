@@ -97,3 +97,26 @@ One independently operated AgentFlow deployment, identified by an immutable
 The installation-global PostgreSQL authority for the provider catalog and AgentFlow execution
 spend. It is separate from database-per-tenant application state and must be backed up,
 restored, and cloned together with the installation identity it owns.
+
+## Budget funder
+
+The single budget subject whose balance admits and is charged for one paid provider attempt. A funder is resolved
+before provider I/O and is distinct from both the authenticated actor and the business attribution subject. Xplor
+accounts use their HQ pool by default; an account uses its own fund only when independent mode is explicitly set for
+that account.
+
+## Budget actor
+
+The authenticated human, machine, service, or administrator that initiated an operation. Actor identity comes from
+the verified principal and cannot be replaced by a scope or budget extension.
+
+## Budget attribution subject
+
+The business scope to which usage is reported. Attribution does not decide which balance is enforced: an Xplor
+account remains the attribution subject when its HQ pool is the funder.
+
+## Budget context
+
+The immutable snapshot that carries exactly one funder plus separate actor and attribution subjects through queued,
+child-agent, and provider-attempt work. Core treats provider-owned scope identifiers as opaque and enforces only the
+generic separation and identity invariants.

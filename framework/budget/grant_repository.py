@@ -155,9 +155,9 @@ async def provision_budget_counters_in_session(
     subjects = {
         primary_subject_key: {
             "subject_key": primary_subject_key,
-            "provider": budget_context.primary_subject.provider,
-            "subject_type": budget_context.primary_subject.subject_type,
-            "subject_id": budget_context.primary_subject.subject_id,
+            "provider": budget_context.funder_subject.provider,
+            "subject_type": budget_context.funder_subject.subject_type,
+            "subject_id": budget_context.funder_subject.subject_id,
         },
         attribution_key: {
             "subject_key": attribution_key,

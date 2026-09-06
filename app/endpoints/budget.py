@@ -489,10 +489,10 @@ async def _current_budget_payload(current_user: AuthenticatedPrincipal) -> Budge
         ],
         primary_budget=PrimaryBudgetResponse(
             subject=BudgetSubjectResponse(
-                provider=budget_context.primary_subject.provider,
-                subject_type=budget_context.primary_subject.subject_type,
-                subject_id=budget_context.primary_subject.subject_id,
-                display_name=budget_context.primary_subject.display_name,
+                provider=budget_context.funder_subject.provider,
+                subject_type=budget_context.funder_subject.subject_type,
+                subject_id=budget_context.funder_subject.subject_id,
+                display_name=budget_context.funder_subject.display_name,
             ),
             effective_cap_usd=cap,
             recorded_monthly_cost_usd=committed,
