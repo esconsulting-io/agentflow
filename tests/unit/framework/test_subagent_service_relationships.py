@@ -877,6 +877,20 @@ async def test_update_system_sub_agent_allows_tenant_owned_reflection_configurat
     ]
 
 
+async def test_update_system_sub_agent_stores_tenant_require_approval_override(fake_database):
+    """Requires approval is a tenant setting for code-defined sub-agents too.
+
+    The decorator only supplies the default, so the PATCH must be accepted and
+    persisted as ``extra_metadata.require_approval`` — the value
+    ``AgentFactory.sub_agent_approval_config`` reads back for dispatch.
+    """
+    updated = await SubAgentService.update_sub_agent("child", {"require_approval": True})
+
+    assert updated is not None
+    assert updated.metadata["require_approval"] is True
+    assert fake_database.updates == [("child", {"metadata": {"require_approval": True}})]
+
+
 async def test_update_sub_agent_clears_reflection_model_to_inherit(fake_database):
     # An explicit null in the updates dict must reach the write path so the
     # column is cleared (switch to inherit), not silently dropped.

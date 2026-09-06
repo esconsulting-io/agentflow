@@ -606,11 +606,15 @@ class SubAgentService:
             if is_main_agent(agent):
                 raise PermissionError("Cannot change MainAgent parent assignments")
 
+        # ``require_approval`` is tenant-owned for every sub-agent, code-defined
+        # ones included: the decorator only supplies the default. The rest of a
+        # system agent's configuration stays code-managed.
         if agent.is_system_agent and updates.keys() - {
             "enable_reflection",
             "max_reflection_attempts",
             "reflection_model",
             "reflection_criteria",
+            "require_approval",
             "tool_ids",
             "kb_ids",
             "skill_ids",

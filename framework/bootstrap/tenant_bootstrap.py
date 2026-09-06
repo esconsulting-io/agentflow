@@ -113,13 +113,23 @@ def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
     return agent_data
 
 
+# Metadata keys an admin owns once the agent row exists. Bootstrap re-runs on
+# every deploy and converges code-owned fields, but it must never undo a tenant
+# choice — the same contract the reflection columns get in ``_upsert_system_agents``.
+_TENANT_OWNED_AGENT_METADATA_KEYS = ("require_approval",)
+
+
 def _merge_existing_agent_metadata(agent_data: dict[str, Any], existing: Any) -> None:
     desired_metadata = agent_data.get("metadata")
     if not isinstance(desired_metadata, dict):
         return
     existing_metadata = getattr(existing, "metadata", None) if existing else None
     if isinstance(existing_metadata, dict) and existing_metadata:
-        agent_data["metadata"] = {**existing_metadata, **desired_metadata}
+        merged = {**existing_metadata, **desired_metadata}
+        for key in _TENANT_OWNED_AGENT_METADATA_KEYS:
+            if key in existing_metadata:
+                merged[key] = existing_metadata[key]
+        agent_data["metadata"] = merged
 
 
 async def _get_existing_agent_row_by_name(db: Any, name: str) -> Any | None:

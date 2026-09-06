@@ -4,7 +4,8 @@ Sub-Agent Management Endpoints
 
 Provides CRUD operations for dynamic sub-agents.
 System sub-agent configuration is code-managed; tenant-owned parent and
-resource assignments remain editable.
+resource assignments, reflection settings, and the approval requirement
+remain editable.
 """
 
 import asyncio
@@ -346,7 +347,10 @@ class SubAgentUpdateRequest(_SubAgentAssignments):
     # tenant/global judge. Exempted from the null-guard below.
     reflection_model: JsonSchemaModelId | None = None
     reflection_criteria: ReflectionCriteria | SkipJsonSchema[None] = None
-    require_approval: StrictBool | SkipJsonSchema[None] = None
+    require_approval: StrictBool | SkipJsonSchema[None] = Field(
+        default=None,
+        description="Tenant setting for delegation approval; overrides the decorator default on system sub-agents.",
+    )
     voice: str | SkipJsonSchema[None] = None
     style: str | SkipJsonSchema[None] = None
     verbosity: str | SkipJsonSchema[None] = None
@@ -928,7 +932,8 @@ async def update_sub_agent(
     """
     Update a sub-agent.
 
-    System sub-agents accept tenant-owned parent and resource assignments; their
+    System sub-agents accept tenant-owned parent and resource assignments,
+    reflection settings, and ``require_approval``; the rest of their
     code-managed configuration remains immutable.
     """
     try:

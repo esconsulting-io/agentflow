@@ -232,24 +232,38 @@ async def test_user_created_sub_agent_metadata_approval_is_reported_and_enforced
     assert subagents._requires_delegation_approval(db.agents["child"]) is require_approval
 
 
-async def test_system_sub_agent_decorator_approval_is_reported_and_enforced(monkeypatch):
-    """A code sub-agent's ``@sub_agent(require_approval=True)`` is the panel's value too.
+@pytest.mark.parametrize(
+    ("decorator_default", "stored_metadata", "expected"),
+    [
+        # No tenant row value: the decorator default is what dispatch enforces.
+        (True, {}, True),
+        (False, {}, False),
+        # A tenant PATCH wins in both directions, decorator default included.
+        (True, {"require_approval": False}, False),
+        (False, {"require_approval": True}, True),
+    ],
+)
+async def test_system_sub_agent_approval_override_is_reported_and_enforced(
+    monkeypatch, decorator_default, stored_metadata, expected
+):
+    """Requires approval is a tenant setting for a code-defined sub-agent too.
 
-    Nothing writes ``agents.extra_metadata.require_approval`` for a code-defined
-    sub-agent, so reading the column reported "off" for every system sub-agent
-    while dispatch asked for approval.
+    ``@sub_agent(require_approval=...)`` supplies only the default;
+    ``agents.extra_metadata.require_approval`` (what the PATCH writes) is the
+    tenant override. Whatever the API reports is what a delegation to that child
+    enforces.
     """
 
-    @sub_agent(name="ApprovalGateSubAgent", parents=["Parent"], require_approval=True)
+    @sub_agent(name="ApprovalGateSubAgent", parents=["Parent"], require_approval=decorator_default)
     class ApprovalGateSubAgent(SubAgent):
-        """Sub-agent whose delegation must be approved."""
+        """Sub-agent whose delegation approval is tenant-configurable."""
 
     db = _FakeDB()
     db.agents["child"] = AgentConfig(
         id="child",
         name="ApprovalGateSubAgent",
         is_system_agent=True,
-        metadata={},
+        metadata=stored_metadata,
     )
     db.session.child_names["child"] = "ApprovalGateSubAgent"
 
@@ -264,10 +278,53 @@ async def test_system_sub_agent_decorator_approval_is_reported_and_enforced(monk
         parent = await AgentFactory.create_from_db("parent")
 
         effective = parent.tool_manager.get_effective_approval_config("ApprovalGateSubAgent")
+        if expected:
+            assert effective is not None
+            assert effective.enabled is True
+        else:
+            assert effective is None
+
+        assert subagents._requires_delegation_approval(db.agents["child"]) is expected
+    finally:
+        AgentFactory.clear_registrations()
+        for name, implementation in original_implementations.items():
+            AgentFactory.register_implementation(name, implementation)
+
+
+async def test_system_sub_agent_approval_override_keeps_the_decorator_timeout(monkeypatch):
+    """Re-enabling approval keeps the decorator's timeout terms, not a bare default."""
+
+    @sub_agent(
+        name="ApprovalTimeoutSubAgent",
+        parents=["Parent"],
+        require_approval={"enabled": False, "timeout_seconds": 120},
+    )
+    class ApprovalTimeoutSubAgent(SubAgent):
+        """Sub-agent with an explicit approval timeout."""
+
+    db = _FakeDB()
+    db.agents["child"] = AgentConfig(
+        id="child",
+        name="ApprovalTimeoutSubAgent",
+        is_system_agent=True,
+        metadata={"require_approval": True},
+    )
+    db.session.child_names["child"] = "ApprovalTimeoutSubAgent"
+
+    async def _get_database():
+        return db
+
+    monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
+
+    original_implementations = AgentFactory.list_implementations()
+    AgentFactory.register_implementation("ApprovalTimeoutSubAgent", ApprovalTimeoutSubAgent)
+    try:
+        parent = await AgentFactory.create_from_db("parent")
+
+        effective = parent.tool_manager.get_effective_approval_config("ApprovalTimeoutSubAgent")
         assert effective is not None
         assert effective.enabled is True
-
-        assert subagents._requires_delegation_approval(db.agents["child"]) is True
+        assert effective.timeout_seconds == 120
     finally:
         AgentFactory.clear_registrations()
         for name, implementation in original_implementations.items():
