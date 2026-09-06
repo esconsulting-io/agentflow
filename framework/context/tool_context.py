@@ -20,6 +20,7 @@ from framework.identity.principal import (
     parse_canonical_principal_id,
 )
 from framework.models.approval_models import ApprovalConfig
+from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPES
 
 # Context vars for request-scoped data (thread-safe and async-safe)
 current_bearer_token: ContextVar[str | None] = ContextVar("current_bearer_token", default=None)
@@ -141,7 +142,7 @@ def resolve_interactive_client(
     """Resolve whether this run can answer approval/question prompts in-turn."""
     if principal_type in {"machine", "internal_proxy"} or automated:
         return False
-    if origin_type in _NON_INTERACTIVE_ORIGIN_TYPES:
+    if origin_type in NON_INTERACTIVE_ORIGIN_TYPES:
         return False
     return True if requested_interactive is None else requested_interactive
 
@@ -300,7 +301,6 @@ REQUEST_CONTEXT_KNOWLEDGE_BASES_KEY = "knowledge_bases"
 REQUEST_CONTEXT_SKILLS_KEY = "skills"
 REQUEST_CONTEXT_ARTIFACTS_KEY = "artifacts"
 REQUEST_CONTEXT_INTERACTIVE_CLIENT_KEY = "interactive_client"
-_NON_INTERACTIVE_ORIGIN_TYPES = frozenset({"system_chat"})
 _TOOL_APPROVAL_POLICY_KEYS = frozenset(("always", "never"))
 
 

@@ -62,7 +62,6 @@ from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
 
-SYSTEM_CHAT_ORIGIN_TYPE = "system_chat"
 _ACCESS_GRANT_INPUT_FIELDS = frozenset(
     {
         "grantee_type",

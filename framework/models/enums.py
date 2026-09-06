@@ -67,6 +67,30 @@ def normalize_role(role: Any) -> str:
     return str(role)
 
 
+# === HEADLESS CONVERSATION ORIGINS ===
+
+# Conversation origin types for turns with no live human client: platform
+# background jobs (``system_chat``, e.g. day-at-a-glance) and headless agent
+# runs (``agent_run``, an agent invoked by a scheduler or a service, owning a
+# conversation only so its parts, run row and artifacts persist). They are
+# separate types so a client can list one without the other.
+#
+# The rest of the origin-type vocabulary — the full set, the ``Literal`` and the
+# filter validators — lives in ``framework.database.base``. These two names and
+# their derived set live on this low, dependency-free module so
+# ``framework.context.tool_context`` can read them: importing
+# ``framework.database.base`` there re-enters the observability layer through
+# the database package and cycles back into a half-initialized tool_context.
+SYSTEM_CHAT_ORIGIN_TYPE = "system_chat"
+AGENT_RUN_ORIGIN_TYPE = "agent_run"
+
+# These turns cannot answer an approval or question prompt in-turn, their
+# kickoff message is machine-authored (so no memory write by default), and they
+# are excluded from conversation recall and past-conversation search.
+NON_INTERACTIVE_ORIGIN_TYPES = frozenset({SYSTEM_CHAT_ORIGIN_TYPE, AGENT_RUN_ORIGIN_TYPE})
+NON_INTERACTIVE_ORIGIN_TYPE_FILTER = ",".join(sorted(NON_INTERACTIVE_ORIGIN_TYPES))
+
+
 # === CALL TRACKING ===
 
 

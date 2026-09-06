@@ -68,6 +68,7 @@ from framework.memory.auto_recall import (
     auto_recall_conversations,
 )
 from framework.memory.recall import build_archival_recall_items
+from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPES
 from framework.models.memory_policy import MemoryPolicy
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.prompts.block_registry import prompt_block_registry
@@ -97,10 +98,7 @@ from framework.prompts.user_templates import (
     render_runtime_prompt_block_bodies,
 )
 from framework.services import agent_chat_runtime
-from framework.services.conversation_service import (
-    SYSTEM_CHAT_ORIGIN_TYPE,
-    ConversationService,
-)
+from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import GoalService
 from framework.utils.async_tasks import fire_and_forget
 from framework.vision import get_default_vision_model, supports_vision_model
@@ -961,7 +959,7 @@ def _conversation_history_for_query_rewrite(history: list[dict[str, Any]] | None
 # ``USER_VISIBLE_CHAT_ORIGIN_TYPES``), so ``workflow_chat`` appears in both sets
 # for different reasons: it is user-visible (gets a title) yet its autonomous
 # kickoff turn is machine-authored (no memory write by default).
-_MEMORY_SUPPRESSED_BY_DEFAULT_ORIGIN_TYPES = frozenset({SYSTEM_CHAT_ORIGIN_TYPE, WORKFLOW_CHAT_ORIGIN_TYPE})
+_MEMORY_SUPPRESSED_BY_DEFAULT_ORIGIN_TYPES = NON_INTERACTIVE_ORIGIN_TYPES | {WORKFLOW_CHAT_ORIGIN_TYPE}
 
 
 def _should_auto_title(origin_type: str | None) -> bool:

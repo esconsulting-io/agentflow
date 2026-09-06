@@ -12,6 +12,8 @@ import app.endpoints.conversations as conversations_endpoint
 from app.endpoints.conversations import ConversationCreateRequest
 from app.endpoints.execution import _conversation_creation_payload_from_request
 from app.endpoints.shared import BaseAgentRequest, ConversationAccessPolicy, conversation_access_policy_to_grants
+from framework.database.base import validate_conversation_origin_type_filter
+from framework.models.enums import AGENT_RUN_ORIGIN_TYPE
 
 
 def test_creation_payload_uses_explicit_origin_columns() -> None:
@@ -748,6 +750,33 @@ def test_base_agent_request_rejects_values_that_exceed_conversation_column_lengt
             message_id="msg_1",
             context_refs=[{"ref_system": "syncly", "ref_type": "x" * 65, "ref_id": "001"}],
         )
+
+
+def test_agent_run_origin_type_passes_the_validation_that_admits_system_chat() -> None:
+    """A headless agent run declares ``agent_run`` on every surface a background
+    ``system_chat`` job uses: the explicit conversation shell, the chat request
+    that starts the turn, and the list/exclude origin filters. Rejection of an
+    unknown origin type stays covered by the ``legacy`` cases in this module.
+    """
+    shell = ConversationCreateRequest(agent_id="agent_1", origin_type=AGENT_RUN_ORIGIN_TYPE)
+    assert shell.origin_type == AGENT_RUN_ORIGIN_TYPE
+
+    run_request = BaseAgentRequest(
+        message="produce recommendations",
+        conversation_id="conv_1",
+        message_id="msg_1",
+        origin_type=AGENT_RUN_ORIGIN_TYPE,
+        origin_id="recommendations:afp:v1:user:run_1",
+    )
+    assert run_request.origin_type == AGENT_RUN_ORIGIN_TYPE
+
+    assert validate_conversation_origin_type_filter(f"workflow_chat,{AGENT_RUN_ORIGIN_TYPE}") == (
+        "workflow_chat",
+        AGENT_RUN_ORIGIN_TYPE,
+    )
+    assert validate_conversation_origin_type_filter(AGENT_RUN_ORIGIN_TYPE, field_name="exclude_origin_type") == (
+        AGENT_RUN_ORIGIN_TYPE,
+    )
 
 
 def test_create_conversation_request_rejects_invalid_origin_metadata_payloads() -> None:
