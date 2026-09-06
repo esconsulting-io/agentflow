@@ -104,10 +104,6 @@ async def finalize_custom_artifact_draft(draft_id: str, *, user_id: str) -> uuid
             description=context.description,
             example_data=dict(definition.example_data),
         )
-        render_spec = None
-        example_content = None
-        mdx_source = definition.mdx.source
-        example_data = dict(definition.example_data)
         session.add(
             ArtifactModel(
                 id=catalog_id,
@@ -116,17 +112,17 @@ async def finalize_custom_artifact_draft(draft_id: str, *, user_id: str) -> uuid
                 description=context.description,
                 body=body,
                 icon="ui-card",
-                default_status="Draft",
-                in_progress_status="",
+                default_status="Ready",
+                in_progress_status="Composing",
                 actions={},
                 requires_review=False,
                 review_resolves_on=[],
                 supports_streaming=False,
                 display_mode="panel",
-                render_spec=render_spec,
-                example_content=example_content,
-                mdx_source=mdx_source,
-                example_data=example_data,
+                render_spec=None,
+                example_content=None,
+                mdx_source=definition.mdx.source,
+                example_data=dict(definition.example_data),
                 created_by_user_id=user_id,
                 available=True,
                 is_active=True,
