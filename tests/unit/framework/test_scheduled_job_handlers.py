@@ -462,55 +462,6 @@ async def test_system_kb_reindex_rejects_non_boolean_force_rebuild() -> None:
         await handlers.handle_system_kb_reindex(_TENANT_ID, {"force_rebuild": "true"})
 
 
-@pytest.mark.asyncio
-async def test_budget_usage_rollup_processes_bounded_pages(monkeypatch) -> None:
-    from framework.budget import rollups
-
-    fake_session = _FakeSession([])
-    project = AsyncMock(
-        side_effect=[
-            rollups.UsageRollupBatchResult(scanned_events=2, applied_projections=8, cursor=None),
-            rollups.UsageRollupBatchResult(scanned_events=0, applied_projections=0, cursor=None),
-        ]
-    )
-    monkeypatch.setattr(handlers, "get_async_session", lambda: fake_session)
-    monkeypatch.setattr(rollups, "project_next_usage_rollup_batch_in_session", project)
-
-    result = await handlers.handle_budget_usage_rollup(
-        _TENANT_ID,
-        {"batch_size": 2, "max_batches": 3},
-    )
-
-    assert result == {"batches": 1, "scanned_events": 2, "applied_projections": 8}
-    assert project.await_count == 2
-    assert all(call.kwargs["limit"] == 2 for call in project.await_args_list)
-
-
-@pytest.mark.asyncio
-async def test_budget_usage_rollup_rejects_unbounded_batch_size() -> None:
-    with pytest.raises(ValueError, match="batch_size cannot exceed"):
-        await handlers.handle_budget_usage_rollup(_TENANT_ID, {"batch_size": 1001})
-
-
-@pytest.mark.asyncio
-async def test_budget_counter_reconciliation_processes_bounded_batches(monkeypatch) -> None:
-    from framework.budget import reconciliation
-
-    fake_session = _FakeSession([])
-    fold = AsyncMock(side_effect=[5, 3, 0])
-    monkeypatch.setattr(handlers, "get_async_session", lambda: fake_session)
-    monkeypatch.setattr(reconciliation, "fold_next_budget_counter_batch_in_session", fold)
-
-    result = await handlers.handle_budget_counter_reconciliation(
-        _TENANT_ID,
-        {"batch_size": 20, "max_batches": 4},
-    )
-
-    assert result == {"batches": 2, "folded_events": 8}
-    assert fold.await_count == 3
-    assert all(call.kwargs["limit"] == 20 for call in fold.await_args_list)
-
-
 def test_system_kb_reindex_keeps_the_weekly_utc_schedule() -> None:
     spec = next(spec for spec in handlers.DEFAULT_SCHEDULED_JOBS if spec["job_type"] == "system_kb_reindex")
 

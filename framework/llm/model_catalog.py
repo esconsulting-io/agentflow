@@ -785,10 +785,6 @@ def _catalog_facts_from_payload(value: Any, *, model_id: str) -> CatalogFacts:
     return facts
 
 
-def _string_list_is_valid(value: Any) -> bool:
-    return value is None or isinstance(value, list) and all(isinstance(item, str) for item in value)
-
-
 def _require_exact_string_list(value: Any, *, field_name: str) -> list[str]:
     if not isinstance(value, list) or any(
         not isinstance(item, str) or not item or item != item.strip() for item in value

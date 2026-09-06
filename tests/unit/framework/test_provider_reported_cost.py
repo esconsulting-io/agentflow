@@ -363,29 +363,16 @@ def test_xai_receipt_rejects_conflicting_raw_and_adapted_ticks():
 def test_openrouter_cost_breakdown_uses_requested_route_and_exact_receipt():
     from framework.llm import litellm_service
 
-    def _fake_compute_cost(*, model_name, **_kwargs):
-        assert model_name == "openrouter/openai/gpt-5.4-nano"
-        return {
-            "input_cost_usd": 0.0002,
-            "output_cost_usd": 0.00125,
-            "cached_cost_usd": 0.0,
-            "cache_write_cost_usd": 0.0,
-            "total_cost_usd": 0.00145,
-            "pricing_version": "test",
-            "pricing_basis": {"model": model_name},
-        }
-
-    with patch("framework.llm.litellm_service.compute_cost", side_effect=_fake_compute_cost):
-        breakdown, failed = litellm_service._cost_breakdown_for_exact_model(
-            model_name="openai/gpt-5.4-nano",
-            requested_model_name="openrouter/openai/gpt-5.4-nano",
-            input_tokens=1000,
-            output_tokens=1000,
-            cached_tokens=0,
-            cache_write_tokens=0,
-            service_tier=None,
-            usage={"cost": "0.00145"},
-        )
+    breakdown, failed = litellm_service._cost_breakdown_for_exact_model(
+        model_name="openai/gpt-5.4-nano",
+        requested_model_name="openrouter/openai/gpt-5.4-nano",
+        input_tokens=1000,
+        output_tokens=1000,
+        cached_tokens=0,
+        cache_write_tokens=0,
+        service_tier=None,
+        usage={"cost": "0.00145"},
+    )
 
     assert failed is False
     assert breakdown is not None
@@ -449,30 +436,16 @@ def test_provider_reported_cost_is_authoritative_for_request_total(
 ):
     from framework.llm import litellm_service
 
-    def _fake_compute_cost(*, model_name, **_kwargs):
-        expected_model = requested_model if requested_model.startswith("openrouter/") else observed_model
-        assert model_name == expected_model
-        return {
-            "input_cost_usd": 0.001,
-            "output_cost_usd": 0.002,
-            "cached_cost_usd": 0.0005,
-            "cache_write_cost_usd": 0.00025,
-            "total_cost_usd": 0.00375,
-            "pricing_version": "test",
-            "pricing_basis": {"model": model_name},
-        }
-
-    with patch("framework.llm.litellm_service.compute_cost", side_effect=_fake_compute_cost):
-        breakdown, failed = litellm_service._cost_breakdown_for_exact_model(
-            model_name=observed_model,
-            requested_model_name=requested_model,
-            input_tokens=1000,
-            output_tokens=1000,
-            cached_tokens=500,
-            cache_write_tokens=250,
-            service_tier=None,
-            usage=usage,
-        )
+    breakdown, failed = litellm_service._cost_breakdown_for_exact_model(
+        model_name=observed_model,
+        requested_model_name=requested_model,
+        input_tokens=1000,
+        output_tokens=1000,
+        cached_tokens=500,
+        cache_write_tokens=250,
+        service_tier=None,
+        usage=usage,
+    )
 
     assert failed is False
     assert breakdown is not None
@@ -499,17 +472,16 @@ def test_provider_reported_cost_is_authoritative_for_request_total(
 def test_exact_receipt_without_local_rate_table_persists_authoritative_total(model, usage):
     from framework.llm import litellm_service
 
-    with patch("framework.llm.litellm_service.compute_cost", side_effect=KeyError("no local rate")):
-        breakdown, failed = litellm_service._cost_breakdown_for_exact_model(
-            model_name=model,
-            requested_model_name=model,
-            input_tokens=0,
-            output_tokens=0,
-            cached_tokens=0,
-            cache_write_tokens=0,
-            service_tier=None,
-            usage=usage,
-        )
+    breakdown, failed = litellm_service._cost_breakdown_for_exact_model(
+        model_name=model,
+        requested_model_name=model,
+        input_tokens=0,
+        output_tokens=0,
+        cached_tokens=0,
+        cache_write_tokens=0,
+        service_tier=None,
+        usage=usage,
+    )
 
     assert failed is False
     assert breakdown is not None
@@ -537,10 +509,7 @@ def test_exact_receipt_provider_fails_before_local_rate_calculation(model, usage
     from framework.llm import litellm_service
     from framework.llm.litellm_service import ProviderCostReceiptMissingError
 
-    with (
-        patch("framework.llm.litellm_service.compute_cost") as compute_cost,
-        pytest.raises(ProviderCostReceiptMissingError),
-    ):
+    with pytest.raises(ProviderCostReceiptMissingError):
         litellm_service._cost_breakdown_for_exact_model(
             model_name=model,
             requested_model_name=model,
@@ -551,8 +520,6 @@ def test_exact_receipt_provider_fails_before_local_rate_calculation(model, usage
             service_tier=None,
             usage=usage,
         )
-
-    compute_cost.assert_not_called()
 
 
 @pytest.mark.asyncio

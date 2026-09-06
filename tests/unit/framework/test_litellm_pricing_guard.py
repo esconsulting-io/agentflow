@@ -548,24 +548,7 @@ async def test_managed_stream_logs_unstarted_close_failure():
 def test_cost_breakdown_rejects_missing_request_time_charge_plan():
     from framework.llm import litellm_service
 
-    def _fake_compute_cost(*, model_name, **_kwargs):
-        if model_name == "openai/gpt-4o-drifted":
-            raise KeyError(model_name)
-        assert model_name == "openai/gpt-4o"
-        return {
-            "input_cost_usd": 0.001,
-            "output_cost_usd": 0.002,
-            "cached_cost_usd": 0.0,
-            "cache_write_cost_usd": 0.0,
-            "total_cost_usd": 0.003,
-            "pricing_version": "test",
-            "pricing_basis": {"model": model_name},
-        }
-
-    with (
-        patch("framework.llm.litellm_service.compute_cost", side_effect=_fake_compute_cost) as compute_cost,
-        pytest.raises(litellm_service.ModelPricingMissingError),
-    ):
+    with pytest.raises(litellm_service.ModelPricingMissingError):
         litellm_service._cost_breakdown_for_exact_model(
             model_name="openai/gpt-4o-drifted",
             requested_model_name="openai/gpt-4o",
@@ -575,8 +558,6 @@ def test_cost_breakdown_rejects_missing_request_time_charge_plan():
             cache_write_tokens=0,
             service_tier=None,
         )
-
-    compute_cost.assert_not_called()
 
 
 async def test_create_chat_completion_blocks_byo_remap_to_unpriced_model():

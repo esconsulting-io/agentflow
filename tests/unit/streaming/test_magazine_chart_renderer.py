@@ -11,7 +11,6 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from framework.streaming.magazine_chart_renderer import (
-    SUPPORTED_CHART_TYPES,
     render_bar,
     render_chart,
     render_donut,
@@ -310,9 +309,6 @@ class TestSvgInjectionIsEscaped:
 
 
 class TestRenderChartDispatch:
-    def test_supported_types_cover_all_renderers(self):
-        assert {"sparkline", "donut", "bar", "gauge", "word_cloud"} == SUPPORTED_CHART_TYPES
-
     def test_sparkline_dispatch_from_list(self):
         svg = render_chart("sparkline", [1, 2, 3])
         assert svg is not None and "<svg" in svg

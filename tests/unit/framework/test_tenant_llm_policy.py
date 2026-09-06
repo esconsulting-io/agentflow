@@ -13,6 +13,7 @@ import pytest
 from config import settings as config_settings
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.llm.helper_models import AgentFlowLLMHelper, default_agentflow_helper_models
+from framework.llm.model_catalog import CatalogSnapshot, get_model_catalog_service
 from framework.llm.model_registry import (
     ModelSpec,
     clear_spec_overrides,
@@ -349,8 +350,21 @@ async def test_resolve_model_rejects_unqualified_platform_model_alias() -> None:
 
 
 @pytest.mark.asyncio
-async def test_resolve_model_runs_admin_enabled_discovered_platform_model() -> None:
+async def test_resolve_model_runs_admin_enabled_discovered_platform_model(monkeypatch) -> None:
     model_id = _install_catalog_discovered_model(supports_tools=True)
+    # The synthetic model needs a matching provider inventory, independent of earlier catalog tests.
+    monkeypatch.setattr(
+        get_model_catalog_service(),
+        "_active",
+        CatalogSnapshot(
+            snapshot_id="test:discovered",
+            fetched_at="2026-07-04T00:00:00+00:00",
+            facts={},
+            provenance={},
+            source_versions={"openrouter": "test:discovered"},
+            available_model_ids=frozenset({model_id}),
+        ),
+    )
     service = TenantLLMService()
     service.get_model_policy = AsyncMock(
         return_value=TenantModelPolicy(

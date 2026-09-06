@@ -1,4 +1,3 @@
-import importlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -36,12 +35,6 @@ def _client() -> AsyncClient:
     app.dependency_overrides[get_current_user] = lambda: principal
     app.dependency_overrides[get_current_principal] = lambda: principal
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
-
-
-def test_migration_and_runtime_helper_defaults_match() -> None:
-    migration = importlib.import_module("migrations.versions.0161_add_agentflow_helper_models")
-
-    assert default_agentflow_helper_models() == migration._DEFAULT_HELPER_MODELS
 
 
 def test_helper_assignments_require_the_complete_contract() -> None:

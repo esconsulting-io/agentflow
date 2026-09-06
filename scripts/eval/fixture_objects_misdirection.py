@@ -10,7 +10,6 @@ from scripts.eval.fixture_objects import (
     ReadInteraction,
     _account_information_payload,
     _account_record_payload,
-    _compact_fixture_contact,
     _contact_record_payload,
     _email_detail_payload,
     _email_search_item,
@@ -287,7 +286,7 @@ def build_record_interactions(
         interactions.append(
             read_interaction(
                 "get_contact_information",
-                {"contact": _compact_fixture_contact(contact_id, contact)},
+                {"contact": _contact_record_payload(contact_id, contact)},
                 is_default=True,
             )
         )

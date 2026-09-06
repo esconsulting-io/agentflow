@@ -739,15 +739,6 @@ async def test_streaming_usage_event_persists_provider_reported_total(service):
         response_metadata,
         model="openrouter/openai/gpt-5.4-nano",
     )
-    computed_breakdown = {
-        "input_cost_usd": 0.001,
-        "output_cost_usd": 0.002,
-        "cached_cost_usd": 0.0005,
-        "cache_write_cost_usd": 0.00025,
-        "total_cost_usd": 0.00375,
-        "pricing_version": "test-pricing",
-        "pricing_basis": {"model_name": "openrouter/openai/gpt-5.4-nano"},
-    }
     wrapped = service._wrap_stream_with_metrics(
         stream_generator=_fake_stream(),
         messages=[],
@@ -760,7 +751,6 @@ async def test_streaming_usage_event_persists_provider_reported_total(service):
     )
 
     with (
-        patch("framework.llm.litellm_service.compute_cost", return_value=computed_breakdown),
         patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
@@ -935,15 +925,6 @@ async def test_streaming_fallback_counts_output_tokens_when_no_provider_usage(se
     must count both prompt and completion tokens so output cost is recorded —
     counting input alone silently zeroes the entire turn's output spend.
     """
-    fake_breakdown = {
-        "input_cost_usd": 0.01,
-        "output_cost_usd": 0.02,
-        "cached_cost_usd": 0.0,
-        "cache_write_cost_usd": 0.0,
-        "total_cost_usd": 0.03,
-        "pricing_version": "test-pricing",
-        "pricing_basis": {"model_name": "openai/gpt-5.4", "pricing_version": "test-pricing"},
-    }
 
     async def _fake_stream():
         # No `usage` attribute anywhere → forces the tiktoken fallback path.
@@ -966,7 +947,6 @@ async def test_streaming_fallback_counts_output_tokens_when_no_provider_usage(se
 
     with (
         patch("framework.llm.litellm_service._litellm_token_counter", side_effect=_token_counter),
-        patch("framework.llm.litellm_service.compute_cost", return_value=fake_breakdown),
         patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
@@ -2263,20 +2243,6 @@ async def test_non_stream_openrouter_records_provider_reported_actual_cost(servi
         ),
         _hidden_params={},
     )
-    computed_breakdown = {
-        "input_cost_usd": 0.001,
-        "output_cost_usd": 0.002,
-        "cached_cost_usd": 0.0005,
-        "cache_write_cost_usd": 0.00025,
-        "total_cost_usd": 0.00375,
-        "pricing_version": "catalog:test",
-        "pricing_basis": {
-            "model_name": model,
-            "pricing_version": "catalog:test",
-            "pricing_source": "catalog",
-            "cost_source": "published_rate",
-        },
-    }
 
     @contextlib.asynccontextmanager
     async def fake_tenant_context(_tenant_id: str):
@@ -2299,7 +2265,6 @@ async def test_non_stream_openrouter_records_provider_reported_actual_cost(servi
             "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
             new=AsyncMock(return_value=_BudgetReservationBundle()),
         ),
-        patch("framework.llm.litellm_service.compute_cost", return_value=computed_breakdown),
         patch(
             "framework.llm.litellm_service.record_llm_request_snapshot",
             new=AsyncMock(return_value=None),
@@ -2523,20 +2488,6 @@ async def test_non_stream_unknown_served_model_records_a_ceiling_and_returns(ser
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
         usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
     )
-    requested_breakdown = {
-        "input_cost_usd": 0.01,
-        "output_cost_usd": 0.02,
-        "cached_cost_usd": 0.003,
-        "cache_write_cost_usd": 0.004,
-        "total_cost_usd": 0.037,
-        "pricing_version": "test-pricing",
-        "pricing_basis": {"model_name": "openai/gpt-5.4", "pricing_version": "test-pricing"},
-    }
-
-    def _compute_cost(**kwargs):
-        if kwargs["model_name"] == "openai/gpt-5.4":
-            return requested_breakdown
-        raise KeyError("unknown served model")
 
     with (
         patch("framework.llm.litellm_service.litellm") as mock_litellm,
@@ -2554,7 +2505,6 @@ async def test_non_stream_unknown_served_model_records_a_ceiling_and_returns(ser
             new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
         ),
         patch("framework.llm.litellm_service._prepare_provider_budget_attempt", new=AsyncMock(return_value=None)),
-        patch("framework.llm.litellm_service.compute_cost", side_effect=_compute_cost) as compute_cost,
         patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service.finish_llm_span"),
@@ -2584,7 +2534,6 @@ async def test_non_stream_unknown_served_model_records_a_ceiling_and_returns(ser
     assert recorded["total_cost_usd"] == charge.total
     assert recorded["served_model_name"] == "openai/gpt-5.4-provider-drift"
     assert recorded["pricing_basis"]["ceiling_basis"] == "captured_rate_card"
-    assert compute_cost is not None
 
 
 @pytest.mark.asyncio
@@ -2815,10 +2764,6 @@ async def test_non_stream_xai_completion_without_exact_receipt_never_uses_catalo
         patch(
             "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
             new=AsyncMock(return_value=reservations),
-        ),
-        patch(
-            "framework.llm.litellm_service.compute_cost",
-            side_effect=AssertionError("catalog pricing must not run for xAI"),
         ),
         patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),

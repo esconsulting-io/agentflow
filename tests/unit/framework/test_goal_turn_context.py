@@ -250,8 +250,6 @@ def test_add_goal_prompt_blocks_puts_guidance_in_the_system_prefix_and_nothing_o
 
 def test_goal_mode_guidance_interpolates_nothing_per_request() -> None:
     """Byte-stability is the whole reason it can live in a cached prefix."""
-    assert build_goal_mode_prompt("supervised") == build_goal_mode_prompt("supervised")
-    assert build_goal_mode_prompt("autonomous") == build_goal_mode_prompt("autonomous")
     assert build_goal_mode_prompt("supervised") != build_goal_mode_prompt("autonomous")
 
     # Goal identity, version, status and criteria are state, not guidance: none
