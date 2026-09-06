@@ -125,15 +125,21 @@ async def _invalidate_subagent_runtime_caches(*agent_ids: str) -> None:
     )
 
 
-def _require_approval_from_metadata(agent: AgentConfig) -> bool:
-    metadata = agent.metadata or {}
-    value = metadata.get("require_approval", False)
-    if not isinstance(value, bool):
+def _requires_delegation_approval(agent: AgentConfig) -> bool:
+    """Report the approval flag dispatch enforces for this sub-agent.
+
+    Resolved through ``AgentFactory.sub_agent_approval_config`` — the same call
+    that puts the value on the runtime instance — so the panel cannot disagree
+    with what a delegation actually does.
+    """
+    try:
+        approval_config = AgentFactory.sub_agent_approval_config(agent)
+    except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"agents.metadata.require_approval for sub-agent '{agent.id}' must be a boolean",
-        )
-    return value
+            detail=f"Invalid approval configuration for sub-agent '{agent.id}': {e}",
+        ) from e
+    return approval_config is not None and approval_config.enabled
 
 
 def _validate_assignment_list(
@@ -529,7 +535,7 @@ async def _build_sub_agent_response(
         enable_reflection=agent.enable_reflection,
         reflection_model=agent.reflection_model,
         reflection_criteria=agent.reflection_criteria,
-        require_approval=_require_approval_from_metadata(agent),
+        require_approval=_requires_delegation_approval(agent),
         voice=agent.voice,
         style=agent.style,
         verbosity=agent.verbosity,
@@ -899,7 +905,7 @@ async def get_sub_agent_config(
         enable_reflection=sub_config.enable_reflection,
         reflection_model=sub_config.reflection_model,
         reflection_criteria=sub_config.reflection_criteria,
-        require_approval=_require_approval_from_metadata(agent),
+        require_approval=_requires_delegation_approval(agent),
         max_reflection_attempts=sub_config.max_reflection_attempts,
         tool_ids=visible_tool_ids,
         kb_ids=kb_ids,

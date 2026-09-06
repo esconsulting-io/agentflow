@@ -8,8 +8,11 @@ from typing import Any
 
 import pytest
 
+from app.endpoints import subagents
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent_factory import AgentFactory
+from framework.agents.sub_agent import SubAgent
+from framework.decorators.sub_agent import sub_agent
 from framework.integrations.availability import (
     IntegrationAvailability,
     clear_integration_availability_resolvers,
@@ -193,13 +196,20 @@ async def test_main_agent_registers_ui_created_sub_agent_as_callable_tool(monkey
     assert parent.tool_manager._llm_tool_alias_for_tool(child_tool) in provider_tool_names
 
 
-async def test_user_created_sub_agent_metadata_require_approval_sets_dispatch_config(monkeypatch):
+@pytest.mark.parametrize("require_approval", [True, False])
+async def test_user_created_sub_agent_metadata_approval_is_reported_and_enforced(monkeypatch, require_approval):
+    """The sub-agent panel reports exactly what a delegation to that child enforces.
+
+    A PUT of ``require_approval`` writes ``agents.extra_metadata`` for a
+    user-created sub-agent, so the stored value must reach both the dispatch
+    seam (``ToolManager.get_effective_approval_config``) and the sub-agent API.
+    """
     db = _FakeDB()
     db.agents["child"] = AgentConfig(
         id="child",
         name="Child",
         is_system_agent=False,
-        metadata={"require_approval": True},
+        metadata={"require_approval": require_approval},
     )
 
     async def _get_database():
@@ -209,11 +219,59 @@ async def test_user_created_sub_agent_metadata_require_approval_sets_dispatch_co
 
     parent = await AgentFactory.create_from_db("parent")
     child = parent.tool_manager.get_tool_by_id("child")
-
     assert child is not None
-    assert child.approval_config is not None
-    assert child.approval_config.enabled is True
-    assert child.approval_config.timeout_seconds is None
+
+    effective = parent.tool_manager.get_effective_approval_config("Child")
+    if require_approval:
+        assert effective is not None
+        assert effective.enabled is True
+        assert effective.timeout_seconds is None
+    else:
+        assert effective is None
+
+    assert subagents._requires_delegation_approval(db.agents["child"]) is require_approval
+
+
+async def test_system_sub_agent_decorator_approval_is_reported_and_enforced(monkeypatch):
+    """A code sub-agent's ``@sub_agent(require_approval=True)`` is the panel's value too.
+
+    Nothing writes ``agents.extra_metadata.require_approval`` for a code-defined
+    sub-agent, so reading the column reported "off" for every system sub-agent
+    while dispatch asked for approval.
+    """
+
+    @sub_agent(name="ApprovalGateSubAgent", parents=["Parent"], require_approval=True)
+    class ApprovalGateSubAgent(SubAgent):
+        """Sub-agent whose delegation must be approved."""
+
+    db = _FakeDB()
+    db.agents["child"] = AgentConfig(
+        id="child",
+        name="ApprovalGateSubAgent",
+        is_system_agent=True,
+        metadata={},
+    )
+    db.session.child_names["child"] = "ApprovalGateSubAgent"
+
+    async def _get_database():
+        return db
+
+    monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
+
+    original_implementations = AgentFactory.list_implementations()
+    AgentFactory.register_implementation("ApprovalGateSubAgent", ApprovalGateSubAgent)
+    try:
+        parent = await AgentFactory.create_from_db("parent")
+
+        effective = parent.tool_manager.get_effective_approval_config("ApprovalGateSubAgent")
+        assert effective is not None
+        assert effective.enabled is True
+
+        assert subagents._requires_delegation_approval(db.agents["child"]) is True
+    finally:
+        AgentFactory.clear_registrations()
+        for name, implementation in original_implementations.items():
+            AgentFactory.register_implementation(name, implementation)
 
 
 async def test_user_created_agent_loads_only_active_persisted_tool_assignments(monkeypatch):

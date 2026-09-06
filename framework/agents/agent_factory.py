@@ -15,7 +15,7 @@ from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
 from framework.agents.agent import Agent
 from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_current_tenant, get_database
-from framework.models.approval_models import validate_approval_timeout_seconds
+from framework.models.approval_models import ApprovalConfig, validate_approval_timeout_seconds
 from framework.models.enums import ExecutionType
 from framework.registry import tool_registry
 from framework.services.agent_relationship_authority_service import get_active_sub_agent_relationships
@@ -237,7 +237,7 @@ class AgentFactory:
 
             # Initialize the runtime container before authoritative assignment hydration.
             agent._ensure_initialized()
-            cls._apply_metadata_approval_config(agent_data, agent)
+            agent.approval_config = cls.sub_agent_approval_config(agent_data)
 
             assignments_by_agent_id = await get_active_agent_tool_assignments(db, [agent_id])
             assignments = assignments_by_agent_id.get(agent_id)
@@ -317,8 +317,6 @@ class AgentFactory:
     @classmethod
     async def _load_tool_catalog_approval_defaults(cls, db: Any, agent: Agent, agent_id: str) -> None:
         """Load tenant-global catalog approval defaults below per-agent overrides."""
-        from framework.models.approval_models import ApprovalConfig
-
         tool_names = list(getattr(agent.tool_manager, "tools", {}).keys())
         if not tool_names:
             return
@@ -369,8 +367,6 @@ class AgentFactory:
     @classmethod
     async def _load_tool_config_overrides(cls, db: Any, agent: Agent, agent_id: str) -> None:
         """Load per-agent tool execution overrides from agent_tools.config."""
-        from framework.models.approval_models import ApprovalConfig
-
         try:
             tool_configs = await db.get_agent_tool_configs(agent_id)
         except Exception as e:  # noqa: BLE001 — policy hydration must fail closed on infrastructure errors.
@@ -406,23 +402,35 @@ class AgentFactory:
                     f"Disabled tool '{tool_name}' for agent {agent_id} because its assignment config is invalid: {e}"
                 )
 
-    @staticmethod
-    def _apply_metadata_approval_config(agent_data: Any, agent: Agent) -> None:
+    @classmethod
+    def sub_agent_approval_config(cls, agent_data: Any) -> ApprovalConfig | None:
+        """Resolve the delegation approval config the runtime enforces for a sub-agent.
+
+        Dispatch reads the sub-agent instance's ``approval_config`` through
+        ``ToolManager.get_effective_approval_config`` (sub-agents have no tool
+        catalog row, so no per-agent override can shadow it). That value has one
+        origin per agent kind: a code-defined system sub-agent carries the
+        ``@sub_agent(require_approval=...)`` class default, and a user-created
+        sub-agent carries ``agents.extra_metadata.require_approval``, applied to
+        the instance here at build time. Every reader — the factory and the
+        sub-agent API — resolves it through this method.
+        """
+        if agent_data.is_system_agent:
+            cls.ensure_implementations_registered()
+            impl_class = cls._implementations.get(agent_data.name)
+            return getattr(impl_class, "_approval_config", None)
+
         metadata = {} if agent_data.metadata is None else agent_data.metadata
         if not isinstance(metadata, dict):
             raise ValueError("agents.metadata must be an object or null")
         if "require_approval" not in metadata:
-            return
+            return None
         require_approval = metadata["require_approval"]
         if not isinstance(require_approval, bool):
             raise ValueError("agents.metadata.require_approval must be a boolean")
         if not require_approval:
-            agent.approval_config = None
-            return
-
-        from framework.models.approval_models import ApprovalConfig
-
-        agent.approval_config = ApprovalConfig(enabled=True)
+            return None
+        return ApprovalConfig(enabled=True)
 
     @classmethod
     async def _load_agent_knowledge_bases(cls, db: Any, agent: Agent, agent_id: str) -> None:
