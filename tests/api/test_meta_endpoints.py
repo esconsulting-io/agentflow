@@ -114,7 +114,7 @@ def _batch_result(
     return SimpleNamespace(
         agents_by_id=agents_by_id,
         errors_by_id={},
-        tool_counts_by_agent_id=dict.fromkeys(
+        visible_tool_counts_by_agent_id=dict.fromkeys(
             set(agents_by_id) if assignment_ids is None else assignment_ids,
             0,
         ),

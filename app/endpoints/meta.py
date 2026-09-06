@@ -132,7 +132,7 @@ async def list_agents() -> list[dict]:
             continue
         if cfg.is_system_agent and _is_hidden_sub_agent(agent):
             continue
-        tool_count = batch.tool_counts_by_agent_id.get(cfg.id)
+        tool_count = batch.visible_tool_counts_by_agent_id.get(cfg.id)
         if tool_count is None:
             logger.warning(f"Skipping agent '{cfg.id}' in /agents listing: active tool assignment snapshot missing")
             continue

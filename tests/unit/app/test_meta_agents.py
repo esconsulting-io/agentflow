@@ -29,7 +29,7 @@ async def test_list_agents_fails_when_main_agent_cannot_load(monkeypatch: pytest
             return_value=SimpleNamespace(
                 agents_by_id={},
                 errors_by_id={"main-id": KeyError("main-id")},
-                tool_counts_by_agent_id={},
+                visible_tool_counts_by_agent_id={},
             )
         ),
     )
@@ -76,7 +76,7 @@ async def test_list_agents_exposes_resource_counts(
             return_value=SimpleNamespace(
                 agents_by_id=runtime_agents,
                 errors_by_id={},
-                tool_counts_by_agent_id={"main-id": 1, "default-id": 0},
+                visible_tool_counts_by_agent_id={"main-id": 1, "default-id": 0},
             )
         ),
     )
@@ -128,7 +128,7 @@ async def test_list_agents_keeps_user_created_sub_agents_eligible_for_chat_root(
             return_value=SimpleNamespace(
                 agents_by_id=runtime_agents,
                 errors_by_id={},
-                tool_counts_by_agent_id={"system-id": 1, "created-id": 1},
+                visible_tool_counts_by_agent_id={"system-id": 1, "created-id": 1},
             )
         ),
     )

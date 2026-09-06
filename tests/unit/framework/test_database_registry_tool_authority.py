@@ -14,6 +14,8 @@ from framework.agents.database_registry import (
 )
 from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.agents.sub_agent import SubAgent
+from framework.extensions import register_catalog_exposure_policy
+from framework.extensions.contributions import extension_contribution_registry
 from framework.services.agent_relationship_authority_service import ActiveSubAgentRelationship
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 
@@ -227,7 +229,7 @@ async def test_batch_cache_hits_share_set_wide_authority_reads_for_n_agents() ->
 
     assert result.agents_by_id == cached_agents
     expected_tree_ids = {*agent_ids, "child-agent"}
-    assert result.tool_counts_by_agent_id == {
+    assert result.visible_tool_counts_by_agent_id == {
         agent_id: len(authority_agents[agent_id]._active_tool_assignment_names) for agent_id in expected_tree_ids
     }
     assert tool_reads == [expected_tree_ids]
@@ -400,9 +402,39 @@ async def test_malformed_batch_tool_metadata_isolates_per_agent_failure() -> Non
     assert result.agents_by_id == {"good": good}
     assert set(result.errors_by_id) == {"bad"}
     assert isinstance(result.errors_by_id["bad"], AgentRegistryUnavailable)
-    assert result.tool_counts_by_agent_id == {"good": 1}
+    assert result.visible_tool_counts_by_agent_id == {"good": 1}
     assert tool_reads[0] == {"good", "bad"}
     assert set(map(frozenset, tool_reads[1:])) == {frozenset({"good"}), frozenset({"bad"})}
+
+
+@pytest.mark.asyncio
+async def test_batch_tool_counts_exclude_policy_hidden_tools() -> None:
+    """The listing count is a client projection: policy-hidden tools stay assigned but uncounted."""
+    registry = DatabaseBackedRegistry()
+    agent = _agent("MainAgent", "main", {"visible_tool", "hidden_tool"})
+    registry._cache["_default"] = OrderedDict({"main": agent})
+    registry._name_to_id_cache["_default"] = {"MainAgent": "main"}
+
+    async def load_tools(_db, requested_ids, *, session=None):  # noqa: ARG001
+        return {"main": _snapshot("main", "MainAgent", "visible_tool", "hidden_tool")}
+
+    async def load_relationships(_db, requested_ids, *, session=None):  # noqa: ARG001
+        return dict.fromkeys(requested_ids, ())
+
+    contributions = extension_contribution_registry.snapshot()
+    try:
+        register_catalog_exposure_policy("test.agent-listing", hidden_tools={"hidden_tool"})
+        with (
+            patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
+            patch("framework.agents.database_registry.get_active_agent_tool_assignments", load_tools),
+            patch("framework.agents.database_registry.get_active_sub_agent_relationships", load_relationships),
+        ):
+            result = await registry.get_agents_by_id(["main"], include_tool_assignments=True)
+    finally:
+        extension_contribution_registry.restore(contributions)
+
+    assert result.visible_tool_counts_by_agent_id == {"main": 1}
+    assert agent._active_tool_assignment_names == frozenset({"visible_tool", "hidden_tool"})
 
 
 @pytest.mark.asyncio

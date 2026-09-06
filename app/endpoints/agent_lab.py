@@ -36,6 +36,7 @@ from framework.database.base import (
     ConversationRunStatus,
 )
 from framework.database.connection import get_database
+from framework.extensions.catalog_exposure import exposed_tool_name_count
 from framework.llm.model_registry import LLM_CONFIG_KEYS, build_llm_config, get_model_spec, supports_top_p
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_lab_recommendations import (
@@ -581,7 +582,7 @@ def _candidate_from_agent_config(
         icon_type=icon_metadata.get("type"),
         icon_display=icon_metadata.get("display"),
         icon_color=agent.icon_color,
-        tool_count=tool_assignments.tool_count,
+        tool_count=exposed_tool_name_count(tool_assignments.tool_names),
         runtime_defaults=_runtime_defaults_from_agent_config(agent),
     )
 
@@ -706,7 +707,7 @@ def _conversation_to_session(
         AgentLabCandidate(
             **candidate.model_dump(),
             tool_count=(
-                assignments_by_agent_id[candidate.agent_id].tool_count
+                exposed_tool_name_count(assignments_by_agent_id[candidate.agent_id].tool_names)
                 if candidate.agent_id in assignments_by_agent_id
                 else 0
             ),

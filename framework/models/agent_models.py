@@ -46,7 +46,8 @@ ReflectionCriteria: TypeAlias = Annotated[
 ]
 
 AGENT_TOOL_COUNT_DESCRIPTION = (
-    "Number of active direct agent_tools assignments; excludes flag-only capabilities and related sub-agents."
+    "Number of active direct agent_tools assignments that are visible in the client catalog; "
+    "excludes policy-hidden tools, flag-only capabilities and related sub-agents."
 )
 
 

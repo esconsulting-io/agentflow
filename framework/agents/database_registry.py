@@ -24,6 +24,7 @@ from framework.agents.identity import is_main_agent
 from framework.agents.registry_errors import AgentRegistryUnavailable, TenantRegistryUnavailable
 from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_current_tenant, get_database
+from framework.extensions.catalog_exposure import exposed_tool_name_count
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_relationship_authority_service import (
     ActiveSubAgentRelationship,
@@ -48,7 +49,9 @@ class AgentBatchLoadResult:
 
     agents_by_id: Mapping[str, Agent | None]
     errors_by_id: Mapping[str, BaseException]
-    tool_counts_by_agent_id: Mapping[str, int]
+    # Client-facing counts: policy-hidden tools are excluded, exactly as the
+    # per-agent config and sub-agent listings expose their assignment IDs.
+    visible_tool_counts_by_agent_id: Mapping[str, int]
 
 
 @dataclass(frozen=True)
@@ -439,22 +442,23 @@ class DatabaseBackedRegistry:
 
         if include_tool_assignments:
             if tool_assignments_invalid:
-                tool_counts_by_agent_id = {
-                    agent_id: len(agent._active_tool_assignment_names)
+                visible_tool_counts_by_agent_id = {
+                    agent_id: exposed_tool_name_count(agent._active_tool_assignment_names)
                     for agent_id, agent in agents_by_id.items()
                     if agent is not None
                 }
             else:
-                tool_counts_by_agent_id = {
-                    agent_id: assignments.tool_count for agent_id, assignments in tool_assignments_by_agent_id.items()
+                visible_tool_counts_by_agent_id = {
+                    agent_id: exposed_tool_name_count(assignments.tool_names)
+                    for agent_id, assignments in tool_assignments_by_agent_id.items()
                 }
         else:
-            tool_counts_by_agent_id = {}
+            visible_tool_counts_by_agent_id = {}
 
         return AgentBatchLoadResult(
             agents_by_id=agents_by_id,
             errors_by_id=errors_by_id,
-            tool_counts_by_agent_id=tool_counts_by_agent_id,
+            visible_tool_counts_by_agent_id=visible_tool_counts_by_agent_id,
         )
 
     async def get_agent_by_id(self, agent_id: str, use_cache: bool = True) -> Agent | None:
