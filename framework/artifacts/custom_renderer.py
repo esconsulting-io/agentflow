@@ -25,6 +25,7 @@ _SURFACE_ARGS_RE = re.compile(r"^\s+([a-z][a-z0-9-]{0,63})(?:\s+catalog=(?:\"([^
 _TAG_RE = re.compile(r"<\s*(/?)\s*([A-Za-z][A-Za-z0-9]*)\b([^<>]*?)(/?)\s*>")
 _ATTR_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_:-]*)\s*=\s*([\"'])(.*?)\2", re.DOTALL)
 _INTERPOLATION_RE = re.compile(r"\{\{\s*([^}]+?)\s*\}\}")
+_WHOLE_INTERPOLATION_RE = re.compile(r"\{\{\s*/([^}/\s]+)\s*\}\}")
 _KNOWN_COMPONENTS = frozenset(
     {
         "Column",
@@ -42,6 +43,14 @@ _KNOWN_COMPONENTS = frozenset(
         "Slot",
     }
 )
+_CATALOG_ATTRIBUTE_ENUMS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("Text", "variant"): ("h1", "h2", "h3", "caption", "body", "eyebrow", "monospace"),
+    ("Text", "tone"): ("neutral", "positive", "warning", "critical", "info"),
+    ("Column", "gap"): ("none", "xs", "sm", "md", "lg"),
+    ("Row", "align"): ("start", "center", "end"),
+    ("Row", "justify"): ("start", "center", "end", "between"),
+    ("Button", "variant"): ("primary", "secondary", "ghost"),
+}
 _MAX_COMPONENTS = 128
 _MAX_COMPONENT_DEPTH = 32
 _MISSING = object()
@@ -72,7 +81,7 @@ def _validate_json_value(value: JsonValue, *, path: str, representative_arrays: 
         raise ValueError(f"{path} must be a finite number")
 
 
-def _parse_a2mdx_blocks(source: str) -> tuple[str, str]:
+def _parse_a2mdx_blocks(source: str) -> tuple[str, str, dict[str, tuple[str, ...]]]:
     if len(source.encode()) > CUSTOM_ARTIFACT_MDX_MAX_BYTES:
         raise ValueError(f"A2MDX source cannot exceed {CUSTOM_ARTIFACT_MDX_MAX_BYTES} bytes")
     directives = list(_DIRECTIVE_RE.finditer(source))
@@ -101,8 +110,7 @@ def _parse_a2mdx_blocks(source: str) -> tuple[str, str]:
     root = blocks["root"]
     if not root:
         raise ValueError("@root must contain one component tree")
-    _validate_component_tree(root)
-    return surface_id, root
+    return surface_id, root, _validate_component_tree(root)
 
 
 def _parse_attributes(raw: str) -> dict[str, str]:
@@ -121,12 +129,14 @@ def _parse_attributes(raw: str) -> dict[str, str]:
     return attributes
 
 
-def _validate_component_tree(root: str) -> None:
+def _validate_component_tree(root: str) -> dict[str, tuple[str, ...]]:
+    """Validate the tree and return each data key bound to an enumerated catalog attribute."""
     matches = list(_TAG_RE.finditer(root))
     if not matches:
         raise ValueError("@root must contain one JSX-like component tree")
     stack: list[str] = []
     ids: set[str] = set()
+    enum_bound_keys: dict[str, tuple[str, ...]] = {}
     root_count = 0
     component_count = 0
     for match in matches:
@@ -147,6 +157,11 @@ def _validate_component_tree(root: str) -> None:
         if component_id in ids:
             raise ValueError(f"A2MDX component id '{component_id}' is duplicated")
         ids.add(component_id)
+        for attribute, value in attributes.items():
+            allowed = _CATALOG_ATTRIBUTE_ENUMS.get((component, attribute))
+            binding = _WHOLE_INTERPOLATION_RE.fullmatch(value)
+            if allowed is not None and binding is not None:
+                enum_bound_keys[binding.group(1)] = allowed
         component_count += 1
         if component_count > _MAX_COMPONENTS:
             raise ValueError(f"A2MDX cannot contain more than {_MAX_COMPONENTS} components")
@@ -161,6 +176,7 @@ def _validate_component_tree(root: str) -> None:
         raise ValueError(f"A2MDX component '<{stack[-1]}>' is not closed")
     if root_count != 1:
         raise ValueError("@root must contain exactly one top-level component")
+    return enum_bound_keys
 
 
 def _lookup_data_path(data: dict[str, JsonValue], path: str) -> JsonValue | object:
@@ -179,7 +195,7 @@ def validate_custom_artifact_mdx_definition(
         raise ValueError("A2MDX supports only catalog_id='basic'")
     if _json_size(example_data) > CUSTOM_ARTIFACT_DATA_MAX_BYTES:
         raise ValueError(f"example_data cannot exceed {CUSTOM_ARTIFACT_DATA_MAX_BYTES} bytes")
-    _surface_id, _root = _parse_a2mdx_blocks(source)
+    _surface_id, _root, _enum_bound_keys = _parse_a2mdx_blocks(source)
     interpolation_paths = {match.group(1).strip() for match in _INTERPOLATION_RE.finditer(source)}
     missing_paths = sorted(path for path in interpolation_paths if _lookup_data_path(example_data, path) is _MISSING)
     if missing_paths:
@@ -241,6 +257,12 @@ class CustomArtifactDraftState(BaseModel):
     assigned: StrictBool = False
 
 
+def enum_bound_data_keys(source: str) -> dict[str, tuple[str, ...]]:
+    """Return each data key the tree binds to an enumerated catalog attribute, with its allowed values."""
+    _surface_id, _root, enum_bound_keys = _parse_a2mdx_blocks(source)
+    return enum_bound_keys
+
+
 def validate_custom_artifact_runtime_data(
     example_data: dict[str, JsonValue],
     content: dict[str, JsonValue],
@@ -299,6 +321,7 @@ __all__ = [
     "CustomArtifactDefinition",
     "CustomArtifactDraftState",
     "CustomArtifactMdxDocument",
+    "enum_bound_data_keys",
     "validate_custom_artifact_mdx_definition",
     "validate_custom_artifact_runtime_data",
 ]

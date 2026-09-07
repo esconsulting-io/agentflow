@@ -431,6 +431,7 @@ async def create_artifact_type(
             name=request.name,
             label=request.label,
             description=request.description,
+            mdx_source=definition.mdx.source,
             example_data=dict(definition.example_data),
         )
     try:
@@ -578,6 +579,7 @@ async def update_artifact_type(
             name=spec.name,
             label=request.label if request.label is not None else spec.label,
             description=request.description if request.description is not None else spec.description,
+            mdx_source=mdx_source_update,
             example_data=example_data_update,
         )
 

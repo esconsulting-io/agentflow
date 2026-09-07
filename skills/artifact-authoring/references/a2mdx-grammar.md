@@ -64,7 +64,9 @@ the renderer can address it. Nested tags become adjacency-list children (A2UI-st
 - `Row` — horizontal flex container. `align`, `justify`.
 - `Card` — bordered container. `title?`, `description?`.
 - `Text` — single paragraph. `variant="h1"|"h2"|"h3"|"caption"|"body"|"eyebrow"|"monospace"` (default `body`),
-  `tone="neutral"|"positive"|"warning"|"critical"|"info"`. Inline content goes inside the tag.
+  `tone="neutral"|"positive"|"warning"|"critical"|"info"`. Inline content goes inside the tag. When the tone depends
+  on the data, bind it to its own key named after the value it colors (`risk_level` -> `risk_tone`) so the runtime
+  model can see which value the tone has to agree with.
 - `Markdown` — sanitized Markdown rendered as a formatted content block.
 - `Divider` — horizontal rule.
 - `Image` — `src`, `alt`.

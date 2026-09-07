@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import cast
 import uuid
 
@@ -14,6 +15,7 @@ from framework.artifacts.custom_renderer import (
     CustomArtifactAuthoringContext,
     CustomArtifactDefinition,
     CustomArtifactDraftState,
+    enum_bound_data_keys,
 )
 from framework.database.connection import get_async_session
 from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation, ConversationMarker
@@ -36,12 +38,23 @@ def build_custom_artifact_mdx_teaching_prompt(
     name: str,
     label: str,
     description: str,
+    mdx_source: str,
     example_data: dict,
 ) -> str:
     """Teach the LLM to emit runtime data while the catalog owns presentation."""
-    import json
-
     example_json = json.dumps(example_data, indent=2, ensure_ascii=False)
+    constrained = enum_bound_data_keys(mdx_source)
+    constraints = ""
+    if constrained:
+        allowed = "\n".join(
+            f"- `{key}` must be exactly one of: {', '.join(values)}" for key, values in sorted(constrained.items())
+        )
+        constraints = (
+            "\nThese keys drive how the renderer presents the artifact and accept only a fixed set of values:\n\n"
+            f"{allowed}\n\n"
+            "Choose each of them to match the meaning of the value it accompanies in the data you are emitting.\n"
+            "Never copy the example's choice when your content means something else.\n"
+        )
     return f"""# {label}
 
 {description}
@@ -53,7 +66,7 @@ value types as this example:
 ```json
 {example_json}
 ```
-
+{constraints}
 Do not emit `mdx`, `source`, `catalog_id`, or `example_data` wrapper fields. Do not add, omit, or rename keys. Use
 only information supported by the conversation and available context. If a required value is unavailable, do not
 emit the artifact; explain what is missing instead of inventing a value.
@@ -102,6 +115,7 @@ async def finalize_custom_artifact_draft(draft_id: str, *, user_id: str) -> uuid
             name=artifact_name,
             label=context.label,
             description=context.description,
+            mdx_source=definition.mdx.source,
             example_data=dict(definition.example_data),
         )
         render_spec = None
