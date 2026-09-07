@@ -35,6 +35,7 @@ async def insert_llm_usage_event_in_session(
         "metadata",
         "pricing_basis",
         "billable_line_items",
+        "price_snapshot",
         "budget_reporting_lineage",
         "budget_context_snapshot",
     }

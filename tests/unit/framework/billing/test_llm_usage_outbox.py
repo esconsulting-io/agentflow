@@ -10,7 +10,13 @@ import uuid
 
 import pytest
 
-from framework.billing.execution_charges import ExecutionCharge, as_estimated_ceiling, request_ceiling_charge
+from framework.billing.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
+from framework.billing.execution_charges import (
+    BillableLineItem,
+    ExecutionCharge,
+    as_estimated_ceiling,
+    request_ceiling_charge,
+)
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.llm_usage_writer import LlmUsageEventConflict
 from framework.services import outbox_handlers, outbox_service
@@ -693,5 +699,528 @@ def test_request_total_ceiling_carries_no_invented_allocation() -> None:
                 input_cost_usd="0.25",
                 total_cost_usd="0.25",
                 **ceiling_fields,
+            )
+        )
+
+
+def test_rate_card_charge_must_use_rates_from_its_snapshot() -> None:
+    snapshot = AttemptPriceSnapshot(
+        provider="openai",
+        model_name="openai/gpt-5.4",
+        operation="chat_completion",
+        currency="USD",
+        pricing_source="repository-catalog",
+        source_reference="rate-card-v7",
+        source_version="2026-09-01",
+        source_effective_at=datetime(2026, 9, 1, tzinfo=timezone.utc),
+        source_digest="a" * 64,
+        request_dimensions={"service_tier": "standard"},
+        rates=(
+            AttemptPriceRate(
+                meter="input_tokens",
+                unit="token",
+                unit_size=Decimal("1000000"),
+                unit_price=Decimal("10"),
+                rate_entry_id="rate-input",
+                dimensions={"service_tier": "standard"},
+            ),
+            AttemptPriceRate(
+                meter="output_tokens",
+                unit="token",
+                unit_size=Decimal("1000000"),
+                unit_price=Decimal("99"),
+                rate_entry_id="rate-output-snapshot",
+                dimensions={"service_tier": "standard"},
+            ),
+        ),
+        conservative=True,
+        ceiling_usd=Decimal("0.1"),
+    )
+
+    with pytest.raises(ValueError, match="rate absent from its price snapshot"):
+        LlmUsageOutboxPayload.decode(
+            _payload(
+                input_cost_usd="0.001",
+                output_cost_usd="0.002",
+                cached_cost_usd="0",
+                cache_write_cost_usd="0",
+                total_cost_usd="0.003",
+                price_snapshot=snapshot.to_payload(),
+                price_snapshot_digest=snapshot.digest,
+                **_charge_fields(rate_card_id=None),
+            )
+        )
+
+
+def test_rate_card_charge_must_use_the_captured_rate_entry_id() -> None:
+    snapshot = AttemptPriceSnapshot(
+        provider="openai",
+        model_name="openai/gpt-5.4",
+        operation="chat_completion",
+        currency="USD",
+        pricing_source="repository-catalog",
+        source_reference="rate-card-v7",
+        source_version="2026-09-01",
+        source_effective_at=datetime(2026, 9, 1, tzinfo=timezone.utc),
+        source_digest="a" * 64,
+        request_dimensions={"service_tier": "standard"},
+        rates=(
+            AttemptPriceRate(
+                meter="input_tokens",
+                unit="token",
+                unit_size=Decimal("1000000"),
+                unit_price=Decimal("10"),
+                rate_entry_id="captured-input-rate",
+                dimensions={"service_tier": "standard"},
+            ),
+        ),
+        conservative=True,
+        ceiling_usd=Decimal("0.1"),
+    )
+    forged_line = BillableLineItem(
+        meter="input_tokens",
+        quantity=Decimal("100"),
+        unit="token",
+        unit_size=Decimal("1000000"),
+        unit_price=Decimal("10"),
+        amount=Decimal("0.001"),
+        rate_entry_id="different-rate-with-the-same-price",
+        dimensions={"service_tier": "standard"},
+    )
+    forged_charge = ExecutionCharge(
+        source="rate_card",
+        source_reference="rate-card-v7",
+        lines=(forged_line,),
+        total=Decimal("0.001"),
+    )
+
+    with pytest.raises(ValueError, match="rate absent from its price snapshot"):
+        LlmUsageOutboxPayload.decode(
+            _payload(
+                input_cost_usd="0.001",
+                output_cost_usd="0",
+                cached_cost_usd="0",
+                cache_write_cost_usd="0",
+                total_cost_usd="0.001",
+                price_snapshot=snapshot.to_payload(),
+                price_snapshot_digest=snapshot.digest,
+                **_charge_fields(
+                    billable_line_items=[forged_line.to_payload()],
+                    charge_digest=forged_charge.digest,
+                    rate_card_id=None,
+                ),
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    (
+        ({"provider": "anthropic"}, "provider must match"),
+        ({"model_name": "anthropic/claude-sonnet-4"}, "model_name must match"),
+    ),
+)
+def test_price_snapshot_must_match_usage_event_identity(overrides: dict[str, Any], message: str) -> None:
+    snapshot = AttemptPriceSnapshot(
+        provider="openai",
+        model_name="openai/gpt-5.4",
+        operation="chat_completion",
+        currency="USD",
+        pricing_source="repository-catalog",
+        source_reference="rate-card-v7",
+        source_version="2026-09-01",
+        source_effective_at=datetime(2026, 9, 1, tzinfo=timezone.utc),
+        source_digest="a" * 64,
+        request_dimensions={"service_tier": "standard"},
+        rates=(
+            AttemptPriceRate(
+                meter="input_tokens",
+                unit="token",
+                unit_size=Decimal("1000000"),
+                unit_price=Decimal("10"),
+                rate_entry_id="rate-input",
+                dimensions={"service_tier": "standard"},
+            ),
+            AttemptPriceRate(
+                meter="output_tokens",
+                unit="token",
+                unit_size=Decimal("1000000"),
+                unit_price=Decimal("100"),
+                rate_entry_id="rate-output",
+                dimensions={"service_tier": "standard"},
+            ),
+        ),
+        conservative=True,
+        ceiling_usd=Decimal("0.1"),
+    )
+
+    event_overrides = {
+        "input_cost_usd": "0.001",
+        "output_cost_usd": "0.002",
+        "cached_cost_usd": "0",
+        "cache_write_cost_usd": "0",
+        "total_cost_usd": "0.003",
+        "operation_name": "chat_completion",
+        "price_snapshot": snapshot.to_payload(),
+        "price_snapshot_digest": snapshot.digest,
+        **_charge_fields(),
+        **overrides,
+    }
+    with pytest.raises(ValueError, match=message):
+        LlmUsageOutboxPayload.decode(_payload(**event_overrides))
+
+
+def test_usage_operation_remains_distinct_from_snapshot_pricing_operation() -> None:
+    snapshot = AttemptPriceSnapshot(
+        provider="openai",
+        model_name="openai/gpt-5.4",
+        operation="chat_completion",
+        currency="USD",
+        pricing_source="repository-catalog",
+        source_reference="rate-card-v7",
+        source_version="2026-09-01",
+        source_effective_at=datetime(2026, 9, 1, tzinfo=timezone.utc),
+        source_digest="a" * 64,
+        request_dimensions={"service_tier": "standard"},
+        rates=(
+            AttemptPriceRate(
+                meter="input_tokens",
+                unit="token",
+                unit_size=Decimal("1000000"),
+                unit_price=Decimal("10"),
+                rate_entry_id="rate-input",
+                dimensions={"service_tier": "standard"},
+            ),
+            AttemptPriceRate(
+                meter="output_tokens",
+                unit="token",
+                unit_size=Decimal("1000000"),
+                unit_price=Decimal("100"),
+                rate_entry_id="rate-output",
+                dimensions={"service_tier": "standard"},
+            ),
+        ),
+        conservative=True,
+        ceiling_usd=Decimal("0.1"),
+    )
+
+    event = LlmUsageOutboxPayload.decode(
+        _payload(
+            input_cost_usd="0.001",
+            output_cost_usd="0.002",
+            cached_cost_usd="0",
+            cache_write_cost_usd="0",
+            total_cost_usd="0.003",
+            operation_name="responses_api",
+            price_snapshot=snapshot.to_payload(),
+            price_snapshot_digest=snapshot.digest,
+            **_charge_fields(),
+        )
+    )
+
+    assert event.operation_name == "responses_api"
+    assert event.price_snapshot is not None
+    assert event.price_snapshot.operation == "chat_completion"
+
+
+def test_snapshot_backed_request_ceiling_is_bound_to_snapshot_amount_and_digest() -> None:
+    snapshot = AttemptPriceSnapshot(
+        provider="openai",
+        model_name="openai/gpt-5.4",
+        operation="chat_completion",
+        currency="USD",
+        pricing_source="repository-catalog",
+        source_reference="rate-card-v7",
+        source_version="2026-09-01",
+        source_effective_at=datetime(2026, 9, 1, tzinfo=timezone.utc),
+        source_digest="a" * 64,
+        request_dimensions={"service_tier": "standard"},
+        rates=(
+            AttemptPriceRate(
+                meter="input_tokens",
+                unit="token",
+                unit_size=Decimal("1000000"),
+                unit_price=Decimal("10"),
+                rate_entry_id="rate-input",
+                dimensions={"service_tier": "standard"},
+            ),
+        ),
+        conservative=True,
+        ceiling_usd=Decimal("0.25"),
+    )
+    reference = f"attempt_price_snapshot:{snapshot.digest}"
+    charge = request_ceiling_charge(
+        amount=Decimal("0.25"),
+        reference=reference,
+        dimensions={"provider": "openai", "model_name": "openai/gpt-5.4", "operation": "chat_completion"},
+    )
+    fields = _charge_fields(
+        billable_line_items=[charge.lines[0].to_payload()],
+        charge_source="estimated_ceiling",
+        charge_source_reference=reference,
+        charge_digest=charge.digest,
+        rate_card_id=None,
+    )
+
+    accepted = LlmUsageOutboxPayload.decode(
+        _payload(
+            success=False,
+            total_cost_usd="0.25",
+            input_cost_usd="0",
+            output_cost_usd="0",
+            cached_cost_usd="0",
+            cache_write_cost_usd="0",
+            operation_name="chat_completion",
+            price_snapshot=snapshot.to_payload(),
+            price_snapshot_digest=snapshot.digest,
+            **fields,
+        )
+    )
+    assert accepted.total_cost_usd == snapshot.ceiling_usd
+
+    inflated = request_ceiling_charge(
+        amount=Decimal("999"),
+        reference=reference,
+        dimensions={"provider": "openai", "model_name": "openai/gpt-5.4", "operation": "chat_completion"},
+    )
+    with pytest.raises(ValueError, match="must equal its price snapshot ceiling"):
+        LlmUsageOutboxPayload.decode(
+            _payload(
+                success=False,
+                total_cost_usd="999",
+                input_cost_usd="0",
+                output_cost_usd="0",
+                cached_cost_usd="0",
+                cache_write_cost_usd="0",
+                operation_name="chat_completion",
+                price_snapshot=snapshot.to_payload(),
+                price_snapshot_digest=snapshot.digest,
+                **_charge_fields(
+                    billable_line_items=[inflated.lines[0].to_payload()],
+                    charge_source="estimated_ceiling",
+                    charge_source_reference=reference,
+                    charge_digest=inflated.digest,
+                    rate_card_id=None,
+                ),
+            )
+        )
+
+    wrong_reference = request_ceiling_charge(
+        amount=Decimal("0.25"),
+        reference="budget_reservation:usage_evt_01",
+        dimensions={"provider": "openai", "model_name": "openai/gpt-5.4", "operation": "chat_completion"},
+    )
+    with pytest.raises(ValueError, match="must reference its price snapshot digest"):
+        LlmUsageOutboxPayload.decode(
+            _payload(
+                success=False,
+                total_cost_usd="0.25",
+                input_cost_usd="0",
+                output_cost_usd="0",
+                cached_cost_usd="0",
+                cache_write_cost_usd="0",
+                operation_name="chat_completion",
+                price_snapshot=snapshot.to_payload(),
+                price_snapshot_digest=snapshot.digest,
+                **_charge_fields(
+                    billable_line_items=[wrong_reference.lines[0].to_payload()],
+                    charge_source="estimated_ceiling",
+                    charge_source_reference=wrong_reference.source_reference,
+                    charge_digest=wrong_reference.digest,
+                    rate_card_id=None,
+                ),
+            )
+        )
+
+
+def test_card_backed_estimated_ceiling_allows_only_synthetic_lines_without_rate_entry_ids() -> None:
+    snapshot = AttemptPriceSnapshot(
+        provider="openai",
+        model_name="openai/gpt-5.4",
+        operation="chat_completion",
+        currency="USD",
+        pricing_source="repository-catalog",
+        source_reference="rate-card-v7",
+        source_version="2026-09-01",
+        source_effective_at=datetime(2026, 9, 1, tzinfo=timezone.utc),
+        source_digest="a" * 64,
+        request_dimensions={"service_tier": "default"},
+        rates=(
+            AttemptPriceRate(
+                meter="input_tokens",
+                unit="token",
+                unit_size=Decimal("1000000"),
+                unit_price=Decimal("10"),
+                rate_entry_id="captured-standard-input",
+                dimensions={"service_tier": "default", "long_context_tier": "standard"},
+            ),
+            AttemptPriceRate(
+                meter="input_tokens",
+                unit="token",
+                unit_size=Decimal("1000000"),
+                unit_price=Decimal("20"),
+                rate_entry_id="captured-long-input",
+                dimensions={"service_tier": "default", "long_context_tier": "above_200000_tokens"},
+            ),
+        ),
+        conservative=True,
+        ceiling_usd=Decimal("0.1"),
+    )
+    exact_input = BillableLineItem(
+        meter="input_tokens",
+        quantity=Decimal("100"),
+        unit="token",
+        unit_size=Decimal("1000000"),
+        unit_price=Decimal("10"),
+        amount=Decimal("0.001"),
+        rate_entry_id="captured-standard-input",
+        dimensions={"service_tier": "default", "long_context_tier": "standard"},
+    )
+    synthetic_cache_ceiling = BillableLineItem(
+        meter="cache_write_input_tokens",
+        quantity=Decimal("100"),
+        unit="token",
+        unit_size=Decimal("1000000"),
+        unit_price=Decimal("20"),
+        amount=Decimal("0.002"),
+        dimensions={
+            "service_tier": "default",
+            "long_context_tier": "standard",
+            "cache_ttl": "1h",
+        },
+    )
+    charge = ExecutionCharge(
+        source="estimated_ceiling",
+        source_reference="rate-card-v7",
+        lines=(exact_input, synthetic_cache_ceiling),
+        total=Decimal("0.003"),
+    )
+    fields = _charge_fields(
+        billable_line_items=[exact_input.to_payload(), synthetic_cache_ceiling.to_payload()],
+        charge_source="estimated_ceiling",
+        charge_digest=charge.digest,
+    )
+
+    usage_event = LlmUsageOutboxPayload.decode(
+        _payload(
+            success=False,
+            error_type="ProviderReceiptUnavailable",
+            input_cost_usd="0.001",
+            output_cost_usd="0",
+            cached_cost_usd="0",
+            cache_write_cost_usd="0.002",
+            total_cost_usd="0.003",
+            price_snapshot=snapshot.to_payload(),
+            price_snapshot_digest=snapshot.digest,
+            **fields,
+        )
+    )
+
+    assert usage_event.execution_charge is not None
+    assert usage_event.execution_charge.source == "estimated_ceiling"
+
+    inflated_cache_ceiling = BillableLineItem(
+        meter=synthetic_cache_ceiling.meter,
+        quantity=synthetic_cache_ceiling.quantity,
+        unit=synthetic_cache_ceiling.unit,
+        unit_size=synthetic_cache_ceiling.unit_size,
+        unit_price=Decimal("30"),
+        amount=Decimal("0.003"),
+        dimensions=synthetic_cache_ceiling.dimensions,
+    )
+    inflated_cache_charge = ExecutionCharge(
+        source="estimated_ceiling",
+        source_reference="rate-card-v7",
+        lines=(exact_input, inflated_cache_ceiling),
+        total=Decimal("0.004"),
+    )
+    with pytest.raises(ValueError, match="rate absent from its price snapshot"):
+        LlmUsageOutboxPayload.decode(
+            _payload(
+                success=False,
+                error_type="ProviderReceiptUnavailable",
+                input_cost_usd="0.001",
+                output_cost_usd="0",
+                cached_cost_usd="0",
+                cache_write_cost_usd="0.003",
+                total_cost_usd="0.004",
+                price_snapshot=snapshot.to_payload(),
+                price_snapshot_digest=snapshot.digest,
+                **_charge_fields(
+                    billable_line_items=[exact_input.to_payload(), inflated_cache_ceiling.to_payload()],
+                    charge_source="estimated_ceiling",
+                    charge_digest=inflated_cache_charge.digest,
+                ),
+            )
+        )
+
+    inflated_input_ceiling = BillableLineItem(
+        meter=exact_input.meter,
+        quantity=exact_input.quantity,
+        unit=exact_input.unit,
+        unit_size=exact_input.unit_size,
+        unit_price=Decimal("10000"),
+        amount=Decimal("1"),
+        dimensions=exact_input.dimensions,
+    )
+    inflated_charge = ExecutionCharge(
+        source="estimated_ceiling",
+        source_reference="rate-card-v7",
+        lines=(inflated_input_ceiling,),
+        total=Decimal("1"),
+    )
+    with pytest.raises(ValueError, match="rate absent from its price snapshot"):
+        LlmUsageOutboxPayload.decode(
+            _payload(
+                success=False,
+                error_type="ProviderReceiptUnavailable",
+                input_cost_usd="1",
+                output_cost_usd="0",
+                cached_cost_usd="0",
+                cache_write_cost_usd="0",
+                total_cost_usd="1",
+                price_snapshot=snapshot.to_payload(),
+                price_snapshot_digest=snapshot.digest,
+                **_charge_fields(
+                    billable_line_items=[inflated_input_ceiling.to_payload()],
+                    charge_source="estimated_ceiling",
+                    charge_digest=inflated_charge.digest,
+                ),
+            )
+        )
+
+    forged_cache_ceiling = BillableLineItem(
+        meter=synthetic_cache_ceiling.meter,
+        quantity=synthetic_cache_ceiling.quantity,
+        unit=synthetic_cache_ceiling.unit,
+        unit_size=synthetic_cache_ceiling.unit_size,
+        unit_price=synthetic_cache_ceiling.unit_price,
+        amount=synthetic_cache_ceiling.amount,
+        rate_entry_id="forged-rate-entry",
+        dimensions=synthetic_cache_ceiling.dimensions,
+    )
+    forged_charge = ExecutionCharge(
+        source="estimated_ceiling",
+        source_reference="rate-card-v7",
+        lines=(exact_input, forged_cache_ceiling),
+        total=Decimal("0.003"),
+    )
+    with pytest.raises(ValueError, match="rate absent from its price snapshot"):
+        LlmUsageOutboxPayload.decode(
+            _payload(
+                success=False,
+                error_type="ProviderReceiptUnavailable",
+                input_cost_usd="0.001",
+                output_cost_usd="0",
+                cached_cost_usd="0",
+                cache_write_cost_usd="0.002",
+                total_cost_usd="0.003",
+                price_snapshot=snapshot.to_payload(),
+                price_snapshot_digest=snapshot.digest,
+                **_charge_fields(
+                    billable_line_items=[exact_input.to_payload(), forged_cache_ceiling.to_payload()],
+                    charge_source="estimated_ceiling",
+                    charge_digest=forged_charge.digest,
+                ),
             )
         )

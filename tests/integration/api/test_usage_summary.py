@@ -41,6 +41,7 @@ from app.asgi import app
 from app.middleware.auth0_middleware import get_current_user
 from config.settings import LLM_BUDGET_PER_TENANT
 from framework.billing.pricing import compute_cost
+from framework.billing.usage_adjustments import LlmUsageAdjustment, insert_llm_usage_adjustment_in_session
 from framework.database.connection import get_database, set_current_tenant
 from framework.llm import litellm_service
 from framework.llm.litellm_service import (
@@ -400,7 +401,7 @@ async def _insert_event(
     conversation_id: str | None = None,
     metadata: dict[str, object] | None = None,
     accounting_contract_version: int | None = 1,
-) -> None:
+) -> str:
     """Insert a single row into ``llm_usage_events`` with sensible defaults.
 
     Uses an explicit ``created_at`` when provided so range-filter tests
@@ -435,6 +436,7 @@ async def _insert_event(
         + CANONICAL_USAGE_VALUES_SQL
         + """
         )
+        RETURNING id
         """
     )
     charge_params = canonical_usage_params(
@@ -477,7 +479,7 @@ async def _insert_event(
             await session.execute(
                 sa.text(f"ALTER TABLE llm_usage_events DROP CONSTRAINT {_EXECUTION_CHARGE_CONSTRAINT}")
             )
-        await session.execute(
+        event_id = await session.scalar(
             sql,
             {
                 "created_at": created_at,
@@ -511,6 +513,42 @@ async def _insert_event(
                 )
             )
         await session.commit()
+    assert event_id is not None
+    return str(event_id)
+
+
+async def _insert_adjustment(*, usage_event_id: str, amount_usd: Decimal) -> None:
+    adjustment = LlmUsageAdjustment(
+        adjustment_key=f"usage-summary-adjustment-{uuid.uuid4()}",
+        usage_event_id=usage_event_id,
+        amount_usd=amount_usd,
+        actor_id="usage-summary-test",
+        reason="Verify effective usage-event totals",
+        created_at=datetime.now(timezone.utc),
+    )
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        assert await insert_llm_usage_adjustment_in_session(session, adjustment) is True
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_usage_summary_aggregates_effective_adjusted_cost(authed_client) -> None:
+    event_id = await _insert_event(
+        agent_id="adjusted-agent",
+        agent_name="AdjustedAgent",
+        total_cost_usd=2,
+    )
+    await _insert_adjustment(usage_event_id=event_id, amount_usd=Decimal("-0.5"))
+
+    async with authed_client as client:
+        response = await client.get("/api/v1/admin/usage/summary?range=7d")
+
+    assert response.status_code == 200, response.text
+    body = _json_with_exact_money(response)
+    assert body["totals"]["cost_usd"] == Decimal("1.5")
+    assert body["by_model"][0]["cost_usd"] == Decimal("1.5")
+    assert body["by_agent"][0]["cost_usd"] == Decimal("1.5")
 
 
 async def _record_known_priced_query(
@@ -1686,6 +1724,35 @@ async def test_usage_events_endpoint_returns_paginated_durable_events(authed_cli
 
 
 @pytest.mark.asyncio
+async def test_usage_event_exports_keep_immutable_total_separate_from_adjustments(authed_client):
+    event_id = await _insert_event(
+        model_name="adjusted-event",
+        input_cost_usd=Decimal("1.25"),
+        output_cost_usd=Decimal("0"),
+        total_cost_usd=Decimal("1.25"),
+    )
+    await _insert_adjustment(usage_event_id=event_id, amount_usd=Decimal("-0.25"))
+
+    async with authed_client as client:
+        response = await client.get("/api/v1/admin/usage/events?range=7d")
+        csv_response = await client.get("/api/v1/admin/usage/events.csv?range=7d")
+
+    assert response.status_code == 200, response.text
+    event = next(item for item in response.json()["events"] if item["model_name"] == "adjusted-event")
+    assert event["input_cost_usd_exact"] == "1.25"
+    assert event["output_cost_usd_exact"] == "0"
+    assert event["adjustments_usd_exact"] == "-0.25"
+    assert event["total_cost_usd_exact"] == "1.25"
+
+    csv_event = next(
+        row for row in csv.DictReader(io.StringIO(csv_response.text)) if row["model_name"] == "adjusted-event"
+    )
+    assert Decimal(csv_event["input_cost_usd"]) == Decimal("1.25")
+    assert Decimal(csv_event["adjustments_usd"]) == Decimal("-0.25")
+    assert Decimal(csv_event["total_cost_usd"]) == Decimal("1.25")
+
+
+@pytest.mark.asyncio
 async def test_usage_event_exports_never_present_legacy_estimates_as_exact_spend(authed_client):
     await _insert_event(
         model_name="legacy-estimate",
@@ -1702,6 +1769,8 @@ async def test_usage_event_exports_never_present_legacy_estimates_as_exact_spend
     legacy = next(event for event in response.json()["events"] if event["model_name"] == "legacy-estimate")
     assert legacy["total_cost_usd"] is None
     assert legacy["total_cost_usd_exact"] is None
+    assert legacy["adjustments_usd"] is None
+    assert legacy["adjustments_usd_exact"] is None
     assert legacy["input_cost_usd"] is None
     assert legacy["pricing_version"] is None
     assert legacy["pricing_basis"] == {}
@@ -1711,6 +1780,7 @@ async def test_usage_event_exports_never_present_legacy_estimates_as_exact_spend
         row for row in csv.DictReader(io.StringIO(csv_response.text)) if row["model_name"] == "legacy-estimate"
     )
     assert csv_legacy["total_cost_usd"] == ""
+    assert csv_legacy["adjustments_usd"] == ""
     assert csv_legacy["pricing_version"] == ""
     assert json.loads(csv_legacy["pricing_basis"]) == {}
     assert json.loads(csv_legacy["metadata"]) == {"operation": "chat_completion"}

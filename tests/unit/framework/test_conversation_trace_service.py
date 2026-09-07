@@ -91,6 +91,7 @@ async def test_conversation_trace_joins_usage_snapshot_phases_and_child_parts(mo
     trace = await conversation_trace_service.get_conversation_trace("conv_1")
 
     assert trace["conversation_id"] == "conv_1"
+    assert trace["source"] == "llm_usage_events+llm_request_snapshots+conversation_parts"
     assert trace["call_count"] == 1
     call = trace["calls"][0]
     assert call["request_snapshot"]["system"] == [{"role": "system", "content": "Be useful"}]
@@ -132,6 +133,12 @@ async def test_conversation_trace_masks_legacy_money_and_preserves_exact_decimal
             "pricing_version": "provider-rate-card-v1",
             "pricing_basis": {"cost_source": "published_rate"},
             "metadata": {"operation": "chat_completion", "provider_usage": {"cost": "0.0000000003"}},
+            "adjustments": [
+                {
+                    "adjustment_key": "credit-1",
+                    "amount_usd": Decimal("-0.0000000000000000001"),
+                }
+            ],
         }
         return [
             {
@@ -168,6 +175,7 @@ async def test_conversation_trace_masks_legacy_money_and_preserves_exact_decimal
     assert exact_usage["input_cost_usd"] == "0.0000000000000000001"
     assert exact_usage["metadata"]["provider_usage"] == {"cost": "0.0000000003"}
     assert exact_usage["pricing_basis"] == {"cost_source": "published_rate"}
+    assert exact_usage["adjustments"] == [{"adjustment_key": "credit-1", "amount_usd": "-0.0000000000000000001"}]
 
     legacy_usage = trace["calls"][1]["usage"]
     assert legacy_usage["total_cost_usd"] is None
@@ -178,6 +186,7 @@ async def test_conversation_trace_masks_legacy_money_and_preserves_exact_decimal
     assert legacy_usage["pricing_version"] is None
     assert legacy_usage["pricing_basis"] == {}
     assert legacy_usage["metadata"] == {"operation": "chat_completion"}
+    assert legacy_usage["adjustments"] == []
 
 
 async def test_conversation_trace_joins_each_snapshot_by_usage_event_key(monkeypatch):
