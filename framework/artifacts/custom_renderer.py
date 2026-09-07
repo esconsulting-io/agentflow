@@ -160,8 +160,11 @@ def _validate_component_tree(root: str) -> dict[str, tuple[str, ...]]:
         for attribute, value in attributes.items():
             allowed = _CATALOG_ATTRIBUTE_ENUMS.get((component, attribute))
             binding = _WHOLE_INTERPOLATION_RE.fullmatch(value)
-            if allowed is not None and binding is not None:
-                enum_bound_keys[binding.group(1)] = allowed
+            if allowed is None or binding is None:
+                continue
+            key = binding.group(1)
+            if enum_bound_keys.setdefault(key, allowed) != allowed:
+                raise ValueError(f"A2MDX data key '{key}' is bound to attributes with different allowed values")
         component_count += 1
         if component_count > _MAX_COMPONENTS:
             raise ValueError(f"A2MDX cannot contain more than {_MAX_COMPONENTS} components")

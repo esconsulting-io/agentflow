@@ -8,6 +8,7 @@ from framework.artifacts.custom_renderer import (
     CustomArtifactAuthoringContext,
     CustomArtifactDefinition,
     CustomArtifactDraftContent,
+    enum_bound_data_keys,
     validate_custom_artifact_runtime_data,
 )
 from framework.artifacts.legacy_custom_renderer import validate_legacy_custom_artifact_content
@@ -153,6 +154,40 @@ def test_definition_rejects_the_retired_inline_data_block() -> None:
         CustomArtifactDefinition.model_validate(
             {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"health": "healthy"}}
         )
+
+
+def test_definition_rejects_one_key_bound_to_conflicting_attribute_enums() -> None:
+    source = (
+        "@surface account-snapshot catalog=basic\n\n"
+        "@root\n"
+        '<Column id="root" gap="{{/health}}">\n'
+        '  <Text id="health" tone="{{/health}}">ok</Text>\n'
+        "</Column>"
+    )
+
+    with pytest.raises(ValidationError, match="bound to attributes with different allowed values"):
+        CustomArtifactDefinition.model_validate(
+            {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"health": "warning"}}
+        )
+
+
+def test_definition_accepts_one_key_bound_to_the_same_attribute_twice() -> None:
+    source = (
+        "@surface account-snapshot catalog=basic\n\n"
+        "@root\n"
+        '<Column id="root">\n'
+        '  <Text id="first" tone="{{/health}}">ok</Text>\n'
+        '  <Text id="second" tone="{{/health}}">ok</Text>\n'
+        "</Column>"
+    )
+
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"health": "warning"}}
+    )
+
+    assert enum_bound_data_keys(definition.mdx.source) == {
+        "health": ("neutral", "positive", "warning", "critical", "info")
+    }
 
 
 def test_runtime_data_requires_exact_recursive_shape_and_types() -> None:
