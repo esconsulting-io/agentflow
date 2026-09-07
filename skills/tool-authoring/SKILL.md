@@ -12,12 +12,10 @@ tags:
 Create one reviewable JavaScript tool draft for the Deno sandbox from the user's goal. Never register a tool or claim it has been saved; the
 user completes that action from the draft.
 
-After the auto-injected user message, emit the draft when it contains enough detail; otherwise ask one necessary
-question in an assistant message. A brief handoff such as “Once you share that…” is fine after that question.
-
 ## Workflow
 
-1. Confirm the tool's trigger, inputs, output, and whether execution should require approval.
+1. If the request does not give the tool's behavior, inputs, output, and side effects, ask one concise question for
+   what is missing and wait before drafting. Otherwise draft immediately.
 2. Export exactly one function named after the tool. Keep schemas, constants, and helpers unexported; the
    `args_schema` field is the sole source of truth for argument names, types, descriptions, and constraints; do not
    duplicate the argument contract in JSDoc. Keep the implementation free of network calls unless the user provides
