@@ -87,6 +87,7 @@ from config.settings import (
     REDIS_URL,
     settings,
 )
+from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.billing.bedrock_billing_dimensions import (
     BedrockBillingDimensionError,
     bedrock_billing_dimensions,
@@ -110,7 +111,6 @@ from framework.billing.pricing import (
     CacheBucket,
     CostBreakdown,
     apply_provider_reported_total_cost,
-    compute_cost,
     conservative_cache_rate,
     get_pricing_version,
 )
@@ -122,6 +122,7 @@ from framework.billing.provider_dispatch_attempt import (
     prepare_provider_dispatch_finalization_in_session,
 )
 from framework.billing.provider_rate_cards import (
+    DYNAMIC_PROVIDER_RATE_DIMENSIONS,
     ProviderRateCard,
     ProviderRateCardMissingEntryError,
     ProviderRateCardModelResolutionError,
@@ -1833,9 +1834,6 @@ def _local_development_rate_card(
     )
 
 
-_DYNAMIC_PROVIDER_RATE_DIMENSIONS = frozenset({"cache_ttl", "long_context_tier"})
-
-
 def _preflight_provider_rate_card(
     *,
     rate_card: ProviderRateCard,
@@ -1891,7 +1889,7 @@ def _preflight_provider_rate_card(
                     raise ModelPricingMissingError(model)
                 if any(
                     all(
-                        key in resolved_dimensions or key in _DYNAMIC_PROVIDER_RATE_DIMENSIONS
+                        key in resolved_dimensions or key in DYNAMIC_PROVIDER_RATE_DIMENSIONS
                         for key in entry.dimensions
                     )
                     for entry in candidates
@@ -1902,7 +1900,7 @@ def _preflight_provider_rate_card(
                         sorted(
                             (key, value)
                             for key, value in entry.dimensions.items()
-                            if key not in resolved_dimensions and key not in _DYNAMIC_PROVIDER_RATE_DIMENSIONS
+                            if key not in resolved_dimensions and key not in DYNAMIC_PROVIDER_RATE_DIMENSIONS
                         )
                     )
                     for entry in candidates
@@ -1924,7 +1922,7 @@ def _preflight_provider_rate_card(
                 for key, value in entry.dimensions.items()
             ):
                 for key, value in entry.dimensions.items():
-                    if key in _DYNAMIC_PROVIDER_RATE_DIMENSIONS and key not in resolved_dimensions:
+                    if key in DYNAMIC_PROVIDER_RATE_DIMENSIONS and key not in resolved_dimensions:
                         dynamic_values.setdefault(key, set()).add(value)
         dynamic_keys = sorted(dynamic_values)
         dynamic_combinations = itertools.product(*(sorted(dynamic_values[key]) for key in dynamic_keys))
@@ -2507,54 +2505,6 @@ async def _release_budget_after_accounting_error(
                 raise_on_exhaustion=False,
             )
         )
-
-
-async def _release_stream_open_budget_reservation(
-    reservations: _BudgetReservationBundle,
-    *,
-    tenant_id: str | None,
-    user_id: str | None,
-    model: str,
-    operation: str,
-) -> bool:
-    """Release unstarted stream reservations; False means budget release is incomplete, not stream close."""
-    try:
-        if not reservations.has_reservations:
-            return True
-        released = await _release_budget_reservation_bundle(
-            reservations,
-            model=model,
-            operation=operation,
-            raise_on_exhaustion=False,
-        )
-        if not released:
-            logger.error(
-                f"Budget reservation release retry exhausted while closing unstarted {operation} stream",
-                event="llm.stream_unstarted_close.budget_release_failed",
-                data={
-                    "operation": operation,
-                    "tenant_id": tenant_id,
-                    "has_user_id": bool(user_id),
-                    "reservation_may_remain_until_ttl": True,
-                    "stream_close_cleanup_preserved": True,
-                },
-            )
-        return released
-    except Exception as exc:  # noqa: BLE001 - unstarted stream close must still finish tracing cleanup.
-        logger.error(
-            f"Failed to release budget reservation while closing unstarted {operation} stream: {exc}",
-            event="llm.stream_unstarted_close.budget_release_failed",
-            data={
-                "operation": operation,
-                "tenant_id": tenant_id,
-                "has_user_id": bool(user_id),
-                "exception_type": type(exc).__name__,
-                "reservation_may_remain_until_ttl": True,
-                "stream_close_cleanup_preserved": True,
-            },
-            exc_info=True,
-        )
-        return False
 
 
 def _rate_limit_key(*, scope: str, tenant_id: str, user_id: str | None = None, now: float | None = None) -> str:
@@ -3213,17 +3163,6 @@ async def _reserve_tenant_and_user_budget(
         if counter_span is not None:
             counter_span["result"] = dict(counter_result)
         return _BudgetReservationBundle(tenant=tenant_reservation, user=user_reservation)
-
-
-def _require_model_pricing(model_name: str, *, service_tier: str | None = None) -> None:
-    # Receipt-authoritative providers do not require a local token table. The
-    # response accounting path must use their exact charge or fail closed.
-    if requires_exact_provider_cost_receipt(model_name):
-        return
-    try:
-        compute_cost(model_name=model_name, input_tokens=0, output_tokens=0, service_tier=service_tier)
-    except KeyError as exc:
-        raise ModelPricingMissingError(model_name) from exc
 
 
 def _response_model_name(result: Any, requested_model: str) -> str:
@@ -4191,6 +4130,9 @@ async def record_llm_usage_event(
     served_model_name: str | None = None,
 ) -> bool:
     billable = execution_charge is not None
+    captured_snapshot = provider_dispatch_attempt.price_snapshot if provider_dispatch_attempt is not None else None
+    if provider_dispatch_attempt is not None and provider_dispatch_attempt.usage_event_key != usage_event_key:
+        raise LLMUsageAccountingError("Provider dispatch attempt does not match the usage event key")
     if success and not billable:
         require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
         raise LLMUsageAccountingError("Successful LLM usage requires a complete ExecutionCharge")
@@ -4217,7 +4159,9 @@ async def record_llm_usage_event(
         if execution_charge.source == "rate_card" or (
             execution_charge.source == "estimated_ceiling" and rate_card_id is not None
         ):
-            if not rate_card_id or rate_card_id != execution_charge.source_reference:
+            if rate_card_id is None and captured_snapshot is None:
+                raise LLMUsageAccountingError("Card-priced execution charges require a captured price snapshot")
+            if rate_card_id is not None and rate_card_id != execution_charge.source_reference:
                 raise LLMUsageAccountingError("Card-priced execution charges require the matching rate_card_id")
         elif rate_card_id is not None:
             raise LLMUsageAccountingError("Request-total execution charges cannot carry rate_card_id")
@@ -4282,6 +4226,7 @@ async def record_llm_usage_event(
         billing_scope_id=billing_scope_id,
         credential_version_id=credential_version_id,
         rate_card_id=rate_card_id,
+        price_snapshot=captured_snapshot,
         requested_model_name=canonical_requested_model,
         resolved_model_name=canonical_resolved_model,
         served_model_name=canonical_served_model or canonical_model,
@@ -4376,6 +4321,7 @@ async def arm_provider_dispatch_accounting(
     operation: str = "chat_completion",
     provider_request_id: str | None = None,
     charge_plan: ProviderChargePlan | None = None,
+    price_snapshot: AttemptPriceSnapshot | None = None,
     request_params: Mapping[str, Any] | None = None,
     requested_model_name: str | None = None,
     resolved_model_name: str | None = None,
@@ -4395,6 +4341,13 @@ async def arm_provider_dispatch_accounting(
     provider = charge_plan.provider if charge_plan is not None else get_model_provider(canonical_model)
     billing_scope_id = charge_plan.billing_scope_id if charge_plan is not None else "local-development"
     credential_version_id = charge_plan.credential_version_id if charge_plan is not None else "local-development"
+    reservation_ceiling = _budget_reservation_ceiling(budget_reservations)
+    if price_snapshot is not None and (
+        price_snapshot.provider != provider
+        or price_snapshot.model_name != canonical_model
+        or price_snapshot.operation != (charge_plan.operation if charge_plan is not None else operation)
+    ):
+        raise LLMUsageAccountingError("Attempt price snapshot identity does not match provider dispatch")
     release_payload = (
         {
             "usage_event_key": usage_event_key,
@@ -4415,6 +4368,7 @@ async def arm_provider_dispatch_accounting(
             "requested_model_name": canonical_requested_model or canonical_model,
             "resolved_model_name": canonical_resolved_model,
             "operation": operation,
+            "pricing_operation": charge_plan.operation if charge_plan is not None else operation,
             "installation_id": (
                 charge_plan.installation_id if charge_plan is not None else _agentflow_execution_installation_id()
             ),
@@ -4422,9 +4376,11 @@ async def arm_provider_dispatch_accounting(
             "credential_version_id": credential_version_id,
             "principal_type": get_usage_principal_type(),
             "rate_card_id": charge_plan.rate_card_id if charge_plan is not None else None,
-            # The one durable bound on this request's spend if the process
-            # dies before any outcome comes back.
-            "reservation_ceiling_usd": _budget_reservation_ceiling(budget_reservations),
+            # Snapshot-bearing attempts settle stale dispatches from their
+            # immutable ceiling. Older attempts and the ES-260 rollout still
+            # use this reservation ceiling as the durable fallback authority.
+            "reservation_ceiling_usd": reservation_ceiling,
+            "price_snapshot": price_snapshot.to_payload() if price_snapshot is not None else None,
             "provider_request_id": provider_request_id,
             "request_digest": _provider_request_digest(request_params or {"model": canonical_model}),
         },
@@ -5270,15 +5226,6 @@ class InvalidPreviousResponseIdError(RuntimeError):
         super().__init__(
             f"Responses API previous_response_id '{previous_response_id}' was not found for model '{model}'"
         )
-
-
-def _uses_openai_responses_content_schema(model_name: str) -> bool:
-    """Return True when the target model expects Responses API content part types."""
-    normalized = model_name.strip().lower()
-    if "/" in normalized:
-        provider, model = normalized.split("/", 1)
-        return provider == "openai" and model.startswith("gpt-5")
-    return normalized.startswith("gpt-5")
 
 
 def _normalize_content_part_for_openai_responses(part: Any) -> Any:
@@ -9517,15 +9464,6 @@ class LiteLLMService:
                 raise ValueError("reasoning and legacy reasoning_effort cannot both be supplied")
             reasoning_config = reasoning or ReasoningConfig.from_legacy(reasoning_effort)
             reasoning_decision = resolve_reasoning(reasoning_config, get_model_spec(target_model))
-            # Guard pricing for *every* model entering create_response, not
-            # just chainable ones. Non-chainable providers fall through to
-            # create_chat_completion below — that path has its own guard,
-            # so the double-check is a cheap safety net if a future routing
-            # change ever lets a non-chainable model proceed past the
-            # dispatch (e.g. a new Responses-API provider that doesn't
-            # support previous_response_id). Guard the *resolved* model since
-            # BYO tenant policy can remap to a different model with different
-            # pricing, and the downstream `compute_cost` uses the resolved name.
             effective_service_tier = service_tier_for_model(service_tier, target_model)
             _set_diagnostic_fields(
                 response_metadata,

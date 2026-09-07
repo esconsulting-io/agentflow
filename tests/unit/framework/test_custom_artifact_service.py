@@ -64,8 +64,6 @@ async def test_finalize_uses_authoritative_conversation_metadata(
                 "catalog_id": "basic",
                 "source": (
                     "@surface account-snapshot catalog=basic\n\n"
-                    "@data\n"
-                    '{"health":"healthy","priority":"high"}\n\n'
                     "@root\n"
                     '<Column id="root">\n'
                     '  <Text id="health">{{/health}}</Text>\n'

@@ -13,7 +13,6 @@ import pytest
 
 from framework.llm._prompt_cache import (
     _apply_anthropic_tool_cache,
-    _supports_anthropic_prompt_cache,
     resolve_anthropic_cache_ttls,
 )
 from framework.llm.litellm_service import (
@@ -204,14 +203,6 @@ def test_tool_cache_skips_non_dict_last_entry():
         ttls=resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929"),
     )
     assert result is malformed
-
-
-def test_supports_anthropic_prompt_cache_still_used_consistently():
-    # Sanity: both helpers agree on the predicate.
-    assert _supports_anthropic_prompt_cache("anthropic/claude-sonnet-4-5-20250929") is True
-    assert _supports_anthropic_prompt_cache("bedrock/anthropic.claude-sonnet-4-20250514-v1:0") is True
-    assert _supports_anthropic_prompt_cache("bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0") is False
-    assert _supports_anthropic_prompt_cache("openai/gpt-5.4") is False
 
 
 # ---------------------------------------------------------------------------

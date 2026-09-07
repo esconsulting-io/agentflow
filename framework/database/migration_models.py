@@ -3508,6 +3508,8 @@ class LLMUsageEvent(Base):
     billing_scope_id = Column(Text, nullable=True)
     credential_version_id = Column(Text, nullable=True)
     rate_card_id = Column(Text, nullable=True)
+    price_snapshot = Column(JSONB, nullable=True)
+    price_snapshot_digest = Column(Text, nullable=True)
 
     __table_args__ = (
         ForeignKeyConstraint(
@@ -3538,14 +3540,29 @@ class LLMUsageEvent(Base):
                         AND charge_source_reference IS NULL
                         AND installation_id IS NULL
                         AND billing_scope_id IS NULL
-                    AND credential_version_id IS NULL
-                    AND rate_card_id IS NULL
-                    AND input_cost_usd = 0
-                    AND output_cost_usd = 0
-                    AND cached_cost_usd = 0
-                    AND cache_write_cost_usd = 0
-                    AND total_cost_usd = 0
-                )
+                        AND credential_version_id IS NULL
+                        AND rate_card_id IS NULL
+                        AND (
+                            (price_snapshot IS NULL AND price_snapshot_digest IS NULL)
+                            OR (
+                                jsonb_typeof(price_snapshot) = 'object'
+                                AND price_snapshot->>'schema' = 'agentflow.attempt_price_snapshot.v1'
+                                AND price_snapshot->>'currency' = 'USD'
+                                AND price_snapshot->>'provider' = provider
+                                AND price_snapshot->>'model_name' = model_name
+                                AND price_snapshot->>'source_reference' <> ''
+                                AND price_snapshot->>'digest' = price_snapshot_digest
+                                AND price_snapshot_digest ~ '^[0-9a-f]{64}$'
+                                AND jsonb_typeof(price_snapshot->'rates') = 'array'
+                                AND jsonb_array_length(price_snapshot->'rates') > 0
+                            )
+                        )
+                        AND input_cost_usd = 0
+                        AND output_cost_usd = 0
+                        AND cached_cost_usd = 0
+                        AND cache_write_cost_usd = 0
+                        AND total_cost_usd = 0
+                    )
                     OR (
                         jsonb_typeof(billable_line_items) = 'array'
                         AND jsonb_array_length(billable_line_items) > 0
@@ -3565,23 +3582,59 @@ class LLMUsageEvent(Base):
                         AND credential_version_id <> ''
                         AND credential_version_id = btrim(credential_version_id)
                         AND (
-                        (
-                            charge_source IN ('rate_card', 'estimated_ceiling')
-                            AND input_cost_usd + output_cost_usd + cached_cost_usd + cache_write_cost_usd
-                                = total_cost_usd
-                            AND rate_card_id IS NOT NULL
-                                AND rate_card_id <> ''
-                                AND rate_card_id = btrim(rate_card_id)
-                                AND rate_card_id = charge_source_reference
+                            (price_snapshot IS NULL AND price_snapshot_digest IS NULL)
+                            OR (
+                                jsonb_typeof(price_snapshot) = 'object'
+                                AND price_snapshot->>'schema' = 'agentflow.attempt_price_snapshot.v1'
+                                AND price_snapshot->>'currency' = 'USD'
+                                AND price_snapshot->>'provider' = provider
+                                AND price_snapshot->>'model_name' = model_name
+                                AND price_snapshot->>'source_reference' <> ''
+                                AND price_snapshot->>'digest' = price_snapshot_digest
+                                AND price_snapshot_digest ~ '^[0-9a-f]{64}$'
+                                AND jsonb_typeof(price_snapshot->'rates') = 'array'
+                                AND jsonb_array_length(price_snapshot->'rates') > 0
                             )
-                        OR (
-                            charge_source IN ('provider_receipt', 'estimated_ceiling')
-                            AND input_cost_usd = 0
-                            AND output_cost_usd = 0
-                            AND cached_cost_usd = 0
-                            AND cache_write_cost_usd = 0
-                            AND rate_card_id IS NULL
                         )
+                        AND (
+                            (
+                                charge_source IN ('rate_card', 'estimated_ceiling')
+                                AND input_cost_usd + output_cost_usd + cached_cost_usd + cache_write_cost_usd
+                                    = total_cost_usd
+                                AND (
+                                    (
+                                        rate_card_id IS NOT NULL
+                                        AND rate_card_id <> ''
+                                        AND rate_card_id = btrim(rate_card_id)
+                                        AND rate_card_id = charge_source_reference
+                                    )
+                                    OR (
+                                        price_snapshot IS NOT NULL
+                                        AND price_snapshot->>'source_reference' = charge_source_reference
+                                    )
+                                )
+                            )
+                            OR (
+                                (
+                                    charge_source = 'provider_receipt'
+                                    OR (
+                                        charge_source = 'estimated_ceiling'
+                                        AND (
+                                            price_snapshot IS NULL
+                                            OR (
+                                                total_cost_usd = (price_snapshot->>'ceiling_usd')::numeric
+                                                AND charge_source_reference =
+                                                    'attempt_price_snapshot:' || price_snapshot_digest
+                                            )
+                                        )
+                                    )
+                                )
+                                AND input_cost_usd = 0
+                                AND output_cost_usd = 0
+                                AND cached_cost_usd = 0
+                                AND cache_write_cost_usd = 0
+                                AND rate_card_id IS NULL
+                            )
                         )
                     )
                 )
@@ -3644,6 +3697,45 @@ class LLMUsageEvent(Base):
             "id",
             postgresql_where=sa.text("budget_subject_key IS NULL"),
         ),
+    )
+
+
+class LLMUsageAdjustment(Base):
+    """Append-only correction linked to one immutable usage event."""
+
+    __tablename__ = "llm_usage_adjustments"
+
+    id = Column(
+        postgresql.UUID(as_uuid=True),
+        primary_key=True,
+        server_default=sa.text("gen_random_uuid()"),
+    )
+    adjustment_key = Column(Text, nullable=False, unique=True)
+    usage_event_id = Column(
+        postgresql.UUID(as_uuid=True),
+        ForeignKey("llm_usage_events.id", name="llm_usage_adjustments_usage_event_fkey", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    amount_usd = Column(sa.Numeric(), nullable=False)
+    currency = Column(Text, nullable=False)
+    actor_id = Column(Text, nullable=False)
+    reason = Column(Text, nullable=False)
+    event_metadata = Column("metadata", JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    adjustment_digest = Column(Text, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint("amount_usd <> 0", name="llm_usage_adjustments_nonzero_amount_check"),
+        CheckConstraint("currency = 'USD'", name="llm_usage_adjustments_currency_check"),
+        CheckConstraint(
+            "actor_id <> '' AND actor_id = btrim(actor_id) AND reason <> '' AND reason = btrim(reason)",
+            name="llm_usage_adjustments_actor_reason_check",
+        ),
+        CheckConstraint(
+            "adjustment_digest ~ '^[0-9a-f]{64}$'",
+            name="llm_usage_adjustments_digest_check",
+        ),
+        Index("llm_usage_adjustments_event_created_idx", "usage_event_id", "created_at", "id"),
     )
 
 

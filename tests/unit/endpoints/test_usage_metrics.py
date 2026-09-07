@@ -258,12 +258,12 @@ def test_usage_rows_by_agent_select_excludes_embedding_operations() -> None:
 
 
 def test_usage_rows_cte_flags_embedding_operations() -> None:
-    assert "COALESCE(metadata ->> 'operation', '') = 'embedding' AS is_embedding" in _USAGE_ROWS_CTE
+    assert "COALESCE(event.metadata ->> 'operation', '') = 'embedding' AS is_embedding" in _USAGE_ROWS_CTE
     assert "FALSE AS is_embedding" not in _USAGE_ROWS_CTE
 
 
 def test_usage_rows_cte_exposes_case_insensitive_agent_name_lookup_key() -> None:
-    assert "lower(agent_name) AS agent_name_lookup_key" in _USAGE_ROWS_CTE
+    assert "lower(event.agent_name) AS agent_name_lookup_key" in _USAGE_ROWS_CTE
     assert "lower(a.name) AS agent_name_lookup_key" not in _USAGE_ROWS_CTE
 
 
@@ -271,6 +271,14 @@ def test_usage_rows_cte_uses_recorded_usage_user_id() -> None:
     assert "user_id" in _USAGE_ROWS_CTE
     assert "c.owner_user_id AS user_id" not in _USAGE_ROWS_CTE
     assert "c.user_id" not in _USAGE_ROWS_CTE
+
+
+def test_usage_rows_cte_bounds_adjustment_aggregation_to_requested_window() -> None:
+    adjustment_cte = _USAGE_ROWS_CTE.split("usage_rows AS", 1)[0]
+
+    assert "JOIN llm_usage_events adjusted_event" in adjustment_cte
+    assert "adjusted_event.tenant_name = :tenant" in adjustment_cte
+    assert "adjusted_event.created_at >= :since" in adjustment_cte
 
 
 def test_usage_user_id_preserves_exact_recorded_value() -> None:

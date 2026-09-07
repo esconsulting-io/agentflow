@@ -21,9 +21,6 @@ A2MDX basics:
 ```
 @surface <kebab-case-id> catalog=basic
 
-@data
-{ "path": value }
-
 @root
 <Column id="root">
   <Text id="heading" variant="h1">Hello</Text>
@@ -36,4 +33,4 @@ A2MDX basics:
 
 The surface id is required and must be kebab-case; `@surface` without an id is invalid. Only the `basic` catalog is supported (Column, Row, Card, Text, Markdown, Divider, Image, Button, List, BarChart, Ticket, Map, Slot).
 Do not emit HTML, CSS, JavaScript, nested Marker tags, or any other component names.
-For maps, put pins in `@data` / `example_data` as an array of `{lat,lng,label?}` and reference them with `markers="{{/key}}"`.
+For maps, put pins in `example_data` as an array of `{lat,lng,label?}` and reference them with `markers="{{/key}}"`.

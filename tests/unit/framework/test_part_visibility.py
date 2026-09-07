@@ -1,4 +1,4 @@
-"""Pin the truthy-flag matrix consumed by ``is_user_visible_part``.
+"""Cover the shared flag decoder and each visibility-suppression flag.
 
 The suppression flags (``ui_hidden`` / ``hidden`` / ``injected``) are
 written from multiple producers — Python ``True``, JSON ``true``,
@@ -19,22 +19,25 @@ from framework.database.base import is_user_visible_part
 
 
 @pytest.mark.parametrize(
-    "value",
+    ("flag", "value"),
     [
-        True,
-        1,
-        "true",
-        "True",
-        "TRUE",
-        "  true  ",
-        "yes",
-        "Yes",
-        "YES",
-        "1",
-        " 1 ",
-    ],
+        ("ui_hidden", value)
+        for value in [
+            True,
+            1,
+            "true",
+            "True",
+            "TRUE",
+            "  true  ",
+            "yes",
+            "Yes",
+            "YES",
+            "1",
+            " 1 ",
+        ]
+    ]
+    + [("hidden", True), ("injected", True)],
 )
-@pytest.mark.parametrize("flag", ["ui_hidden", "hidden", "injected"])
 def test_is_user_visible_part_suppresses_on_canonical_and_variant_truthy_values(flag: str, value: Any) -> None:
     """A user-message part with ``flag`` set to any truthy form must NOT be visible.
 
@@ -52,27 +55,30 @@ def test_is_user_visible_part_suppresses_on_canonical_and_variant_truthy_values(
 
 
 @pytest.mark.parametrize(
-    "value",
+    ("flag", "value"),
     [
-        False,
-        None,
-        0,
-        2,
-        "",
-        "false",
-        "False",
-        "FALSE",
-        "no",
-        "0",
-        "off",
-        "truthy",
-        "yes_please",
-        [],
-        {},
-        object(),
-    ],
+        ("ui_hidden", value)
+        for value in [
+            False,
+            None,
+            0,
+            2,
+            "",
+            "false",
+            "False",
+            "FALSE",
+            "no",
+            "0",
+            "off",
+            "truthy",
+            "yes_please",
+            [],
+            {},
+            object(),
+        ]
+    ]
+    + [("hidden", False), ("injected", False)],
 )
-@pytest.mark.parametrize("flag", ["ui_hidden", "hidden", "injected"])
 def test_is_user_visible_part_stays_visible_for_falsy_and_unknown_flag_values(flag: str, value: Any) -> None:
     """An unrecognized / falsy ``flag`` value must NOT suppress a top-level user part.
 

@@ -55,14 +55,10 @@ The draft body has exactly these fields:
 }
 ```
 
-The source has one `@surface` directive, an optional `@data` JSON object, and
-one `@root` component tree:
+The source has one `@surface` directive and one `@root` component tree:
 
 ```text
 @surface account-snapshot catalog=basic
-
-@data
-{"name":"Acme"}
 
 @root
 <Column id="root">
@@ -76,11 +72,10 @@ Only the `basic` catalog is supported. Every component has a unique stable
 `List`, `BarChart`, `Ticket`, `Map`, and `Slot`.
 
 Interpolation paths are slash-prefixed and resolve to flat exact keys without
-the leading slash. For example, `{{/ticket_code}}` reads `"ticket_code"`. Inline
-`@data` keys may be mirrored in `example_data`; the representative
-`example_data` value is used for preview. Runtime data is passed directly to the
-same source; missing referenced keys surface as an unavailable preview. Map pins
-are data values; do not emit nested `Marker` tags.
+the leading slash. For example, `{{/ticket_code}}` reads `"ticket_code"`. The
+representative `example_data` value is used for preview. Runtime data is passed
+directly to the same source; missing referenced keys surface as an unavailable
+preview. Map pins are data values; do not emit nested `Marker` tags.
 
 `example_data` is representative preview data. Runtime artifact data must supply
 the same keys and value shapes; unknown or missing keys are rejected.

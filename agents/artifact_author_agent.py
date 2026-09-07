@@ -23,7 +23,7 @@ ARTIFACT_AUTHOR_ROLE = (
     "Divider, Image, Button, List, BarChart, Ticket, Map, Slot. Do not "
     "introduce new component names, HTML, CSS, JavaScript, imports, or "
     "design tokens. Do not emit nested Marker tags — Map pins come from "
-    '`@data` / `example_data` via `markers="{{/key}}"`.\n'
+    '`example_data` via `markers="{{/key}}"`.\n'
     "- You have access to a deliberately small tool set: read the "
     "conversation, load artifact specs and "
     "skills, search the web and the wiki for reference material, and "

@@ -123,59 +123,6 @@ class TestServiceFactory:
         return NoOpStreamHandler()
 
     @staticmethod
-    def create_test_agent(
-        name: str = "TestAgent",
-        enable_reflection: bool = False,
-        llm_service: MockLLMService | None = None,
-        tools: list | None = None,
-        **config_overrides,
-    ):
-        """
-        Create a standardized test agent with configurable capabilities.
-
-        Args:
-            name: Agent name
-            enable_reflection: Enable reflection capability
-            llm_service: Mock LLM service (creates default if None)
-            tools: List of tools to register
-            **config_overrides: Additional configuration overrides
-
-        Returns:
-            Configured test agent
-        """
-        from framework.agents.agent import Agent
-
-        # Ensure clean environment
-        if llm_service is None:
-            services = TestServiceFactory.setup_clean_test_environment()
-            llm_service = services["llm_service"]
-        else:
-            ServiceRegistry.register("llm_service", llm_service)
-
-        # Create agent
-        # Constructor compatibility is covered by
-        # tests/unit/framework/test_agent_core.py::test_service_factory_creates_real_agent.
-        agent = Agent(
-            llm_service=llm_service,
-            name=name,
-            enable_reflection=enable_reflection,
-            **config_overrides,
-        )
-
-        # Register tools if provided
-        if tools:
-            TestServiceFactory._register_tools(agent, tools)
-
-        return agent
-
-    @staticmethod
-    def _register_tools(agent, tools: list):
-        """Register tools with an agent (internal helper)."""
-        for tool in tools:
-            if hasattr(tool, "name"):
-                agent.register_tool(tool)
-
-    @staticmethod
     def cleanup_test_environment():
         """
         Clean up test environment - call this in test teardown.

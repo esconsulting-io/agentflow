@@ -1241,11 +1241,6 @@ class ArtifactMiddleware:
     def _should_buffer_partial_tag(self, partial_tag: str) -> bool:
         return self._partial_opener_text_is_viable(partial_tag)
 
-    def _is_buffered_tag_prefix(self, partial_name: str) -> bool:
-        if ARTIFACT_REF_TAG_NAME.startswith(partial_name) or ARTIFACT_MARKER_TAG_NAME.startswith(partial_name):
-            return True
-        return any(tag.startswith(partial_name) for tag in self._buffered_tags())
-
     def _partial_tag_candidates(self) -> set[str]:
         return self._buffered_tags() | {ARTIFACT_REF_TAG_NAME, ARTIFACT_MARKER_TAG_NAME}
 

@@ -34,10 +34,6 @@ def test_md_routes_to_text_parser() -> None:
     assert PARSER_REGISTRY[FileType.MD] is PARSER_REGISTRY[FileType.TXT]
 
 
-def test_html_routes_to_html_parser() -> None:
-    assert isinstance(PARSER_REGISTRY[FileType.HTML], HTMLParser)
-
-
 @pytest.mark.asyncio
 async def test_md_parser_returns_raw_text(tmp_path) -> None:
     src = "# Heading\n\nSome **bold** body text."

@@ -600,7 +600,7 @@ def _validate_auth_principal_context(
     return auth_principal
 
 
-def _background_budget_context(tenant_name: str):
+def _background_budget_context(tenant_name: str, *, actor_identity: PrincipalRef):
     """Budget context for work that outlives the request that prompted it.
 
     Background work carries no scope path - whatever scope the originating
@@ -614,10 +614,16 @@ def _background_budget_context(tenant_name: str):
     computed rather than resolved so that building a principal stays
     synchronous - it is a public seam that org extensions call.
     """
+    from framework.budget.context import BudgetSubject
     from framework.budget.providers import tenant_budget_context
 
     context = tenant_budget_context(tenant_name)
-    return context.model_copy(update={"enabled_guardrail_kinds": ()})
+    actor_subject = BudgetSubject(
+        provider=actor_identity.provider,
+        subjectType="user" if actor_identity.kind == "human" else actor_identity.kind,
+        subjectId=actor_identity.user_id,
+    )
+    return context.model_copy(update={"actor_subject": actor_subject, "enabled_guardrail_kinds": ()})
 
 
 def build_internal_proxy_principal(*, tenant_id: str, user_id: str) -> AuthenticatedPrincipal:
@@ -640,7 +646,7 @@ def build_internal_proxy_principal(*, tenant_id: str, user_id: str) -> Authentic
         tenant_name=validated_tenant_id,
         token_scopes=("agentflow:background_async",),
         token_use="internal_proxy",
-        runtime_budget_context=_background_budget_context(validated_tenant_id),
+        runtime_budget_context=_background_budget_context(validated_tenant_id, actor_identity=actor_identity),
     )
 
 
@@ -662,7 +668,7 @@ def build_service_principal(*, tenant_id: str) -> AuthenticatedPrincipal:
         tenant_name=validated_tenant_id,
         token_scopes=("agentflow:background_async",),
         token_use="internal_proxy",
-        runtime_budget_context=_background_budget_context(validated_tenant_id),
+        runtime_budget_context=_background_budget_context(validated_tenant_id, actor_identity=service_identity),
     )
 
 

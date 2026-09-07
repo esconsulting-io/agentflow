@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import inspect
 import threading
 from typing import Generic, Literal, Protocol, TypeVar
 
@@ -23,6 +24,10 @@ class BudgetPrimaryContextProvider(Protocol):
         tenant_name: str,
         scope_path: ScopePath | None,
     ) -> BudgetContext | None: ...
+
+
+class ScopedBudgetDefinitionValidator(Protocol):
+    def __call__(self, *, scope_type: str, document: dict[str, object]) -> None: ...
 
 
 class BudgetGuardrailIdentityContributor(Protocol):
@@ -140,6 +145,7 @@ budget_reporting_subject_label_provider_registry = _SingleOwnerRegistry[BudgetRe
 
 _policy_template_defaults: dict[str, BudgetPolicyDocument] = {}
 _policy_template_defaults_lock = threading.RLock()
+_scoped_budget_validators: dict[str, ScopedBudgetDefinitionValidator] = {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,17 +155,20 @@ class BudgetContributionSnapshot:
     reporting_entitlement_provider: BudgetReportingEntitlementProvider | None
     reporting_subject_label_provider: BudgetReportingSubjectLabelProvider | None
     policy_template_defaults: tuple[tuple[str, BudgetPolicyDocument], ...]
+    scoped_budget_validators: tuple[tuple[str, ScopedBudgetDefinitionValidator], ...] = ()
 
 
 def snapshot_budget_contributions() -> BudgetContributionSnapshot:
     with _policy_template_defaults_lock:
         defaults = tuple(sorted(_policy_template_defaults.items()))
+        validators = tuple(sorted(_scoped_budget_validators.items()))
     return BudgetContributionSnapshot(
         primary_context_provider=budget_primary_context_provider_registry.snapshot(),
         guardrail_identity_contributor=budget_guardrail_identity_contributor_registry.snapshot(),
         reporting_entitlement_provider=budget_reporting_entitlement_provider_registry.snapshot(),
         reporting_subject_label_provider=budget_reporting_subject_label_provider_registry.snapshot(),
         policy_template_defaults=defaults,
+        scoped_budget_validators=validators,
     )
 
 
@@ -171,6 +180,42 @@ def restore_budget_contributions(snapshot: BudgetContributionSnapshot) -> None:
     with _policy_template_defaults_lock:
         _policy_template_defaults.clear()
         _policy_template_defaults.update(snapshot.policy_template_defaults)
+        _scoped_budget_validators.clear()
+        _scoped_budget_validators.update(snapshot.scoped_budget_validators)
+
+
+def register_scoped_budget_definition_validator(provider_id: str, validator: ScopedBudgetDefinitionValidator) -> None:
+    """The scope owner defines the budget fields its identity resolver accepts."""
+
+    if not isinstance(provider_id, str) or not provider_id or provider_id != provider_id.strip():
+        raise ExtensionContributionError("budget definition provider ID must be a non-empty exact string")
+    if not callable(validator):
+        raise ExtensionContributionError("budget definition validator must be callable")
+    if inspect.iscoroutinefunction(validator) or inspect.iscoroutinefunction(validator.__call__):
+        raise ExtensionContributionError("budget definition validator must be synchronous")
+    with _policy_template_defaults_lock:
+        existing = _scoped_budget_validators.get(provider_id)
+        if existing is not None and existing is not validator:
+            raise ExtensionContributionError("budget definition validator is already registered")
+        _scoped_budget_validators[provider_id] = validator
+
+
+def validate_scoped_budget_definition(*, provider: str, scope_type: str, document: dict[str, object]) -> None:
+    """Fail closed for an unowned definition; clearing overrides remains possible."""
+
+    if not isinstance(document, dict):
+        raise ValueError("scoped budget definition must be an object")
+    if not document:
+        return
+    with _policy_template_defaults_lock:
+        validator = _scoped_budget_validators.get(provider)
+    if validator is None:
+        raise ValueError(f"Provider {provider!r} has no registered budget definition validator")
+    result = validator(scope_type=scope_type, document=document)
+    if result is not None:
+        if inspect.iscoroutine(result):
+            result.close()
+        raise ValueError("budget definition validator must return None or raise a validation error")
 
 
 def register_budget_primary_context_provider(provider: BudgetPrimaryContextProvider) -> None:
@@ -201,6 +246,38 @@ def register_budget_policy_template_default(template_id: str, document: BudgetPo
         if existing is not None and existing != document:
             raise ExtensionContributionError(f"budget policy template {template_id!r} already has a different default")
         _policy_template_defaults[template_id] = document
+
+
+def _authenticated_actor_subject(*, principal: AuthPrincipal) -> BudgetSubject:
+    """Project one verified principal into the immutable budget snapshot."""
+
+    actor_id = getattr(principal, "user_id", None) or getattr(principal, "subject", None)
+    if not isinstance(actor_id, str) or not actor_id:
+        raise ExtensionContributionError("authenticated principal has no stable budget actor identity")
+    actor_provider = getattr(principal, "provider", None)
+    if not isinstance(actor_provider, str) or not actor_provider:
+        identity = getattr(principal, "identity", None)
+        actor_provider = getattr(identity, "provider", None)
+    if not isinstance(actor_provider, str) or not actor_provider:
+        raise ExtensionContributionError("authenticated principal has no stable budget actor provider")
+    display_name = getattr(principal, "display_name", None) or getattr(principal, "name", None)
+    return BudgetSubject(
+        provider=actor_provider,
+        subjectType=principal.principal_type,
+        subjectId=actor_id,
+        displayName=display_name,
+    )
+
+
+def attach_budget_actor(*, principal: AuthPrincipal, context: BudgetContext) -> BudgetContext:
+    """Bind the authenticated actor without allowing an extension to replace it."""
+
+    actor = _authenticated_actor_subject(principal=principal)
+    if context.actor_subject is not None:
+        if context.actor_subject.identity_key != actor.identity_key:
+            raise ExtensionContributionError("budget context actor does not match the authenticated principal")
+        return context
+    return context.model_copy(update={"actor_subject": actor})
 
 
 def get_budget_policy_template_default(template_id: str) -> BudgetPolicyDocument | None:
@@ -241,18 +318,19 @@ async def attach_budget_guardrail_identity(
     every provider attempt is refused rather than silently uncapped.
     """
 
+    context = attach_budget_actor(principal=principal, context=context)
     contributor = budget_guardrail_identity_contributor_registry.get()
     if contributor is None:
         user_id = principal.user_id or (principal.subject if principal.principal_type == "user" else None)
         identity = (
             BudgetGuardrailIdentity.resolved(
-                context.primary_subject,
+                context.funder_subject,
                 user_id=user_id,
                 source_version="agentflow-core/v1",
             )
             if user_id
             else BudgetGuardrailIdentity.resolved_empty(
-                context.primary_subject,
+                context.funder_subject,
                 source_version="agentflow-core/v1",
             )
         )
@@ -260,7 +338,7 @@ async def attach_budget_guardrail_identity(
         identity = await contributor(principal=principal, budget_context=context)
         if not isinstance(identity, BudgetGuardrailIdentity):
             raise TypeError("budget guardrail-identity contributor must return BudgetGuardrailIdentity")
-    if identity.primary_subject.identity_key != context.primary_subject.identity_key:
+    if identity.primary_subject.identity_key != context.funder_subject.identity_key:
         raise ExtensionContributionError("budget guardrail identity is bound to a different primary subject")
     return context.model_copy(update={"guardrail_identity": identity})
 
@@ -338,6 +416,7 @@ __all__ = [
     "BudgetReportingEntitlement",
     "BudgetReportingEntitlementProvider",
     "BudgetReportingSubjectLabelProvider",
+    "attach_budget_actor",
     "attach_budget_guardrail_identity",
     "budget_guardrail_identity_contributor_registry",
     "budget_primary_context_provider_registry",
