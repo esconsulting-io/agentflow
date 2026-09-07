@@ -128,6 +128,7 @@ from framework.models.executable import (
 )
 from framework.observability.llmobs import (
     annotate_llmobs_span,
+    mark_llmobs_span_error,
     resolve_ml_app,
     start_llmobs_span,
 )
@@ -137,6 +138,7 @@ from framework.security.redaction import redact_text
 from framework.services import ServiceRegistry
 from framework.services.artifact_service import artifact_creator_part_id
 from framework.services.conversation_service import ConversationService
+from framework.services.execution_contract import terminal_outcome_from_metadata
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import (
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
@@ -3465,19 +3467,73 @@ class Agent(PromptMixin, Executable):
                 yield trace_event
             raise
 
-        for trace_event in run_state.trace_events:
-            _dispatch_trace_phase_completion(context, trace_event)
-            yield trace_event
+        try:
+            for trace_event in run_state.trace_events:
+                _dispatch_trace_phase_completion(context, trace_event)
+                yield trace_event
+        except BaseException as exc:
+            if not isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit)):
+                mark_llmobs_span_error(
+                    span=run_state.llmobs_handle.span if run_state.llmobs_handle is not None else None,
+                    error_type=str(getattr(exc, "error_type", None) or type(exc).__name__),
+                    error_message=str(getattr(exc, "error_message", None) or str(exc)),
+                )
+            self._close_llmobs_span(context=context, run_state=run_state)
+            raise
 
         try:
             if run_state.turn_budget.enabled and not run_state.turn_state.completed:
                 async for event in self._run_turn_loop(context=context, run_state=run_state):
+                    event_execution_status = None
+                    if event.call_id == context.call_id:
+                        _, event_execution_status = terminal_outcome_from_metadata(
+                            getattr(event.metadata, "additional_data", None)
+                        )
+                    if event.call_id == context.call_id and (
+                        event_execution_status == "failed"
+                        or (event.type == EventType.ERROR and event_execution_status != "cancelled")
+                    ):
+                        event_content = event.content if isinstance(event.content, dict) else {}
+                        event_error_type = str(event_content.get("error_type") or "ExecutionError")
+                        event_error_message = str(
+                            event_content.get("error_message")
+                            or event_content.get("message")
+                            or event.content
+                            or "Execution failed"
+                        )
+                        if event_execution_status == "failed" or event_error_type not in {
+                            "OperationCancelled",
+                            "CancelledError",
+                        }:
+                            mark_llmobs_span_error(
+                                span=run_state.llmobs_handle.span if run_state.llmobs_handle is not None else None,
+                                error_type=event_error_type,
+                                error_message=event_error_message,
+                            )
                     yield event
+        except BaseException as exc:
+            if not isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit)):
+                mark_llmobs_span_error(
+                    span=run_state.llmobs_handle.span if run_state.llmobs_handle is not None else None,
+                    error_type=str(getattr(exc, "error_type", None) or type(exc).__name__),
+                    error_message=str(getattr(exc, "error_message", None) or str(exc)),
+                )
+            raise
         finally:
             # Response IDs persist off the turn's critical path. Drain the final
             # write before Executable.run may clear a failed root chain, so a
             # late set cannot resurrect state after that clear.
-            await run_state.response_chain.drain_persistence()
+            try:
+                await run_state.response_chain.drain_persistence()
+            except BaseException as exc:
+                if not isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit)):
+                    mark_llmobs_span_error(
+                        span=run_state.llmobs_handle.span if run_state.llmobs_handle is not None else None,
+                        error_type=str(getattr(exc, "error_type", None) or type(exc).__name__),
+                        error_message=str(getattr(exc, "error_message", None) or str(exc)),
+                    )
+                self._close_llmobs_span(context=context, run_state=run_state)
+                raise
             # The metrics row cannot be written here: the terminal outcome
             # (cancelled, failed, the error that ended the run) is only known
             # to ``Executable.run``, one frame out. Writing here anyway is what
@@ -3499,38 +3555,47 @@ class Agent(PromptMixin, Executable):
                 "finalize_turn_metrics",
                 "Finalize turn metrics",
             )
-            yield finalization_metrics_phase.start_event()
             try:
-                final_duration_seconds = time.perf_counter() - run_state.execution_start
-                context.add_custom_metric(
-                    "turn_budget",
-                    {
-                        **run_state.turn_budget.to_audit_dict(turn=run_state.turn_state.turn),
-                        "empty_response_retries": run_state.turn_state.empty_response_retries,
-                        "turn_stream_retries": run_state.turn_state.turn_stream_retries,
-                        "total_turn_stream_retries": run_state.turn_state.total_turn_stream_retries,
-                    },
+                # Keep every finalizer yield inside the close guard. A caller
+                # may close the async generator while paused on a phase event;
+                # the owned native span must still finish on that path.
+                yield finalization_metrics_phase.start_event()
+                try:
+                    final_duration_seconds = time.perf_counter() - run_state.execution_start
+                    context.add_custom_metric(
+                        "turn_budget",
+                        {
+                            **run_state.turn_budget.to_audit_dict(turn=run_state.turn_state.turn),
+                            "empty_response_retries": run_state.turn_state.empty_response_retries,
+                            "turn_stream_retries": run_state.turn_state.turn_stream_retries,
+                            "total_turn_stream_retries": run_state.turn_state.total_turn_stream_retries,
+                        },
+                    )
+                    context.finalize_execution_metrics = functools.partial(
+                        self._log_final_metrics,
+                        context=context,
+                        run_state=run_state,
+                        duration_seconds=final_duration_seconds,
+                    )
+                except (Exception, asyncio.CancelledError) as exc:
+                    if not isinstance(exc, (OperationCancelled, asyncio.CancelledError)):
+                        mark_llmobs_span_error(
+                            span=run_state.llmobs_handle.span if run_state.llmobs_handle is not None else None,
+                            error_type=str(getattr(exc, "error_type", None) or type(exc).__name__),
+                            error_message=str(getattr(exc, "error_message", None) or str(exc)),
+                        )
+                    yield await _complete_trace_phase(context, finalization_metrics_phase, success=False, exc=exc)
+                    raise
+                yield await _complete_trace_phase(context, finalization_metrics_phase)
+                close_llmobs_phase = TracePhase.start(
+                    context,
+                    "close_llmobs_span",
+                    "Close observability span",
                 )
-                context.finalize_execution_metrics = functools.partial(
-                    self._log_final_metrics,
-                    context=context,
-                    run_state=run_state,
-                    duration_seconds=final_duration_seconds,
-                )
-            except (Exception, asyncio.CancelledError) as exc:
-                yield await _complete_trace_phase(context, finalization_metrics_phase, success=False, exc=exc)
-                raise
-            yield await _complete_trace_phase(context, finalization_metrics_phase)
-            close_llmobs_phase = TracePhase.start(
-                context,
-                "close_llmobs_span",
-                "Close observability span",
-            )
-            yield close_llmobs_phase.start_event()
-            try:
-                self._close_llmobs_span(context=context, run_state=run_state)
+                yield close_llmobs_phase.start_event()
             finally:
-                yield await _complete_trace_phase(context, close_llmobs_phase, result={"closed": True})
+                self._close_llmobs_span(context=context, run_state=run_state)
+            yield await _complete_trace_phase(context, close_llmobs_phase, result={"closed": True})
 
     async def _resolve_and_enforce_prompt_guardrails(
         self,
@@ -4103,7 +4168,12 @@ class Agent(PromptMixin, Executable):
                     else None
                 ),
             )
-        except Exception:
+        except Exception as exc:
+            mark_llmobs_span_error(
+                span=llmobs_handle.span,
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+            )
             llmobs_handle.close()
             raise
 
@@ -6626,6 +6696,10 @@ class Agent(PromptMixin, Executable):
             input_data=f"query={extract_text_from_content(original_query)}",
             tags={"capability": "reflection", "agent.name": getattr(self, "name", "unknown")},
         )
+        reflection_failed = False
+        reflection_aborted = False
+        reflection_error_type: str | None = None
+        reflection_error_message: str | None = None
         try:
             async for event in self._run_reflection_tool(
                 # ``conversation_history`` is deliberately NOT part of this
@@ -6649,13 +6723,61 @@ class Agent(PromptMixin, Executable):
                 request_context=request_context,
                 cancellation_token=cancellation_token,
             ):
+                _, event_execution_status = terminal_outcome_from_metadata(
+                    getattr(event.metadata, "additional_data", None)
+                )
+                if event.type == EventType.ERROR or event_execution_status == "failed":
+                    event_content = event.content if isinstance(event.content, dict) else {}
+                    event_error_type = str(event_content.get("error_type") or "ReflectionError")
+                    event_error_message = str(
+                        event_content.get("error_message")
+                        or event_content.get("message")
+                        or event.content
+                        or "Reflection failed"
+                    )
+                    if event_execution_status == "cancelled" or (
+                        event_execution_status != "failed"
+                        and event_error_type in {"OperationCancelled", "CancelledError"}
+                    ):
+                        reflection_aborted = True
+                    else:
+                        reflection_failed = True
+                        reflection_error_type = event_error_type
+                        reflection_error_message = event_error_message
+                        mark_llmobs_span_error(
+                            span=_reflect_handle.span,
+                            error_type=reflection_error_type,
+                            error_message=reflection_error_message,
+                        )
                 yield event
-        except BaseException:
-            _reflect_handle.close()
+        except BaseException as exc:
+            if isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit)):
+                reflection_aborted = True
+            else:
+                reflection_failed = True
+                reflection_error_type = str(getattr(exc, "error_type", None) or type(exc).__name__)
+                reflection_error_message = str(getattr(exc, "error_message", None) or str(exc))
+                mark_llmobs_span_error(
+                    span=_reflect_handle.span,
+                    error_type=reflection_error_type,
+                    error_message=reflection_error_message,
+                )
             raise
-        else:
-            annotate_llmobs_span(span=_reflect_handle.span, tags={"capability": "reflection", "status": "completed"})
-            _reflect_handle.close()
+        finally:
+            if reflection_failed:
+                with contextlib.suppress(Exception):
+                    annotate_llmobs_span(
+                        span=_reflect_handle.span,
+                        tags={"capability": "reflection", "status": "failed"},
+                    )
+            elif not reflection_aborted:
+                with contextlib.suppress(Exception):
+                    annotate_llmobs_span(
+                        span=_reflect_handle.span,
+                        tags={"capability": "reflection", "status": "completed"},
+                    )
+            with contextlib.suppress(Exception):
+                _reflect_handle.close()
 
     def to_dict(self) -> dict[str, Any]:
         """Convert agent to dictionary."""

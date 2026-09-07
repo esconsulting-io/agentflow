@@ -73,6 +73,7 @@ from framework.models.executable import (
 from framework.observability.llmobs import (
     annotate_llmobs_span,
     build_llmobs_context_tags,
+    mark_llmobs_span_error,
     resolve_ml_app,
     sanitize_llmobs_value,
     start_llmobs_span,
@@ -634,6 +635,29 @@ class _TerminalToolDispatchOutcome:
             persistence_status="failed",
             terminal_outcome=None,
         )
+
+
+def _mark_failed_tool_llmobs_span(
+    handle: Any | None,
+    outcome: _TerminalToolDispatchOutcome,
+) -> None:
+    """Record a failed dispatch on its already-owned native LLMObs span."""
+    if handle is None or outcome.kind != "failed":
+        return
+    result = outcome.llm_result
+    error_info = outcome.persistence_error_info
+    error_type = result.get("error_type") if isinstance(result, dict) else None
+    if isinstance(error_info, dict):
+        error_message = error_info.get("error_message")
+    elif isinstance(result, dict):
+        error_message = result.get("error_message")
+    else:
+        error_message = None
+    mark_llmobs_span_error(
+        span=handle.span,
+        error_type=error_type,
+        error_message=error_message,
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -3529,6 +3553,9 @@ class ToolExecutor:
                 terminal_part_seq=terminal_part_seq,
                 request_cancelled=was_request_cancelled,
             )
+            # Mark an already-settled failure before any cache, setup, or
+            # persistence await can be interrupted by cancellation.
+            _mark_failed_tool_llmobs_span(tool_llmobs_handle, dispatch_outcome)
 
             finalize_error: BaseException | None = None
             try:
@@ -3673,6 +3700,7 @@ class ToolExecutor:
                                 "original_error_message": redact_text(str(e)),
                             }
                             dispatch_outcome = dispatch_outcome.replaced_by_persistence_failure(persistence_error)
+                            _mark_failed_tool_llmobs_span(tool_llmobs_handle, dispatch_outcome)
                             cached_summary = None
                             batch.tool_results[tool_call_id] = dispatch_outcome.to_batch_tool_result(
                                 tool_name=tool_name,
@@ -3733,6 +3761,15 @@ class ToolExecutor:
                     )
             except BaseException as exc:
                 finalize_error = exc
+                if not isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit)):
+                    mark_llmobs_span_error(
+                        span=tool_llmobs_handle.span if tool_llmobs_handle is not None else None,
+                        error_type=str(getattr(exc, "error_type", None) or type(exc).__name__),
+                        error_message=str(getattr(exc, "error_message", None) or str(exc)),
+                    )
+                if tool_llmobs_handle is not None:
+                    with contextlib.suppress(Exception):
+                        tool_llmobs_handle.close()
                 raise
             finally:
                 if tool_result_finalize_phase is not None:

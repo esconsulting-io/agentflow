@@ -21,7 +21,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType
 from framework.models.question_models import QuestionPermissionError
-from framework.observability.llmobs import resolve_ml_app, start_llmobs_span
+from framework.observability.llmobs import mark_llmobs_span_error, resolve_ml_app, start_llmobs_span
 from framework.security.redaction import redact_text
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
 from framework.services.conversation_service import ConversationService
@@ -890,15 +890,40 @@ async def consume_agent_chat_stream(
                         tenant_name,
                         agent_id=agent_id,
                     )
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 — preserve finalization failures after recording telemetry
+            mark_llmobs_span_error(
+                span=workflow_llmobs_handle.span,
+                error_type=type(e).__name__,
+                error_message=str(e),
+            )
+            raise
         finally:
             try:
                 with contextlib.suppress(Exception):
                     await sink.finish()
             finally:
                 try:
-                    if finish_watchdog is not None:
-                        await finish_watchdog()
+                    try:
+                        if finish_watchdog is not None:
+                            await finish_watchdog()
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as e:  # noqa: BLE001 — preserve watchdog failures after recording telemetry
+                        mark_llmobs_span_error(
+                            span=workflow_llmobs_handle.span,
+                            error_type=type(e).__name__,
+                            error_message=str(e),
+                        )
+                        raise
                 finally:
+                    if final_status == "failed":
+                        mark_llmobs_span_error(
+                            span=workflow_llmobs_handle.span,
+                            error_type=error_info.get("error_type") if error_info else None,
+                            error_message=error_info.get("error_message") if error_info else None,
+                        )
                     try:
                         workflow_llmobs_handle.annotate(
                             output_data={"final_status": final_status},

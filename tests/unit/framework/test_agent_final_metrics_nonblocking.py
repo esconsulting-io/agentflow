@@ -17,11 +17,23 @@ import pytest
 from framework.agents._models import LLMCallOverrides, RuntimeContextInvariants, TurnState, _RunState
 from framework.agents.agent import Agent, _build_latency_stage_summary_ms, _record_request_context_custom_metrics
 from framework.execution.runtime_context import RuntimeContext
-from framework.models.executable import Event, ExecutionContext
+from framework.models.executable import Event, EventMetadata, ExecutionContext
+from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
 from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.utils.async_tasks import drain_background_tasks
 
 pytestmark = pytest.mark.unit
+
+
+class _NativeSpan:
+    """Small span surface that preserves the native error snapshot at close."""
+
+    def __init__(self) -> None:
+        self.error = 0
+        self.tags: dict[str, object] = {}
+
+    def set_tags(self, tags: dict[str, object]) -> None:
+        self.tags.update(tags)
 
 
 def test_build_latency_stage_summary_combines_persisted_turn_stages():
@@ -373,6 +385,128 @@ async def test_llmobs_span_closes_once_after_the_last_content_event(monkeypatch)
     # ...and teardown actually ran, exactly once, by the time the generator
     # exhausted.
     assert close.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("close_at", ["initial_trace", "finalize_turn_metrics", "close_llmobs_span"])
+async def test_do_closes_native_span_when_generator_closes_during_finalization(monkeypatch, close_at):
+    """Generator shutdown at every finalizer yield still closes the owned span."""
+    agent = Agent(name="MetricsAgentEarlyClose")
+    context = ExecutionContext(
+        call_id=f"call_early_close_{close_at}",
+        root_call_id=f"call_early_close_{close_at}",
+        conversation_id=f"conv_early_close_{close_at}",
+        message_id=f"message_early_close_{close_at}",
+    )
+    span = _NativeSpan()
+    closed_snapshot: dict[str, object] = {}
+
+    def close_span() -> None:
+        closed_snapshot.update(error=span.error, tags=dict(span.tags))
+
+    async def fake_prepare_run(**_kwargs):
+        run_state = _minimal_run_state(execution_start=time.perf_counter() - 0.1)
+        run_state.llmobs_handle = SimpleNamespace(span=span, close=close_span)
+        if close_at == "initial_trace":
+            run_state.trace_events = [Event.delta(call_id=context.call_id, content="trace", seq=1)]
+        return run_state
+
+    async def fake_run_turn_loop(*, context, run_state):  # noqa: ARG001
+        yield Event.delta(call_id=context.call_id, content="answer", root_call_id=context.root_call_id, seq=2)
+
+    monkeypatch.setattr(agent, "_prepare_run", fake_prepare_run)
+    monkeypatch.setattr(agent, "_run_turn_loop", fake_run_turn_loop)
+    monkeypatch.setattr(agent, "_ensure_initialized", lambda: None)
+    monkeypatch.setattr("framework.agents.agent.annotate_llmobs_span", lambda **_kwargs: None)
+    agent._llm_service = object()
+
+    generator = agent._do("hi", context)
+    while True:
+        event = await anext(generator)
+        phase_name = (event.metadata.additional_data or {}).get("phase_name") if event.metadata else None
+        is_target = close_at == "initial_trace" or phase_name == close_at
+        if is_target:
+            await generator.aclose()
+            break
+
+    assert closed_snapshot == {"error": 0, "tags": {}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scenario", "expected_error"),
+    [
+        ("own_failed_terminal", 1),
+        ("own_failed_named_cancel", 1),
+        ("nested_recovered_failure", 0),
+        ("cancelled_error", 0),
+    ],
+)
+async def test_do_marks_only_owned_non_cancelled_terminal_failures(monkeypatch, scenario, expected_error):
+    """Agent LLMObs status follows the agent-owned terminal outcome boundary."""
+    agent = Agent(name="MetricsAgentStatus")
+    context = ExecutionContext(
+        call_id=f"call_status_{scenario}",
+        root_call_id=f"call_status_{scenario}",
+        conversation_id=f"conv_status_{scenario}",
+        message_id=f"message_status_{scenario}",
+    )
+    span = _NativeSpan()
+    closed_snapshot: dict[str, object] = {}
+
+    def close_span() -> None:
+        closed_snapshot.update(error=span.error, tags=dict(span.tags))
+
+    async def fake_prepare_run(**_kwargs):
+        run_state = _minimal_run_state(execution_start=time.perf_counter() - 0.1)
+        run_state.llmobs_handle = SimpleNamespace(span=span, close=close_span)
+        return run_state
+
+    async def fake_run_turn_loop(*, context, run_state):  # noqa: ARG001
+        if scenario == "own_failed_named_cancel":
+            yield Event.error(
+                call_id=context.call_id,
+                error_type="OperationCancelled",
+                error_message="application failure",
+                metadata=EventMetadata(content_type="json").with_terminal_outcome(
+                    TERMINAL_OUTCOME_INCOMPLETE,
+                    execution_status="failed",
+                ),
+            )
+        elif scenario == "own_failed_terminal":
+            result = {"terminal_outcome": TERMINAL_OUTCOME_INCOMPLETE}
+            yield Event.end(
+                call_id=context.call_id,
+                result=result,
+                metadata=EventMetadata(content_type="json").with_terminal_outcome(
+                    TERMINAL_OUTCOME_INCOMPLETE,
+                    execution_status="failed",
+                ),
+            )
+        elif scenario == "nested_recovered_failure":
+            yield Event.error(
+                call_id="nested-tool-call",
+                error_type="ToolError",
+                error_message="nested failure",
+            )
+            yield Event.delta(call_id=context.call_id, content="recovered")
+        else:
+            yield Event.error(
+                call_id=context.call_id,
+                error_type="OperationCancelled",
+                error_message="Operation was cancelled",
+            )
+
+    monkeypatch.setattr(agent, "_prepare_run", fake_prepare_run)
+    monkeypatch.setattr(agent, "_run_turn_loop", fake_run_turn_loop)
+    monkeypatch.setattr(agent, "_ensure_initialized", lambda: None)
+    monkeypatch.setattr("framework.agents.agent.annotate_llmobs_span", lambda **_kwargs: None)
+    agent._llm_service = object()
+
+    events = [event async for event in agent._do("hi", context)]
+
+    assert events
+    assert closed_snapshot["error"] == expected_error
 
 
 def test_build_latency_stage_summary_surfaces_end_to_end_ttft():
