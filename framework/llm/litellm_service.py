@@ -7036,7 +7036,10 @@ class LiteLLMService:
             logger.error(f"Streaming failed for model '{model}': {_redact_provider_diagnostic(stream_error)}")
             raise
         finally:
-            if preserve_terminal_billing and not provider_charge_final:
+            # ``completed`` means the provider iterator already raised
+            # ``StopAsyncIteration``: there is no terminal chunk left to read,
+            # and pulling again reports a closed stream as a provider failure.
+            if preserve_terminal_billing and not provider_charge_final and not completed:
 
                 async def _drain_terminal_billing() -> None:
                     nonlocal provider_chunk_count, last_provider_chunk_perf, provider_charge_final
