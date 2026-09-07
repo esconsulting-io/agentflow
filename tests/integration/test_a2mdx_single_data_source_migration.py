@@ -38,7 +38,8 @@ def test_upgrade_preserves_catalog_and_draft_data(monkeypatch: pytest.MonkeyPatc
         with engine.begin() as connection:
             connection.execute(
                 sa.text(
-                    "CREATE TEMP TABLE artifacts (id text PRIMARY KEY, mdx_source text, example_data jsonb, body text)"
+                    "CREATE TEMP TABLE artifacts "
+                    "(id text PRIMARY KEY, name text, mdx_source text, example_data jsonb, body text)"
                 )
             )
             connection.execute(
@@ -46,7 +47,7 @@ def test_upgrade_preserves_catalog_and_draft_data(monkeypatch: pytest.MonkeyPatc
             )
             for index, (source, example, _) in enumerate(cases):
                 connection.execute(
-                    sa.text("INSERT INTO artifacts VALUES (:id, :source, CAST(:data AS jsonb), :body)"),
+                    sa.text("INSERT INTO artifacts VALUES (:id, :id, :source, CAST(:data AS jsonb), :body)"),
                     {
                         "id": str(index),
                         "source": source,
@@ -63,6 +64,14 @@ def test_upgrade_preserves_catalog_and_draft_data(monkeypatch: pytest.MonkeyPatc
                         "(:id, 'draft_artifact_renderer', CAST(:content AS jsonb))"
                     ),
                     {"id": str(index), "content": json.dumps(content)},
+                )
+                connection.execute(
+                    sa.text("INSERT INTO artifact_instances VALUES (:runtime_id, :type, CAST(:data AS jsonb))"),
+                    {
+                        "runtime_id": f"runtime-{index}",
+                        "type": str(index),
+                        "data": json.dumps({**example, "priority": "runtime"} if index < 3 else example),
+                    },
                 )
             untouched = {
                 "mdx": {"source": cases[0][0], "body": "value types as this example:\n\n```json\n{}\n```"},
@@ -89,6 +98,11 @@ def test_upgrade_preserves_catalog_and_draft_data(monkeypatch: pytest.MonkeyPatc
                     sa.text("SELECT content FROM artifact_instances WHERE id = :id"), {"id": str(index)}
                 ).scalar_one()
                 assert row.example_data == expected
+                runtime = connection.execute(
+                    sa.text("SELECT content FROM artifact_instances WHERE id = :id"),
+                    {"id": f"runtime-{index}"},
+                ).scalar_one()
+                assert runtime == ({**expected, "priority": "runtime"} if index < 3 else expected)
                 assert row.body == (
                     "Instructions.\nvalue types as this example:\n\n```json\n"
                     + json.dumps(expected, indent=2, ensure_ascii=False)

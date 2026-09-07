@@ -44,13 +44,21 @@ def upgrade() -> None:
     bind = op.get_bind()
     bind.execute(sa.text("LOCK TABLE artifacts, artifact_instances IN SHARE ROW EXCLUSIVE MODE"))
     catalog_rows = bind.execute(
-        sa.text("SELECT id, mdx_source, example_data, body FROM artifacts WHERE mdx_source LIKE '%@data%'")
+        sa.text("SELECT id, name, mdx_source, example_data, body FROM artifacts WHERE mdx_source LIKE '%@data%'")
     )
     for row in catalog_rows:
         migrated = migrate_definition(row.mdx_source, row.example_data)
         if migrated is None:
             continue
         source, data = migrated
+        # Historical runtime content previously inherited inline defaults too.
+        # Existing instance values win, just as they did in the old renderer.
+        bind.execute(
+            sa.text(
+                "UPDATE artifact_instances SET content = CAST(:data AS jsonb) || content WHERE artifact_type = :name"
+            ),
+            {"data": json.dumps(data, allow_nan=False), "name": row.name},
+        )
         body = row.body
         if data != row.example_data:
             # Keep the persisted runtime teaching contract aligned with its new required keys.
