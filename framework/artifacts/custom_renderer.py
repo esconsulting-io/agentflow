@@ -81,6 +81,8 @@ def _parse_a2mdx_blocks(source: str) -> tuple[str, str]:
         raise ValueError("A2MDX directives must be exactly @surface then @root")
     if directives[0].start() != 0:
         raise ValueError("A2MDX source must begin with @surface")
+    if directives[1].group(2).strip():
+        raise ValueError("@root must not declare arguments")
 
     surface_match = _SURFACE_ARGS_RE.fullmatch(directives[0].group(2))
     if surface_match is None:

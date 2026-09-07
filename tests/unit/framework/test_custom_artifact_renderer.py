@@ -89,6 +89,7 @@ def test_definition_allows_explicit_null_example_value() -> None:
         (_source().replace("Text", "Script"), "not in the basic catalog"),
         (_source().replace('id="health"', 'id="root"'), "duplicated"),
         (_source(interpolation="/missing"), "missing example data"),
+        (_source().replace("@root", "@root basic"), "@root must not declare arguments"),
     ],
 )
 def test_definition_rejects_malformed_or_unresolvable_source(source: str, message: str) -> None:
