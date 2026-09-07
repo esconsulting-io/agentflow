@@ -1,7 +1,7 @@
 """Admit the ``agent_run`` conversation origin type.
 
 Revision ID: 0214_agent_run_conversation_origin
-Revises: 0213_byo_pricing_authorization
+Revises: 0214_a2mdx_single_data_source
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision = "0214_agent_run_conversation_origin"
-down_revision = "0213_byo_pricing_authorization"
+down_revision = "0214_a2mdx_single_data_source"
 branch_labels = None
 depends_on = None
 
