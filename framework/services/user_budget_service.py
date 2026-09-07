@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from sqlalchemy import bindparam, text as sa_text
 
+from framework.budget.audit import audit_budget_change
 from framework.database.connection import get_current_tenant, get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.local_ttl_cache import MISSING, TtlLruCache
@@ -141,11 +142,26 @@ async def list_user_monthly_budgets(
     return values
 
 
-async def set_user_monthly_budget(user_id: str, value: float | None, *, updated_by: str) -> float | None:
+async def set_user_monthly_budget(
+    user_id: str,
+    value: float | None,
+    *,
+    updated_by: str,
+    request_id: str | None = None,
+    reason: str = "Administrative user budget update",
+) -> float | None:
     """Upsert a user's monthly LLM cap override."""
     validated_user_id = _validate_user_id(user_id)
     db = await get_database()
     async with db.async_session_factory() as session:
+        await session.execute(
+            sa_text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": "user_budget:" + validated_user_id},
+        )
+        old_value = await session.scalar(
+            sa_text("SELECT monthly_budget_usd FROM user_budget_config WHERE user_id = :user_id"),
+            {"user_id": validated_user_id},
+        )
         if value is None:
             await session.execute(
                 sa_text("DELETE FROM user_budget_config WHERE user_id = :user_id"),
@@ -168,6 +184,17 @@ async def set_user_monthly_budget(user_id: str, value: float | None, *, updated_
                 {"user_id": validated_user_id, "value": value, "updated_by": updated_by},
             )
             stored_value = result.scalar_one()
+        if old_value != stored_value:
+            await audit_budget_change(
+                session,
+                resource_type="user_budget",
+                resource_id=validated_user_id,
+                actor_id=updated_by,
+                request_id=request_id,
+                reason=reason,
+                old_value={"monthly_budget_usd": str(old_value)} if old_value is not None else None,
+                new_value={"monthly_budget_usd": str(stored_value)} if stored_value is not None else None,
+            )
         await session.commit()
     stored_budget = float(stored_value) if stored_value is not None else None
     invalidate_user_budget_cache(validated_user_id)
