@@ -86,7 +86,9 @@ async def test_streamed_openrouter_turn_books_the_exact_provider_receipt(caplog)
             context=None,
             stream=True,
             llmobs_operation="chat_completion",
-            provider_dispatch_attempt=ProviderDispatchAttempt(outbox_id="outbox-stream-receipt", tenant_id="test"),
+            provider_dispatch_attempt=ProviderDispatchAttempt(
+                outbox_id="outbox-stream-receipt", tenant_id="test", usage_event_key="stream-receipt"
+            ),
         )
         async for _chunk in wrapped:
             pass
@@ -146,7 +148,9 @@ async def test_mid_stream_failure_still_reports_a_failed_terminal_drain(caplog):
             context=None,
             stream=True,
             llmobs_operation="chat_completion",
-            provider_dispatch_attempt=ProviderDispatchAttempt(outbox_id="outbox-stream-receipt", tenant_id="test"),
+            provider_dispatch_attempt=ProviderDispatchAttempt(
+                outbox_id="outbox-stream-receipt", tenant_id="test", usage_event_key="stream-receipt"
+            ),
         )
         async for _chunk in wrapped:
             pass
