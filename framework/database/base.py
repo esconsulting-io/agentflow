@@ -13,7 +13,7 @@ from typing import Annotated, Any, Literal, TypeAlias, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from framework.models.enums import AGENT_RUN_ORIGIN_TYPE, SYSTEM_CHAT_ORIGIN_TYPE, ExecutionType
+from framework.models.enums import AGENT_CHAT_ORIGIN_TYPE, SYSTEM_CHAT_ORIGIN_TYPE, ExecutionType
 
 # asyncpg connect_args required behind pgbouncer in transaction pool mode:
 # pgbouncer rebinds the server connection between transactions, so asyncpg's
@@ -133,7 +133,7 @@ CONVERSATION_ORIGIN_TYPES = frozenset(
         "embedded_chat",
         WORKFLOW_CHAT_ORIGIN_TYPE,
         SYSTEM_CHAT_ORIGIN_TYPE,
-        AGENT_RUN_ORIGIN_TYPE,
+        AGENT_CHAT_ORIGIN_TYPE,
         "direct_tool_chat",
         "direct_sub_agent_chat",
         AGENT_LAB_ORIGIN_TYPE,
@@ -145,7 +145,7 @@ ConversationOriginType: TypeAlias = Literal[
     "embedded_chat",
     "workflow_chat",
     "system_chat",
-    "agent_run",
+    "agent_chat",
     "direct_tool_chat",
     "direct_sub_agent_chat",
     "agent_lab",
@@ -154,7 +154,7 @@ ConversationOriginType: TypeAlias = Literal[
 # Origin types whose conversations are surfaced to a human in the chat UI and
 # must therefore carry a human-readable title. ``workflow_chat`` belongs here:
 # a workflow-node chat is openable and continuable by the delegated user.
-# Excludes the headless kinds — ``system_chat`` (background jobs), ``agent_run``
+# Excludes the headless kinds — ``system_chat`` (background jobs), ``agent_chat``
 # (headless agent runs) and the raw API surfaces (``direct_tool_chat``,
 # ``direct_sub_agent_chat``).
 USER_VISIBLE_CHAT_ORIGIN_TYPES = frozenset(
