@@ -8,7 +8,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.asgi import app
-from app.endpoints import admin_scopes
+from app.endpoints import admin_scopes, budget
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config import settings as config_settings
 from framework.plugins.contracts import (
@@ -212,6 +212,8 @@ class _FakeOverrideService:
         override_document: dict[str, Any],
         display_name: str | None = None,
         user_id: str | None = None,
+        request_id: str | None = None,
+        reason: str = "Administrative scoped configuration update",
     ) -> ScopedConfigOverride:
         self.upserts.append(
             {
@@ -236,7 +238,17 @@ class _FakeOverrideService:
             updated_at=None,
         )
 
-    async def clear_override(self, *, provider: str, scope_type: str, scope_id: str) -> bool:
+    async def clear_override(
+        self,
+        *,
+        provider: str,
+        scope_type: str,
+        scope_id: str,
+        user_id: str | None = None,
+        request_id: str | None = None,
+        reason: str = "Administrative scoped configuration removal",
+    ) -> bool:
+        self.last_clear_audit = (user_id, request_id, reason)
         self.clears.append((provider, scope_type, scope_id))
         return True
 
@@ -251,7 +263,10 @@ class _FakeOverrideService:
         expected_lock_version: int,
         display_name: str | None = None,
         user_id: str | None = None,
+        request_id: str | None = None,
+        reason: str = "Administrative scoped budget update",
     ) -> ScopedConfigOverride:
+        self.last_patch_audit = (user_id, request_id, reason)
         if expected_lock_version == 99:
             raise ScopedConfigConflictError("Scoped configuration changed; reload before saving")
         self.patches.append(
@@ -448,6 +463,7 @@ _MISSING = object()
 
 @pytest.fixture
 async def scope_api_client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SimpleNamespace]:
+    monkeypatch.setattr(budget, "get_current_tenant", lambda: "tenant_a")
     registry_snapshot = plugin_registry.snapshot()
     directory_provider = _FakeScopeDirectoryProvider()
     override_service = _FakeOverrideService()
@@ -785,6 +801,8 @@ async def test_override_upsert_and_clear_use_scoped_config_service(scope_api_cli
     assert delete_response.status_code == 200
     assert delete_response.json() == {"deleted": True}
     assert scope_api_client.override_service.clears == [("teams", "team", "engineering")]
+    assert scope_api_client.override_service.last_clear_audit[0] == canonical_test_user_id("auth0|admin")
+    assert scope_api_client.override_service.last_clear_audit[2] == "Administrative scoped configuration removal"
 
 
 @pytest.mark.asyncio
@@ -800,11 +818,14 @@ async def test_budget_patch_uses_section_cas_and_reports_stale_writes(
             "expected_lock_version": 2,
             "display_name": "Account One",
             "fields": {"monthly_budget_usd": 250, "pool_enabled": False},
+            "reason": "Account approved independent funding",
         },
     )
 
     assert response.status_code == 200
     assert response.json()["lock_version"] == 3
+    assert scope_api_client.override_service.last_patch_audit[0] == canonical_test_user_id("auth0|admin")
+    assert scope_api_client.override_service.last_patch_audit[2] == "Account approved independent funding"
     assert scope_api_client.override_service.patches == [
         {
             "provider": "teams",

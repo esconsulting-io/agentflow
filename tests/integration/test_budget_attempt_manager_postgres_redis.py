@@ -39,10 +39,17 @@ from framework.budget.resolution import BudgetAttemptDimensions
 from framework.budget.rollups import (
     project_next_usage_rollup_batch_in_session,
 )
+from framework.database.connection import tenant_context
 from framework.plugins.contracts import ScopeRef
 from tests.integration.api.canonical_usage_columns import truncate_exact_usage_events
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+
+@pytest.fixture(autouse=True)
+async def budget_tenant_context():
+    async with tenant_context("budget-attempt-test"):
+        yield
 
 
 async def test_provider_attempt_service_refreshes_policy_and_epoch_without_restart() -> None:

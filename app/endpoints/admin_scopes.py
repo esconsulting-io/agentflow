@@ -9,7 +9,9 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.endpoints.budget import budget_mutation_metadata
 from app.endpoints.principal_guards import require_tenant_admin_principal
+from app.endpoints.scope_tenant_authorization import require_scope_tenant_mapping
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, AuthenticatedPrincipal, get_current_principal
 from config import settings as config_settings
 from framework.plugins.contracts import (
@@ -265,6 +267,9 @@ class ScopedConfigOverrideRequest(BaseModel):
     path: list[ScopeRefRequest] = Field(default_factory=list)
     override_document: dict[str, Any]
     display_name: str | None = None
+    reason: str = Field(
+        default="Administrative scoped configuration update", strict=True, min_length=1, max_length=1000, pattern=r"\S"
+    )
 
     @field_validator("display_name", mode="before")
     @classmethod
@@ -300,6 +305,9 @@ class ScopedBudgetPatchRequest(BaseModel):
     expected_lock_version: int = Field(ge=0)
     fields: dict[str, Any]
     display_name: str | None = None
+    reason: str = Field(
+        default="Administrative scoped budget update", strict=True, min_length=1, max_length=1000, pattern=r"\S"
+    )
 
 
 class ScopedConfigOverrideGetResponse(BaseModel):
@@ -863,12 +871,14 @@ async def _require_resolved_scope_leaf(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Scoped mutation target must resolve to an exact canonical path.",
             )
-        return await _resolve_effective_path(
+        path = await _resolve_effective_path(
             provider_id=provider_id,
             principal=principal,
             scope=scope,
             path=list(asserted_path),
         )
+        await require_scope_tenant_mapping(principal=principal, path=path)
+        return path
     path, _segments, resolved = await _resolve_scope_path(
         provider_id=provider_id,
         scope=scope,
@@ -879,6 +889,7 @@ async def _require_resolved_scope_leaf(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Scoped mutation target must resolve to an exact canonical path.",
         )
+    await require_scope_tenant_mapping(principal=principal, path=path)
     return path
 
 
@@ -1222,9 +1233,11 @@ async def get_scoped_config_override(
 @router.put("/overrides", response_model=ScopedConfigOverrideResponse)
 async def put_scoped_config_override(
     request: ScopedConfigOverrideRequest,
+    http_request: Request,
     current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
     override_service: ScopedConfigOverrideService = Depends(get_scoped_config_override_service),
 ) -> ScopedConfigOverrideResponse:
+    audit = budget_mutation_metadata(current_principal, http_request, reason=request.reason)
     provider_id = _ensure_known_scope_provider(request.provider_id)
     await _require_resolved_scope_leaf(
         provider_id=provider_id,
@@ -1241,6 +1254,7 @@ async def put_scoped_config_override(
             override_document=request.override_document,
             display_name=request.display_name,
             user_id=current_principal.user_id,
+            **audit,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -1250,11 +1264,13 @@ async def put_scoped_config_override(
 @router.patch("/overrides/budget", response_model=ScopedConfigOverrideResponse)
 async def patch_scoped_budget_override(
     request: ScopedBudgetPatchRequest,
+    http_request: Request,
     current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
     override_service: ScopedConfigOverrideService = Depends(get_scoped_config_override_service),
 ) -> ScopedConfigOverrideResponse:
     """CAS-patch only the budget section, retaining tools and unrelated settings."""
 
+    audit = budget_mutation_metadata(current_principal, http_request, reason=request.reason)
     provider_id = _ensure_known_scope_provider(request.provider_id)
     await _require_resolved_scope_leaf(
         provider_id=provider_id,
@@ -1273,6 +1289,7 @@ async def patch_scoped_budget_override(
             expected_lock_version=request.expected_lock_version,
             display_name=request.display_name,
             user_id=current_principal.user_id,
+            **audit,
         )
     except ScopedConfigConflictError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
@@ -1283,13 +1300,18 @@ async def patch_scoped_budget_override(
 
 @router.delete("/overrides", response_model=DeleteResponse)
 async def delete_scoped_config_override(
+    http_request: Request,
     provider_id: str = Query(..., min_length=1),
     scope_type: str = Query(..., min_length=1),
     scope_id: str = Query(..., min_length=1),
     path: list[str] = Query(default_factory=list),
+    reason: str = Query(
+        default="Administrative scoped configuration removal", min_length=1, max_length=1000, pattern=r"\S"
+    ),
     current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
     override_service: ScopedConfigOverrideService = Depends(get_scoped_config_override_service),
 ) -> DeleteResponse:
+    audit = budget_mutation_metadata(current_principal, http_request, reason=reason)
     provider_id = _ensure_known_scope_provider(provider_id)
     await _require_resolved_scope_leaf(
         provider_id=provider_id,
@@ -1303,6 +1325,8 @@ async def delete_scoped_config_override(
             provider=provider_id,
             scope_type=scope_type,
             scope_id=scope_id,
+            user_id=current_principal.user_id,
+            **audit,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

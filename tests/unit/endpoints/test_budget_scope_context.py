@@ -1,11 +1,17 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from fastapi import HTTPException
+import pytest
 from starlette.requests import Request
 
-from app.endpoints import budget
+from app.endpoints import admin_scopes, budget
 from framework.budget import BudgetContext, BudgetSubject
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+from tests.fixtures.principals import authenticated_principal_fixture
 
 
 def _principal() -> AuthenticatedPrincipal:
@@ -17,6 +23,7 @@ def _principal() -> AuthenticatedPrincipal:
             kind="human",
         ),
         tenant_name="tenant-a",
+        token_scopes=["agentflow:admin"],
     )
 
 
@@ -98,3 +105,70 @@ async def test_unselected_admin_scope_keeps_tenant_budget_context() -> None:
     resolved = await budget._resolve_scoped_budget_principal(_request(), principal)
 
     assert resolved is principal
+
+
+async def test_nonadmin_cannot_resolve_selected_budget_scope(monkeypatch) -> None:
+    def forbidden_lookup(_provider):
+        raise AssertionError("non-admin reached scope provider")
+
+    monkeypatch.setattr(budget.plugin_registry, "get_scope_resolver", forbidden_lookup)
+    with pytest.raises(HTTPException) as exc:
+        await budget._resolve_scoped_budget_principal(
+            _request(scope_type="account", scope_id="account-a"),
+            authenticated_principal_fixture(user_id="viewer", tenant_name="tenant-a", token_scopes=[]),
+        )
+    assert exc.value.status_code == 403
+    assert exc.value.detail == "Tenant admin permission required for budget settings."
+
+
+@pytest.mark.parametrize("entry", ["budget", "mutation", "mutation_resolved"])
+@pytest.mark.parametrize("mapped_tenant", ["tenant-a", "tenant-b", None])
+async def test_selected_scope_must_map_to_authenticated_tenant(monkeypatch, entry, mapped_tenant):
+    from app.endpoints.principal_guards import settings
+    from framework.plugins.principal_adapter import to_plugin_auth_principal
+
+    monkeypatch.setattr(settings, "DEV_AUTH_BYPASS", False)
+    resolver = _Resolver()
+    monkeypatch.setattr(budget.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "xplor")
+    monkeypatch.setattr(budget.config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "xplor")
+    monkeypatch.setattr(budget.plugin_registry, "get_scope_resolver", lambda _provider: resolver)
+    mapping = AsyncMock(return_value=None if mapped_tenant is None else SimpleNamespace(tenant_name=mapped_tenant))
+    monkeypatch.setattr(
+        budget.plugin_registry,
+        "get_tenant_mapping_provider",
+        lambda _provider: SimpleNamespace(resolve_tenant_mapping=mapping),
+    )
+    context = AsyncMock(return_value=None)
+    monkeypatch.setattr(budget, "resolve_budget_context", context)
+    principal = authenticated_principal_fixture(
+        user_id="admin", tenant_name="tenant-a", token_scopes=["agentflow:admin"]
+    )
+
+    async def invoke():
+        if entry == "budget":
+            return await budget._resolve_scoped_budget_principal(
+                _request(scope_type="account", scope_id="account-a"), principal
+            )
+        return await admin_scopes._require_resolved_scope_leaf(
+            provider_id="xplor",
+            scope_type="account",
+            scope_id="account-a",
+            principal=to_plugin_auth_principal(principal),
+            asserted_path=[
+                ScopeRef(provider="xplor", scope_type="product", scope_id="product-a"),
+                ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),
+            ]
+            if entry == "mutation"
+            else None,
+        )
+
+    if mapped_tenant == "tenant-a":
+        await invoke()
+    else:
+        with pytest.raises(HTTPException) as exc:
+            await invoke()
+        assert exc.value.status_code == 403
+        assert exc.value.detail == "Selected scope is not mapped to the authenticated tenant."
+        context.assert_not_awaited()
+    mapping.assert_awaited_once()
+    assert mapping.await_args.kwargs["scope"] == ScopeRef(provider="xplor", scope_type="product", scope_id="product-a")

@@ -10,6 +10,8 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from framework.database.connection import tenant_context
+from framework.extensions.budget_context import register_scoped_budget_definition_validator
 from framework.services.scoped_config_override_service import (
     ScopedConfigConflictError,
     ScopedConfigOverride,
@@ -17,6 +19,12 @@ from framework.services.scoped_config_override_service import (
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+
+@pytest.fixture(autouse=True)
+async def budget_tenant_context():
+    async with tenant_context("scoped-budget-test"):
+        yield
 
 
 def _database_url() -> str:
@@ -42,6 +50,7 @@ async def test_budget_section_patch_is_isolated_and_compare_and_swap_safe() -> N
     service = ScopedConfigOverrideService(database_provider=database_provider)
     suffix = uuid.uuid4().hex
     provider = f"budget-cas-{suffix}"
+    register_scoped_budget_definition_validator(provider, lambda **_kwargs: None)
     existing_scope = f"account-existing-{suffix}"
     new_scope = f"account-new-{suffix}"
 
