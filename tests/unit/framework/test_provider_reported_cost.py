@@ -634,7 +634,9 @@ async def test_interrupted_stream_books_a_flagged_ceiling_and_never_a_locally_in
         tenant=_BudgetReservation(key="budget:tenant-a", amount=Decimal("0.90"), reservation_id="lease-a"),
         release_delegated=True,
     )
-    dispatch_attempt = ProviderDispatchAttempt(outbox_id="dispatch-1", tenant_id="tenant-a")
+    dispatch_attempt = ProviderDispatchAttempt(
+        outbox_id="dispatch-1", tenant_id="tenant-a", usage_event_key="usage-interrupted"
+    )
 
     with (
         patch("framework.llm.litellm_service._cost_breakdown_for_exact_model") as price,

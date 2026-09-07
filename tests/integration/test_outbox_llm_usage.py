@@ -64,13 +64,13 @@ async def _cleanup_tables():
         # keeps this disposable integration database isolated without adding a
         # production mutation bypass to the immutable-row trigger. The month-spend
         # counter is the same spend recorded a second way, so it clears with it.
-        await session.execute(sa.text("TRUNCATE TABLE llm_usage_events, tenant_month_spend"))
+        await session.execute(sa.text("TRUNCATE TABLE llm_usage_adjustments, llm_usage_events, tenant_month_spend"))
         await session.execute(sa.text("DELETE FROM persistence_outbox"))
         await session.execute(sa.text("DELETE FROM budget_legacy_capture"))
         await session.commit()
     yield
     async with db.async_session_factory() as session:
-        await session.execute(sa.text("TRUNCATE TABLE llm_usage_events, tenant_month_spend"))
+        await session.execute(sa.text("TRUNCATE TABLE llm_usage_adjustments, llm_usage_events, tenant_month_spend"))
         await session.execute(sa.text("DELETE FROM persistence_outbox"))
         await session.execute(sa.text("DELETE FROM budget_legacy_capture"))
         await session.execute(sa.text("UPDATE budget_schema_state SET state = 'active' WHERE singleton_id = 1"))

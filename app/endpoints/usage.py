@@ -91,32 +91,44 @@ _UsageMetricQuerySpec = tuple[str, sa.TextClause, dict[str, object], _UsageMetri
 # Legacy rows remain useful for operational counts, but only the exact-charge
 # contract is allowed to contribute customer-facing money.
 _USAGE_ROWS_CTE = """
-WITH usage_rows AS (
+WITH adjustment_totals AS (
     SELECT
-        created_at,
-        user_id,
-        principal_type,
-        agent_id,
-        agent_name,
-        lower(agent_name) AS agent_name_lookup_key,
-        conversation_id,
-        provider,
-        model_name,
-        input_tokens,
-        output_tokens,
-        cached_tokens,
-        cache_write_tokens,
-        reasoning_tokens,
+        adjustment.usage_event_id,
+        SUM(adjustment.amount_usd) AS total_cost_usd
+    FROM llm_usage_adjustments adjustment
+    JOIN llm_usage_events adjusted_event ON adjusted_event.id = adjustment.usage_event_id
+    WHERE adjusted_event.tenant_name = :tenant
+      AND adjusted_event.created_at >= :since
+    GROUP BY adjustment.usage_event_id
+),
+usage_rows AS (
+    SELECT
+        event.created_at,
+        event.user_id,
+        event.principal_type,
+        event.agent_id,
+        event.agent_name,
+        lower(event.agent_name) AS agent_name_lookup_key,
+        event.conversation_id,
+        event.provider,
+        event.model_name,
+        event.input_tokens,
+        event.output_tokens,
+        event.cached_tokens,
+        event.cache_write_tokens,
+        event.reasoning_tokens,
         CASE
-            WHEN accounting_contract_version = 1 THEN total_cost_usd
+            WHEN event.accounting_contract_version = 1
+                THEN event.total_cost_usd + COALESCE(adjustments.total_cost_usd, 0)
             ELSE 0::numeric
         END AS total_cost_usd,
-        duration_ms,
-        success,
-        COALESCE(metadata ->> 'operation', '') = 'embedding' AS is_embedding
-    FROM llm_usage_events
-    WHERE tenant_name = :tenant
-      AND created_at >= :since
+        event.duration_ms,
+        event.success,
+        COALESCE(event.metadata ->> 'operation', '') = 'embedding' AS is_embedding
+    FROM llm_usage_events event
+    LEFT JOIN adjustment_totals adjustments ON adjustments.usage_event_id = event.id
+    WHERE event.tenant_name = :tenant
+      AND event.created_at >= :since
 )
 """
 
@@ -562,8 +574,16 @@ class UsageEvent(DecimalCompatibilityResponse):
     cached_cost_usd_exact: ExactDecimal | None = None
     cache_write_cost_usd: LegacyDecimal | None = None
     cache_write_cost_usd_exact: ExactDecimal | None = None
-    total_cost_usd: LegacyDecimal | None = None
+    total_cost_usd: LegacyDecimal | None = Field(
+        default=None,
+        description="Immutable event cost before append-only adjustments.",
+    )
     total_cost_usd_exact: ExactDecimal | None = None
+    adjustments_usd: LegacyDecimal | None = Field(
+        default=None,
+        description="Sum of adjustments applied to the immutable component costs.",
+    )
+    adjustments_usd_exact: ExactDecimal | None = None
     pricing_version: str | None = None
     pricing_basis: dict[str, object] = Field(default_factory=dict)
     duration_ms: int | None = None
@@ -1061,41 +1081,96 @@ async def _query_usage_events(
         params["cursor_id"] = cursor_id
     events_sql = sa.text(
         f"""
+        WITH page_events AS MATERIALIZED (
+            SELECT
+                event.id,
+                event.created_at,
+                event.usage_event_key,
+                event.tenant_name,
+                event.user_id,
+                event.principal_type,
+                event.agent_id,
+                event.agent_name,
+                event.conversation_id,
+                event.call_id,
+                event.provider,
+                event.model_name,
+                event.input_tokens,
+                event.output_tokens,
+                event.cached_tokens,
+                event.cache_write_tokens,
+                event.reasoning_tokens,
+                event.input_cost_usd,
+                event.output_cost_usd,
+                event.cached_cost_usd,
+                event.cache_write_cost_usd,
+                event.total_cost_usd,
+                event.pricing_version,
+                event.pricing_basis,
+                event.duration_ms,
+                event.success,
+                event.error_type,
+                event.metadata,
+                event.accounting_contract_version
+            FROM llm_usage_events event
+            WHERE {where_sql}
+            ORDER BY created_at DESC, id DESC
+            LIMIT :fetch_limit
+        ),
+        adjustment_totals AS (
+            SELECT
+                adjustment.usage_event_id,
+                SUM(adjustment.amount_usd) AS total_cost_usd
+            FROM llm_usage_adjustments adjustment
+            JOIN page_events event ON event.id = adjustment.usage_event_id
+            GROUP BY adjustment.usage_event_id
+        )
         SELECT
-            id,
-            created_at,
-            usage_event_key,
-            tenant_name,
-            user_id,
-            principal_type,
-            agent_id,
-            agent_name,
-            conversation_id,
-            call_id,
-            provider,
-            model_name,
-            input_tokens,
-            output_tokens,
-            cached_tokens,
-            cache_write_tokens,
-            reasoning_tokens,
-            CASE WHEN accounting_contract_version = 1 THEN input_cost_usd END AS input_cost_usd,
-            CASE WHEN accounting_contract_version = 1 THEN output_cost_usd END AS output_cost_usd,
-            CASE WHEN accounting_contract_version = 1 THEN cached_cost_usd END AS cached_cost_usd,
+            event.id,
+            event.created_at,
+            event.usage_event_key,
+            event.tenant_name,
+            event.user_id,
+            event.principal_type,
+            event.agent_id,
+            event.agent_name,
+            event.conversation_id,
+            event.call_id,
+            event.provider,
+            event.model_name,
+            event.input_tokens,
+            event.output_tokens,
+            event.cached_tokens,
+            event.cache_write_tokens,
+            event.reasoning_tokens,
+            CASE WHEN event.accounting_contract_version = 1 THEN event.input_cost_usd END AS input_cost_usd,
+            CASE WHEN event.accounting_contract_version = 1 THEN event.output_cost_usd END AS output_cost_usd,
+            CASE WHEN event.accounting_contract_version = 1 THEN event.cached_cost_usd END AS cached_cost_usd,
             CASE
-                WHEN accounting_contract_version = 1 THEN cache_write_cost_usd
+                WHEN event.accounting_contract_version = 1 THEN event.cache_write_cost_usd
             END AS cache_write_cost_usd,
-            CASE WHEN accounting_contract_version = 1 THEN total_cost_usd END AS total_cost_usd,
-            CASE WHEN accounting_contract_version = 1 THEN pricing_version END AS pricing_version,
-            CASE WHEN accounting_contract_version = 1 THEN pricing_basis ELSE '{{}}'::jsonb END AS pricing_basis,
-            duration_ms,
-            success,
-            error_type,
-            CASE WHEN accounting_contract_version = 1 THEN metadata ELSE metadata - 'provider_usage' END AS metadata
-        FROM llm_usage_events
-        WHERE {where_sql}
-        ORDER BY created_at DESC, id DESC
-        LIMIT :fetch_limit
+            CASE
+                WHEN event.accounting_contract_version = 1
+                    THEN event.total_cost_usd
+            END AS total_cost_usd,
+            CASE
+                WHEN event.accounting_contract_version = 1 THEN COALESCE(adjustments.total_cost_usd, 0)
+            END AS adjustments_usd,
+            CASE WHEN event.accounting_contract_version = 1 THEN event.pricing_version END AS pricing_version,
+            CASE
+                WHEN event.accounting_contract_version = 1 THEN event.pricing_basis
+                ELSE '{{}}'::jsonb
+            END AS pricing_basis,
+            event.duration_ms,
+            event.success,
+            event.error_type,
+            CASE
+                WHEN event.accounting_contract_version = 1 THEN event.metadata
+                ELSE event.metadata - 'provider_usage'
+            END AS metadata
+        FROM page_events event
+        LEFT JOIN adjustment_totals adjustments ON adjustments.usage_event_id = event.id
+        ORDER BY event.created_at DESC, event.id DESC
         """
     )
     db = await get_database()
@@ -1311,6 +1386,7 @@ async def export_usage_events_csv(
         "cached_cost_usd",
         "cache_write_cost_usd",
         "total_cost_usd",
+        "adjustments_usd",
         "pricing_version",
         "pricing_basis",
         "duration_ms",
