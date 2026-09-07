@@ -106,6 +106,7 @@ from framework.billing.execution_charges import (
     request_ceiling_charge,
 )
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
+from framework.billing.model_spec_pricing import model_spec_rate_card_entries
 from framework.billing.openrouter_exact_receipt_adapter import install_openrouter_exact_receipt_adapter
 from framework.billing.pricing import (
     CacheBucket,
@@ -176,7 +177,6 @@ from framework.llm.http_client import (
 from framework.llm.model_registry import (
     DEEPSEEK_V4_REASONING_MODELS,
     SAMPLING_PARAMETER_NAMES,
-    RateTable,
     ReasoningConfig,
     ReasoningNotSupportedError,
     encode_openrouter_reasoning,
@@ -1739,68 +1739,12 @@ def _local_development_rate_card(
 ) -> ProviderRateCard:
     """Snapshot local adapter pricing into an immutable, local-only card."""
     canonical_model = get_canonical_model_id(model) or model
-    entries: list[ProviderRateEntry] = []
     source_version = get_pricing_version()
     if operation == "chat_completion":
         spec = get_model_spec(canonical_model)
         if spec is None or spec.cost_per_1k_tokens is None:
             raise ModelPricingMissingError(model)
-
-        def add_rates(rates: RateTable, *, service_tier: str, long_context_tier: str) -> None:
-            for bucket, meter in (
-                ("input", "input_tokens"),
-                ("output", "output_tokens"),
-                ("cached", "cached_input_tokens"),
-                ("cache_write", "cache_write_input_tokens"),
-            ):
-                rate = rates[bucket]
-                if rate is None:
-                    # The provider publishes no rate for this operation, so the
-                    # card asserts none. Settlement prices the bucket at its
-                    # conservative ceiling and flags the charge instead.
-                    continue
-                dimensions = {
-                    "service_tier": service_tier,
-                    "long_context_tier": long_context_tier,
-                }
-                if meter == "cache_write_input_tokens" and provider in {"anthropic", "bedrock"}:
-                    dimensions["cache_ttl"] = "5m"
-                entries.append(
-                    ProviderRateEntry(
-                        model=canonical_model,
-                        operation=operation,
-                        meter=meter,
-                        unit="token",
-                        unit_size=Decimal(1000),
-                        unit_price=rate,
-                        dimensions=dimensions,
-                    )
-                )
-                if (
-                    meter == "cache_write_input_tokens"
-                    and provider in {"anthropic", "bedrock"}
-                    and rates["input"] is not None
-                ):
-                    entries.append(
-                        ProviderRateEntry(
-                            model=canonical_model,
-                            operation=operation,
-                            meter=meter,
-                            unit="token",
-                            unit_size=Decimal(1000),
-                            unit_price=rates["input"] * 2,
-                            dimensions={**dimensions, "cache_ttl": "1h"},
-                        )
-                    )
-
-        add_rates(spec.cost_per_1k_tokens, service_tier="default", long_context_tier="standard")
-        for tier, rates in (spec.service_tier_cost_per_1k_tokens or {}).items():
-            add_rates(rates, service_tier=tier, long_context_tier="standard")
-        if spec.long_context_token_threshold is not None and spec.long_context_cost_per_1k_tokens is not None:
-            long_tier = f"above_{spec.long_context_token_threshold}_tokens"
-            add_rates(spec.long_context_cost_per_1k_tokens, service_tier="default", long_context_tier=long_tier)
-            for tier, rates in (spec.long_context_service_tier_cost_per_1k_tokens or {}).items():
-                add_rates(rates, service_tier=tier, long_context_tier=long_tier)
+        entries = model_spec_rate_card_entries(model=canonical_model, spec=spec)
     else:
         pricing = (
             embedding_input_pricing(canonical_model)
@@ -1811,7 +1755,7 @@ def _local_development_rate_card(
             raise ModelPricingMissingError(model)
         source_version = pricing["pricing_version"]
         meter = "input_tokens" if pricing["basis"] == "token" else "search_queries"
-        entries.append(
+        entries = (
             ProviderRateEntry(
                 model=canonical_model,
                 operation=operation,
@@ -1820,7 +1764,7 @@ def _local_development_rate_card(
                 unit_size=Decimal(1),
                 unit_price=pricing["rate"],
                 dimensions={"service_tier": "default"},
-            )
+            ),
         )
     return ProviderRateCard(
         rate_card_id=f"local-development:{source_version}:{provider}:{canonical_model}:{operation}",
@@ -1830,7 +1774,7 @@ def _local_development_rate_card(
         source_version=source_version,
         currency="USD",
         effective_from=effective_at,
-        entries=tuple(entries),
+        entries=entries,
     )
 
 
@@ -1872,6 +1816,12 @@ def _preflight_provider_rate_card(
         raise ModelPricingMissingError(model)
 
     resolved_dimensions = dict(request_dimensions)
+    if "service_tier" not in resolved_dimensions and any(
+        entry.dimensions.get("service_tier") == "default"
+        for entry in operation_entries
+        if entry.meter in mandatory_meters
+    ):
+        resolved_dimensions["service_tier"] = "default"
     try:
         while True:
             additions: dict[str, str] = {}
