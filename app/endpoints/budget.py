@@ -14,6 +14,7 @@ carry the explicit ``agentflow:admin`` permission in their verified token.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 import json
@@ -28,7 +29,7 @@ from app.endpoints.scope_tenant_authorization import require_scope_tenant_mappin
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config import settings as config_settings
 from config.settings import LLM_BUDGET_PER_USER
-from framework.budget.context import BudgetSubject
+from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.effective_policy import resolve_effective_budget_policy
 from framework.budget.identity import BudgetPeriod
 from framework.budget.policy import BudgetCounterRule, BudgetPolicyDocument, registered_counter_rule_types
@@ -44,13 +45,11 @@ from framework.budget.policy_store import (
 )
 from framework.budget.providers import tenant_budget_context
 from framework.budget.reporting import (
-    REGISTERED_ROLLUP_SCHEMAS,
     load_budget_counter_status_in_session,
-    load_budget_lineage_rollups_in_session,
-    load_budget_rollups_in_session,
 )
 from framework.database.connection import get_current_tenant, get_database
 from framework.extensions.budget_context import (
+    BudgetReportingEntitlement,
     resolve_budget_context,
     resolve_budget_reporting_entitlement,
     resolve_budget_reporting_subject_labels,
@@ -698,21 +697,12 @@ async def put_budget_policy_template(
     return _template_response(active)
 
 
-@router.get("/usage", response_model=BudgetUsageSummaryResponse)
-async def get_budget_usage(
-    days: int = Query(30, ge=1, le=365),
-    current_user: AuthenticatedPrincipal = Depends(_resolve_scoped_budget_principal),
-) -> BudgetUsageSummaryResponse:
-    """Return entitlement-filtered analytical rollups beside the live hard-stop state."""
-
-    await require_tenant_admin_principal(
-        current_user,
-        detail="Tenant admin permission required for budget usage reports.",
-    )
-    budget_context = current_user.runtime_budget_context or tenant_budget_context(current_user.tenant_name)
+async def _reporting_entitlement(
+    current_user: AuthenticatedPrincipal, budget_context: BudgetContext
+) -> BudgetReportingEntitlement:
     try:
         scope_path = _runtime_scope_path(current_user)
-        entitlement = await resolve_budget_reporting_entitlement(
+        return await resolve_budget_reporting_entitlement(
             principal=to_plugin_auth_principal(current_user),
             tenant_name=current_user.tenant_name,
             scope_path=scope_path,
@@ -729,25 +719,40 @@ async def get_budget_usage(
             detail="Budget reporting scope is invalid or no longer authorized.",
         ) from exc
 
-    before = datetime.now(timezone.utc).date() + timedelta(days=1)
+
+@router.get("/usage", response_model=BudgetUsageSummaryResponse)
+async def get_budget_usage(
+    days: int = Query(30, ge=1, le=365),
+    current_user: AuthenticatedPrincipal = Depends(_resolve_scoped_budget_principal),
+) -> BudgetUsageSummaryResponse:
+    """Return entitlement-filtered analytical rollups beside the live hard-stop state."""
+    await require_tenant_admin_principal(
+        current_user, detail="Tenant admin permission required for budget usage reports."
+    )
+    budget_context = current_user.runtime_budget_context or tenant_budget_context(current_user.tenant_name)
+    entitlement = await _reporting_entitlement(current_user, budget_context)
+    from framework.billing.scoped_usage_summary import ReportingCoverageUnavailable, load_scoped_usage_summary
+
+    now = datetime.now(timezone.utc)
+    before = now.date() + timedelta(days=1)
     since = before - timedelta(days=days)
     db = await get_database()
-    async with db.async_session_factory() as session:
-        rollups = await load_budget_rollups_in_session(
-            session,
-            since=since,
-            before=before,
-            schemas=tuple(sorted(REGISTERED_ROLLUP_SCHEMAS)),
-            entitlement=entitlement,
-            budget_context=budget_context,
-        )
-        lineage = await load_budget_lineage_rollups_in_session(
-            session,
-            since=since,
-            before=before,
-            entitlement=entitlement,
-            budget_context=budget_context,
-        )
+    try:
+        async with asyncio.timeout(15), db.async_session_factory() as session:
+            rollups, lineage, funded_cost = await load_scoped_usage_summary(
+                session,
+                tenant=current_user.tenant_name,
+                since=since,
+                now=now,
+                entitlement=entitlement,
+                context=budget_context,
+            )
+    except ReportingCoverageUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "30"}) from exc
+    except TimeoutError as exc:
+        raise HTTPException(
+            status_code=504, detail="Cost reporting is taking too long. Please retry.", headers={"Retry-After": "30"}
+        ) from exc
     lineage_subjects = tuple(
         BudgetSubject(
             provider=row.provider,
@@ -769,6 +774,10 @@ async def get_budget_usage(
         labeled_lineage_subjects = lineage_subjects
     display_names = {subject.identity_key: subject.display_name for subject in labeled_lineage_subjects}
     budget = await _current_budget_payload(current_user)
+    # Recorded spend comes from accounting evidence, not retired enforcement
+    # balances. Reservation/authorization fields keep their distinct meaning.
+    budget.primary_budget.recorded_monthly_cost_usd = funded_cost
+    budget.primary_budget.recorded_monthly_cost_usd_exact = funded_cost
     return BudgetUsageSummaryResponse(
         since=since.isoformat(),
         before=before.isoformat(),

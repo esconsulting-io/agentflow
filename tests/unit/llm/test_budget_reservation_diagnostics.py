@@ -14,7 +14,8 @@ class _CanonicalReservationRedis:
         self.scan_pattern: str | None = None
         self.mget_keys: list[str] = []
 
-    async def scan_iter(self, *, match: str):
+    async def scan_iter(self, *, match: str, count: int):
+        assert count == 1000
         self.scan_pattern = match
         yield f"budget_reservation:user:tenant-a:afp:v1:alice:{self.month}"
         yield f"budget_reservation:user:tenant-a: afp:v1:legacy :{self.month}"
@@ -52,3 +53,23 @@ async def test_live_budget_reservation_balances_discovers_user_aggregate_without
     ]
     assert tenant_reserved == 1.5
     assert user_reserved == {"afp:v1:alice": 0.5}
+
+
+@pytest.mark.asyncio
+async def test_reservation_balances_batch_large_principal_roster(monkeypatch):
+    class BatchedRedis:
+        calls: list[int] = []
+
+        async def mget(self, keys):
+            self.calls.append(len(keys))
+            return ["0.000000001"] * len(keys)
+
+    redis = BatchedRedis()
+    monkeypatch.setattr(litellm_service, "_get_budget_redis", lambda: redis)
+    tenant, users = await litellm_service.get_live_budget_reservation_balances(
+        "tenant-a", [f"user-{index}" for index in range(2500)]
+    )
+    assert redis.calls == [1000, 1000, 501]
+    assert len(users) == 2500
+    assert str(tenant) == "1E-9"
+    assert all(value == tenant for value in users.values())

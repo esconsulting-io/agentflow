@@ -15,6 +15,8 @@ from types import SimpleNamespace
 from typing import AsyncIterator
 from uuid import uuid4
 
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -713,9 +715,10 @@ async def test_snapshot_migration_preserves_multi_month_history_during_concurren
             assert process.returncode == 0, output
 
             with engine.begin() as connection:
-                assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == (
-                    "0215_attempt_price_snapshots"
-                )
+                # This rehearsal upgrades to head, including migrations added after snapshots.
+                migration_config = Config(str(Path(__file__).parents[2] / "alembic.ini"))
+                expected_head = ScriptDirectory.from_config(migration_config).get_current_head()
+                assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == expected_head
                 assert connection.scalar(sa.text("SELECT count(*) FROM llm_usage_events")) == 3
                 assert (
                     connection.scalar(

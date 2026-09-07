@@ -2137,7 +2137,9 @@ async def get_live_budget_reservation_balances(
     r = _require_budget_redis()
     user_keys: dict[str, str] = {}
     if hasattr(r, "scan_iter"):
-        async for raw_key in r.scan_iter(match=f"{user_prefix}*:{month}"):
+        # Redis defaults SCAN to about ten keys per round trip. Retain orphan
+        # discovery, but avoid thousands of network trips on shared instances.
+        async for raw_key in r.scan_iter(match=f"{user_prefix}*:{month}", count=1000):
             key = raw_key.decode() if isinstance(raw_key, bytes) else str(raw_key)
             if not key.startswith(user_prefix) or not key.endswith(f":{month}"):
                 continue
@@ -2147,9 +2149,13 @@ async def get_live_budget_reservation_balances(
     for user_id in requested_user_ids:
         user_keys.setdefault(user_id, _user_budget_key(tenant_id, user_id))
     keys = [tenant_key, *user_keys.values()]
-    values = await r.mget(keys)
-    if len(values) != len(keys):
-        raise RuntimeError("Budget reservation Redis response shape is invalid")
+    values = []
+    for start in range(0, len(keys), 1000):
+        batch = keys[start : start + 1000]
+        batch_values = await r.mget(batch)
+        if len(batch_values) != len(batch):
+            raise RuntimeError("Budget reservation Redis response shape is invalid")
+        values.extend(batch_values)
     try:
         tenant_value = Decimal(str(values[0] or 0))
         user_values = {user_id: Decimal(str(values[index] or 0)) for index, user_id in enumerate(user_keys, start=1)}

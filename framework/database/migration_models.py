@@ -52,6 +52,83 @@ from framework.llm.model_registry import get_default_enabled_model_ids
 
 Base = declarative_base()
 
+# Rebuildable reporting derivatives. SQL workers replace a whole closed day;
+# these are Tables rather than ORM entities because buckets have no row identity.
+usage_summary_state = sa.Table(
+    "usage_summary_state",
+    Base.metadata,
+    Column("tenant_name", Text, primary_key=True),
+    Column("covered_before", sa.Date, nullable=False),
+)
+usage_summary_dirty = sa.Table(
+    "usage_summary_dirty",
+    Base.metadata,
+    Column("id", BigInteger, sa.Identity(always=True), primary_key=True),
+    Column("tenant_name", Text, nullable=False),
+    Column("usage_day", sa.Date, nullable=False),
+    Column("usage_hour", sa.DateTime(timezone=True), nullable=False),
+    Index("usage_summary_dirty_day_idx", "tenant_name", "usage_day"),
+    Index("usage_summary_dirty_hour_idx", "tenant_name", "usage_hour"),
+)
+usage_summary_daily = sa.Table(
+    "usage_summary_daily",
+    Base.metadata,
+    Column("tenant_name", Text, nullable=False),
+    Column("usage_day", sa.Date, nullable=False),
+    Column("dimension", Text, nullable=False),
+    Column("provider", Text),
+    Column("model_name", Text),
+    Column("user_id", Text),
+    Column("principal_type", Text),
+    Column("agent_id", Text),
+    Column("agent_name", Text),
+    Column("is_embedding", Boolean, nullable=False),
+    Column("total_cost_usd", sa.Numeric, nullable=False),
+    Column("input_tokens", sa.Numeric, nullable=False),
+    Column("output_tokens", sa.Numeric, nullable=False),
+    Column("cached_tokens", sa.Numeric, nullable=False),
+    Column("cache_write_tokens", sa.Numeric, nullable=False),
+    Column("reasoning_tokens", sa.Numeric, nullable=False),
+    Column("requests", BigInteger, nullable=False),
+    Column("failed_requests", BigInteger, nullable=False),
+    Column("embedding_requests", BigInteger, nullable=False),
+    Column("embedding_cost_usd", sa.Numeric, nullable=False),
+    Column("budget_subject_key", Text),
+    Column("projection_version", sa.SmallInteger, nullable=False, server_default=sa.text("1")),
+    Column("attribution_subject_key", Text),
+    Column("attribution_provider", Text),
+    Column("attribution_subject_type", Text),
+    Column("attribution_subject_id", Text),
+    Column("budget_reporting_lineage", JSONB, nullable=False, server_default=sa.text("'[]'::jsonb")),
+    CheckConstraint("dimension IN ('total', 'model', 'user', 'agent')", name="usage_summary_daily_dimension_check"),
+    Index("usage_summary_daily_read_idx", "tenant_name", "dimension", "usage_day"),
+    Index("usage_summary_daily_scope_idx", "tenant_name", "attribution_subject_key", "usage_day"),
+    Index(
+        "usage_summary_daily_obsolete_idx",
+        "tenant_name",
+        "usage_day",
+        postgresql_where=sa.text("projection_version <> 2"),
+    ),
+)
+usage_summary_hourly = sa.Table(
+    "usage_summary_hourly",
+    Base.metadata,
+    *(
+        Column(column.name, column.type, nullable=column.nullable, server_default=column.server_default)
+        for column in usage_summary_daily.columns
+    ),
+    Column("usage_hour", sa.DateTime(timezone=True), nullable=False),
+    CheckConstraint("dimension IN ('total', 'model', 'user', 'agent')", name="usage_summary_daily_dimension_check"),
+    Index("usage_summary_hourly_read_idx", "tenant_name", "usage_hour"),
+    Index("usage_summary_hourly_scope_idx", "tenant_name", "attribution_subject_key", "usage_hour"),
+)
+usage_summary_hour_state = sa.Table(
+    "usage_summary_hour_state",
+    Base.metadata,
+    Column("tenant_name", Text, primary_key=True),
+    Column("covered_before", sa.DateTime(timezone=True), nullable=False),
+)
+
 
 def _sql_string_values(values: tuple[str, ...]) -> str:
     return ", ".join(f"'{value}'" for value in values)

@@ -1,8 +1,8 @@
 """Admin usage and cost endpoints.
 
 ``GET /api/v1/admin/usage/summary`` powers the tenant-admin Cost dashboard in
-the SPA. It reads all customer-facing spend from the append-only
-``llm_usage_events`` table (schema in migration ``0029_llm_usage_events``).
+the SPA. It combines completed UTC-day rollups with today's canonical ledger
+rows in one snapshot, without repricing or rewriting accounting history.
 Live enforcement counters are request-gating internals and are intentionally
 not part of this billing summary contract.
 
@@ -21,24 +21,24 @@ Tenant scoping
 --------------
 Every query is issued through :func:`get_database` which reads the
 request-scoped tenant ContextVar (populated by the Auth0 dependency). The
-database itself is the tenant shard, so latency-sensitive usage queries do not
-repeat tenant identity in predicates or indexes. Legacy summary routes still
-derive spend from recorded usage rows; scalable budget reporting is served
-from the dedicated rollup API.
+database itself is the tenant shard. Summary reads also filter their tenant
+explicitly, including legacy mixed-tenant fixtures. Account-aware funding
+policy remains owned by extensions, separate from these reporting reads.
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 import csv
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from functools import wraps
 import hashlib
 import io
 import json
-from typing import Any, Literal
+from typing import Any, Literal, ParamSpec, TypeVar
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -46,6 +46,7 @@ from pydantic import BaseModel, Field
 import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.endpoints.budget import _reporting_entitlement, _resolve_scoped_budget_principal
 from app.endpoints.decimal_response import (
     DecimalCompatibilityResponse,
     ExactDecimal,
@@ -56,10 +57,12 @@ from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import LLM_BUDGET_PER_USER
 from framework.billing.monthly_spend import month_spend_by_principal
+from framework.billing.usage_rows import USAGE_ROWS_CTE as _USAGE_ROWS_CTE
 from framework.database import DatabaseInterface
 from framework.database.connection import get_database
 from framework.llm.litellm_service import get_live_budget_reservation_balances
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.tracing import start_span
 from framework.services.execution_contract import (
     EXECUTION_RESPONSE_PART_ID_SUFFIX,
     TERMINAL_OUTCOME_APPROVAL_DENIED,
@@ -87,54 +90,66 @@ _RANGE_DAYS: dict[RangeLiteral, int] = {
 _USAGE_METRICS_QUERY_CONCURRENCY = 4
 _UsageMetricQueryMode = Literal["one", "all"]
 _UsageMetricQuerySpec = tuple[str, sa.TextClause, dict[str, object], _UsageMetricQueryMode]
+_REPORTING_DEADLINE_SECONDS = 15
+_ReportingParams = ParamSpec("_ReportingParams")
+_ReportingResult = TypeVar("_ReportingResult")
 
-# Legacy rows remain useful for operational counts, but only the exact-charge
-# contract is allowed to contribute customer-facing money.
-_USAGE_ROWS_CTE = """
-WITH adjustment_totals AS (
-    SELECT
-        adjustment.usage_event_id,
-        SUM(adjustment.amount_usd) AS total_cost_usd
-    FROM llm_usage_adjustments adjustment
-    JOIN llm_usage_events adjusted_event ON adjusted_event.id = adjustment.usage_event_id
-    WHERE adjusted_event.tenant_name = :tenant
-      AND adjusted_event.created_at >= :since
-    GROUP BY adjustment.usage_event_id
-),
-usage_rows AS (
-    SELECT
-        event.created_at,
-        event.user_id,
-        event.principal_type,
-        event.agent_id,
-        event.agent_name,
-        lower(event.agent_name) AS agent_name_lookup_key,
-        event.conversation_id,
-        event.provider,
-        event.model_name,
-        event.input_tokens,
-        event.output_tokens,
-        event.cached_tokens,
-        event.cache_write_tokens,
-        event.reasoning_tokens,
-        CASE
-            WHEN event.accounting_contract_version = 1
-                THEN event.total_cost_usd + COALESCE(adjustments.total_cost_usd, 0)
-            ELSE 0::numeric
-        END AS total_cost_usd,
-        event.duration_ms,
-        event.success,
-        COALESCE(event.metadata ->> 'operation', '') = 'embedding' AS is_embedding
-    FROM llm_usage_events event
-    LEFT JOIN adjustment_totals adjustments ON adjustments.usage_event_id = event.id
-    WHERE event.tenant_name = :tenant
-      AND event.created_at >= :since
-)
-"""
+
+def _bounded_reporting_read(
+    read: Callable[_ReportingParams, Awaitable[_ReportingResult]],
+) -> Callable[_ReportingParams, Awaitable[_ReportingResult]]:
+    """Cancel unavailable diagnostics before the SPA's 30-second timeout.
+
+    This is not admission and must never substitute zero/partial balances for
+    an unavailable read. The async deadline also covers pool waits and Redis.
+    """
+
+    @wraps(read)
+    async def bounded(*args: _ReportingParams.args, **kwargs: _ReportingParams.kwargs) -> _ReportingResult:
+        try:
+            async with asyncio.timeout(_REPORTING_DEADLINE_SECONDS):
+                return await read(*args, **kwargs)
+        except TimeoutError as exc:
+            logger.warning(
+                "Cost reporting read timed out", event="usage.reporting.timeout", data={"read": read.__name__}
+            )
+            raise HTTPException(
+                status_code=504,
+                detail="Cost reporting is taking too long. Please retry.",
+                headers={"Retry-After": "30"},
+            ) from exc
+
+    return bounded
 
 
 def _usage_query(select_sql: str) -> sa.TextClause:
     return sa.text(f"{_USAGE_ROWS_CTE}\n{select_sql}")
+
+
+def _usage_summary_query(queries: Mapping[str, str], *, scope_sql: str = "") -> sa.TextClause:
+    """One snapshot: daily/hourly buckets plus a bounded canonical ledger tail."""
+    from framework.billing.usage_summary import reporting_windows_cte
+
+    windows = reporting_windows_cte(scope_sql=scope_sql)
+    dimensions = {
+        "totals": "total",
+        "by_day": "total",
+        "by_day_model": "model",
+        "by_model": "model",
+        "by_user": "user",
+        "by_agent": "agent",
+        "monthly_spend": "total",
+        "monthly_user_spend": "user",
+    }
+    sections = ["(SELECT ready FROM coverage) AS ready"]
+    for name, query in queries.items():
+        dimension = dimensions[name]
+        since = ":month_since" if name.startswith("monthly_") else ":since"
+        scoped = f"""WITH usage_rows AS (
+            SELECT * FROM reporting_rows WHERE dimension = '{dimension}' AND created_at >= {since}
+        ) {query}"""
+        sections.append(f"(SELECT COALESCE(json_agg(section), '[]'::json)::text FROM ({scoped}) section) AS {name}")
+    return sa.text(windows + "SELECT " + ", ".join(sections))
 
 
 async def _execute_usage_metric_query_batch(
@@ -166,7 +181,7 @@ async def _execute_usage_metric_query_batch(
         raise
 
 
-def _usage_rows_by_agent_select(extra_select: str, order_by: str) -> str:
+def _usage_rows_by_agent_select(extra_select: str, order_by: str, *, conversation_fallback: bool = True) -> str:
     """Roll up usage rows by agent, excluding embedding operations.
 
     ``resolved_agent.id`` is the single source of truth for the group key:
@@ -179,6 +194,13 @@ def _usage_rows_by_agent_select(extra_select: str, order_by: str) -> str:
     agent-run spend, so they are excluded from this breakdown only; totals,
     by-day, and by-model keep them so the page still matches the provider bill.
     """
+    conversation_join = (
+        "LEFT JOIN conversations c ON c.id = usage_rows.conversation_id "
+        "AND usage_rows.agent_id IS NULL AND usage_rows.agent_name IS NULL"
+        if conversation_fallback
+        else ""
+    )
+    fallback_id = "c.agent_id" if conversation_fallback else "NULL"
     return f"""
         SELECT
             resolved_agent.id AS agent_id,
@@ -188,7 +210,7 @@ def _usage_rows_by_agent_select(extra_select: str, order_by: str) -> str:
             ) AS agent_name,
             {extra_select}
         FROM usage_rows
-        LEFT JOIN conversations c ON c.id = usage_rows.conversation_id
+        {conversation_join}
         LEFT JOIN agents named_agent
             ON usage_rows.agent_id IS NULL
            AND usage_rows.agent_name_lookup_key IS NOT NULL
@@ -199,7 +221,7 @@ def _usage_rows_by_agent_select(extra_select: str, order_by: str) -> str:
                 WHEN usage_rows.agent_id IS NOT NULL THEN usage_rows.agent_id
                 WHEN named_agent.id IS NOT NULL THEN named_agent.id
                 WHEN usage_rows.agent_name IS NOT NULL THEN NULL
-                ELSE c.agent_id
+                ELSE {fallback_id}
             END AS id
         ) AS resolved_agent
         LEFT JOIN agents agent ON agent.id = resolved_agent.id
@@ -1409,6 +1431,7 @@ async def export_usage_events_csv(
 
 
 @router.get("/enforcement-reconciliation", response_model=UsageEnforcementDiagnosticsResponse)
+@_bounded_reporting_read
 async def get_usage_enforcement_reconciliation(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> UsageEnforcementDiagnosticsResponse:
@@ -1433,8 +1456,9 @@ async def get_usage_enforcement_reconciliation(
     tenant = current_user.tenant_name
     month_since = _month_start(datetime.now(timezone.utc))
     db = await get_database()
-    async with db.async_session_factory() as session:
-        rows = await month_spend_by_principal(session, tenant_name=tenant, month_start=month_since)
+    with start_span("usage.reconciliation.recorded_pending"):
+        async with db.async_session_factory() as session:
+            rows = await month_spend_by_principal(session, tenant_name=tenant, month_start=month_since)
 
     resolved_rows = [
         (
@@ -1446,9 +1470,11 @@ async def get_usage_enforcement_reconciliation(
         for row in rows
     ]
     user_ids = [user_id for user_id, _, _, _ in resolved_rows if user_id is not None]
-    tenant_reservation, user_reservations = await get_live_budget_reservation_balances(tenant, user_ids)
-    tenant_cap = _money(await get_tenant_monthly_cap())
-    user_budget_overrides = await list_user_monthly_budgets(user_ids) if user_ids else {}
+    with start_span("usage.reconciliation.reservations"):
+        tenant_reservation, user_reservations = await get_live_budget_reservation_balances(tenant, user_ids)
+    with start_span("usage.reconciliation.cap_settings"):
+        tenant_cap = _money(await get_tenant_monthly_cap())
+        user_budget_overrides = await list_user_monthly_budgets(user_ids) if user_ids else {}
     aggregated_rows: list[tuple[str | None, str, Decimal, Decimal]] = []
     aggregated_by_user: dict[str, tuple[set[str], Decimal, Decimal]] = {}
     for user_id, principal_type, recorded, pending in resolved_rows:
@@ -1519,9 +1545,10 @@ async def get_usage_enforcement_reconciliation(
 
 
 @router.get("/summary", response_model=UsageSummaryResponse)
+@_bounded_reporting_read
 async def get_usage_summary(
     range_: RangeLiteral = Query("7d", alias="range", description="Time window: 7d|30d|90d|all"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(_resolve_scoped_budget_principal),
 ) -> UsageSummaryResponse:
     """Aggregate durable usage rows and monthly cap settings into a dashboard payload.
 
@@ -1533,13 +1560,16 @@ async def get_usage_summary(
     now = datetime.now(timezone.utc)
     since = _resolve_since(range_, now)
 
+    from framework.billing.scoped_usage_summary import reporting_scope_predicate
+    from framework.budget.providers import tenant_budget_context
+
+    context = current_user.runtime_budget_context or tenant_budget_context(tenant)
+    entitlement = await _reporting_entitlement(current_user, context)
+    scope_sql, scope_params = reporting_scope_predicate(entitlement, context)
+
     db = await get_database()
     month_since = _month_start(now)
-    params = {"tenant": tenant, "since": since, "history_since": _history_since(since)}
-    month_params = {"tenant": tenant, "since": month_since, "history_since": _history_since(month_since)}
-
-    totals_sql = _usage_query(
-        """
+    totals_sql = """
         SELECT
             COALESCE(SUM(total_cost_usd), 0) AS cost_usd,
             COALESCE(SUM(input_tokens), 0) AS input_tokens,
@@ -1547,30 +1577,26 @@ async def get_usage_summary(
             COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
             COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
             COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
-            COUNT(*) AS requests,
-            COALESCE(SUM(CASE WHEN success = FALSE THEN 1 ELSE 0 END), 0) AS failed_requests,
-            COUNT(*) FILTER (WHERE is_embedding) AS embedding_requests,
-            COALESCE(SUM(total_cost_usd) FILTER (WHERE is_embedding), 0) AS embedding_cost_usd
+            COALESCE(SUM(requests), 0) AS requests,
+            COALESCE(SUM(failed_requests), 0) AS failed_requests,
+            COALESCE(SUM(embedding_requests), 0) AS embedding_requests,
+            COALESCE(SUM(embedding_cost_usd), 0) AS embedding_cost_usd
         FROM usage_rows
         """
-    )
 
-    by_day_sql = _usage_query(
-        """
+    by_day_sql = """
         SELECT
             to_char(date_trunc('day', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
             COALESCE(SUM(total_cost_usd), 0) AS cost_usd,
             COALESCE(SUM(input_tokens), 0) AS input_tokens,
             COALESCE(SUM(output_tokens), 0) AS output_tokens,
-            COUNT(*) AS requests
+            COALESCE(SUM(requests), 0) AS requests
         FROM usage_rows
         GROUP BY 1
         ORDER BY 1 ASC
         """
-    )
 
-    by_day_model_sql = _usage_query(
-        """
+    by_day_model_sql = """
         SELECT
             to_char(date_trunc('day', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
             provider,
@@ -1580,16 +1606,14 @@ async def get_usage_summary(
             COALESCE(SUM(output_tokens), 0) AS output_tokens,
             COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
             COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
-            COUNT(*) AS requests
+            COALESCE(SUM(requests), 0) AS requests
         FROM usage_rows
         WHERE NOT is_embedding
         GROUP BY 1, provider, model_name
         ORDER BY 1 ASC, cost_usd DESC, model_name ASC
         """
-    )
 
-    by_model_sql = _usage_query(
-        """
+    by_model_sql = """
         SELECT
             provider,
             model_name AS model,
@@ -1598,15 +1622,13 @@ async def get_usage_summary(
             COALESCE(SUM(output_tokens), 0) AS output_tokens,
             COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
             COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
-            COUNT(*) AS requests
+            COALESCE(SUM(requests), 0) AS requests
         FROM usage_rows
         GROUP BY provider, model_name
         ORDER BY cost_usd DESC
         """
-    )
 
-    by_user_sql = _usage_query(
-        """
+    by_user_sql = """
         SELECT
             user_id,
             CASE
@@ -1615,33 +1637,30 @@ async def get_usage_summary(
                 ELSE 'mixed'
             END AS principal_type,
             COALESCE(SUM(total_cost_usd), 0) AS cost_usd,
-            COUNT(*) AS requests
+            COALESCE(SUM(requests), 0) AS requests
         FROM usage_rows
         GROUP BY COALESCE(user_id, principal_type), user_id
         ORDER BY cost_usd DESC
         """
-    )
 
-    by_agent_sql = _usage_query(
+    by_agent_sql = str(
         _usage_rows_by_agent_select(
             """
             COALESCE(SUM(usage_rows.total_cost_usd), 0) AS cost_usd,
-            COUNT(*) AS requests
+            COALESCE(SUM(requests), 0) AS requests
             """,
             "cost_usd DESC",
+            conversation_fallback=False,
         )
     )
 
-    monthly_spend_sql = _usage_query(
-        """
+    monthly_spend_sql = """
         SELECT
             COALESCE(SUM(total_cost_usd), 0) AS cost_usd
         FROM usage_rows
         """
-    )
 
-    monthly_user_spend_sql = _usage_query(
-        """
+    monthly_user_spend_sql = """
         SELECT
             user_id,
             CASE
@@ -1654,17 +1673,55 @@ async def get_usage_summary(
         WHERE user_id IS NOT NULL
         GROUP BY user_id
         """
-    )
 
+    queries = {
+        "totals": totals_sql,
+        "by_day": by_day_sql,
+        "by_day_model": by_day_model_sql,
+        "by_model": by_model_sql,
+        "by_user": by_user_sql,
+        "by_agent": by_agent_sql,
+        "monthly_spend": monthly_spend_sql,
+        "monthly_user_spend": monthly_user_spend_sql,
+    }
     async with db.async_session_factory() as session:
-        totals_row = (await session.execute(totals_sql, params)).mappings().one()
-        by_day_rows = (await session.execute(by_day_sql, params)).mappings().all()
-        by_day_model_rows = (await session.execute(by_day_model_sql, params)).mappings().all()
-        by_model_rows = (await session.execute(by_model_sql, params)).mappings().all()
-        by_user_rows = (await session.execute(by_user_sql, params)).mappings().all()
-        by_agent_rows = (await session.execute(by_agent_sql, params)).mappings().all()
-        monthly_spend_row = (await session.execute(monthly_spend_sql, month_params)).mappings().one()
-        monthly_user_spend_rows = (await session.execute(monthly_user_spend_sql, month_params)).mappings().all()
+        with start_span("usage.summary.ledger"):
+            row = (
+                (
+                    await session.execute(
+                        _usage_summary_query(queries, scope_sql=scope_sql),
+                        {
+                            "tenant": tenant,
+                            "since": since,
+                            "month_since": month_since,
+                            "earliest": min(since, month_since),
+                            "today": now.replace(hour=0, minute=0, second=0, microsecond=0),
+                            "hour": now.replace(minute=0, second=0, microsecond=0),
+                            "until": now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1),
+                            **scope_params,
+                        },
+                    )
+                )
+                .mappings()
+                .one()
+            )
+    # Cast JSON to text in SQL so the driver cannot round NUMERIC through
+    # binary floats before exact money reaches the response serializer.
+    if not row["ready"]:
+        raise HTTPException(
+            status_code=503,
+            detail="Historical cost summaries are refreshing. Please retry.",
+            headers={"Retry-After": "30"},
+        )
+    sections = {name: json.loads(value, parse_float=Decimal) for name, value in row.items() if name != "ready"}
+    totals_row = sections["totals"][0]
+    by_day_rows = sections["by_day"]
+    by_day_model_rows = sections["by_day_model"]
+    by_model_rows = sections["by_model"]
+    by_user_rows = sections["by_user"]
+    by_agent_rows = sections["by_agent"]
+    monthly_spend_row = sections["monthly_spend"][0]
+    monthly_user_spend_rows = sections["monthly_user_spend"]
 
     embedding_requests = int(totals_row["embedding_requests"])
     embedding_cost_usd = _money(totals_row["embedding_cost_usd"])

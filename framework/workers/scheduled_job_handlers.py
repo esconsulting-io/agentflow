@@ -42,6 +42,7 @@ logger = get_logger()
 # and Redis recovery running against a schema nothing else uses. Migration 0199
 # deactivates the rows they already seeded into each tenant.
 DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
+    {"job_type": "usage_summary_daily", "schedule": "* * * * *", "timezone": "UTC"},
     {"job_type": "kb_processing_reaper", "schedule": "*/10 * * * *", "timezone": "UTC"},
     {"job_type": "kb_creation_recovery", "schedule": "*/5 * * * *", "timezone": "UTC"},
     {"job_type": "system_kb_reindex", "schedule": "0 6 * * 0", "timezone": "UTC"},
@@ -523,6 +524,9 @@ async def handle_sleep_time_memory_recovery(tenant_id: str, _config: dict[str, A
 
 def register_all_handlers() -> None:
     extension_jobs = _extension_scheduled_jobs()
+    from framework.billing.usage_summary import handle_usage_summary_daily
+
+    register_job_handler("usage_summary_daily", handle_usage_summary_daily)
     register_job_handler("kb_processing_reaper", handle_kb_processing_reaper)
     register_job_handler("kb_creation_recovery", handle_kb_creation_recovery)
     register_job_handler("system_kb_reindex", handle_system_kb_reindex)
