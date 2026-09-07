@@ -320,15 +320,11 @@ async def provision_budget_counters_in_session(
                     counter_key text, subject_key text, counter_kind text,
                     dimension_set_key text, monthly_cap_usd numeric, policy_fingerprint text
                 )
-            ), seeded_usage AS MATERIALIZED (
+            ), matched_usage AS MATERIALIZED (
                 SELECT row.counter_key,
-                       COALESCE(
-                           sum(event.total_cost_usd) FILTER (
-                               WHERE event.accounting_contract_version = :accounting_contract_version
-                           ),
-                           0
-                       ) AS committed_cost_usd,
-                       count(event.id)::bigint AS request_count
+                       event.id,
+                       event.total_cost_usd,
+                       event.accounting_contract_version
                 FROM rows row
                 LEFT JOIN llm_usage_events event
                  ON event.budget_period_start = :period_start
@@ -349,6 +345,27 @@ async def provision_budget_counters_in_session(
                             ELSE NULL
                           END IS DISTINCT FROM member.dimension_value
                  )
+            ), adjustment_totals AS MATERIALIZED (
+                SELECT usage.counter_key,
+                       adjustment.usage_event_id,
+                       sum(adjustment.amount_usd) AS total_cost_usd
+                FROM llm_usage_adjustments adjustment
+                JOIN matched_usage usage ON usage.id = adjustment.usage_event_id
+                GROUP BY usage.counter_key, adjustment.usage_event_id
+            ), seeded_usage AS MATERIALIZED (
+                SELECT row.counter_key,
+                       COALESCE(
+                           sum(usage.total_cost_usd + COALESCE(adjustments.total_cost_usd, 0)) FILTER (
+                               WHERE usage.accounting_contract_version = :accounting_contract_version
+                           ),
+                           0
+                       ) AS committed_cost_usd,
+                       count(usage.id)::bigint AS request_count
+                FROM rows row
+                LEFT JOIN matched_usage usage ON usage.counter_key = row.counter_key
+                LEFT JOIN adjustment_totals adjustments
+                  ON adjustments.counter_key = usage.counter_key
+                 AND adjustments.usage_event_id = usage.id
                 GROUP BY row.counter_key
             )
             INSERT INTO budget_monthly_balances (

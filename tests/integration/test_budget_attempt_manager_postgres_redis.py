@@ -13,9 +13,15 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from framework.billing.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.llm_usage_writer import LlmUsageEventConflict
+from framework.billing.usage_adjustments import (
+    LlmUsageAdjustment,
+    LlmUsageAdjustmentRejected,
+    insert_llm_usage_adjustment_in_session,
+)
 from framework.budget.attempts import ProviderAttemptBudgetManager
 from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.escrow import (
@@ -39,10 +45,17 @@ from framework.budget.resolution import BudgetAttemptDimensions
 from framework.budget.rollups import (
     project_next_usage_rollup_batch_in_session,
 )
+from framework.database.connection import tenant_context
 from framework.plugins.contracts import ScopeRef
 from tests.integration.api.canonical_usage_columns import truncate_exact_usage_events
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+
+@pytest.fixture(autouse=True)
+async def budget_tenant_context():
+    async with tenant_context("budget-attempt-test"):
+        yield
 
 
 async def test_provider_attempt_service_refreshes_policy_and_epoch_without_restart() -> None:
@@ -314,6 +327,30 @@ async def test_provider_attempt_service_prepares_starts_and_settles(monkeypatch)
         )
         attempts.append(attempt)
         await manager.mark_provider_started(attempt)
+        snapshot = AttemptPriceSnapshot(
+            provider="openai",
+            model_name="openai/gpt-5.4-mini",
+            operation="chat_completion",
+            currency="USD",
+            pricing_source="repository-catalog",
+            source_reference="rate-card-test-v1",
+            source_version="test-v1",
+            source_effective_at=now,
+            source_digest="a" * 64,
+            request_dimensions={"service_tier": "standard"},
+            rates=(
+                AttemptPriceRate(
+                    meter="provider_request_total",
+                    unit="request",
+                    unit_size=Decimal("1"),
+                    unit_price=exact_cost,
+                    rate_entry_id="rate-provider-total",
+                    dimensions={"service_tier": "standard"},
+                ),
+            ),
+            conservative=False,
+            ceiling_usd=Decimal("1"),
+        )
         usage_event = LlmUsageOutboxPayload(
             usage_event_key=attempt.plan.event_key,
             created_at=now,
@@ -363,9 +400,33 @@ async def test_provider_attempt_service_prepares_starts_and_settles(monkeypatch)
             billing_scope_id="scope-openai-platform",
             credential_version_id="credential-v1",
             rate_card_id=None,
+            price_snapshot=snapshot,
         )
         outcome = await manager.settle(attempt, usage_event=usage_event)
         duplicate = await manager.settle(attempt, usage_event=usage_event)
+        async with sessions() as session:
+            usage_event_id = str(
+                await session.scalar(
+                    sa.text("SELECT id FROM llm_usage_events WHERE usage_event_key = :key"),
+                    {"key": usage_event.usage_event_key},
+                )
+            )
+            with pytest.raises(
+                LlmUsageAdjustmentRejected,
+                match="llm_usage_adjustments_budget_counter_unsupported",
+            ):
+                await insert_llm_usage_adjustment_in_session(
+                    session,
+                    LlmUsageAdjustment(
+                        adjustment_key=f"budgeted-credit:{uuid.uuid4()}",
+                        usage_event_id=usage_event_id,
+                        amount_usd=Decimal("-0.01"),
+                        actor_id="integration-test",
+                        reason="Budget counters do not yet support signed corrections",
+                        created_at=now,
+                    ),
+                )
+            await session.rollback()
         conflicting_charge = ExecutionCharge(
             source="rate_card",
             lines=(
@@ -398,6 +459,7 @@ async def test_provider_attempt_service_prepares_starts_and_settles(monkeypatch)
                     input_cost_usd=Decimal("0.1"),
                     output_cost_usd=Decimal("0.1500000042"),
                     rate_card_id="rate-card-2",
+                    price_snapshot=None,
                 ),
             )
         with pytest.raises(LlmUsageEventConflict, match="already bound"):
@@ -421,6 +483,7 @@ async def test_provider_attempt_service_prepares_starts_and_settles(monkeypatch)
                                allocation.actual_cost_usd AS allocation_actual_cost_usd,
                                event.actual_cost_usd AS event_actual_cost_usd,
                                usage.total_cost_usd AS usage_total_cost_usd,
+                               usage.price_snapshot, usage.price_snapshot_digest,
                                balance.monthly_cap_usd,
                                usage.budget_operation_id, usage.budget_subject_key
                         FROM budget_operations operation
@@ -452,6 +515,8 @@ async def test_provider_attempt_service_prepares_starts_and_settles(monkeypatch)
         assert Decimal(row.allocation_actual_cost_usd) == exact_cost
         assert Decimal(row.event_actual_cost_usd) == exact_cost
         assert Decimal(row.usage_total_cost_usd) == exact_cost
+        assert row.price_snapshot == snapshot.to_payload()
+        assert row.price_snapshot_digest == snapshot.digest
         assert Decimal(row.monthly_cap_usd) == Decimal("10.00000000")
         assert row.budget_operation_id == attempt.plan.operation_id
         assert row.budget_subject_key == attempt.plan.subject_key

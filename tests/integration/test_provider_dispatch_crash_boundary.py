@@ -16,6 +16,7 @@ are pinned here.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 from decimal import Decimal
 import json
 import os
@@ -27,6 +28,7 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
+from framework.billing.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
 from framework.billing.provider_dispatch_attempt import (
     HANDLER_PROVIDER_DISPATCH_ATTEMPT,
     STALE_DISPATCH_ERROR_TYPE,
@@ -39,7 +41,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regress
 
 TEST_REDIS_URL = os.getenv("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
 _PROCESS_HELPER = Path(__file__).parents[1] / "fixtures" / "provider_cost_process.py"
-_RESERVATION_CEILING = Decimal("0.25")
+_SNAPSHOT_CEILING = Decimal("0.25")
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -70,7 +72,44 @@ async def _run_provider_cost_process(
     return stdout.decode()
 
 
-def _dispatch_evidence(*, reservation_ceiling_usd: str | None = "0.25") -> dict[str, object]:
+def _price_snapshot(*, ceiling_usd: str) -> dict[str, object]:
+    return AttemptPriceSnapshot(
+        provider="openai",
+        model_name="openai/gpt-5.4-mini",
+        operation="chat_completion",
+        currency="USD",
+        pricing_source="openai-pricing",
+        source_reference="rate-card-test",
+        source_version="2026-09-01",
+        source_effective_at=datetime(2026, 9, 1, tzinfo=timezone.utc),
+        source_digest="b" * 64,
+        request_dimensions={"service_tier": "default", "routing_mode": "direct"},
+        rates=(
+            AttemptPriceRate(
+                meter="input_tokens",
+                unit="token",
+                unit_size=Decimal("1000000"),
+                unit_price=Decimal("0.25"),
+                rate_entry_id="rate-input",
+            ),
+            AttemptPriceRate(
+                meter="output_tokens",
+                unit="token",
+                unit_size=Decimal("1000000"),
+                unit_price=Decimal("2"),
+                rate_entry_id="rate-output",
+            ),
+        ),
+        conservative=True,
+        ceiling_usd=Decimal(ceiling_usd),
+    ).to_payload()
+
+
+def _dispatch_evidence(
+    *,
+    snapshot_ceiling_usd: str | None = "0.25",
+    reservation_ceiling_usd: str | None = "1.00",
+) -> dict[str, object]:
     """Exactly the evidence `arm_provider_dispatch_accounting` commits."""
     return {
         "provider": "openai",
@@ -83,7 +122,11 @@ def _dispatch_evidence(*, reservation_ceiling_usd: str | None = "0.25") -> dict[
         "credential_version_id": "credential-version-crash-boundary-test",
         "principal_type": "human",
         "rate_card_id": None,
+        # Deliberately different: recovery must use the price snapshot.
         "reservation_ceiling_usd": reservation_ceiling_usd,
+        "price_snapshot": _price_snapshot(ceiling_usd=snapshot_ceiling_usd)
+        if snapshot_ceiling_usd is not None
+        else None,
         "provider_request_id": "agentflow-crash-boundary-request",
         "request_digest": "0" * 64,
     }
@@ -94,7 +137,8 @@ async def _crash_after_arming(
     tenant: str,
     tmp_path: Path,
     usage_event_key: str,
-    reservation_ceiling_usd: str | None = "0.25",
+    snapshot_ceiling_usd: str | None = "0.25",
+    reservation_ceiling_usd: str | None = "1.00",
 ) -> str:
     payload_path = tmp_path / f"{usage_event_key}.json"
     payload_path.write_text(
@@ -102,7 +146,10 @@ async def _crash_after_arming(
             {
                 "usage_event_key": usage_event_key,
                 "budget_reservation_release": None,
-                "dispatch_evidence": _dispatch_evidence(reservation_ceiling_usd=reservation_ceiling_usd),
+                "dispatch_evidence": _dispatch_evidence(
+                    snapshot_ceiling_usd=snapshot_ceiling_usd,
+                    reservation_ceiling_usd=reservation_ceiling_usd,
+                ),
             }
         )
     )
@@ -183,7 +230,8 @@ async def test_dispatch_intent_survives_a_hard_process_exit_and_is_recoverable(
         evidence = row["payload"]["dispatch_evidence"]
         assert evidence["installation_id"] == "installation-crash-boundary-test"
         assert evidence["billing_scope_id"] == "billing-scope-crash-boundary-test"
-        assert evidence["reservation_ceiling_usd"] == "0.25"
+        assert evidence["reservation_ceiling_usd"] == "1.00"
+        assert evidence["price_snapshot"]["ceiling_usd"] == "0.25"
     finally:
         await _cleanup(usage_event_key)
 
@@ -193,11 +241,11 @@ async def test_a_stale_dispatchable_attempt_converts_to_a_flagged_ceiling_charge
     processing_tenant: str,
     tmp_path: Path,
 ) -> None:
-    """No outcome ever came back, so the reserved capacity is the only bound.
+    """No outcome came back, so the captured price receipt is the bound.
 
     There are no tokens to price -- the process died before any response was
-    read -- so the charge is the reservation the request held, recorded as
-    unsuccessful and flagged so it is never mistaken for a metered charge.
+    read -- so the charge is the snapshot ceiling captured before dispatch.
+    The deliberately different Redis reservation must not rewrite that fact.
     """
     usage_event_key = f"usage_crash_ceiling_{uuid4().hex}"
     try:
@@ -227,12 +275,13 @@ async def test_a_stale_dispatchable_attempt_converts_to_a_flagged_ceiling_charge
                 .one()
             )
 
-        assert recovered["usage_total_cost_usd"] == _RESERVATION_CEILING
+        assert recovered["usage_total_cost_usd"] == _SNAPSHOT_CEILING
         payload = recovered["payload"]
         assert payload["success"] is False
         assert payload["error_type"] == STALE_DISPATCH_ERROR_TYPE
-        assert payload["pricing_basis"]["cost_source"] == "reservation_basis"
-        assert payload["pricing_basis"]["pricing_source"] == "budget_reservation_ceiling"
+        assert payload["pricing_basis"]["cost_source"] == "captured_ceiling"
+        assert payload["pricing_basis"]["pricing_source"] == "attempt_price_snapshot"
+        assert payload["price_snapshot"]["ceiling_usd"] == "0.25"
         assert payload["metadata"]["provider_dispatch_phase"] == "dispatchable"
         assert payload["installation_id"] == "installation-crash-boundary-test"
     finally:
@@ -255,6 +304,7 @@ async def test_an_unbounded_stale_dispatch_is_parked_rather_than_invented(
             tenant=processing_tenant,
             tmp_path=tmp_path,
             usage_event_key=usage_event_key,
+            snapshot_ceiling_usd=None,
             reservation_ceiling_usd=None,
         )
         assert await _make_attempt_stale(outbox_id) == "dispatchable"
@@ -279,7 +329,52 @@ async def test_an_unbounded_stale_dispatch_is_parked_rather_than_invented(
             )
 
         assert usage_rows == 0
-        assert "no reserved capacity" in (parked["last_error"] or "")
+        assert "neither a price snapshot nor reserved capacity available" in (parked["last_error"] or "")
+    finally:
+        await _cleanup(usage_event_key)
+
+
+@pytest.mark.asyncio
+async def test_a_legacy_reservation_only_dispatch_remains_recoverable(
+    processing_tenant: str,
+    tmp_path: Path,
+) -> None:
+    """An attempt armed before snapshot rollout still settles its held bound."""
+    usage_event_key = f"usage_crash_legacy_reservation_{uuid4().hex}"
+    try:
+        outbox_id = await _crash_after_arming(
+            tenant=processing_tenant,
+            tmp_path=tmp_path,
+            usage_event_key=usage_event_key,
+            snapshot_ceiling_usd=None,
+            reservation_ceiling_usd="1.00",
+        )
+        assert await _make_attempt_stale(outbox_id) == "dispatchable"
+
+        assert "drained=1" in await _run_provider_cost_process("drain", tenant=processing_tenant)
+
+        database = await get_database()
+        async with database.async_session_factory() as session:
+            recovered = (
+                (
+                    await session.execute(
+                        sa.text(
+                            "SELECT payload, usage_total_cost_usd FROM persistence_outbox "
+                            "WHERE handler = :handler AND COALESCE("
+                            "  payload->>'usage_event_key', usage_event_key) = :key"
+                        ),
+                        {"handler": HANDLER_RECORD_LLM_USAGE, "key": usage_event_key},
+                    )
+                )
+                .mappings()
+                .one()
+            )
+
+        assert recovered["usage_total_cost_usd"] == Decimal("1.00")
+        payload = recovered["payload"]
+        assert "price_snapshot" not in payload
+        assert payload["pricing_basis"]["pricing_source"] == "budget_reservation_ceiling"
+        assert payload["pricing_basis"]["rate_card_id"] is None
     finally:
         await _cleanup(usage_event_key)
 
@@ -348,7 +443,7 @@ async def test_settlement_is_idempotent_across_a_process_restart(
             )
 
         assert len(rows) == 1, f"the restart double-charged: {rows}"
-        assert rows[0]["total_cost_usd"] == _RESERVATION_CEILING
+        assert rows[0]["total_cost_usd"] == _SNAPSHOT_CEILING
     finally:
         await _cleanup(usage_event_key)
 

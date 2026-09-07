@@ -1325,6 +1325,7 @@ def test_catalog_snapshot_builds_exact_provider_global_rate_cards_for_direct_pro
 
 
 def test_generated_cards_are_satisfiable_by_canonical_runtime_dimensions(monkeypatch):
+    from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
     from framework.billing.provider_rate_cards import price_provider_rate_card
     from framework.llm.litellm_service import ProviderChargePlan, _captured_rate_card_dimensions
 
@@ -1341,6 +1342,18 @@ def test_generated_cards_are_satisfiable_by_canonical_runtime_dimensions(monkeyp
     assert service.has_catalog_rate_card_pricing("bedrock/not-priced") is False
 
     openai_card = next(card for card in cards if card.provider == "openai")
+    openai_pre_dispatch_snapshot = snapshot_provider_rate_card(
+        rate_card=openai_card,
+        model_name="openai/gpt-5.5",
+        operation="chat_completion",
+        request_dimensions={"service_tier": "default"},
+        ceiling_usd=Decimal("10"),
+        conservative=True,
+    )
+    assert {rate.dimensions["long_context_tier"] for rate in openai_pre_dispatch_snapshot.rates} >= {
+        "standard",
+        "above_272000_tokens",
+    }
     openai_plan = ProviderChargePlan(
         installation_id="installation-test",
         billing_scope_id="billing-openai",
@@ -1372,8 +1385,18 @@ def test_generated_cards_are_satisfiable_by_canonical_runtime_dimensions(monkeyp
         meter_quantities={"input_tokens": Decimal("1000")},
     )
     assert long_context_charge.total == get_code_model_spec("openai/gpt-5.5").long_context_cost_per_1k_tokens["input"]
+    assert all(openai_pre_dispatch_snapshot.contains_charge_line(line) for line in long_context_charge.lines)
 
     anthropic_card = next(card for card in cards if card.provider == "anthropic")
+    pre_dispatch_snapshot = snapshot_provider_rate_card(
+        rate_card=anthropic_card,
+        model_name="anthropic/claude-sonnet-4-20250514",
+        operation="chat_completion",
+        request_dimensions={"service_tier": "default"},
+        ceiling_usd=Decimal("10"),
+        conservative=True,
+    )
+    assert {rate.dimensions.get("cache_ttl") for rate in pre_dispatch_snapshot.rates} >= {"5m", "1h"}
     anthropic_plan = ProviderChargePlan(
         installation_id="installation-test",
         billing_scope_id="billing-anthropic",
@@ -1408,6 +1431,7 @@ def test_generated_cards_are_satisfiable_by_canonical_runtime_dimensions(monkeyp
     expected_one_hour_rate = get_code_model_spec("anthropic/claude-sonnet-4-20250514").cost_per_1k_tokens["input"] * 2
     assert one_hour_charge.lines[0].unit_price == expected_one_hour_rate
     assert one_hour_charge.lines[0].dimensions["cache_ttl"] == "1h"
+    assert all(pre_dispatch_snapshot.contains_charge_line(line) for line in one_hour_charge.lines)
 
     no_cache_dimensions = _captured_rate_card_dimensions(
         charge_plan=anthropic_plan,

@@ -2971,6 +2971,33 @@ async def test_record_llm_usage_event_rejects_chargeless_success_before_enqueue(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("usage_event_key", [None, "usage-different"])
+async def test_record_llm_usage_event_rejects_a_dispatch_attempt_for_another_event(usage_event_key):
+    from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
+    from framework.llm.litellm_service import LLMUsageAccountingError, record_llm_usage_event
+
+    attempt = ProviderDispatchAttempt(
+        outbox_id="dispatch-1",
+        tenant_id="tenant-a",
+        usage_event_key="usage-original",
+    )
+
+    with pytest.raises(LLMUsageAccountingError, match="does not match the usage event key"):
+        await record_llm_usage_event(
+            tenant_id="tenant-a",
+            context=None,
+            model="openai/gpt-5.4",
+            input_tokens=0,
+            output_tokens=0,
+            cached_tokens=0,
+            cache_write_tokens=0,
+            usage_event_key=usage_event_key,
+            success=False,
+            provider_dispatch_attempt=attempt,
+        )
+
+
+@pytest.mark.asyncio
 async def test_record_llm_usage_event_rejects_tenantless_production_success(monkeypatch):
     from framework.llm import litellm_service
     from framework.llm.litellm_service import LLMUsageAccountingError, record_llm_usage_event

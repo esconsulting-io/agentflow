@@ -52,6 +52,7 @@ from framework.utils.local_ttl_cache import MISSING, TtlLruCache
 ProviderBillingScopeKind = Literal["platform", "byo"]
 ProviderPricingAuthorization = Literal["standard_list", "scope_bound"]
 _SUPPORTED_RATE_CARD_OPERATIONS = frozenset({"chat_completion", "embedding", "rerank", "tts"})
+DYNAMIC_PROVIDER_RATE_DIMENSIONS = frozenset({"cache_ttl", "long_context_tier"})
 _PROVIDER_MODEL_ID_PREFIXES: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
         # AgentFlow's canonical Google model IDs intentionally use LiteLLM's
@@ -1041,6 +1042,7 @@ async def _hydrate_rate_card(*, installation_id: str, header: _EffectiveRateCard
 
 
 __all__ = [
+    "DYNAMIC_PROVIDER_RATE_DIMENSIONS",
     "ProviderBillingScope",
     "ProviderBillingScopeKind",
     "ProviderPricingAuthorization",

@@ -132,6 +132,12 @@ class _Op:
     def create_check_constraint(self, name: str, table_name: str, condition: str, **kwargs: Any) -> None:
         self.constraints.append((name, table_name, condition, kwargs))
 
+    def create_table(self, *_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    def create_index(self, *_args: Any, **_kwargs: Any) -> None:
+        return None
+
 
 def _migration() -> Any:
     return importlib.reload(importlib.import_module("migrations.versions.0212_execution_charges"))
@@ -311,15 +317,12 @@ def test_migration_constraint_fences_legacy_and_current_success_contracts(
     assert sql.count("success IS FALSE") == 1
 
 
-def test_runtime_schema_metadata_matches_execution_charge_migration(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_runtime_schema_metadata_matches_0215_attempt_price_snapshot_migration() -> None:
     from sqlalchemy import CheckConstraint
 
     from framework.database.migration_models import LLMUsageEvent
 
-    migration = _migration()
-    fake_op = _Op(has_charge_evidence=False)
-    monkeypatch.setattr(migration, "op", fake_op)
-    migration.upgrade()
+    migration = importlib.reload(importlib.import_module("migrations.versions.0215_attempt_price_snapshots"))
 
     version_column = LLMUsageEvent.__table__.c.accounting_contract_version
     assert version_column.server_default is None
@@ -329,9 +332,34 @@ def test_runtime_schema_metadata_matches_execution_charge_migration(monkeypatch:
         if isinstance(constraint, CheckConstraint)
         and constraint.name == "llm_usage_events_execution_charge_envelope_check"
     )
-    migration_constraint = fake_op.constraints[0][2]
+    migration_constraint = migration._CHARGE_CONSTRAINT
 
     def normalize(value: object) -> str:
         return " ".join(str(value).split())
 
     assert normalize(model_constraint.sqltext) == normalize(migration_constraint)
+
+
+def test_0215_scopes_timeouts_and_installs_adjustment_invariants(monkeypatch: pytest.MonkeyPatch) -> None:
+    migration = importlib.reload(importlib.import_module("migrations.versions.0215_attempt_price_snapshots"))
+    fake_op = _Op(has_charge_evidence=False)
+    monkeypatch.setattr(migration, "op", fake_op)
+
+    migration.upgrade()
+
+    assert fake_op.executed_sql[:2] == [
+        "SET LOCAL lock_timeout = '5s'",
+        "SET LOCAL statement_timeout = '5min'",
+    ]
+    assert fake_op.executed_sql[-2:] == [
+        "SET LOCAL lock_timeout = DEFAULT",
+        "SET LOCAL statement_timeout = DEFAULT",
+    ]
+    assert fake_op.constraints == [
+        (
+            "llm_usage_events_execution_charge_envelope_check",
+            "llm_usage_events",
+            migration._CHARGE_CONSTRAINT,
+            {"postgresql_not_valid": True},
+        )
+    ]

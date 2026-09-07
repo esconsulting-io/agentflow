@@ -739,6 +739,7 @@ def _usage_event_for_attempt(
 _USAGE_JSON_COLUMNS = {
     "billable_line_items",
     "metadata",
+    "price_snapshot",
     "pricing_basis",
     "budget_reporting_lineage",
     "budget_context_snapshot",
