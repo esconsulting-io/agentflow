@@ -16,6 +16,7 @@ from litellm.litellm_core_utils.litellm_logging import Logging
 from litellm.llms.openrouter.chat.transformation import OpenRouterChatCompletionStreamingHandler
 import pytest
 
+from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.llm.litellm_service import LiteLLMService, _prime_async_stream
 
 MODEL = "openrouter/openai/gpt-5.4-nano"
@@ -85,7 +86,7 @@ async def test_streamed_openrouter_turn_books_the_exact_provider_receipt(caplog)
             context=None,
             stream=True,
             llmobs_operation="chat_completion",
-            provider_dispatch_attempt=SimpleNamespace(),
+            provider_dispatch_attempt=ProviderDispatchAttempt(outbox_id="outbox-stream-receipt", tenant_id="test"),
         )
         async for _chunk in wrapped:
             pass
@@ -145,7 +146,7 @@ async def test_mid_stream_failure_still_reports_a_failed_terminal_drain(caplog):
             context=None,
             stream=True,
             llmobs_operation="chat_completion",
-            provider_dispatch_attempt=SimpleNamespace(),
+            provider_dispatch_attempt=ProviderDispatchAttempt(outbox_id="outbox-stream-receipt", tenant_id="test"),
         )
         async for _chunk in wrapped:
             pass
