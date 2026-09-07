@@ -47,8 +47,8 @@ The first source line must declare a kebab-case surface id and the basic catalog
 
 Required JSON keys only:
 
-- `mdx`: an object with `source` (one complete A2MDX document — `@surface`, optional `@data`, `@root` with a JSX-like
-  component tree) and required `catalog_id: "basic"`.
+- `mdx`: an object with `source` (one complete A2MDX document — `@surface` then `@root` with a JSX-like component
+  tree) and required `catalog_id: "basic"`.
 - `example_data`: a JSON object whose flat keys match every `{{/key}}` reference in `mdx.source`. Omit keys for components
   whose values are written inline as text children. Every array in `example_data` must contain exactly one representative
   item.
@@ -72,7 +72,7 @@ Only the `basic` catalog is supported. The valid component names are
 `List`, `BarChart`, `Ticket`, `Map`, `Slot`. Do not invent component names, do not
 emit nested `Marker` tags, do not emit HTML/CSS/JS, and do not import design tokens.
 
-For `Map`, put pins in `@data` (and mirror them in `example_data`) as an array of
+For `Map`, put pins in `example_data` as an array of
 `{ "lat": <latitude>, "lng": <longitude>, "label"?: "<hover text>" }` objects, then
 reference the array with `markers="{{/key}}"`. Do not stuff marker JSON into the
 attribute and do not nest `<Marker>` children.

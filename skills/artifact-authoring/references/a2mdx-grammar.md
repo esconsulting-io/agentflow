@@ -8,9 +8,6 @@ parses it once. Do not emit incremental surface updates, sub-document fragments,
 ```
 @surface <surfaceId> [catalog=<catalogId>]
 
-@data
-<JSON object>
-
 @root
 <Component tree (JSX-like)>
 ```
@@ -26,19 +23,13 @@ Required first. Declares the surface identifier and the catalog to render agains
 @surface concert-ticket catalog=basic
 ```
 
-## `@data`
+## Data
 
-Optional JSON object whose values are referenced from inside the component tree. Use it for values that change between
-artifact revisions (ticket codes, prices, refresh dates, etc.). Components may interpolate flat keys using the
-`{{/key}}` syntax inside text props:
+The source carries no data. `example_data` (the second top-level field of the artifact body) is the single seed for
+every value the tree interpolates. Components reference flat keys with the `{{/key}}` syntax inside props, and the
+runtime supplies the same keys when the artifact is emitted:
 
 ```
-@data
-{
-  "ticket_code": "NV-ECHO-8821",
-  "ticket_price": "$186.00"
-}
-
 @root
 <Column id="root">
   <Text id="code">{{/ticket_code}}</Text>
@@ -46,8 +37,12 @@ artifact revisions (ticket codes, prices, refresh dates, etc.). Components may i
 </Column>
 ```
 
-`example_data` (the second top-level field of the artifact body) carries a representative seed for the same paths so
-the saved catalog row can rebuild a working example.
+```json
+{
+  "ticket_code": "NV-ECHO-8821",
+  "ticket_price": "$186.00"
+}
+```
 
 ## `@root`
 
@@ -79,7 +74,7 @@ the renderer can address it. Nested tags become adjacency-list children (A2UI-st
 - `Ticket` — `code`, `eyebrow?`, `artist`, `venue`, `date`, `time`, `section`, `row`, `seat`, `price`.
 - `Map` — a map-style location list rendered from `markers="{{/key}}"`. The path must resolve
   to an array of `{lat,lng,label?}` objects (`lat` = latitude, `lng` = longitude, `label` = display text).
-  Put that array in `@data` and mirror it in `example_data`. Do not nest `<Marker>` children or
+  Put that array in `example_data`. Do not nest `<Marker>` children or
   paste a full JSON array into the `markers` attribute.
 - `Slot` — placeholder for ids referenced by parent but not yet emitted.
 
@@ -88,14 +83,6 @@ Do not invent new component names. Do not embed HTML, CSS, JavaScript, imports, 
 ### Map example
 
 ```
-@data
-{
-  "places": [
-    { "lat": 37.8, "lng": -122.4, "label": "San Francisco" },
-    { "lat": 40.7, "lng": -74.0, "label": "New York" }
-  ]
-}
-
 @root
 <Column id="root" gap="md">
   <Text id="heading" variant="h2">Tour stops</Text>
@@ -119,7 +106,7 @@ Corresponding `example_data`:
 {
   "mdx": {
     "catalog_id": "basic",
-    "source": "@surface concert-ticket catalog=basic\n\n@data\n{\"ticket_code\":\"NV-ECHO-8821\",\"ticket_price\":\"$186.00\"}\n\n@root\n<Column id=\"root\" gap=\"md\">\n  <Text id=\"heading\" variant=\"h1\">Your tickets are ready</Text>\n  <Text id=\"blurb\" variant=\"caption\">Iterative MDX rendered this surface one component id at a time.</Text>\n  <Ticket id=\"ticket\" code=\"{{/ticket_code}}\" artist=\"Nova & The Echoes\" venue=\"Red Rocks Amphitheatre · Morrison, CO\" date=\"Sat, Aug 22 2026\" time=\"Doors 6:30 · Show 8:00 PM\" section=\"3\" row=\"G\" seat=\"14-15\" price=\"{{/ticket_price}}\" />\n</Column>\n"
+    "source": "@surface concert-ticket catalog=basic\n\n@root\n<Column id=\"root\" gap=\"md\">\n  <Text id=\"heading\" variant=\"h1\">Your tickets are ready</Text>\n  <Text id=\"blurb\" variant=\"caption\">Iterative MDX rendered this surface one component id at a time.</Text>\n  <Ticket id=\"ticket\" code=\"{{/ticket_code}}\" artist=\"Nova & The Echoes\" venue=\"Red Rocks Amphitheatre · Morrison, CO\" date=\"Sat, Aug 22 2026\" time=\"Doors 6:30 · Show 8:00 PM\" section=\"3\" row=\"G\" seat=\"14-15\" price=\"{{/ticket_price}}\" />\n</Column>\n"
   },
   "example_data": {
     "ticket_code": "NV-ECHO-8821",

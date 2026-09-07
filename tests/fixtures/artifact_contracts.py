@@ -41,8 +41,6 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
             "catalog_id": "basic",
             "source": (
                 "@surface account-snapshot catalog=basic\n\n"
-                "@data\n"
-                '{"renewal_value":240000}\n\n'
                 "@root\n"
                 '<Column id="root">\n'
                 '  <Text id="renewal_value">{{/renewal_value}}</Text>\n'

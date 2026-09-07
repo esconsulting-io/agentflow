@@ -72,13 +72,13 @@ def _validate_json_value(value: JsonValue, *, path: str, representative_arrays: 
         raise ValueError(f"{path} must be a finite number")
 
 
-def _parse_a2mdx_blocks(source: str) -> tuple[str, dict[str, JsonValue], str]:
+def _parse_a2mdx_blocks(source: str) -> tuple[str, str]:
     if len(source.encode()) > CUSTOM_ARTIFACT_MDX_MAX_BYTES:
         raise ValueError(f"A2MDX source cannot exceed {CUSTOM_ARTIFACT_MDX_MAX_BYTES} bytes")
     directives = list(_DIRECTIVE_RE.finditer(source))
     names = [match.group(1) for match in directives]
-    if names not in (["surface", "root"], ["surface", "data", "root"]):
-        raise ValueError("A2MDX directives must be exactly @surface, optional @data, then @root")
+    if names != ["surface", "root"]:
+        raise ValueError("A2MDX directives must be exactly @surface then @root")
     if directives[0].start() != 0:
         raise ValueError("A2MDX source must begin with @surface")
 
@@ -98,22 +98,11 @@ def _parse_a2mdx_blocks(source: str) -> tuple[str, dict[str, JsonValue], str]:
         body_end = directives[index + 1].start() if index + 1 < len(directives) else len(source)
         blocks[directive.group(1)] = source[body_start:body_end].strip("\n")
 
-    data: dict[str, JsonValue] = {}
-    if "data" in blocks:
-        try:
-            parsed_data = json.loads(blocks["data"])
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"@data block is not valid JSON: {exc}") from exc
-        if not isinstance(parsed_data, dict):
-            raise ValueError("@data block must be a JSON object")
-        data = parsed_data
-        _validate_json_value(data, path="@data")
-
     root = blocks["root"]
     if not root:
         raise ValueError("@root must contain one component tree")
     _validate_component_tree(root)
-    return surface_id, data, root
+    return surface_id, root
 
 
 def _parse_attributes(raw: str) -> dict[str, str]:
@@ -190,10 +179,9 @@ def validate_custom_artifact_mdx_definition(
         raise ValueError("A2MDX supports only catalog_id='basic'")
     if _json_size(example_data) > CUSTOM_ARTIFACT_DATA_MAX_BYTES:
         raise ValueError(f"example_data cannot exceed {CUSTOM_ARTIFACT_DATA_MAX_BYTES} bytes")
-    _surface_id, inline_data, _root = _parse_a2mdx_blocks(source)
-    merged_data = {**inline_data, **example_data}
+    _surface_id, _root = _parse_a2mdx_blocks(source)
     interpolation_paths = {match.group(1).strip() for match in _INTERPOLATION_RE.finditer(source)}
-    missing_paths = sorted(path for path in interpolation_paths if _lookup_data_path(merged_data, path) is _MISSING)
+    missing_paths = sorted(path for path in interpolation_paths if _lookup_data_path(example_data, path) is _MISSING)
     if missing_paths:
         raise ValueError(f"A2MDX interpolation paths are missing example data: {', '.join(missing_paths)}")
 
@@ -251,12 +239,6 @@ class CustomArtifactDraftState(BaseModel):
     saved_at: str | None = None
     saved_artifact_id: UUID | None = None
     assigned: StrictBool = False
-
-
-def extract_mdx_data_block(source: str) -> dict[str, JsonValue]:
-    """Return the validated inline ``@data`` object from an A2MDX document."""
-    _surface_id, data, _root = _parse_a2mdx_blocks(source)
-    return data
 
 
 def validate_custom_artifact_runtime_data(
@@ -317,7 +299,6 @@ __all__ = [
     "CustomArtifactDefinition",
     "CustomArtifactDraftState",
     "CustomArtifactMdxDocument",
-    "extract_mdx_data_block",
     "validate_custom_artifact_mdx_definition",
     "validate_custom_artifact_runtime_data",
 ]

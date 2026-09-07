@@ -77,8 +77,6 @@ def _spec(
 def _custom_mdx_source() -> str:
     return (
         "@surface account-snapshot catalog=basic\n\n"
-        "@data\n"
-        '{"renewal_value":240000}\n\n'
         "@root\n"
         '<Column id="root">\n'
         '  <Text id="renewal_value">{{/renewal_value}}</Text>\n'
@@ -813,8 +811,6 @@ async def test_update_declarative_artifact_reprojects_review_markers_and_disable
         created_by_user_id="auth0|user",
         mdx_source=(
             "@surface custom catalog=basic\n\n"
-            "@data\n"
-            '{"health":"healthy"}\n\n'
             "@root\n"
             '<Column id="root">\n'
             '  <Text id="health">{{/health}}</Text>\n'

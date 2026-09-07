@@ -146,16 +146,13 @@ def test_definition_rejects_ambiguous_or_non_finite_example_data(example_data: d
         )
 
 
-def test_definition_accepts_multi_item_inline_data() -> None:
-    source = _source().replace(
-        "@root\n",
-        '@data\n{"items":[{"label":"one"},{"label":"two"}]}\n\n@root\n',
-    )
+def test_definition_rejects_the_retired_inline_data_block() -> None:
+    source = _source().replace("@root\n", '@data\n{"health":"healthy"}\n\n@root\n')
 
-    definition = CustomArtifactDefinition.model_validate(
-        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"health": "healthy"}}
-    )
-    assert '"items":[{"label":"one"},{"label":"two"}]' in definition.mdx.source
+    with pytest.raises(ValidationError, match="exactly @surface then @root"):
+        CustomArtifactDefinition.model_validate(
+            {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"health": "healthy"}}
+        )
 
 
 def test_runtime_data_requires_exact_recursive_shape_and_types() -> None:
