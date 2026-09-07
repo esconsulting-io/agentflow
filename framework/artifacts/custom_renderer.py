@@ -165,8 +165,10 @@ def _validate_component_tree(root: str) -> dict[str, tuple[str, ...]]:
             if allowed is None or binding is None:
                 continue
             key = binding.group(1)
-            if enum_bound_keys.setdefault(key, allowed) != allowed:
-                raise ValueError(f"A2MDX data key '{key}' is bound to attributes with different allowed values")
+            shared_values = tuple(value for value in enum_bound_keys.get(key, allowed) if value in allowed)
+            if not shared_values:
+                raise ValueError(f"A2MDX data key '{key}' is bound to attributes with no common allowed values")
+            enum_bound_keys[key] = shared_values
         component_count += 1
         if component_count > _MAX_COMPONENTS:
             raise ValueError(f"A2MDX cannot contain more than {_MAX_COMPONENTS} components")

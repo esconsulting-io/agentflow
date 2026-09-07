@@ -166,7 +166,7 @@ def test_definition_rejects_one_key_bound_to_conflicting_attribute_enums() -> No
         "</Column>"
     )
 
-    with pytest.raises(ValidationError, match="bound to attributes with different allowed values"):
+    with pytest.raises(ValidationError, match="bound to attributes with no common allowed values"):
         CustomArtifactDefinition.model_validate(
             {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"health": "warning"}}
         )
@@ -269,3 +269,15 @@ def test_draft_summarizer_preserves_legacy_field_count() -> None:
     )
 
     assert summary["subtitle"] == "2 fields"
+
+
+def test_shared_enum_binding_uses_the_intersection_of_allowed_values() -> None:
+    source = (
+        "@surface centered catalog=basic\n@root\n"
+        '<Row id="row" align="{{/alignment}}" justify="{{/alignment}}">'
+        '<Text id="text">Centered</Text></Row>'
+    )
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"alignment": "center"}}
+    )
+    assert enum_bound_data_keys(definition.mdx.source) == {"alignment": ("start", "center", "end")}
