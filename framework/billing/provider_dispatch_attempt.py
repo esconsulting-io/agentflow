@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import sqlalchemy as sa
 
+from framework.billing.attempt_evidence import prepare_attempt_in_session, transition_attempt_in_session
+from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.billing.execution_charges import request_ceiling_charge
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
@@ -23,7 +25,6 @@ HANDLER_PROVIDER_DISPATCH_ATTEMPT = "provider_dispatch_attempt"
 HANDLER_RELEASE_LLM_BUDGET_RESERVATIONS = "release_llm_budget_reservations"
 PROVIDER_DISPATCH_ATTEMPT_SCHEMA = "provider-dispatch-attempt/v2"
 STALE_DISPATCH_ERROR_TYPE = "ProviderDispatchAttemptStale"
-_STALE_AFTER = timedelta(hours=24)
 _PHASE_PRE_DISPATCH = "pre_dispatch"
 _PHASE_DISPATCHABLE = "dispatchable"
 _CEILING_PRICING_VERSION = "budget-reservation-ceiling"
@@ -31,10 +32,11 @@ _CEILING_PRICING_VERSION = "budget-reservation-ceiling"
 
 @dataclass(frozen=True)
 class ProviderDispatchAttempt:
-    outbox_id: str
+    attempt_id: str
     tenant_id: str
     usage_event_key: str
     price_snapshot: AttemptPriceSnapshot | None = None
+    funding: AttemptFundingEvidence | None = None
 
 
 def _decode_payload(
@@ -99,6 +101,7 @@ async def arm_provider_dispatch_attempt(
     budget_reservation_release: dict[str, Any] | None,
     dispatch_evidence: dict[str, Any],
     now: datetime | None = None,
+    dispatchable: bool = False,
 ) -> ProviderDispatchAttempt | None:
     """Commit reservation ownership before the provider can receive a request."""
     if tenant_id is None:
@@ -115,28 +118,37 @@ async def arm_provider_dispatch_attempt(
         "dispatch_evidence": dict(dispatch_evidence),
     }
     *_decoded, snapshot = _decode_payload(payload)
+    funding = (
+        AttemptFundingEvidence.model_validate(dispatch_evidence["funding"]) if "funding" in dispatch_evidence else None
+    )
+    if funding is not None and funding.tenant_id != tenant_id:
+        raise ValueError("Attempt funding tenant does not match dispatch tenant")
 
     async def _arm() -> str:
         database = await get_database()
         async with database.async_session_factory() as session:
-            outbox_id = await enqueue_outbox_in_session(session, HANDLER_PROVIDER_DISPATCH_ATTEMPT, payload)
-            await session.execute(
-                sa.text("UPDATE persistence_outbox SET next_retry_at = :stale_at WHERE id = :id"),
-                {"id": outbox_id, "stale_at": created_at.astimezone(timezone.utc) + _STALE_AFTER},
+            attempt_id = await prepare_attempt_in_session(
+                session,
+                tenant_id=tenant_id,
+                usage_event_key=payload["usage_event_key"],
+                evidence=payload,
+                created_at=created_at,
+                dispatchable=dispatchable,
             )
             await session.commit()
-        return outbox_id
+        return attempt_id
 
     if get_current_tenant() == tenant_id:
-        outbox_id = await _arm()
+        attempt_id = await _arm()
     else:
         async with tenant_context(tenant_id):
-            outbox_id = await _arm()
+            attempt_id = await _arm()
     return ProviderDispatchAttempt(
-        outbox_id=outbox_id,
+        attempt_id=attempt_id,
         tenant_id=tenant_id,
         usage_event_key=payload["usage_event_key"],
         price_snapshot=snapshot,
+        funding=funding,
     )
 
 
@@ -146,31 +158,14 @@ async def mark_provider_dispatch_attempt_dispatchable(attempt: ProviderDispatchA
     async def _mark() -> None:
         database = await get_database()
         async with database.async_session_factory() as session:
-            row = await session.execute(
-                sa.text(
-                    """
-                    UPDATE persistence_outbox
-                    SET payload = jsonb_set(
-                        jsonb_set(payload, '{phase}', CAST(:phase AS jsonb), false),
-                        '{dispatched_at}',
-                        to_jsonb(now()::text),
-                        true
-                    )
-                    WHERE id = :id
-                      AND handler = :handler
-                      AND payload->>'phase' = :expected_phase
-                    RETURNING id
-                    """
-                ),
-                {
-                    "id": attempt.outbox_id,
-                    "handler": HANDLER_PROVIDER_DISPATCH_ATTEMPT,
-                    "phase": '"dispatchable"',
-                    "expected_phase": _PHASE_PRE_DISPATCH,
-                },
+            await transition_attempt_in_session(
+                session,
+                attempt_id=attempt.attempt_id,
+                tenant_id=attempt.tenant_id,
+                usage_event_key=attempt.usage_event_key,
+                phase="dispatchable",
+                payload={},
             )
-            if row.scalar_one_or_none() is None:
-                raise RuntimeError("Provider dispatch attempt could not become dispatchable")
             await session.commit()
 
     if get_current_tenant() == attempt.tenant_id:
@@ -181,19 +176,27 @@ async def mark_provider_dispatch_attempt_dispatchable(attempt: ProviderDispatchA
 
 
 async def cancel_provider_dispatch_attempt(attempt: ProviderDispatchAttempt, *, any_phase: bool = False) -> None:
-    """Remove a dispatch intent; ambiguous outcomes are not recorded as spend."""
+    """Retain a proven no-spend cancellation; never erase dispatched evidence."""
 
     async def _cancel() -> None:
         database = await get_database()
         async with database.async_session_factory() as session:
-            phase_clause = "" if any_phase else " AND payload->>'phase' = :phase"
-            await session.execute(
-                sa.text("DELETE FROM persistence_outbox WHERE id = :id AND handler = :handler" + phase_clause),
-                {
-                    "id": attempt.outbox_id,
-                    "handler": HANDLER_PROVIDER_DISPATCH_ATTEMPT,
-                    "phase": _PHASE_PRE_DISPATCH,
-                },
+            if not any_phase:
+                phase = (
+                    await session.execute(
+                        sa.text("SELECT phase FROM provider_attempt_evidence WHERE attempt_id = :id FOR UPDATE"),
+                        {"id": attempt.attempt_id},
+                    )
+                ).scalar_one()
+                if phase not in {_PHASE_PRE_DISPATCH, "rejected"}:
+                    raise ValueError("Cannot cancel a potentially dispatched attempt without no-spend proof")
+            await transition_attempt_in_session(
+                session,
+                attempt_id=attempt.attempt_id,
+                tenant_id=attempt.tenant_id,
+                usage_event_key=attempt.usage_event_key,
+                phase="rejected",
+                payload={"reason": "provider_rejected" if any_phase else "cancelled_before_dispatch"},
             )
             await session.commit()
 
@@ -207,11 +210,35 @@ async def cancel_provider_dispatch_attempt(attempt: ProviderDispatchAttempt, *, 
 async def prepare_provider_dispatch_finalization_in_session(
     session: Any,
     attempt: ProviderDispatchAttempt,
-) -> None:
-    await session.execute(
-        sa.text("DELETE FROM persistence_outbox WHERE id = :id AND handler = :handler"),
-        {"id": attempt.outbox_id, "handler": HANDLER_PROVIDER_DISPATCH_ATTEMPT},
+    payload: dict[str, Any],
+) -> bool:
+    event = LlmUsageOutboxPayload.decode(payload)
+    if event.tenant_name != attempt.tenant_id or event.usage_event_key != attempt.usage_event_key:
+        raise ValueError("Attempt outcome identity mismatch")
+    return await transition_attempt_in_session(
+        session,
+        attempt_id=attempt.attempt_id,
+        tenant_id=attempt.tenant_id,
+        usage_event_key=attempt.usage_event_key,
+        phase="settled" if event.execution_charge is not None else "rejected",
+        payload=payload,
     )
+
+
+async def record_provider_dispatch_unknown(attempt: ProviderDispatchAttempt, *, reason: str) -> None:
+    """Keep uncertain exposure durable, without manufacturing a usage charge."""
+    async with tenant_context(attempt.tenant_id):
+        database = await get_database()
+        async with database.async_session_factory() as session:
+            await transition_attempt_in_session(
+                session,
+                attempt_id=attempt.attempt_id,
+                tenant_id=attempt.tenant_id,
+                usage_event_key=attempt.usage_event_key,
+                phase="unknown",
+                payload={"reason": reason},
+            )
+            await session.commit()
 
 
 def _stale_dispatch_ceiling_event(
@@ -361,5 +388,6 @@ __all__ = [
     "cancel_provider_dispatch_attempt",
     "mark_provider_dispatch_attempt_dispatchable",
     "prepare_provider_dispatch_finalization_in_session",
+    "record_provider_dispatch_unknown",
     "release_stale_provider_dispatch_attempt",
 ]

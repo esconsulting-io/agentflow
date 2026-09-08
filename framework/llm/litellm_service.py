@@ -87,7 +87,8 @@ from config.settings import (
     REDIS_URL,
     settings,
 )
-from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
+from framework.billing.attempt_funding import AttemptFundingEvidence
+from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot, snapshot_provider_rate_card
 from framework.billing.bedrock_billing_dimensions import (
     BedrockBillingDimensionError,
     bedrock_billing_dimensions,
@@ -118,9 +119,8 @@ from framework.billing.pricing import (
 from framework.billing.provider_dispatch_attempt import (
     ProviderDispatchAttempt,
     arm_provider_dispatch_attempt,
-    cancel_provider_dispatch_attempt,
-    mark_provider_dispatch_attempt_dispatchable,
     prepare_provider_dispatch_finalization_in_session,
+    record_provider_dispatch_unknown,
 )
 from framework.billing.provider_rate_cards import (
     DYNAMIC_PROVIDER_RATE_DIMENSIONS,
@@ -2621,7 +2621,9 @@ async def _record_failed_provider_attempt(
         # failed. Keep the durable dispatch evidence and delegated admission
         # hold until its stale-attempt lifecycle runs; booking a local estimate
         # or erasing the attempt would both misstate exact execution spend.
-        del provider_request_id, budget_reservations, provider_dispatch_attempt
+        if provider_dispatch_attempt is not None:
+            await record_provider_dispatch_unknown(provider_dispatch_attempt, reason=error_type)
+        del provider_request_id, budget_reservations
         return False
     return await _record_llm_usage_event(
         tenant_id=tenant_id,
@@ -3137,9 +3139,12 @@ def _rate_card_accounting_model_name(
     """Resolve served-model evidence within the request's captured rate card."""
     if charge_plan is None or charge_plan.rate_card is None:
         return model
-    candidate = (
-        bedrock_pricing_model_id(model) if get_model_provider(model, default=None) == BEDROCK_PROVIDER_ID else model
-    )
+    candidate = model
+    if charge_plan.rate_card.provider == BEDROCK_PROVIDER_ID:
+        # LiteLLM returns AWS-native profile IDs without its routing prefix.
+        # Use the captured provider, not registry inference from response text.
+        qualified_model = model if "/" in model else f"bedrock/{model}"
+        candidate = bedrock_pricing_model_id(qualified_model)
     try:
         return canonical_provider_rate_card_model_id(
             rate_card=charge_plan.rate_card,
@@ -4089,6 +4094,15 @@ async def record_llm_usage_event(
     captured_snapshot = provider_dispatch_attempt.price_snapshot if provider_dispatch_attempt is not None else None
     if provider_dispatch_attempt is not None and provider_dispatch_attempt.usage_event_key != usage_event_key:
         raise LLMUsageAccountingError("Provider dispatch attempt does not match the usage event key")
+    if provider_dispatch_attempt is not None and provider_dispatch_attempt.tenant_id != tenant_id:
+        raise LLMUsageAccountingError("Provider dispatch attempt does not match the usage tenant")
+    if (
+        provider_dispatch_attempt is not None
+        and isinstance(execution_charge, ExecutionCharge)
+        and execution_charge.source == "estimated_ceiling"
+    ):
+        await record_provider_dispatch_unknown(provider_dispatch_attempt, reason="estimated_charge_not_measured")
+        return False
     if success and not billable:
         require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
         raise LLMUsageAccountingError("Successful LLM usage requires a complete ExecutionCharge")
@@ -4131,6 +4145,13 @@ async def record_llm_usage_event(
         # stamp the rate snapshot in effect when the row is written.
         pricing_version = get_pricing_version()
     canonical_model = get_canonical_model_id(served_model_name or model) or served_model_name or model
+    if captured_snapshot is not None and captured_snapshot.provider == BEDROCK_PROVIDER_ID:
+        # The usage calculator returns the foundation-model pricing key, but
+        # retained evidence identifies the actual dispatch profile. Keep that
+        # identity only after proving both resolve to the same pricing model.
+        qualified_model = canonical_model if "/" in canonical_model else f"bedrock/{canonical_model}"
+        if bedrock_pricing_model_id(qualified_model) == bedrock_pricing_model_id(captured_snapshot.model_name):
+            canonical_model = captured_snapshot.model_name
     canonical_requested_model = (
         get_canonical_model_id(requested_model_name) or requested_model_name if requested_model_name else None
     )
@@ -4151,7 +4172,12 @@ async def record_llm_usage_event(
         event_metadata[BUDGET_RESERVATION_METADATA_KEY] = {"budget_reservations": reservation_identities}
     usage_event = LlmUsageOutboxPayload(
         usage_event_key=usage_event_key or f"llm_usage_{uuid.uuid4().hex}",
-        created_at=event_created_at or datetime.now(timezone.utc),
+        created_at=event_created_at
+        or (
+            provider_dispatch_attempt.funding.captured_at
+            if provider_dispatch_attempt is not None and provider_dispatch_attempt.funding is not None
+            else datetime.now(timezone.utc)
+        ),
         tenant_name=tenant_id,
         user_id=resolve_usage_user_id(context),
         principal_type=get_usage_principal_type(),
@@ -4187,6 +4213,8 @@ async def record_llm_usage_event(
         resolved_model_name=canonical_resolved_model,
         served_model_name=canonical_served_model or canonical_model,
     )
+    if provider_dispatch_attempt is not None and provider_dispatch_attempt.funding is not None:
+        usage_event = provider_dispatch_attempt.funding.attribute(usage_event)
     payload = usage_event.to_payload()
     if provider_budget_attempt is not None:
         try:
@@ -4281,9 +4309,20 @@ async def arm_provider_dispatch_accounting(
     request_params: Mapping[str, Any] | None = None,
     requested_model_name: str | None = None,
     resolved_model_name: str | None = None,
+    context: Any | None = None,
 ) -> ProviderDispatchAttempt | None:
     if tenant_id is None:
         return None
+    principal = get_auth_principal()
+    if principal is not None and principal.tenant_name != tenant_id:
+        raise LLMUsageAccountingError("Provider dispatch tenant does not match the authenticated principal")
+    funding = AttemptFundingEvidence(
+        tenant_id=tenant_id,
+        captured_at=datetime.now(timezone.utc),
+        context=_budget_context_for_provider_attempt(context),
+        user_id=get_usage_principal_id(),
+        principal_type=get_usage_principal_type(),
+    )
     reservations = _budget_reservation_identities(budget_reservations)
     if config_settings.AGENTFLOW_CONTROL_DATABASE_URL and charge_plan is None:
         raise LLMUsageAccountingError("Provider dispatch evidence requires a captured charge plan")
@@ -4298,6 +4337,18 @@ async def arm_provider_dispatch_accounting(
     billing_scope_id = charge_plan.billing_scope_id if charge_plan is not None else "local-development"
     credential_version_id = charge_plan.credential_version_id if charge_plan is not None else "local-development"
     reservation_ceiling = _budget_reservation_ceiling(budget_reservations)
+    if price_snapshot is None and charge_plan is not None and charge_plan.rate_card is not None:
+        # Preserve the selected ES-258 prices before dispatch, not a later
+        # control-DB lookup. Legacy fixed reservations are NOT certified
+        # worst-case bounds; Redis admission must not treat them as such.
+        price_snapshot = snapshot_provider_rate_card(
+            rate_card=charge_plan.rate_card,
+            model_name=canonical_model,
+            operation=charge_plan.operation,
+            request_dimensions=charge_plan.request_dimensions,
+            ceiling_usd=Decimal(reservation_ceiling) if reservation_ceiling is not None else Decimal(0),
+            conservative=False,
+        )
     if price_snapshot is not None and (
         price_snapshot.provider != provider
         or price_snapshot.model_name != canonical_model
@@ -4318,7 +4369,9 @@ async def arm_provider_dispatch_accounting(
         tenant_id=tenant_id,
         usage_event_key=usage_event_key,
         budget_reservation_release=release_payload,
+        dispatchable=True,
         dispatch_evidence={
+            "funding": funding.model_dump(mode="json", by_alias=True),
             "provider": provider,
             "model_name": canonical_model,
             "requested_model_name": canonical_requested_model or canonical_model,
@@ -4332,21 +4385,13 @@ async def arm_provider_dispatch_accounting(
             "credential_version_id": credential_version_id,
             "principal_type": get_usage_principal_type(),
             "rate_card_id": charge_plan.rate_card_id if charge_plan is not None else None,
-            # Snapshot-bearing attempts settle stale dispatches from their
-            # immutable ceiling. Older attempts and the ES-260 rollout still
-            # use this reservation ceiling as the durable fallback authority.
+            # Exposure evidence only: uncertainty is never measured spend.
             "reservation_ceiling_usd": reservation_ceiling,
             "price_snapshot": price_snapshot.to_payload() if price_snapshot is not None else None,
             "provider_request_id": provider_request_id,
             "request_digest": _provider_request_digest(request_params or {"model": canonical_model}),
         },
     )
-    if attempt is not None:
-        try:
-            await mark_provider_dispatch_attempt_dispatchable(attempt)
-        except (asyncio.CancelledError, Exception):
-            await await_cancellation_safe(cancel_provider_dispatch_attempt(attempt))
-            raise
     if attempt is not None and budget_reservations is not None:
         budget_reservations.release_delegated = True
     return attempt
@@ -4371,10 +4416,13 @@ async def _enqueue_llm_usage_event_payload(
             else:
                 database = await get_database()
                 async with database.async_session_factory() as session:
-                    await prepare_provider_dispatch_finalization_in_session(
+                    changed = await prepare_provider_dispatch_finalization_in_session(
                         session,
                         provider_dispatch_attempt,
+                        payload,
                     )
+                    if not changed:
+                        return True
                     outbox_id = await enqueue_outbox_in_session(session, HANDLER_RECORD_LLM_USAGE, payload)
                     await session.commit()
                 schedule_outbox_apply(outbox_id, HANDLER_RECORD_LLM_USAGE, payload)
@@ -6739,6 +6787,7 @@ class LiteLLMService:
         # legitimate long reasoning, so only chunks *after* the first are
         # held to ``LLM_STREAM_IDLE_TIMEOUT``.
         stream_iter = stream_generator.__aiter__()
+        stream_exhausted = False
         seen_first_chunk = False
         preserve_terminal_billing = provider_dispatch_attempt is not None
         try:
@@ -6763,6 +6812,7 @@ class LiteLLMService:
                         )
                         downstream_cancelled = False
                 except StopAsyncIteration:
+                    stream_exhausted = True
                     break
                 provider_chunk_count += 1
                 provider_chunk_started_at = datetime.now(timezone.utc)
@@ -7008,7 +7058,10 @@ class LiteLLMService:
             logger.error(f"Streaming failed for model '{model}': {_redact_provider_diagnostic(stream_error)}")
             raise
         finally:
-            if preserve_terminal_billing and not provider_charge_final:
+            # Normal exhaustion already consumed all available evidence and
+            # may have closed the slot-owned provider. Drain only early exits;
+            # reading an exhausted LiteLLM wrapper again can read a closed body.
+            if preserve_terminal_billing and not provider_charge_final and not stream_exhausted:
 
                 async def _drain_terminal_billing() -> None:
                     nonlocal provider_chunk_count, last_provider_chunk_perf, provider_charge_final
@@ -7867,6 +7920,7 @@ class LiteLLMService:
                                     )
                                     await _mark_provider_budget_attempt_started(provider_budget_attempt)
                                     provider_dispatch_attempt = await arm_provider_dispatch_accounting(
+                                        context=context,
                                         tenant_id=tenant_id,
                                         model=target_model,
                                         usage_event_key=provider_event_key,
@@ -8073,6 +8127,7 @@ class LiteLLMService:
                             attempt_params = dict(litellm_params)
                             provider_request_id = attach_provider_request_correlation(attempt_params, target_model)
                             provider_dispatch_attempt = await arm_provider_dispatch_accounting(
+                                context=context,
                                 tenant_id=tenant_id,
                                 model=target_model,
                                 usage_event_key=usage_event_key,
@@ -9936,6 +9991,7 @@ class LiteLLMService:
                             request_params = dict(params)
                             provider_request_id = attach_provider_request_correlation(request_params, target_model)
                             provider_dispatch_attempt = await arm_provider_dispatch_accounting(
+                                context=context,
                                 tenant_id=tenant_id,
                                 model=target_model,
                                 usage_event_key=usage_event_key,
@@ -10377,6 +10433,7 @@ class LiteLLMService:
                                 provider_request_id = attach_provider_request_correlation(request_params, target_model)
                                 provider_request_id_for_failure = provider_request_id
                                 provider_dispatch_attempt = await arm_provider_dispatch_accounting(
+                                    context=context,
                                     tenant_id=tenant_id,
                                     model=target_model,
                                     usage_event_key=provider_event_key,

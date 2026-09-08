@@ -6,11 +6,10 @@ precisely what a crashed pod does not get. These tests run the arming half in a
 real subprocess that kills itself with no unwinding at all, then bring up a
 second process against the same database and ask what is still there.
 
-The invariant is one-directional. A request that reached the provider may have
-been billed, so its accounting intent has to be durable *before* dispatch and
-has to converge to a charge afterwards even though no outcome ever came back.
-Losing it under-reports spend; recording it twice over-charges the tenant. Both
-are pinned here.
+A request that reached the provider may have been billed, so its intent must
+be durable before dispatch. Legacy outbox fixtures retain their existing
+estimated-charge recovery for rolling upgrades. New dispatches retain unresolved
+evidence without inventing measured spend; recovery is a separate delivery step.
 """
 
 from __future__ import annotations
@@ -478,14 +477,14 @@ async def test_the_provider_is_reached_only_after_the_intent_is_durable(
             row = (
                 (
                     await session.execute(
-                        sa.text("SELECT payload FROM persistence_outbox WHERE id = :id AND handler = :handler"),
-                        {"id": outbox_id, "handler": HANDLER_PROVIDER_DISPATCH_ATTEMPT},
+                        sa.text("SELECT phase, usage_event_key FROM provider_attempt_evidence WHERE attempt_id = :id"),
+                        {"id": outbox_id},
                     )
                 )
                 .mappings()
                 .one()
             )
-        assert row["payload"]["phase"] == "dispatchable"
-        assert row["payload"]["usage_event_key"] == usage_event_key
+        assert row["phase"] == "dispatchable"
+        assert row["usage_event_key"] == usage_event_key
     finally:
         await _cleanup(usage_event_key)

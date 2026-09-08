@@ -52,6 +52,61 @@ from framework.llm.model_registry import get_default_enabled_model_ids
 
 Base = declarative_base()
 
+# Retained attempt facts and append-only transitions, not delivery queue rows.
+provider_attempt_evidence = sa.Table(
+    "provider_attempt_evidence",
+    Base.metadata,
+    Column("attempt_id", postgresql.UUID, primary_key=True),
+    Column("tenant_name", Text, nullable=False),
+    Column("usage_event_key", Text, nullable=False, unique=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("phase", Text, nullable=False),
+    Column("provider", Text, nullable=False),
+    Column("model_name", Text, nullable=False),
+    Column("budget_provider", Text),
+    Column("budget_subject_key", Text),
+    Column("attribution_subject_key", Text),
+    Column("budget_period_start", sa.Date, nullable=False),
+    Column("reserved_ceiling_usd", sa.Numeric),
+    Column("evidence", JSONB, nullable=False),
+    Column("evidence_digest", Text, nullable=False),
+    CheckConstraint("tenant_name <> '' AND tenant_name = btrim(tenant_name)"),
+    CheckConstraint("usage_event_key <> ''"),
+    CheckConstraint("phase IN ('pre_dispatch', 'dispatchable', 'unknown', 'settled', 'rejected')"),
+    CheckConstraint("reserved_ceiling_usd >= 0 AND reserved_ceiling_usd < 'Infinity'::numeric"),
+    CheckConstraint("jsonb_typeof(evidence) = 'object'"),
+    CheckConstraint("evidence_digest ~ '^[0-9a-f]{64}$'"),
+    Index(
+        "provider_attempt_evidence_open_idx",
+        "tenant_name",
+        "created_at",
+        "attempt_id",
+        postgresql_where=sa.text("phase IN ('pre_dispatch', 'dispatchable', 'unknown')"),
+    ),
+    Index(
+        "provider_attempt_evidence_funder_idx",
+        "tenant_name",
+        "budget_subject_key",
+        "budget_period_start",
+        "attempt_id",
+    ),
+)
+provider_attempt_transitions = sa.Table(
+    "provider_attempt_transitions",
+    Base.metadata,
+    Column(
+        "attempt_id",
+        postgresql.UUID,
+        ForeignKey("provider_attempt_evidence.attempt_id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column("phase", Text, primary_key=True),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("payload", JSONB, nullable=False),
+    CheckConstraint("phase IN ('dispatchable', 'unknown', 'settled', 'rejected')"),
+    CheckConstraint("jsonb_typeof(payload) = 'object'"),
+)
+
 # Rebuildable reporting derivatives. SQL workers replace a whole closed day;
 # these are Tables rather than ORM entities because buckets have no row identity.
 usage_summary_state = sa.Table(
@@ -3528,6 +3583,16 @@ class LLMUsageEvent(Base):
     )
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     tenant_name = Column(Text, nullable=False)
+    provider_attempt_id = Column(
+        postgresql.UUID(as_uuid=True),
+        ForeignKey(
+            "provider_attempt_evidence.attempt_id",
+            name="llm_usage_events_provider_attempt_fk",
+            ondelete="RESTRICT",
+            use_alter=True,
+        ),
+        nullable=True,
+    )
     user_id = Column(Text, nullable=True)
     principal_type = Column(Text, nullable=False)
     agent_id = Column(Text, nullable=True)

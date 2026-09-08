@@ -6,7 +6,9 @@ import pytest
 from framework.billing import provider_dispatch_attempt as dispatch
 from framework.billing.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
+from framework.budget.context import BudgetContext, BudgetSubject
 from framework.llm import litellm_service
+from framework.observability.usage_context import LLMUsageContext
 
 pytestmark = pytest.mark.unit
 
@@ -213,15 +215,13 @@ async def test_stale_dispatchable_attempt_without_a_bound_stays_parked(
 async def test_dispatch_arm_delegates_live_reservation_without_releasing_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    attempt = dispatch.ProviderDispatchAttempt(outbox_id="dispatch-1", tenant_id="tenant-a", usage_event_key="usage-1")
+    attempt = dispatch.ProviderDispatchAttempt(attempt_id="dispatch-1", tenant_id="tenant-a", usage_event_key="usage-1")
     reservations = litellm_service._BudgetReservationBundle(
         tenant=litellm_service._BudgetReservation("tenant-budget", Decimal("0.25"), "reservation-1")
     )
     arm = AsyncMock(return_value=attempt)
-    mark = AsyncMock()
     release = AsyncMock()
     monkeypatch.setattr(litellm_service, "arm_provider_dispatch_attempt", arm)
-    monkeypatch.setattr(litellm_service, "mark_provider_dispatch_attempt_dispatchable", mark)
     monkeypatch.setattr(litellm_service, "_adjust_budget_counter_with_retry_or_raise", release)
 
     result = await litellm_service.arm_provider_dispatch_accounting(
@@ -238,14 +238,24 @@ async def test_dispatch_arm_delegates_live_reservation_without_releasing_it(
             "api_key": "sk-provider-secret",
             "messages": [{"role": "user", "content": "sensitive prompt"}],
         },
+        context=LLMUsageContext(
+            budget_context=BudgetContext(
+                provider="xplor",
+                funder_subject=BudgetSubject(provider="xplor", subject_type="hq_pool", subject_id="hq-a"),
+                attribution_subject=BudgetSubject(provider="xplor", subject_type="account", subject_id="account-a"),
+            )
+        ),
     )
 
     assert result is attempt
     release.assert_not_awaited()
-    mark.assert_awaited_once_with(attempt)
+    assert arm.await_args.kwargs["dispatchable"] is True
     assert reservations.release_delegated is True
     assert arm.await_args.kwargs["budget_reservation_release"] == _release_payload()
     evidence = arm.await_args.kwargs["dispatch_evidence"]
+    assert evidence["funding"]["tenant_id"] == "tenant-a"
+    assert evidence["funding"]["context"]["funderSubject"]["subjectId"] == "hq-a"
+    assert evidence["funding"]["context"]["attributionSubject"]["subjectId"] == "account-a"
     assert evidence["provider"] == "openai"
     assert evidence["model_name"] == "openai/gpt-5.4-mini"
     assert evidence["requested_model_name"] == "openai/chat-latest"
@@ -264,15 +274,15 @@ async def test_dispatch_arm_delegates_live_reservation_without_releasing_it(
 async def test_ambiguous_provider_failure_preserves_dispatch_evidence_and_hold_without_usage(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    attempt = dispatch.ProviderDispatchAttempt(outbox_id="dispatch-1", tenant_id="tenant-a", usage_event_key="usage-1")
+    attempt = dispatch.ProviderDispatchAttempt(attempt_id="dispatch-1", tenant_id="tenant-a", usage_event_key="usage-1")
     reservations = litellm_service._BudgetReservationBundle(
         tenant=litellm_service._BudgetReservation("tenant-budget", Decimal("0.25"), "reservation-1"),
         release_delegated=True,
     )
-    cancel = AsyncMock()
+    unknown = AsyncMock()
     release = AsyncMock(return_value=True)
     record = AsyncMock()
-    monkeypatch.setattr(litellm_service, "cancel_provider_dispatch_attempt", cancel)
+    monkeypatch.setattr(litellm_service, "record_provider_dispatch_unknown", unknown)
     monkeypatch.setattr(litellm_service, "_release_budget_reservation_bundle", release)
     monkeypatch.setattr(litellm_service, "_record_llm_usage_event", record)
 
@@ -290,6 +300,6 @@ async def test_ambiguous_provider_failure_preserves_dispatch_evidence_and_hold_w
     )
 
     assert recorded is False
-    cancel.assert_not_awaited()
+    unknown.assert_awaited_once_with(attempt, reason="TimeoutError")
     release.assert_not_awaited()
     record.assert_not_awaited()

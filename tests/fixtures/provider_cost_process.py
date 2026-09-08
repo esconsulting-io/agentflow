@@ -15,8 +15,7 @@ import sqlalchemy as sa
 
 from framework.billing.provider_dispatch_attempt import (
     HANDLER_PROVIDER_DISPATCH_ATTEMPT,
-    arm_provider_dispatch_attempt,
-    mark_provider_dispatch_attempt_dispatchable,
+    PROVIDER_DISPATCH_ATTEMPT_SCHEMA,
 )
 from framework.database.connection import close_database, tenant_context
 from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE, register_default_outbox_handlers
@@ -34,17 +33,12 @@ async def _responses_provider_crash(*, tenant: str, usage_event_key: str, **_kwa
                 await session.execute(
                     sa.text(
                         """
-                    SELECT id, payload->>'phase' AS phase
-                    FROM persistence_outbox
-                    WHERE handler = :handler
-                      AND COALESCE(
-                            payload->>'usage_event_key',
-                            payload->'uncertain_usage'->>'usage_event_key'
-                          ) = :usage_event_key
+                    SELECT attempt_id AS id, phase FROM provider_attempt_evidence
+                    WHERE tenant_name = :tenant AND usage_event_key = :usage_event_key
                     """
                     ),
                     {
-                        "handler": HANDLER_PROVIDER_DISPATCH_ATTEMPT,
+                        "tenant": tenant,
                         "usage_event_key": usage_event_key,
                     },
                 )
@@ -71,16 +65,21 @@ async def _run(action: str, tenant: str, payload_path: Path | None) -> None:
             if payload_path is None:
                 raise ValueError("arm-dispatch-crash requires --payload")
             payload = json.loads(payload_path.read_text())
-            attempt = await arm_provider_dispatch_attempt(
-                tenant_id=tenant,
-                usage_event_key=str(payload["usage_event_key"]),
-                budget_reservation_release=payload.get("budget_reservation_release"),
-                dispatch_evidence=dict(payload["dispatch_evidence"]),
+            # Simulate a pending old-release v2 intent during rolling upgrade.
+            # New attempts use retained evidence, not this legacy recovery job.
+            outbox_id = await enqueue_outbox(
+                HANDLER_PROVIDER_DISPATCH_ATTEMPT,
+                {
+                    "schema_version": PROVIDER_DISPATCH_ATTEMPT_SCHEMA,
+                    "phase": "dispatchable",
+                    "tenant_id": tenant,
+                    "usage_event_key": str(payload["usage_event_key"]),
+                    "budget_reservation_release": payload.get("budget_reservation_release"),
+                    "dispatch_evidence": dict(payload["dispatch_evidence"]),
+                },
+                apply_inline=False,
             )
-            if attempt is None:
-                raise RuntimeError("dispatch attempt was not armed")
-            await mark_provider_dispatch_attempt_dispatchable(attempt)
-            print(f"armed={attempt.outbox_id}", flush=True)
+            print(f"armed={outbox_id}", flush=True)
             # A hard exit: no atexit hooks, no cancellation, no flush of any
             # in-memory accounting. Only what is already durable survives.
             os._exit(91)

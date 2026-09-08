@@ -6,6 +6,7 @@ import asyncio
 import base64
 from datetime import datetime, timezone
 from decimal import Decimal
+import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -20,7 +21,6 @@ from framework.billing.provider_dispatch_attempt import (
     arm_provider_dispatch_attempt,
     cancel_provider_dispatch_attempt,
     mark_provider_dispatch_attempt_dispatchable,
-    prepare_provider_dispatch_finalization_in_session,
 )
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.control_database import close_control_database
@@ -61,7 +61,7 @@ pytestmark = [
 
 PROVIDER_REPORTED_COST = Decimal("0.1234567891234567890123456789")
 OPENROUTER_MODEL = "openrouter/poolside/laguna-s-2.1"
-TEST_REDIS_URL = "redis://127.0.0.1:6379/15"
+TEST_REDIS_URL = os.getenv("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
 
 
 def _receipt_charge_plan(model: str) -> ProviderChargePlan:
@@ -569,6 +569,12 @@ async def test_month_spend_counter_keeps_the_ledger_cost_to_full_precision(proce
 async def test_provider_dispatch_attempt_lifecycle_is_durable_and_phase_fenced(processing_tenant: str) -> None:
     usage_event_key = f"usage_dispatch_lifecycle_{uuid4().hex}"
     dispatch_evidence = {
+        "funding": {
+            "tenant_id": processing_tenant,
+            "captured_at": datetime.now(timezone.utc).isoformat(),
+            "context": None,
+            "principal_type": "system",
+        },
         "provider": "openai",
         "model_name": "openai/gpt-5.4",
         "operation": "chat_completion",
@@ -598,39 +604,27 @@ async def test_provider_dispatch_attempt_lifecycle_is_durable_and_phase_fenced(p
     async def phase() -> str | None:
         async with database.async_session_factory() as session:
             return await session.scalar(
-                sa.text("SELECT payload ->> 'phase' FROM persistence_outbox WHERE id = :id"),
-                {"id": attempt.outbox_id},
+                sa.text("SELECT phase FROM provider_attempt_evidence WHERE attempt_id = :id"),
+                {"id": attempt.attempt_id},
             )
 
     assert await phase() == "pre_dispatch"
     await mark_provider_dispatch_attempt_dispatchable(attempt)
     assert await phase() == "dispatchable"
 
-    # A normal pre-dispatch cancellation cannot erase an attempt after the
-    # provider boundary is armed; only an explicit ambiguous-outcome cleanup can.
-    await cancel_provider_dispatch_attempt(attempt)
+    # A dispatched attempt requires explicit no-spend proof; it is never erased.
+    with pytest.raises(ValueError, match="no-spend proof"):
+        await cancel_provider_dispatch_attempt(attempt)
     assert await phase() == "dispatchable"
     await cancel_provider_dispatch_attempt(attempt, any_phase=True)
-    assert await phase() is None
-
-    finalized = await arm_provider_dispatch_attempt(
-        tenant_id=processing_tenant,
-        usage_event_key=f"{usage_event_key}:finalized",
-        budget_reservation_release=None,
-        dispatch_evidence=dispatch_evidence,
-    )
-    assert finalized is not None
-    await mark_provider_dispatch_attempt_dispatchable(finalized)
-    async with database.async_session_factory() as session:
-        await prepare_provider_dispatch_finalization_in_session(session, finalized)
-        await session.commit()
+    assert await phase() == "rejected"
     async with database.async_session_factory() as session:
         assert (
             await session.scalar(
-                sa.text("SELECT count(*) FROM persistence_outbox WHERE id = :id"),
-                {"id": finalized.outbox_id},
+                sa.text("SELECT count(*) FROM provider_attempt_transitions WHERE attempt_id = :id"),
+                {"id": attempt.attempt_id},
             )
-            == 0
+            == 2
         )
 
 

@@ -9,6 +9,7 @@ from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 from typing import Any
 
+from framework.billing.bedrock_billing_dimensions import bedrock_pricing_model_id
 from framework.billing.canonical_json import canonical_json_digest
 from framework.billing.execution_charges import BillableLineItem, canonical_decimal, require_exact_string
 from framework.billing.pricing import conservative_cache_rate
@@ -302,9 +303,12 @@ def snapshot_provider_rate_card(
     """Copy the applicable part of a rate card into tenant-local attempt evidence."""
 
     exact_operation = require_exact_string(operation, field_name="operation")
+    # Bedrock cards use foundation-model keys; routing remains a separate
+    # price dimension. Preserve the actual dispatch profile in the snapshot.
+    pricing_model = bedrock_pricing_model_id(model_name) if rate_card.provider == "bedrock" else model_name
     exact_model = canonical_provider_rate_card_model_id(
         rate_card=rate_card,
-        model=model_name,
+        model=pricing_model,
         operation=exact_operation,
     )
     dimensions = dict(_exact_dimensions(request_dimensions, field_name="request_dimensions"))

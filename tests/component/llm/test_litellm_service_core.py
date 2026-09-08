@@ -2977,7 +2977,7 @@ async def test_record_llm_usage_event_rejects_a_dispatch_attempt_for_another_eve
     from framework.llm.litellm_service import LLMUsageAccountingError, record_llm_usage_event
 
     attempt = ProviderDispatchAttempt(
-        outbox_id="dispatch-1",
+        attempt_id="dispatch-1",
         tenant_id="tenant-a",
         usage_event_key="usage-original",
     )
@@ -4452,7 +4452,7 @@ async def test_stalled_terminal_drain_still_records_accounting(service):
         tenant_id="tenant-123",
         usage_event_key="usage-drain-stall",
         budget_reservations=reservations,
-        provider_dispatch_attempt=SimpleNamespace(outbox_id="dispatch-1", tenant_id="tenant-123"),
+        provider_dispatch_attempt=SimpleNamespace(attempt_id="dispatch-1", tenant_id="tenant-123"),
     )
 
     with (
@@ -4471,6 +4471,60 @@ async def test_stalled_terminal_drain_still_records_accounting(service):
     assert charge is not None
     assert charge.source == "estimated_ceiling"
     assert recorded["total_cost_usd"] == Decimal("0.75")
+
+
+@pytest.mark.asyncio
+async def test_exhausted_slot_stream_is_not_read_again_by_terminal_billing(service):
+    from framework.llm.litellm_service import _LLMSlotStream
+
+    class ProviderStream:
+        def __init__(self):
+            self.calls = 0
+            self.closed = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            assert not self.closed, "terminal billing read a closed provider stream"
+            self.calls += 1
+            if self.calls == 1:
+                return SimpleNamespace(
+                    model="openai/gpt-5.4",
+                    choices=[SimpleNamespace(delta=SimpleNamespace(content="done"), finish_reason="stop")],
+                    usage=SimpleNamespace(prompt_tokens=100, completion_tokens=20),
+                )
+            raise StopAsyncIteration
+
+        async def aclose(self):
+            self.closed = True
+
+    provider = ProviderStream()
+    semaphore = asyncio.BoundedSemaphore(1)
+    await semaphore.acquire()
+    wrapped = service._wrap_stream_with_metrics(
+        stream_generator=_LLMSlotStream(provider, semaphore),
+        messages=[],
+        model="openai/gpt-5.4",
+        context=None,
+        stream=True,
+        tenant_id="tenant-123",
+        usage_event_key="usage-exhausted",
+        charge_plan=_local_charge_plan("openai/gpt-5.4"),
+        provider_dispatch_attempt=SimpleNamespace(attempt_id="dispatch-1", tenant_id="tenant-123"),
+    )
+    with (
+        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        patch("framework.llm.litellm_service.logger.error") as errors,
+    ):
+        assert len([chunk async for chunk in wrapped]) == 1
+    assert not any(
+        call.kwargs.get("event") == "llm.stream.terminal_billing_drain_failed" for call in errors.call_args_list
+    )
+    assert provider.closed
+    await _assert_semaphore_permits(semaphore, 1)
+    usage_event.assert_awaited_once()
+    assert usage_event.await_args.kwargs["execution_charge"].source == "rate_card"
 
 
 async def test_chat_snapshot_provider_request_records_the_wire_payload(service):

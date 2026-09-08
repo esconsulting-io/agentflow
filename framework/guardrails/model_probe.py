@@ -105,6 +105,7 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
         provider_started = False
         try:
             provider_dispatch_attempt = await arm_provider_dispatch_accounting(
+                context=usage_context,
                 tenant_id=tenant,
                 model=model,
                 usage_event_key=usage_event_key,

@@ -635,7 +635,7 @@ async def test_interrupted_stream_books_a_flagged_ceiling_and_never_a_locally_in
         release_delegated=True,
     )
     dispatch_attempt = ProviderDispatchAttempt(
-        outbox_id="dispatch-1", tenant_id="tenant-a", usage_event_key="usage-interrupted"
+        attempt_id="dispatch-1", tenant_id="tenant-a", usage_event_key="usage-interrupted"
     )
 
     with (
