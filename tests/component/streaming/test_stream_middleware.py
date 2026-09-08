@@ -2113,6 +2113,22 @@ class TestUnbufferedStreamingTags:
         assert result2 == "<draft_px visible text"
 
     @pytest.mark.asyncio
+    async def test_inline_chart_round_trip_at_every_chunk_boundary(self, middleware):
+        source = (
+            "Before <chart data='"
+            '{"title":"A &amp; B","categories":["Jan"],'
+            '"series":[{"name":"Actual","type":"bar","data":[2]}]}'
+            "' /> after"
+        )
+        for split in range(1, len(source)):
+            first = await middleware.process_chunk(source[:split])
+            second = await middleware.process_chunk(source[split:])
+            tail = await middleware.flush()
+            assert first + second + tail == source, f"split={split}"
+            if split >= len("Before <chart "):
+                assert first == source[:split], f"buffered chart at split={split}"
+
+    @pytest.mark.asyncio
     async def test_partial_line_chart_chunks_pass_through(self, middleware):
         chunk1 = 'Before <line_chart x="Jan,Feb" y="10,20'
         chunk2 = ',30" theme="modern" /> after'
