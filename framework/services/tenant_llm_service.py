@@ -54,6 +54,7 @@ from framework.llm.model_registry import (
     get_model_category,
     get_model_provider,
     get_model_spec,
+    get_supported_embedding_model_ids,
     get_supported_model_ids,
     is_agentflow_model_catalog_id,
     is_catalog_model,
@@ -126,16 +127,7 @@ LLM_KEY_MODES = {"platform", "byo"}
 SUPPORTED_PROVIDER_IDS = frozenset(
     {"openai", "anthropic", "google", "xai", BEDROCK_PROVIDER_ID, OPENROUTER_PROVIDER_ID}
 )
-_OPENAI_EMBEDDING_MODEL_IDS = (
-    DEFAULT_EMBEDDING_MODEL,
-    "openai/text-embedding-3-large",
-    "openai/text-embedding-ada-002",
-)
-SUPPORTED_EMBEDDING_MODEL_IDS = (
-    *_OPENAI_EMBEDDING_MODEL_IDS,
-    "bedrock/amazon.titan-embed-text-v2:0",
-    "openrouter/openai/text-embedding-3-small",
-)
+SUPPORTED_EMBEDDING_MODEL_IDS = get_supported_embedding_model_ids()
 
 
 def _platform_bedrock_default_chain_components(region: str) -> dict[str, str]:
@@ -176,9 +168,11 @@ def _platform_bedrock_default_chain_components(region: str) -> dict[str, str]:
 
 
 EXTRA_BYO_MODELS_BY_PROVIDER: dict[str, frozenset[str]] = {
-    "openai": frozenset(_OPENAI_EMBEDDING_MODEL_IDS),
-    "bedrock": frozenset({"bedrock/amazon.titan-embed-text-v2:0"}),
-    "openrouter": frozenset({"openrouter/openai/text-embedding-3-small"}),
+    "openai": frozenset(model_id for model_id in SUPPORTED_EMBEDDING_MODEL_IDS if model_id.startswith("openai/")),
+    "bedrock": frozenset(model_id for model_id in SUPPORTED_EMBEDDING_MODEL_IDS if model_id.startswith("bedrock/")),
+    "openrouter": frozenset(
+        model_id for model_id in SUPPORTED_EMBEDDING_MODEL_IDS if model_id.startswith("openrouter/")
+    ),
 }
 _PLATFORM_NON_CHAT_MODEL_IDS = frozenset(
     model

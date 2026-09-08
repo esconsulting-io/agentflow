@@ -395,14 +395,19 @@ def test_parse_memory_operations_rejects_malformed_delete_payload(field, value, 
 
 
 @pytest.fixture(autouse=True)
-def _reset_state():
+def _reset_state(monkeypatch):
+    # Most tests exercise the maintenance workflow itself. Opt them in
+    # explicitly so the production default remains fail-closed.
+    monkeypatch.setattr(sleep_time.settings, "AGENTFLOW_SLEEP_TIME_ENABLED", True)
     _schedule_counter.clear()
     _last_creation_seq.clear()
     _suppressed_conversations.clear()
+    sleep_time._pricing_blocked_tenants.clear()
     yield
     _schedule_counter.clear()
     _last_creation_seq.clear()
     _suppressed_conversations.clear()
+    sleep_time._pricing_blocked_tenants.clear()
 
 
 def _patch_sleep_time_runtime(monkeypatch, *, captured_coros: list) -> None:
@@ -419,12 +424,99 @@ def _patch_sleep_time_runtime(monkeypatch, *, captured_coros: list) -> None:
     monkeypatch.setattr(sleep_time, "_memory_enabled", AsyncMock(return_value=True))
     monkeypatch.setattr(sleep_time, "get_tenant_id", lambda: "tenant-1")
     monkeypatch.setattr(sleep_time, "_run_wiki_curation", AsyncMock())
+    monkeypatch.setattr(sleep_time, "validate_memory_embedding_pricing", AsyncMock())
     monkeypatch.setattr(
         "framework.context.tool_context.build_internal_proxy_principal",
         lambda **_kwargs: object(),
     )
     monkeypatch.setattr("framework.context.tool_context.set_full_context", lambda **_kwargs: None)
     monkeypatch.setattr("framework.database.connection.set_current_tenant", lambda *_args: None)
+
+
+@pytest.mark.asyncio
+async def test_containment_stops_event_and_queued_work_without_consuming_progress(monkeypatch):
+    captured = []
+    _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
+    _last_creation_seq["conv-paused"] = 3
+    schedule_memory_creation("conv-paused", "u1", "tenant-1")
+    monkeypatch.setattr(sleep_time.settings, "AGENTFLOW_SLEEP_TIME_ENABLED", False)
+    with patch("framework.database.connection.get_database", new_callable=AsyncMock) as get_db:
+        await captured.pop()
+        schedule_memory_creation("conv-paused", "u1", "tenant-1")
+        assert captured == []
+        get_db.assert_not_awaited()
+    sleep_time._run_wiki_curation.assert_not_awaited()
+    assert _last_creation_seq["conv-paused"] == 3
+
+    # Resuming schedules only requested activity; the same pending slice remains.
+    monkeypatch.setattr(sleep_time.settings, "AGENTFLOW_SLEEP_TIME_ENABLED", True)
+    fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(2, start_seq=4)))
+    memory = AsyncMock()
+    monkeypatch.setattr(sleep_time, "_create_user_only", memory)
+    with patch("framework.database.connection.get_database", new=AsyncMock(return_value=fake_db)):
+        schedule_memory_creation("conv-paused", "u1", "tenant-1")
+        assert len(captured) == 1
+        await captured.pop()
+    assert fake_db.get_conversation_parts.call_args.kwargs["min_seq"] == 3
+    memory.assert_awaited_once()
+    sleep_time._run_wiki_curation.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure_phase", ["preflight", "memory"])
+async def test_missing_pricing_blocks_tenant_without_paid_wiki_or_continuation(monkeypatch, failure_phase):
+    captured = []
+    _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
+    fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(6)))
+    monkeypatch.setattr(sleep_time, "SLEEP_TIME_PART_FETCH_LIMIT", 6)
+    memory = AsyncMock()
+    monkeypatch.setattr(sleep_time, "_create_user_only", memory)
+    failing_call = sleep_time.validate_memory_embedding_pricing if failure_phase == "preflight" else memory
+    failing_call.side_effect = sleep_time.ModelPricingMissingError("openai/text-embedding-3-small")
+
+    with (
+        patch("framework.database.connection.get_database", new=AsyncMock(return_value=fake_db)),
+        patch.object(sleep_time.logger, "error") as log_error,
+    ):
+        schedule_memory_creation("conv-pricing", "u1", "tenant-1")
+        await captured.pop()
+        for _ in range(100):
+            schedule_memory_creation("conv-pricing", "u1", "tenant-1")
+        assert captured == []
+        log_error.assert_called_once()
+        assert log_error.call_args.kwargs["event"] == "sleep_time.pricing_blocked"
+    if failure_phase == "preflight":
+        memory.assert_not_awaited()
+    sleep_time._run_wiki_curation.assert_not_awaited()
+    assert "conv-pricing" not in _last_creation_seq
+    assert not sleep_time.sleep_time_enabled("tenant-1")
+    assert sleep_time.sleep_time_enabled("tenant-2")
+
+
+@pytest.mark.asyncio
+async def test_pause_allows_started_memory_to_settle_but_prevents_next_wiki_call(monkeypatch):
+    captured = []
+    _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
+    fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(2)))
+    llm = SimpleNamespace(create_chat_completion=AsyncMock(return_value=_llm_response({"operations": []})))
+
+    async def completed_provider_call(**_kwargs):
+        monkeypatch.setattr(sleep_time.settings, "AGENTFLOW_SLEEP_TIME_ENABLED", False)
+        # Represents a dispatched call returning after its accounting completed.
+        return _llm_response({"operations": []})
+
+    llm.create_chat_completion.side_effect = completed_provider_call
+    monkeypatch.setattr(sleep_time, "_select_archival_candidates", AsyncMock(return_value=([], [])))
+    with (
+        patch("framework.database.connection.get_database", new=AsyncMock(return_value=fake_db)),
+        patch("framework.memory.memory_service.list_core_memories", new=AsyncMock(return_value=[])),
+        patch("framework.services.service_registry.ServiceRegistry.get", return_value=llm),
+    ):
+        schedule_memory_creation("conv-in-flight", "u1", "tenant-1")
+        await captured.pop()
+    llm.create_chat_completion.assert_awaited_once()
+    assert _last_creation_seq["conv-in-flight"] == 1
+    sleep_time._run_wiki_curation.assert_not_awaited()
 
 
 @pytest.mark.asyncio

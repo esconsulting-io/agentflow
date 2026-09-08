@@ -31,6 +31,7 @@ from framework.llm.model_registry import (
     get_model_provider,
     get_model_spec,
     get_published_batch_rates,
+    get_supported_embedding_model_ids,
     get_supported_model_ids,
     get_supported_model_ids_for_display,
     is_supported_model,
@@ -324,6 +325,24 @@ def test_gpt_55_current_api_variants_are_registered_with_exact_ids() -> None:
     assert get_canonical_model_id("chat-latest") is None
     with pytest.raises(ValueError, match="Unsupported model"):
         normalize_supported_model_id("openai/chat-latest")
+
+
+def test_supported_embedding_models_have_specs_without_polluting_chat_model_ids() -> None:
+    embedding_ids = get_supported_embedding_model_ids()
+
+    assert embedding_ids == (
+        "openai/text-embedding-3-small",
+        "openai/text-embedding-3-large",
+        "openai/text-embedding-ada-002",
+        "bedrock/amazon.titan-embed-text-v2:0",
+        "openrouter/openai/text-embedding-3-small",
+    )
+    assert set(embedding_ids).isdisjoint(get_supported_model_ids())
+
+    small = get_model_spec("openai/text-embedding-3-small")
+    assert small is not None
+    assert small.provider == "openai"
+    assert small.cost_per_1k_tokens == _rates(input="0.00002", output="0", cached=None, cache_write=None)
 
 
 def test_current_claude_5_models_are_registered_but_not_silently_tenant_enabled() -> None:

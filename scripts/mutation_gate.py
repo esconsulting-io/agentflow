@@ -400,6 +400,62 @@ MUTATIONS: tuple[Mutation, ...] = (
             "test_the_month_spend_counter_is_widened_with_the_ledger_it_copies",
         ),
     ),
+    Mutation(
+        "M29-sleep-time-event-admission",
+        "framework/memory/sleep_time.py",
+        "    if not sleep_time_enabled(tenant_id):\n        return\n    # Increment",
+        "    # Increment",
+        "Paused or pricing-blocked tenants continue enqueueing maintenance on every event.",
+        (
+            "tests/unit/framework/test_memory_sleep_time.py::"
+            "test_containment_stops_event_and_queued_work_without_consuming_progress",
+        ),
+    ),
+    Mutation(
+        "M30-sleep-time-pricing-preflight",
+        "framework/memory/sleep_time.py",
+        "            await validate_memory_embedding_pricing(tenant_id)",
+        "            pass",
+        "Missing embedding prices amplify into paid memory and Wiki calls before the dependency is checked.",
+        (
+            "tests/unit/framework/test_memory_sleep_time.py::"
+            "test_missing_pricing_blocks_tenant_without_paid_wiki_or_continuation[preflight]",
+        ),
+    ),
+    Mutation(
+        "M31-sleep-time-recovery-admission",
+        "framework/workers/scheduled_job_handlers.py",
+        "    if not AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED or not sleep_time_enabled(tenant_id):",
+        "    if False:",
+        "Recovery keeps scanning and scheduling historical conversations during containment.",
+        (
+            "tests/unit/framework/test_scheduled_job_handlers.py::"
+            "test_sleep_time_containment_prevents_recovery_scan_and_dispatch",
+        ),
+    ),
+    Mutation(
+        "M32-sleep-time-between-stage-pause",
+        "framework/memory/sleep_time.py",
+        "        if not sleep_time_enabled(tenant_id):\n            return\n"
+        "        try:\n            await _run_wiki_curation(",
+        "        try:\n            await _run_wiki_curation(",
+        "An admitted memory call starts additional paid Wiki work after maintenance is paused.",
+        (
+            "tests/unit/framework/test_memory_sleep_time.py::"
+            "test_pause_allows_started_memory_to_settle_but_prevents_next_wiki_call",
+        ),
+    ),
+    Mutation(
+        "M33-materialized-embedding-price",
+        "framework/llm/model_catalog.py",
+        "sorted({*snapshot.available_model_ids, *get_supported_embedding_model_ids()})",
+        "sorted(snapshot.available_model_ids)",
+        "A chat-only catalog snapshot omits the memory embedding price from the effective provider card.",
+        (
+            "tests/unit/framework/test_memory_embedding.py::"
+            "test_memory_preflight_uses_materialized_embedding_card_without_paid_dispatch[True]",
+        ),
+    ),
 )
 
 

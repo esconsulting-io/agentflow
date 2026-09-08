@@ -7,6 +7,59 @@ import sys
 
 import pytest
 
+_SLEEP_TIME_SETTINGS = (
+    "AGENTFLOW_SLEEP_TIME_ENABLED",
+    "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED",
+)
+
+
+def _read_sleep_time_settings(**overrides: str) -> subprocess.CompletedProcess[str]:
+    environment = os.environ.copy()
+    for setting_name in _SLEEP_TIME_SETTINGS:
+        environment.pop(setting_name, None)
+    environment.update(overrides)
+    return subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "from config import settings; "
+                "print(settings.AGENTFLOW_SLEEP_TIME_ENABLED, "
+                "settings.AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED)"
+            ),
+        ],
+        cwd=Path(__file__).parents[3],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_sleep_time_maintenance_defaults_to_disabled():
+    result = _read_sleep_time_settings()
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "False False"
+
+
+@pytest.mark.parametrize(("value", "expected"), [("true", True), ("false", False)])
+@pytest.mark.parametrize("setting_name", _SLEEP_TIME_SETTINGS)
+def test_sleep_time_maintenance_accepts_exact_boolean_values(monkeypatch, setting_name, value, expected):
+    from config import settings as config_settings
+
+    monkeypatch.setenv(setting_name, value)
+    assert config_settings._sleep_time_switch(setting_name) is expected
+
+
+@pytest.mark.parametrize("setting_name", _SLEEP_TIME_SETTINGS)
+def test_sleep_time_maintenance_rejects_ambiguous_values(monkeypatch, setting_name):
+    from config import settings as config_settings
+
+    monkeypatch.setenv(setting_name, "TRUE")
+    with pytest.raises(ValueError, match=f"{setting_name} must be exactly true or false"):
+        config_settings._sleep_time_switch(setting_name)
+
 
 def test_env_bool_uses_default_for_unset_or_blank_values(monkeypatch):
     from config import settings as config_settings

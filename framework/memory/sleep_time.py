@@ -10,6 +10,7 @@ from typing import Any
 
 import redis.exceptions
 
+from config import settings
 from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework.context.tool_context import get_tenant_id
 from framework.database.base import (
@@ -19,9 +20,11 @@ from framework.database.base import (
     TRACE_PHASE_PART_TYPES,
     MemoryData,
 )
+from framework.llm.litellm_service import ModelPricingMissingError
 from framework.llm.model_registry import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
+from framework.memory.embedding import validate_memory_embedding_pricing
 from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation, Scope
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import LLMUsageContext, main_agent_usage_attribution
@@ -52,6 +55,26 @@ _schedule_counter: OrderedDict[str, int] = OrderedDict()
 _last_creation_seq: OrderedDict[str, int] = OrderedDict()
 # Conversations where the agent explicitly wrote Core/Archival memory via the save_memory tool.
 _suppressed_conversations: OrderedDict[str, bool] = OrderedDict()
+
+# A deterministic pricing failure requires operator repair and process restart.
+# Tenant IDs only: never cache credentials, conversation contents or user IDs.
+_pricing_blocked_tenants: set[str] = set()
+
+
+def sleep_time_enabled(tenant_id: str) -> bool:
+    """Shared admission check for event, recovery and queued maintenance work."""
+    return settings.AGENTFLOW_SLEEP_TIME_ENABLED and tenant_id not in _pricing_blocked_tenants
+
+
+def _block_missing_pricing(tenant_id: str, error: ModelPricingMissingError) -> None:
+    if tenant_id not in _pricing_blocked_tenants:
+        _pricing_blocked_tenants.add(tenant_id)
+        logger.error(
+            "Sleep-time maintenance blocked: repair model pricing and restart this process to resume",
+            event="sleep_time.pricing_blocked",
+            data={"tenant": tenant_id, "model": error.model_name},
+        )
+
 
 _REDIS_GEN_KEY_PREFIX = "agentflow_sleep_gen:"
 _REDIS_GEN_TTL_SEC = 300
@@ -468,6 +491,8 @@ def schedule_memory_creation(
     tenant_id: str,
     agent_id: str | None = None,
 ) -> None:
+    if not sleep_time_enabled(tenant_id):
+        return
     # Increment the local counter synchronously so rapid back-to-back calls
     # always see an updated value before the background task starts.
     local_gen = _schedule_counter.get(conversation_id, 0) + 1
@@ -503,6 +528,9 @@ def schedule_memory_creation(
     async def _create():
         my_generation = await _sync_generation_to_redis(conversation_id, local_gen)
         await asyncio.sleep(CREATION_DELAY_SECONDS)
+
+        if not sleep_time_enabled(tenant_id):
+            return
 
         if await _read_generation(conversation_id) != my_generation:
             _memory_outcome("skipped_superseded")
@@ -578,6 +606,18 @@ def schedule_memory_creation(
                 schedule_memory_creation(conversation_id, user_id, tenant_id, agent_id)
             return
 
+        # Fail before either paid maintainer starts. The effective billing-scope
+        # card, not a global list price, owns admission. Do not advance progress.
+        if not sleep_time_enabled(tenant_id):
+            return
+        try:
+            await validate_memory_embedding_pricing(tenant_id)
+        except ModelPricingMissingError as error:
+            _block_missing_pricing(tenant_id, error)
+            return
+
+        if not sleep_time_enabled(tenant_id):
+            return
         if memory_preparation_error is None:
             try:
                 if not await _memory_enabled(user_id):
@@ -609,9 +649,16 @@ def schedule_memory_creation(
                         expected_generation=my_generation,
                         outcome=_memory_outcome,
                     )
+            except ModelPricingMissingError as error:
+                # Pricing can change after preflight; never amplify it into a
+                # paid Wiki call or an immediate continuation of the same slice.
+                _block_missing_pricing(tenant_id, error)
+                return
             except Exception as e:  # noqa: BLE001 — memory failure must not suppress independent Wiki curation
                 _memory_outcome("error", level=logging.WARNING, error=repr(str(e)))
 
+        if not sleep_time_enabled(tenant_id):
+            return
         try:
             await _run_wiki_curation(
                 conversation_id=conversation_id,
@@ -619,6 +666,9 @@ def schedule_memory_creation(
                 conversation_text=conversation_text,
                 outcome=_wiki_outcome,
             )
+        except ModelPricingMissingError as error:
+            _block_missing_pricing(tenant_id, error)
+            return
         except Exception as e:  # noqa: BLE001 — Wiki failure must not alter completed memory work
             _wiki_outcome("wiki_error", level=logging.WARNING, error=repr(str(e)))
 

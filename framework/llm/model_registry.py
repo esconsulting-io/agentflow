@@ -980,6 +980,47 @@ def _load_static_code_catalog(path: Path = _CODE_CATALOG_PATH) -> tuple[dict[str
 
 _CANONICAL_REGISTRY, _CODE_CATALOG_METADATA, _CODE_CATALOG_DIGEST = _load_static_code_catalog()
 
+_EMBEDDING_MODEL_SPECS: dict[str, ModelSpec] = {
+    "openai/text-embedding-3-small": ModelSpec(
+        "Text Embedding 3 Small",
+        8191,
+        "openai",
+        "OpenAI text embedding model",
+        cost_per_1k_tokens={"input": Decimal("0.00002"), "output": Decimal("0"), "cached": None, "cache_write": None},
+        released_at="2024-01-25",
+    ),
+    "openai/text-embedding-3-large": ModelSpec(
+        "Text Embedding 3 Large",
+        8191,
+        "openai",
+        "OpenAI text embedding model",
+        cost_per_1k_tokens={"input": Decimal("0.00013"), "output": Decimal("0"), "cached": None, "cache_write": None},
+        released_at="2024-01-25",
+    ),
+    "openai/text-embedding-ada-002": ModelSpec(
+        "Text Embedding Ada 002",
+        8191,
+        "openai",
+        "OpenAI text embedding model",
+        cost_per_1k_tokens={"input": Decimal("0.0001"), "output": Decimal("0"), "cached": None, "cache_write": None},
+        released_at="2022-12-15",
+    ),
+    "bedrock/amazon.titan-embed-text-v2:0": ModelSpec(
+        "Amazon Titan Text Embeddings V2",
+        8192,
+        "bedrock",
+        "Amazon Bedrock text embedding model",
+        released_at="2024-05-30",
+    ),
+    "openrouter/openai/text-embedding-3-small": ModelSpec(
+        "Text Embedding 3 Small (OpenRouter)",
+        8191,
+        OPENROUTER_PROVIDER_ID,
+        "OpenAI text embedding model routed through OpenRouter",
+        released_at="2024-01-25",
+    ),
+}
+
 _SUPPORTED_MODEL_ID_VALUES: tuple[str, ...] = tuple(_CANONICAL_REGISTRY.keys())
 _PROVIDER_DISPLAY_ORDER: tuple[str, ...] = ("openai", "anthropic", "bedrock", "xai", "google", "openrouter")
 _PROVIDER_DISPLAY_ORDER_INDEX = {provider: index for index, provider in enumerate(_PROVIDER_DISPLAY_ORDER)}
@@ -1332,6 +1373,11 @@ def get_default_reasoning_effort(model: str) -> str | None:
 def get_supported_model_ids() -> list[str]:
     """Return provider-qualified model IDs (e.g., 'openai/gpt-4o')."""
     return [*_SUPPORTED_MODEL_ID_VALUES, *sorted(_extension_model_specs())]
+
+
+def get_supported_embedding_model_ids() -> tuple[str, ...]:
+    """Return the exact embedding model IDs supported by knowledge bases."""
+    return tuple(_EMBEDDING_MODEL_SPECS)
 
 
 def get_catalog_model_ids() -> list[str]:
@@ -1779,6 +1825,9 @@ def get_model_spec(model: str) -> ModelSpec | None:
     Returns:
         ModelSpec object or None if model not found
     """
+    embedding_spec = _EMBEDDING_MODEL_SPECS.get(model)
+    if embedding_spec is not None:
+        return embedding_spec
     # Resolve canonical/bare/snapshot-alias forms to the canonical id, then
     # serve the catalog override when one is installed for that model.
     canonical_model = get_canonical_model_id(model)

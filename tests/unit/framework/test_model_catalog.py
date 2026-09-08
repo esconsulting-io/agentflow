@@ -1250,6 +1250,22 @@ def test_catalog_snapshot_builds_exact_provider_global_rate_cards_for_direct_pro
     assert partial_rate_model_id in snapshot.available_model_ids
     assert not any(entry.model == partial_rate_model_id for card in cards for entry in card.entries)
 
+    embedding_card = next(card for card in cards if card.provider == "openai")
+    embedding_input = next(
+        entry
+        for entry in embedding_card.entries
+        if entry.model == "openai/text-embedding-3-small"
+        and entry.operation == "embedding"
+        and entry.meter == "input_tokens"
+    )
+    assert embedding_input.unit == "token"
+    assert embedding_input.unit_size == Decimal("1000")
+    assert embedding_input.unit_price == Decimal("0.00002")
+    assert not any(
+        entry.model == "openai/text-embedding-3-small" and entry.meter == "output_tokens"
+        for entry in embedding_card.entries
+    )
+
     bedrock_input = next(
         entry
         for entry in bedrock_card.entries

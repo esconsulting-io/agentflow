@@ -80,6 +80,7 @@ from framework.llm.model_registry import (
     get_model_id_aliases,
     get_model_spec,
     get_published_batch_rates,
+    get_supported_embedding_model_ids,
     get_supported_model_ids,
     is_provider_qualified_catalog_model_id,
     normalize_rate_table,
@@ -436,6 +437,8 @@ def _provider_rate_cards_for_snapshot(
             return
         operation = _RATE_CARD_OPERATIONS[get_model_category(model_id)]
         for bucket in sorted(_RATE_BUCKET_KEYS):
+            if operation == "embedding" and bucket != "input":
+                continue
             rate = rates[bucket]
             if rate is None:
                 # The provider or route publishes no rate for this operation.
@@ -478,16 +481,13 @@ def _provider_rate_cards_for_snapshot(
                     )
                 )
 
-    for model_id in sorted(snapshot.available_model_ids):
+    for model_id in sorted({*snapshot.available_model_ids, *get_supported_embedding_model_ids()}):
         if model_id in snapshot.discovered:
             spec = snapshot.discovered[model_id]
         else:
-            spec = overrides.get(model_id)
+            spec = overrides.get(model_id) or get_model_spec(model_id)
             if spec is None:
-                try:
-                    spec = get_code_model_spec(model_id)
-                except KeyError:
-                    continue
+                continue
         if spec.provider == "bedrock" or spec.cost_per_1k_tokens is None:
             continue
 
@@ -507,7 +507,9 @@ def _provider_rate_cards_for_snapshot(
                 long_context_tier="standard",
             )
         batch_rates, long_batch_rates = (
-            (None, None) if model_id in snapshot.discovered else get_published_batch_rates(model_id)
+            (None, None)
+            if model_id in snapshot.discovered or get_model_category(model_id) != "chat"
+            else get_published_batch_rates(model_id)
         )
         if batch_rates is not None and "batch" not in (spec.service_tier_cost_per_1k_tokens or {}):
             add_rate_table(

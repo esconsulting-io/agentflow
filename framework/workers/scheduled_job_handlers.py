@@ -495,7 +495,11 @@ async def handle_system_kb_reindex(tenant_id: str, config: dict[str, Any]) -> di
 
 async def handle_sleep_time_memory_recovery(tenant_id: str, _config: dict[str, Any]) -> dict[str, int]:
     """Requeue settled conversations after a worker or process interruption."""
-    from framework.memory.sleep_time import CREATION_DELAY_SECONDS, schedule_memory_creation
+    from config.settings import AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED
+    from framework.memory.sleep_time import CREATION_DELAY_SECONDS, schedule_memory_creation, sleep_time_enabled
+
+    if not AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED or not sleep_time_enabled(tenant_id):
+        return {"scheduled": 0}
 
     async with get_async_session() as session:
         result = await session.execute(

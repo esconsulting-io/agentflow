@@ -496,6 +496,20 @@ AGENT_LAB_TRACE_PHASE_RETENTION_DAYS = _positive_int_env("AGENT_LAB_TRACE_PHASE_
 # last status write is older than this threshold.
 KB_PROCESSING_STALE_THRESHOLD_SECONDS = _positive_int_env("KB_PROCESSING_STALE_THRESHOLD_SECONDS", "1800")
 DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-small"
+
+
+# Operational containment for both memory and Wiki maintenance. This does not
+# disable interactive memory reads/writes or provider accounting settlement.
+def _sleep_time_switch(name: str) -> bool:
+    value = os.getenv(name, "false")
+    if value not in {"true", "false"}:
+        raise ValueError(f"{name} must be exactly true or false")
+    return value == "true"
+
+
+AGENTFLOW_SLEEP_TIME_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME_ENABLED")
+# Resume newly active conversations separately from the historical recovery scan.
+AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED")
 DEFAULT_CHUNK_CONTEXT_MODEL = None
 DEFAULT_ENABLE_SEMANTIC_CACHE = True
 REDIS_URL: str | None = os.getenv("REDIS_URL")

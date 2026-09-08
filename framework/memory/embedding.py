@@ -7,14 +7,34 @@ override — a divergent dimension would silently break the fixed-width vector
 column, so the dimension is asserted at construction.
 """
 
+from datetime import datetime, timezone
+
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.knowledge.constants import DEFAULT_EMBEDDING_DIMENSION
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+from framework.llm.litellm_service import capture_provider_charge_plan
+from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials
 
 # Pinned to the migration's ``vector(1536)`` column width.
 MEMORY_EMBEDDING_DIM = DEFAULT_EMBEDDING_DIMENSION
 
 _embedder: LiteLLMEmbedder | None = None
+
+
+async def validate_memory_embedding_pricing(tenant_id: str) -> None:
+    """Validate the pinned memory model's effective price without provider I/O.
+
+    Use the same scope-bound credentials/card preflight as embedding dispatch;
+    a registry entry or LiteLLM list price alone does not authorize billing.
+    No attempt is armed and no budget is reserved by this check.
+    """
+    credentials = await resolve_tenant_litellm_credentials(tenant_id, DEFAULT_EMBEDDING_MODEL)
+    await capture_provider_charge_plan(
+        model=DEFAULT_EMBEDDING_MODEL,
+        operation="embedding",
+        credentials=credentials,
+        effective_at=datetime.now(timezone.utc),
+    )
 
 
 def get_memory_embedder() -> LiteLLMEmbedder:

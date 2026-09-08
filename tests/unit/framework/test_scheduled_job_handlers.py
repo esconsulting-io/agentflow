@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from importlib import import_module
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, call
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
@@ -101,7 +101,11 @@ async def test_kb_processing_reaper_fails_stranded_kbs(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_sleep_time_recovery_requeues_only_rows_returned_by_stale_scan(monkeypatch):
+    from config import settings
     from framework.memory.sleep_time import CREATION_DELAY_SECONDS
+
+    monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_ENABLED", True)
+    monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED", True)
 
     rows = [
         {"id": "conversation-1", "owner_user_id": "user-1", "agent_id": "agent-1"},
@@ -145,6 +149,25 @@ async def test_sleep_time_recovery_requeues_only_rows_returned_by_stale_scan(mon
     assert "owner_user_id IS NOT NULL" in statement
     assert "LIMIT 100" in statement
     assert params == {"delay": CREATION_DELAY_SECONDS}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["paused", "recovery_paused", "pricing_blocked"])
+async def test_sleep_time_containment_prevents_recovery_scan_and_dispatch(monkeypatch, reason):
+    from config import settings
+    from framework.memory import sleep_time
+
+    monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_ENABLED", reason != "paused")
+    monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED", reason != "recovery_paused")
+    monkeypatch.setattr(sleep_time, "_pricing_blocked_tenants", {_TENANT_ID} if reason == "pricing_blocked" else set())
+    get_session = AsyncMock()
+    monkeypatch.setattr(handlers, "get_async_session", get_session)
+    scheduled = Mock()
+    monkeypatch.setattr(sleep_time, "schedule_memory_creation", scheduled)
+
+    assert await handlers.handle_sleep_time_memory_recovery(_TENANT_ID, {}) == {"scheduled": 0}
+    get_session.assert_not_called()
+    scheduled.assert_not_called()
 
 
 @pytest.mark.asyncio
