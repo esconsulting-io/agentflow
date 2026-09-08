@@ -78,18 +78,6 @@ class TestToolManagerFiltering:
         expected = ["tool_0", "tool_1", "tool_2"]
         assert result == expected
 
-    def test_get_filtered_tools_by_name(self):
-        """Test filtering tools by name."""
-        result = self.tool_manager.get_filtered_tools(tool_filter=["tool_0", "tool_2"], format="names")
-        expected = ["tool_0", "tool_2"]
-        assert set(result) == set(expected)
-
-    def test_get_filtered_tools_by_id(self):
-        """Test filtering tools by ID."""
-        result = self.tool_manager.get_filtered_tools(tool_filter=["tool-id-0", "tool-id-2"], format="names")
-        expected = ["tool_0", "tool_2"]
-        assert set(result) == set(expected)
-
     def test_get_filtered_tools_mixed_name_and_id(self):
         """Test filtering tools by both name and ID."""
         result = self.tool_manager.get_filtered_tools(tool_filter=["tool_0", "tool-id-2"], format="names")
@@ -632,42 +620,6 @@ class TestKwargsUtilsToolFiltering:
 class TestBaseAgentRequestModel:
     """Test BaseAgentRequest model includes selected_tools field."""
 
-    def test_base_agent_request_accepts_selected_tools(self):
-        """Test BaseAgentRequest model accepts selected_tools field."""
-        request_data = {
-            "message": "Test message",
-            "conversation_id": "conv-123",
-            "message_id": "msg-123",
-            "selected_tools": ["tool_1", "tool_2"],
-        }
-
-        request = BaseAgentRequest(**request_data)
-        assert request.selected_tools == ["tool_1", "tool_2"]
-
-    def test_base_agent_request_selected_tools_optional(self):
-        """Test BaseAgentRequest selected_tools field is optional."""
-        request_data = {
-            "message": "Test message",
-            "conversation_id": "conv-123",
-            "message_id": "msg-123",
-            # No selected_tools field
-        }
-
-        request = BaseAgentRequest(**request_data)
-        assert request.selected_tools is None
-
-    def test_base_agent_request_selected_tools_empty_list(self):
-        """Test BaseAgentRequest accepts empty list for selected_tools."""
-        request_data = {
-            "message": "Test message",
-            "conversation_id": "conv-123",
-            "message_id": "msg-123",
-            "selected_tools": [],
-        }
-
-        request = BaseAgentRequest(**request_data)
-        assert request.selected_tools == []
-
     def test_base_agent_request_accepts_tool_approval_policies(self):
         request = BaseAgentRequest(
             message="Test message",
@@ -719,19 +671,6 @@ class TestBaseAgentRequestModel:
                 message_id="msg-123",
                 tool_approval_policies={"never": {"tool_names": []}},
             )
-
-    def test_base_agent_request_selected_tools_validation(self):
-        """Test BaseAgentRequest validates selected_tools as list of strings."""
-        request_data = {
-            "message": "Test message",
-            "conversation_id": "conv-123",
-            "message_id": "msg-123",
-            "selected_tools": ["tool_1", "tool_2", "tool_3"],
-        }
-
-        request = BaseAgentRequest(**request_data)
-        assert isinstance(request.selected_tools, list)
-        assert all(isinstance(tool, str) for tool in request.selected_tools)
 
     def test_base_agent_request_rejects_policy_for_disabled_selected_tool(self):
         with pytest.raises(ValidationError, match="not enabled by 'selected_tools'"):

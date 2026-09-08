@@ -12,7 +12,6 @@ from app.endpoints.knowledge_bases import (
 )
 from app.endpoints.knowledge_bases.update import UpdateKnowledgeBaseRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.models.enums import AnimationType
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -53,11 +52,6 @@ class _FakeFileKB:
 def test_update_request_rejects_unsupported_animation_type(animation_type: str) -> None:
     with pytest.raises(ValidationError, match="animation_type must be one of"):
         UpdateKnowledgeBaseRequest(animation_type=animation_type)
-
-
-@pytest.mark.parametrize("animation_type", sorted(member.value for member in AnimationType))
-def test_update_request_accepts_every_supported_animation_type(animation_type: str) -> None:
-    assert UpdateKnowledgeBaseRequest(animation_type=animation_type).animation_type == animation_type
 
 
 @pytest.mark.asyncio

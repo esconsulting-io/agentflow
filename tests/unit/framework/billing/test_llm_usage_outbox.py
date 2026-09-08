@@ -1,3 +1,9 @@
+"""Usage-envelope validation, exact charges, and durable projections.
+
+Shared-validator matrices cover every field and every invalid-value category,
+without repeating each category for every field.
+"""
+
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
@@ -358,16 +364,17 @@ def test_provider_receipt_charge_rejects_rate_card_identity() -> None:
 
 
 @pytest.mark.parametrize(
-    "field_name",
+    ("field_name", "value"),
     [
-        "input_cost_usd",
-        "output_cost_usd",
-        "cached_cost_usd",
-        "cache_write_cost_usd",
-        "total_cost_usd",
+        ("input_cost_usd", float("nan")),
+        ("output_cost_usd", float("nan")),
+        ("cached_cost_usd", float("nan")),
+        ("cache_write_cost_usd", float("nan")),
+        ("total_cost_usd", float("nan")),
+        ("input_cost_usd", float("inf")),
+        ("input_cost_usd", float("-inf")),
     ],
 )
-@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
 def test_every_cost_rejects_non_finite_values(field_name: str, value: float) -> None:
     with pytest.raises(ValueError, match=field_name):
         LlmUsageOutboxPayload.decode(_payload(**{field_name: value}))
@@ -402,10 +409,18 @@ def test_every_numeric_field_rejects_bool_as_int(field_name: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "field_name",
-    ["usage_event_key", "tenant_name", "provider", "model_name", "pricing_version"],
+    ("field_name", "value"),
+    [
+        ("usage_event_key", ""),
+        ("tenant_name", ""),
+        ("provider", ""),
+        ("model_name", ""),
+        ("pricing_version", ""),
+        ("usage_event_key", "   "),
+        ("usage_event_key", " padded"),
+        ("usage_event_key", "padded "),
+    ],
 )
-@pytest.mark.parametrize("value", ["", "   ", " padded", "padded "])
 def test_required_strings_reject_blank_and_padding(field_name: str, value: str) -> None:
     with pytest.raises(ValueError, match=field_name):
         LlmUsageOutboxPayload.decode(_payload(**{field_name: value}))

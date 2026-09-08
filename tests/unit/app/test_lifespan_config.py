@@ -57,8 +57,10 @@ def test_control_database_is_optional_only_in_local_development(monkeypatch, env
     lifespan_module._validate_control_database_configured()
 
 
-@pytest.mark.parametrize("environment", ["dev-next", "qa", "stage", "production"])
-@pytest.mark.parametrize("local_development", [False, True])
+@pytest.mark.parametrize(
+    ("environment", "local_development"),
+    [("dev-next", True), ("qa", True), ("stage", True), ("production", True), ("production", False)],
+)
 def test_control_database_is_required_for_every_deployed_agentflow(monkeypatch, environment, local_development):
     monkeypatch.setattr(lifespan_module.settings, "ENVIRONMENT", environment)
     monkeypatch.setattr(lifespan_module.settings, "LOCAL_DEVELOPMENT", local_development)

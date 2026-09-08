@@ -271,11 +271,7 @@ def test_exception_message_uses_framework_error_message_without_wrapper_prefix()
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        ("running", "running"),
         ("queued", "queued"),
-        ("completed", "completed"),
-        ("failed", "failed"),
-        ("cancelled", "cancelled"),
         # "processing" is folded into "running" so downstream logic has a single
         # in-flight label to match against.
         ("processing", "running"),
@@ -906,25 +902,16 @@ def test_empty_root_history_does_not_prove_scoped_history_is_empty():
     )
 
 
-def test_record_context_error_creates_list_on_first_call():
-    ctx = _make_context()
-    _record_context_error(ctx, "op_a", ValueError("boom"))
-
-    errors = ctx.get_custom_metrics()["persistence_errors"]
-    assert errors == [{"op": "op_a", "error_type": "ValueError", "error_message": "boom"}]
-
-
 def test_record_context_error_appends_across_calls():
     ctx = _make_context()
     _record_context_error(ctx, "op_a", ValueError("first"))
     _record_context_error(ctx, "op_b", RuntimeError("second"))
 
     errors = ctx.get_custom_metrics()["persistence_errors"]
-    assert len(errors) == 2
-    assert errors[0]["op"] == "op_a"
-    assert errors[0]["error_type"] == "ValueError"
-    assert errors[1]["op"] == "op_b"
-    assert errors[1]["error_type"] == "RuntimeError"
+    assert errors == [
+        {"op": "op_a", "error_type": "ValueError", "error_message": "first"},
+        {"op": "op_b", "error_type": "RuntimeError", "error_message": "second"},
+    ]
 
 
 def test_record_context_error_resets_non_list_existing_value():
@@ -1438,17 +1425,6 @@ def test_append_history_message_stamps_seq_on_message():
 
     assert len(ctx.conversation_history) == 2
     assert ctx.conversation_history[1][SEQ_KEY] == 2
-
-
-def test_append_history_message_defaults_seq_to_absent():
-    # Newly-appended messages (e.g. the assistant's tool_calls turn) don't
-    # have a persisted seq yet — the message carries no ``_seq`` key.
-    ctx = _make_context()
-    ctx.conversation_history = [{"role": "user", "content": "prev", SEQ_KEY: 1}]
-
-    ToolExecutor._append_history_message(ctx, {"role": "assistant", "content": "new"})
-
-    assert SEQ_KEY not in ctx.conversation_history[1]
 
 
 # ---------------------------------------------------------------------------

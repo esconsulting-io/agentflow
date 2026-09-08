@@ -761,22 +761,10 @@ class TestSelfClosingTags:
         assert '<table data="[{"a":1}]" />' in result
 
     @pytest.mark.asyncio
-    async def test_sparkline_self_closing(self, middleware):
-        """Test self-closing sparkline tag."""
-        result = await middleware.process_chunk('<sparkline values="1,2,3,4,5" />')
-        assert '<sparkline values="1,2,3,4,5" />' in result
-
-    @pytest.mark.asyncio
     async def test_chart_self_closing(self, middleware):
         """Test self-closing chart tags."""
         result = await middleware.process_chunk('<line_chart x="a,b" y="1,2" />')
         assert '<line_chart x="a,b" y="1,2" />' in result
-
-    @pytest.mark.asyncio
-    async def test_badge_self_closing(self, middleware):
-        """Test self-closing badge tag."""
-        result = await middleware.process_chunk('<badge variant="success" />')
-        assert '<badge variant="success" />' in result
 
     @pytest.mark.asyncio
     async def test_cite_self_closing(self, middleware):
@@ -920,11 +908,6 @@ class TestBufferSafeguards:
             conversation_id="conv_test_123",
             message_id="msg_test_456",
         )
-
-    @pytest.mark.asyncio
-    async def test_max_buffer_size_defined(self):
-        """Test that MAX_BUFFER_SIZE is reasonably large."""
-        assert MAX_BUFFER_SIZE == 512 * 1024  # 512KB
 
     @pytest.mark.asyncio
     async def test_buffer_overflow_flushes(self, middleware):

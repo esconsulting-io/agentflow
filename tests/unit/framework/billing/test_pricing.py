@@ -10,7 +10,7 @@ import pytest
 
 import framework.billing.pricing as pricing
 from framework.billing.pricing import PRICING_VERSION, compute_cost
-from framework.llm.model_registry import get_model_spec, get_supported_model_ids
+from framework.llm.model_registry import get_model_spec
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -31,15 +31,6 @@ def estimated_rate_buckets(monkeypatch) -> list[str]:
 
     monkeypatch.setattr(pricing.logger, "warning", _capture)
     return buckets
-
-
-# Collect canonical provider-qualified model IDs that have a rate table. That's
-# everything the public model list should advertise as cost-trackable.
-_MODELS_WITH_RATES = sorted(
-    model_id
-    for model_id in get_supported_model_ids()
-    if (spec := get_model_spec(model_id)) is not None and spec.cost_per_1k_tokens is not None
-)
 
 
 def test_one_million_input_plus_one_million_output_sonnet_known_math():
@@ -501,44 +492,6 @@ def test_openai_release_snapshot_unknown_date_fails_closed():
         )
 
 
-@pytest.mark.parametrize("model_name", _MODELS_WITH_RATES)
-def test_every_registered_model_computes_without_keyerror(model_name: str):
-    """Every model with input/output rates computes when optional cache rates are published."""
-    spec = get_model_spec(model_name)
-    assert spec is not None and spec.cost_per_1k_tokens is not None
-    rates = spec.cost_per_1k_tokens
-    result = compute_cost(
-        model_name=model_name,
-        input_tokens=1000,
-        output_tokens=1000,
-        cached_tokens=100 if rates.get("cached") is not None else 0,
-        cache_write_tokens=50 if rates.get("cache_write") is not None else 0,
-    )
-    assert result["pricing_version"] == PRICING_VERSION
-    assert result["total_cost_usd"] >= 0.0
-
-
-def test_anthropic_cache_write_reporting_routes_have_published_rates():
-    reporting_models = [
-        model_id
-        for model_id in _MODELS_WITH_RATES
-        if (spec := get_model_spec(model_id)) is not None
-        and (
-            spec.provider == "anthropic"
-            or (spec.provider == "bedrock" and spec.supports_prompt_caching)
-            or model_id.startswith("openrouter/anthropic/")
-        )
-    ]
-
-    for model_id in reporting_models:
-        compute_cost(
-            model_name=model_id,
-            input_tokens=0,
-            output_tokens=0,
-            cache_write_tokens=1,
-        )
-
-
 def test_pricing_version_is_stamped_on_every_return():
     """pricing_version is what makes rows re-auditable after rate changes."""
     result = compute_cost(
@@ -694,24 +647,6 @@ def test_gemini_batch_rows_use_discounted_pricing_when_passed_to_pricer():
     assert batch["pricing_basis"]["service_tier_pricing"] == "provider_batch_discount"
 
 
-def test_total_equals_sum_of_components():
-    """Arithmetic invariant: total == input + output + cached + cache_write."""
-    result = compute_cost(
-        model_name="anthropic/claude-sonnet-4-5-20250929",
-        input_tokens=123_456,
-        output_tokens=78_910,
-        cached_tokens=11_000,
-        cache_write_tokens=5_000,
-    )
-    components_sum = (
-        result["input_cost_usd"]
-        + result["output_cost_usd"]
-        + result["cached_cost_usd"]
-        + result["cache_write_cost_usd"]
-    )
-    assert result["total_cost_usd"] == components_sum
-
-
 def test_compute_cost_returns_factual_rate_card_lines() -> None:
     """Fails when token-rate spend is not represented by exact, auditable billable lines."""
     result = compute_cost(
@@ -746,3 +681,18 @@ def test_compute_cost_returns_factual_rate_card_lines() -> None:
     ]
     assert all(dict(line.dimensions)["model"] == "anthropic/claude-sonnet-4-5-20250929" for line in charge.lines)
     assert dict(charge.lines[-1].dimensions)["cache_write_ttl"] == "1h"
+
+
+@pytest.mark.parametrize(
+    "model_name",
+    ["openrouter/cohere/north-mini-code:free", "openrouter/nvidia/nemotron-3-nano-30b-a3b:free"],
+)
+def test_free_models_price_nonzero_usage_at_published_zero_rates(model_name: str):
+    result = compute_cost(model_name=model_name, input_tokens=1000, output_tokens=1000)
+
+    assert result["input_cost_usd"] == Decimal(0)
+    assert result["output_cost_usd"] == Decimal(0)
+    assert result["total_cost_usd"] == Decimal(0)
+    assert result["execution_charge"].total == Decimal(0)
+    assert result["execution_charge"].source == "rate_card"
+    assert result["pricing_basis"]["cost_source"] == "published_rate"

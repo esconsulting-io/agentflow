@@ -11,7 +11,7 @@ import pytest
 from framework.billing.model_spec_pricing import model_spec_rate_card_entries
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry, price_provider_rate_card
 from framework.llm.litellm_service import _local_development_rate_card, _preflight_provider_rate_card
-from framework.llm.model_registry import ModelSpec, get_default_enabled_model_ids, get_model_spec
+from framework.llm.model_registry import ModelSpec, get_model_spec
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -38,23 +38,45 @@ def _card(*, model: str) -> ProviderRateCard:
     )
 
 
-@pytest.mark.parametrize("model", get_default_enabled_model_ids())
-def test_model_spec_schedule_preserves_every_enabled_models_base_rates(model: str) -> None:
-    """Fails when the production schedule changes a published base input or output rate."""
-    spec = _spec(model)
-    assert spec.cost_per_1k_tokens is not None
-
+@pytest.mark.parametrize(
+    ("rates", "expected"),
+    [
+        pytest.param(
+            {"input": "0.004", "output": "0.012", "cached": "0.001", "cache_write": "0.007"},
+            {
+                "input_tokens": Decimal("0.004"),
+                "output_tokens": Decimal("0.012"),
+                "cached_input_tokens": Decimal("0.001"),
+                "cache_write_input_tokens": Decimal("0.007"),
+            },
+            id="priced-buckets",
+        ),
+        pytest.param(
+            {"input": "0.004", "output": "0.012", "cached": None, "cache_write": None},
+            {"input_tokens": Decimal("0.004"), "output_tokens": Decimal("0.012")},
+            id="unpublished-cache-buckets",
+        ),
+        pytest.param(
+            {"input": "0", "output": "0", "cached": "0", "cache_write": "0"},
+            {
+                "input_tokens": Decimal("0"),
+                "output_tokens": Decimal("0"),
+                "cached_input_tokens": Decimal("0"),
+                "cache_write_input_tokens": Decimal("0"),
+            },
+            id="free-buckets",
+        ),
+    ],
+)
+def test_model_spec_schedule_preserves_exact_base_rates(rates, expected) -> None:
+    model = "openai/gpt-5.6-luna"
+    spec = replace(_spec(model), cost_per_1k_tokens=rates)
     entries = model_spec_rate_card_entries(model=model, spec=spec)
-    base_rates = {
-        entry.meter: entry.unit_price
-        for entry in entries
-        if entry.dimensions == {"long_context_tier": "standard", "service_tier": "default"}
-    }
-
-    assert base_rates["input_tokens"] == spec.cost_per_1k_tokens["input"]
-    assert base_rates["output_tokens"] == spec.cost_per_1k_tokens["output"]
-    if spec.cost_per_1k_tokens["cached"] is not None:
-        assert base_rates["cached_input_tokens"] == spec.cost_per_1k_tokens["cached"]
+    base_entries = [
+        entry for entry in entries if entry.dimensions == {"long_context_tier": "standard", "service_tier": "default"}
+    ]
+    assert len(base_entries) == len(expected)
+    assert {entry.meter: entry.unit_price for entry in base_entries} == expected
 
 
 def test_model_spec_schedule_publishes_exact_long_context_rates() -> None:

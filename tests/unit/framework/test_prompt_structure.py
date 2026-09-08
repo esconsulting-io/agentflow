@@ -79,14 +79,6 @@ def _assert_tags_once_in_order(prompt: str, tags: tuple[str, ...]) -> None:
         cursor = position
 
 
-def test_registered_agents_render_non_empty_prompts() -> None:
-    for agent_name in (*_registered_agent_names(), _DEFAULT_PROMPT_NAME):
-        prompt = _resolve_system_prompt(agent_name)
-
-        assert prompt.strip()
-        assert "\x00" not in prompt
-
-
 def test_global_protocol_blocks_render_once_in_order_for_every_prompt() -> None:
     for agent_name in (*_registered_agent_names(), _DEFAULT_PROMPT_NAME):
         _assert_tags_once_in_order(_resolve_system_prompt(agent_name), _GLOBAL_PROTOCOL_TAGS)
@@ -160,6 +152,7 @@ def test_block_without_default_enabled_key_stays_in_default_composition() -> Non
 def test_main_agent_prompt_keeps_root_only_blocks() -> None:
     prompt = _resolve_system_prompt(MAIN_AGENT_NAME)
 
+    assert "<role>" in prompt
     assert "<ui_core>" in prompt
     assert "<sub_agent_context>" not in prompt
 

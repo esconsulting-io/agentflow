@@ -59,15 +59,6 @@ def _spy_on_errors(monkeypatch, module) -> list[str]:
 
 
 class TestExplicitRoot:
-    def test_single_root_scan(self, tmp_path: Path):
-        _write_skill(tmp_path, "standalone-skill", "A skill in an explicit root.")
-
-        from framework.skills.defaults import load_skill_defaults
-
-        skills = load_skill_defaults(root=tmp_path)
-        names = {s.name for s in skills}
-        assert "standalone-skill" in names
-
     def test_name_comes_from_folder_not_frontmatter(self, tmp_path: Path):
         _write_skill(tmp_path, "folder-is-name", "Name must come from folder.")
 

@@ -1236,7 +1236,10 @@ class TestContextInputBounds:
 
         assert BaseAgentRequest(**common).selected_tools is None
         assert BaseAgentRequest(**common, selected_tools=[]).selected_tools == []
-        assert BaseAgentRequest(**common, selected_tools=["search_web"]).selected_tools == ["search_web"]
+        assert BaseAgentRequest(**common, selected_tools=["search_web", "read_file"]).selected_tools == [
+            "search_web",
+            "read_file",
+        ]
 
         assert AgentRequestOptions().selected_tools is None
         assert AgentRequestOptions(selected_tools=[]).selected_tools == []

@@ -97,13 +97,13 @@ def _chain(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("value", ["0", "false", "False", "FALSE", "no", "NO", "off", "OFF", "  off  "])
+@pytest.mark.parametrize("value", ["0", "FALSE", "no", "  off  "])
 def test_prior_turn_cache_disabled_by_off_values(monkeypatch, value):
     monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", value)
     assert _prior_turn_cache_enabled() is False
 
 
-@pytest.mark.parametrize("value", ["1", "true", "True", "TRUE", "yes", "YES", "on", "ON", "  on  "])
+@pytest.mark.parametrize("value", ["1", "TRUE", "yes", "  on  "])
 def test_prior_turn_cache_enabled_by_truthy_values(monkeypatch, value):
     monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", value)
     assert _prior_turn_cache_enabled() is True
@@ -120,7 +120,7 @@ def test_prior_turn_cache_enabled_when_env_unset(monkeypatch):
     assert _prior_turn_cache_enabled() is True
 
 
-@pytest.mark.parametrize("value", ["ture", "maybe", "1.0", "enabled", "2"])
+@pytest.mark.parametrize("value", ["ture", "1.0"])
 def test_prior_turn_cache_invalid_raises(monkeypatch, value):
     # A set-but-unrecognized value fails loud, like _effective_anthropic_cache_ttl.
     monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", value)

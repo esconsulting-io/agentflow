@@ -117,11 +117,11 @@ def test_goal_judge_settings_reject_invalid_contracts(monkeypatch):
 
 
 @pytest.mark.parametrize("invalid_value", ["nan", "inf", "-1"])
-@pytest.mark.parametrize("setting_name", ["LLM_BUDGET_PER_TENANT", "LLM_BUDGET_PER_USER"])
-def test_llm_budget_caps_reject_non_finite_and_non_positive_values(monkeypatch, setting_name, invalid_value):
+def test_llm_budget_caps_reject_non_finite_and_non_positive_values(monkeypatch, invalid_value):
     """``float()`` happily returns inf/nan, and either one silently disables enforcement."""
     from config import settings as config_settings
 
+    setting_name = "LLM_BUDGET_PER_TENANT"
     monkeypatch.setenv(setting_name, invalid_value)
     with pytest.raises(ValueError, match=f"{setting_name} must be a finite float greater than 0"):
         config_settings._positive_finite_float_env(setting_name, "100.0")

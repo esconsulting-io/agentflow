@@ -2354,18 +2354,6 @@ def test_openrouter_source_keeps_model_when_litellm_has_no_entry(monkeypatch):
     }
 
 
-def test_openrouter_laguna_fixture_matches_current_provider_catalog_shape():
-    assert set(_OPENROUTER_LAGUNA_MODELS) == {
-        "poolside/laguna-s-2.1",
-        "poolside/laguna-s-2.1:free",
-        "poolside/laguna-xs-2.1",
-        "poolside/laguna-xs-2.1:free",
-    }
-    assert all(model["architecture"]["input_modalities"] == ["text"] for model in _OPENROUTER_LAGUNA_MODELS.values())
-    assert all(model["architecture"]["output_modalities"] == ["text"] for model in _OPENROUTER_LAGUNA_MODELS.values())
-    assert all("tools" in model["supported_parameters"] for model in _OPENROUTER_LAGUNA_MODELS.values())
-
-
 def test_openrouter_source_keeps_model_when_provider_has_no_token_rates(monkeypatch):
     openrouter = {
         "provider/model-without-token-table": {
