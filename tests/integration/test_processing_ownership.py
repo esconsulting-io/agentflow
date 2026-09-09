@@ -28,6 +28,7 @@ from framework.batch.job_store import (
     complete_provider_batch_poll,
     create_claimed_job,
     create_job,
+    fail_queued_job_if_generation,
     mark_cancelled,
     mark_completed,
     mark_failed,
@@ -388,6 +389,40 @@ async def test_cancelled_job_rejects_late_item_publication(batch_job_id: str) ->
         )
     assert (await _job_row(batch_job_id))["status"] == "cancelled"
     assert item_status == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_preclaim_failure_terminalizes_the_observed_queued_generation(batch_job_id: str) -> None:
+    await _create_job(batch_job_id)
+
+    assert await fail_queued_job_if_generation(
+        job_id=batch_job_id,
+        claim_generation=0,
+        error="preclaim failure",
+    )
+
+    row = await _job_row(batch_job_id)
+    assert row["status"] == "failed"
+    assert row["claim_generation"] == 0
+
+
+@pytest.mark.asyncio
+async def test_stale_preclaim_failure_cannot_terminalize_a_requeued_generation(batch_job_id: str) -> None:
+    await _create_job(batch_job_id)
+    ownership = await mark_processing(batch_job_id)
+    assert ownership is not None
+    assert await retry_processing_job(ownership, "retryable failure", max_attempts=3) is RetryProcessingOutcome.REQUEUED
+
+    assert not await fail_queued_job_if_generation(
+        job_id=batch_job_id,
+        claim_generation=0,
+        error="stale preclaim failure",
+    )
+
+    row = await _job_row(batch_job_id)
+    assert row["status"] == "queued"
+    assert row["claim_generation"] == 1
+    assert row["failed_attempts"] == 1
 
 
 @pytest.mark.asyncio

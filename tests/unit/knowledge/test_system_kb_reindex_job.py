@@ -290,11 +290,17 @@ async def test_batch_worker_terminalizes_malformed_system_kb_reindex_payload(
     monkeypatch.setattr(reindex_job, "mark_processing", AsyncMock(return_value=ownership))
     mark_failed = AsyncMock()
     monkeypatch.setattr(reindex_job, "mark_failed", mark_failed)
+    fail_queued_job = AsyncMock(return_value=False)
+    monkeypatch.setattr(
+        "framework.workers.batch_worker.fail_queued_job_if_generation",
+        fail_queued_job,
+    )
     worker = BatchJobWorker(tenant=TENANT_ID)
 
     await worker._process_job(  # noqa: SLF001 - verifies malformed durable worker dispatch.
         {
             "id": "system_kb_reindex_invalid",
+            "claim_generation": 3,
             "metadata": {
                 "operation": reindex_job.SYSTEM_KB_REINDEX_OPERATION,
                 "tenant_id": TENANT_ID,
@@ -302,9 +308,13 @@ async def test_batch_worker_terminalizes_malformed_system_kb_reindex_payload(
             },
         }
     )
-    with pytest.raises(ValueError, match="force_rebuild must be a boolean"):
-        await worker._async_job_tasks["system_kb_reindex_invalid"]  # noqa: SLF001
+    await worker._async_job_tasks["system_kb_reindex_invalid"]  # noqa: SLF001
 
+    fail_queued_job.assert_awaited_once_with(
+        job_id="system_kb_reindex_invalid",
+        claim_generation=3,
+        error="force_rebuild must be a boolean, got 'true'",
+    )
     mark_failed.assert_awaited_once_with(ownership, "force_rebuild must be a boolean, got 'true'")
 
 
