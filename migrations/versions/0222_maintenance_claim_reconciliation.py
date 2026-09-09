@@ -22,7 +22,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision = "0222_maintenance_claim_reconciliation"
-down_revision = "0220_maintenance_progress"
+down_revision = "0221_merge_recovery_maintenance"
 branch_labels = None
 depends_on = None
 
