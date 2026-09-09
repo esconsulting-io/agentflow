@@ -163,6 +163,13 @@ _REVIEWED_RATE_CARD_SOURCE_BY_PROVIDER = {
     "anthropic": ANTHROPIC_PRICING_URL,
     "google": GOOGLE_PRICING_URL,
 }
+# Adding embedding meters changes OpenAI's immutable card, not historical
+# execution prices or other providers' cards. Publish a new effective revision.
+_REVIEWED_RATE_CARD_VERSION_BY_PROVIDER = {
+    "openai": "2026-09-08-1",
+    "anthropic": PRICING_VERSION,
+    "google": PRICING_VERSION,
+}
 # Providers with no cache-creation operation AgentFlow can bill: Google, because
 # AgentFlow never creates explicit cached-content resources, and xAI, which
 # publishes cached-read discounts only. Any upstream cache-write price for these
@@ -596,8 +603,9 @@ def _provider_rate_cards_for_snapshot(
             # The rates are code-owned reviewed literals; the published pricing
             # page is the document they were reviewed against, not a live feed.
             source = _REVIEWED_RATE_CARD_SOURCE_BY_PROVIDER[provider]
-            source_version = _REVIEWED_RATE_CARD_SOURCE_VERSION
-            effective_from = datetime.fromisoformat(PRICING_VERSION[:10]).replace(tzinfo=timezone.utc)
+            reviewed_version = _REVIEWED_RATE_CARD_VERSION_BY_PROVIDER[provider]
+            source_version = f"reviewed@{reviewed_version}"
+            effective_from = datetime.fromisoformat(reviewed_version[:10]).replace(tzinfo=timezone.utc)
         elif provider == "openrouter":
             source = _OPENROUTER_MODELS_URL
             source_version = f"{snapshot.source_versions['openrouter']}@{snapshot.fetched_at}"

@@ -966,7 +966,8 @@ async def test_reviewed_provider_cards_commit_without_any_vendor_page_fetch(monk
     assert service.status()["snapshot_stale"] is False
     assert {"openai", "anthropic", "google"} <= {card.provider for card in committed_cards}
     assert {card.source_version for card in committed_cards if card.provider in {"openai", "anthropic", "google"}} == {
-        f"reviewed@{model_catalog.PRICING_VERSION}"
+        f"reviewed@{model_catalog.PRICING_VERSION}",
+        "reviewed@2026-09-08-1",
     }
 
 
@@ -1236,10 +1237,16 @@ def test_catalog_snapshot_builds_exact_provider_global_rate_cards_for_direct_pro
     assert reviewed_cards["openai"].source == model_catalog.OPENAI_MODEL_PRICING_URL
     assert reviewed_cards["anthropic"].source == model_catalog.ANTHROPIC_PRICING_URL
     assert reviewed_cards["google"].source == model_catalog.GOOGLE_PRICING_URL
-    assert all(card.source_version == f"reviewed@{model_catalog.PRICING_VERSION}" for card in reviewed_cards.values())
+    assert reviewed_cards["openai"].source_version == "reviewed@2026-09-08-1"
+    assert reviewed_cards["openai"].effective_from == datetime(2026, 9, 8, tzinfo=timezone.utc)
     assert all(
-        card.effective_from == datetime.fromisoformat(model_catalog.PRICING_VERSION[:10]).replace(tzinfo=timezone.utc)
-        for card in reviewed_cards.values()
+        reviewed_cards[provider].source_version == f"reviewed@{model_catalog.PRICING_VERSION}"
+        for provider in ("anthropic", "google")
+    )
+    assert all(
+        reviewed_cards[provider].effective_from
+        == datetime.fromisoformat(model_catalog.PRICING_VERSION[:10]).replace(tzinfo=timezone.utc)
+        for provider in ("anthropic", "google")
     )
     xai_card = next(card for card in cards if card.provider == "xai")
     assert xai_card.source_version == (
