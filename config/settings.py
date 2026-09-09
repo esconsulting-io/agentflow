@@ -510,6 +510,11 @@ def _sleep_time_switch(name: str) -> bool:
 AGENTFLOW_SLEEP_TIME_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME_ENABLED")
 # Resume newly active conversations separately from the historical recovery scan.
 AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED")
+# Evidence-based reconciliation of interrupted maintenance claims. It makes no
+# provider call and can never complete an interval whose call is not shown to
+# have settled, so it is independent of the two spend switches above; it still
+# fails closed so a rollout can enable claim repair deliberately.
+AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED")
 DEFAULT_CHUNK_CONTEXT_MODEL = None
 DEFAULT_ENABLE_SEMANTIC_CACHE = True
 REDIS_URL: str | None = os.getenv("REDIS_URL")

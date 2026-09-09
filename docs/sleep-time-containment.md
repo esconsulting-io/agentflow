@@ -3,8 +3,9 @@
 Sleep-time memory extraction and Wiki curation can amplify a missing embedding
 price into repeated paid work. ES-290 adds admission controls and validates the
 memory embedding model's effective, scope-bound rate card before either
-maintainer runs. This provides containment; pending-work scheduling and bounded automated
-replay remain ES-292 and ES-293.
+maintainer runs. This provides containment; pending-work scheduling remains ES-292.
+ES-293 adds the evidence-based claim reconciliation and generic no-progress retry
+bounds described in [durable progress](maintenance-progress.md).
 
 The stacked ES-291 change adds [durable progress](maintenance-progress.md).
 With that change installed, restarting a process clears the pricing circuit but
@@ -85,5 +86,6 @@ live billing proof.
 
 Do not clear Redis checkpoints, broadly reactivate old conversations, or treat
 the reserved recovery flag as a repair mechanism. This change contains missing
-pricing and permits an operational pause; it does not fix every generic failure
-retry or enforce the workload budgets planned in ES-294.
+pricing and permits an operational pause. Generic failure retry is now bounded
+per conversation operation by the ES-293 no-progress streak and backoff, but
+neither change enforces the workload budgets planned in ES-294.

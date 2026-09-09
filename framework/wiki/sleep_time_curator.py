@@ -6,7 +6,7 @@ from collections.abc import Callable
 import hashlib
 import logging
 import re
-from typing import Literal, TypeVar
+from typing import TYPE_CHECKING, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.exc import SQLAlchemyError
@@ -32,6 +32,9 @@ from framework.wiki.wiki_service import (
 )
 
 logger = get_logger()
+
+if TYPE_CHECKING:
+    from framework.memory.maintenance_progress import MaintenanceClaim
 
 MAX_WIKI_CURATOR_PATHS = 40
 MAX_WIKI_CURATOR_EXCERPT_CHARS = 12_000
@@ -287,6 +290,7 @@ async def run_sleep_time_wiki_curation(
     conversation_text: str,
     outcome: Callable[..., None],
     on_provider_dispatch: Callable[[], None] | None = None,
+    maintenance_claim: MaintenanceClaim | None = None,
 ) -> None:
     """Create or update at most one Wiki page after a settled conversation."""
     provider_dispatch_started = False
@@ -355,7 +359,8 @@ async def run_sleep_time_wiki_curation(
             if len(content) > MAX_WIKI_PAGE_CHARS:
                 outcome("wiki_skipped_oversize", page_chars=len(content))
                 return
-            await upsert_wiki_page(user_id, path, content, expected_updated_at=None)
+            write_kwargs = {"maintenance_claim": maintenance_claim} if maintenance_claim is not None else {}
+            await upsert_wiki_page(user_id, path, content, expected_updated_at=None, **write_kwargs)
         else:
             assert current is not None
             excerpt = _select_relevant_page_excerpt(current.content, conversation_text)
@@ -398,12 +403,14 @@ async def run_sleep_time_wiki_curation(
             if final_page_chars > MAX_WIKI_PAGE_CHARS:
                 outcome("wiki_skipped_oversize_page", page_chars=final_page_chars)
                 return
+            write_kwargs = {"maintenance_claim": maintenance_claim} if maintenance_claim is not None else {}
             await edit_wiki_page(
                 user_id,
                 path,
                 old_text,
                 new_text,
                 expected_updated_at=current.updated_at,
+                **write_kwargs,
             )
         await _record_wiki_update_event(conversation_id=conversation_id, path=path, action=action)
         outcome("wiki_updated")

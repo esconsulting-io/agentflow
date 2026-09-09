@@ -301,6 +301,9 @@ async def test_crash_boundaries_do_not_automatically_repeat_paid_work(
         sleep_time.schedule_memory_creation(identity, user, processing_tenant)
         await captured.pop()
     llm.create_chat_completion.assert_awaited_once()
+    if crash_point == "after_apply":
+        report = await progress.reconcile_maintenance_claims(processing_tenant)
+        assert report.completed_applied == 1
     usage_context = llm.create_chat_completion.call_args.kwargs["context"]
     assert usage_context.conversation_id == identity
     assert usage_context.call_id is not None
@@ -310,7 +313,7 @@ async def test_crash_boundaries_do_not_automatically_repeat_paid_work(
         )
     assert count == (0 if crash_point == "provider_response" else 1)
     memory_row = (await _rows(db, identity))[0]
-    assert memory_row["completed_seq"] == (1 if crash_point == "after_checkpoint" else -1)
+    assert memory_row["completed_seq"] == (1 if crash_point in {"after_apply", "after_checkpoint"} else -1)
 
 
 async def test_claim_tokens_cannot_cross_tenant_databases(conversation):

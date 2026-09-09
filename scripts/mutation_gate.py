@@ -613,6 +613,35 @@ MUTATIONS: tuple[Mutation, ...] = (
         ),
         requires_database=True,
     ),
+    Mutation(
+        "M49-maintenance-dispatch-flag-threading",
+        "framework/memory/sleep_time.py",
+        "    archival_candidates, _ = await _select_archival_candidates(\n"
+        "        user_id, conversation_text, agent_id=None, on_provider_dispatch=on_provider_dispatch\n"
+        "    )\n",
+        "    archival_candidates, _ = await _select_archival_candidates(user_id, conversation_text, agent_id=None)\n",
+        "The paid archival embedding no longer arms the dispatch flag, so a later failure or cancellation "
+        "releases a claim whose provider call was already charged and a retry pays for it twice.",
+        (
+            "tests/unit/framework/test_maintenance_claim_evidence.py::"
+            "test_only_a_failure_before_the_first_paid_call_hands_its_claim_back",
+        ),
+    ),
+    Mutation(
+        "M50-maintenance-freeze-precedes-spend",
+        "framework/memory/sleep_time.py",
+        "                claim = await prepare_maintenance(claim, reviewed_parts=review_parts)\n"
+        '                if operation == "memory":\n',
+        "                await _select_archival_candidates(user_id, conversation_text, agent_id=None)\n"
+        "                claim = await prepare_maintenance(claim, reviewed_parts=review_parts)\n"
+        '                if operation == "memory":\n',
+        "A paid embedding dispatches before the review digest is frozen, so a NULL digest under a live claim "
+        "no longer proves nothing was billed and reconciliation releases claims that already spent.",
+        (
+            "tests/unit/framework/test_maintenance_claim_evidence.py::"
+            "test_no_paid_provider_call_is_dispatched_before_the_review_digest_is_frozen",
+        ),
+    ),
 )
 
 

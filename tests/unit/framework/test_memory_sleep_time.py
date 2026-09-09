@@ -450,6 +450,7 @@ def _patch_sleep_time_runtime(monkeypatch, *, captured_coros: list) -> None:
     monkeypatch.setattr(sleep_time, "prepare_maintenance", prepare)
     monkeypatch.setattr(sleep_time, "claim_maintenance", claim)
     monkeypatch.setattr(sleep_time, "finish_maintenance", finish)
+    monkeypatch.setattr(sleep_time, "record_maintenance_application", AsyncMock(return_value=True))
     monkeypatch.setattr(sleep_time, "has_claimable_maintenance", AsyncMock(return_value=False))
 
     monkeypatch.setattr(sleep_time, "fire_and_forget", _capture)
@@ -640,7 +641,9 @@ async def test_create_user_only_path_applies_row_operations(monkeypatch):
     apply_mock.assert_awaited_once()
     user_id_arg, operations = apply_mock.await_args.args
     assert user_id_arg == "u1"
-    assert apply_mock.await_args.kwargs == {"source_conversation_id": "conv-user"}
+    assert apply_mock.await_args.kwargs["source_conversation_id"] == "conv-user"
+    assert apply_mock.await_args.kwargs["maintenance_claim"].conversation_id == "conv-user"
+    assert apply_mock.await_args.kwargs["maintenance_claim"].operation == "memory"
     assert [(op.action, op.scope, op.kind, op.content) for op in operations] == [
         ("add", "user", "core", "prefers concise replies")
     ]

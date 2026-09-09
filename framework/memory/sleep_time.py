@@ -27,6 +27,7 @@ from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.embedding import validate_memory_embedding_pricing
 from framework.memory.maintenance_progress import (
+    MaintenanceClaim,
     abandon_maintenance_safely,
     claim_maintenance,
     current_maintenance_claim,
@@ -34,6 +35,7 @@ from framework.memory.maintenance_progress import (
     has_claimable_maintenance,
     maintenance_usage_context,
     prepare_maintenance,
+    record_maintenance_application,
 )
 from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation, Scope
 from framework.observability.metrics import safe_increment
@@ -551,6 +553,9 @@ def schedule_memory_creation(
                     cursor = processed_seq if substantive_count == 0 else None
                     if cursor is not None:
                         claim = await prepare_maintenance(claim, reviewed_parts=review_parts)
+                        if not await record_maintenance_application(claim, outcome="insufficient_content"):
+                            emit("needs_reconciliation", level=logging.WARNING)
+                            continue
                     await finish_maintenance(claim, completed_seq=cursor, outcome="insufficient_content")
                     made_progress |= cursor is not None
                     continue
@@ -577,6 +582,7 @@ def schedule_memory_creation(
                             processed_seq=processed_seq,
                             outcome=record,
                             on_provider_dispatch=mark_provider_dispatch_started,
+                            maintenance_claim=claim,
                         )
                     else:
                         await _create_user_only(
@@ -586,6 +592,7 @@ def schedule_memory_creation(
                             processed_seq=processed_seq,
                             outcome=record,
                             on_provider_dispatch=mark_provider_dispatch_started,
+                            maintenance_claim=claim,
                         )
                 else:
                     await _run_wiki_curation(
@@ -594,6 +601,7 @@ def schedule_memory_creation(
                         conversation_text=conversation_text,
                         outcome=record,
                         on_provider_dispatch=mark_provider_dispatch_started,
+                        maintenance_claim=claim,
                     )
                 if observed_outcome in {
                     "updated",
@@ -605,6 +613,15 @@ def schedule_memory_creation(
                     "wiki_skipped_exists",
                     "wiki_skipped_missing",
                 }:
+                    # Actual writes retain this proof in the same transaction as
+                    # the Memory/Wiki effect. Validated no-ops have no effect
+                    # transaction, so record their proof here before completion.
+                    if observed_outcome not in {
+                        "updated",
+                        "wiki_updated",
+                    } and not await record_maintenance_application(claim, outcome=observed_outcome):
+                        emit("needs_reconciliation", level=logging.WARNING)
+                        continue
                     completed = await finish_maintenance(
                         claim,
                         completed_seq=processed_seq,
@@ -664,6 +681,7 @@ async def _run_sleep_time_creation(
     schema: dict,
     active_agent_id: str | None,
     on_provider_dispatch: Callable[[], None] | None = None,
+    maintenance_claim: MaintenanceClaim | None = None,
 ) -> None:
     """Call the LLM and apply row-level memory operations."""
     from framework.memory.memory_service import apply_memory_operations
@@ -737,6 +755,7 @@ async def _run_sleep_time_creation(
             user_id,
             operations,
             source_conversation_id=conversation_id,
+            maintenance_claim=maintenance_claim,
         )
     except ValueError as e:
         outcome_name = "skipped_oversize" if "exceeds maximum size" in str(e) else "skipped_invariant"
@@ -820,6 +839,7 @@ async def _run_wiki_curation(
     conversation_text: str,
     outcome: Any,
     on_provider_dispatch: Callable[[], None] | None = None,
+    maintenance_claim: MaintenanceClaim | None = None,
 ) -> None:
     from framework.wiki.sleep_time_curator import run_sleep_time_wiki_curation
 
@@ -829,6 +849,7 @@ async def _run_wiki_curation(
         conversation_text=conversation_text,
         outcome=outcome,
         on_provider_dispatch=on_provider_dispatch,
+        maintenance_claim=maintenance_claim,
     )
 
 
@@ -884,6 +905,7 @@ async def _create_user_only(
     processed_seq: int | None,
     outcome: Any,
     on_provider_dispatch: Callable[[], None] | None = None,
+    maintenance_claim: MaintenanceClaim | None = None,
 ) -> None:
     """User-scope-only sleep-time path (no agent_id captured)."""
     from framework.memory.memory_service import list_core_memories
@@ -907,6 +929,7 @@ async def _create_user_only(
         schema=_MEMORY_OPERATION_SCHEMA,
         active_agent_id=None,
         on_provider_dispatch=on_provider_dispatch,
+        maintenance_claim=maintenance_claim,
     )
 
 
@@ -920,6 +943,7 @@ async def _create_with_agent_scope(
     processed_seq: int | None,
     outcome: Any,
     on_provider_dispatch: Callable[[], None] | None = None,
+    maintenance_claim: MaintenanceClaim | None = None,
 ) -> None:
     """Agent-aware sleep-time path: routes facts across user + agent scopes."""
     from framework.memory.memory_service import list_core_memories
@@ -950,6 +974,7 @@ async def _create_with_agent_scope(
         schema=_MEMORY_OPERATION_SCHEMA,
         active_agent_id=agent_id,
         on_provider_dispatch=on_provider_dispatch,
+        maintenance_claim=maintenance_claim,
     )
 
 

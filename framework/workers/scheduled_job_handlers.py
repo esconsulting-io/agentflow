@@ -52,6 +52,7 @@ DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
     {"job_type": "llm_request_snapshot_reaper", "schedule": "30 3 * * *", "timezone": "UTC"},
     {"job_type": "agent_lab_trace_phase_reaper", "schedule": "45 3 * * *", "timezone": "UTC"},
     {"job_type": "runtime_scope_policy_snapshot_reaper", "schedule": "15 4 * * *", "timezone": "UTC"},
+    {"job_type": "sleep_time_maintenance_reconciliation", "schedule": "*/15 * * * *", "timezone": "UTC"},
 )
 
 
@@ -86,6 +87,16 @@ def _resolve_kb_stale_threshold_seconds(config: dict[str, Any]) -> int:
     if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold <= 0:
         raise ValueError(f"stale_threshold_seconds must be a positive integer, got {threshold!r}")
     return threshold
+
+
+def _positive_job_int(config: dict[str, Any], key: str, default: int) -> int:
+    """Read a positive integer bound from job config, rejecting anything else."""
+    value = config.get(key)
+    if value is None:
+        return default
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise ValueError(f"{key} must be a positive integer, got {value!r}")
+    return value
 
 
 @dataclass(frozen=True)
@@ -511,6 +522,33 @@ async def handle_sleep_time_memory_recovery(tenant_id: str, _config: dict[str, A
     return {"scheduled": 0}
 
 
+async def handle_sleep_time_maintenance_reconciliation(tenant_id: str, config: dict[str, Any]) -> dict[str, int]:
+    """Resolve interrupted maintenance claims from recorded provider evidence.
+
+    This is deliberately independent of the two ES-290 spend switches: it makes
+    no provider call, it can only release a claim proven never to have
+    dispatched, and it can only complete an interval whose provider call is
+    shown to have settled. Its own switch still defaults to false so claim
+    repair is enabled as a reviewed rollout step.
+    """
+    from config.settings import AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED
+    from framework.memory.maintenance_progress import MaintenanceReconciliation, reconcile_maintenance_claims
+
+    if not AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED:
+        return MaintenanceReconciliation().to_result()
+    report = await reconcile_maintenance_claims(
+        tenant_id,
+        batch_limit=_positive_job_int(config, "batch_limit", 100),
+        completion_limit=_positive_job_int(config, "completion_limit", 25),
+    )
+    logger.info(
+        "Sleep-time maintenance claim reconciliation completed",
+        event="sleep_time.maintenance_reconciliation_completed",
+        data={"tenant_id": tenant_id, **report.to_result()},
+    )
+    return report.to_result()
+
+
 def register_all_handlers() -> None:
     from framework.workers.funder_recovery_worker import register_funder_handlers
 
@@ -526,5 +564,6 @@ def register_all_handlers() -> None:
     register_job_handler("llm_request_snapshot_reaper", handle_llm_request_snapshot_reaper)
     register_job_handler("agent_lab_trace_phase_reaper", handle_agent_lab_trace_phase_reaper)
     register_job_handler("runtime_scope_policy_snapshot_reaper", handle_runtime_scope_policy_snapshot_reaper)
+    register_job_handler("sleep_time_maintenance_reconciliation", handle_sleep_time_maintenance_reconciliation)
     for job in extension_jobs:
         register_job_handler(job.job_type, job.handler)

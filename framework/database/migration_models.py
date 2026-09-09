@@ -105,6 +105,11 @@ provider_attempt_transitions = sa.Table(
     Column("payload", JSONB, nullable=False),
     CheckConstraint("phase IN ('dispatchable', 'unknown', 'settled', 'rejected')"),
     CheckConstraint("jsonb_typeof(payload) = 'object'"),
+    Index(
+        "provider_attempt_transitions_call_id_idx",
+        sa.text("(payload->>'call_id')"),
+        postgresql_where=sa.text("payload->>'call_id' IS NOT NULL"),
+    ),
 )
 
 # Rebuildable reporting derivatives. SQL workers replace a whole closed day;
@@ -617,7 +622,11 @@ class ConversationMaintenanceProgress(Base):
     claim_token = Column(postgresql.UUID(as_uuid=True))
     claimed_through_seq = Column(BigInteger)
     review_digest = Column(String(64))
+    application_outcome = Column(Text)
     last_outcome = Column(Text)
+    failure_streak = Column(Integer, nullable=False, server_default=sa.text("0"))
+    retry_not_before = Column(DateTime(timezone=True))
+    reconcile_attempts = Column(Integer, nullable=False, server_default=sa.text("0"))
     updated_at = Column(DateTime(timezone=True), nullable=False, server_default=sa.func.now())
     __table_args__ = (
         CheckConstraint("operation IN ('memory', 'wiki')", name="maintenance_operation_check"),
@@ -625,6 +634,23 @@ class ConversationMaintenanceProgress(Base):
         CheckConstraint("(claim_token IS NULL) = (claimed_through_seq IS NULL)", name="maintenance_claim_pair_check"),
         CheckConstraint(
             "claimed_through_seq IS NULL OR claimed_through_seq > completed_seq", name="maintenance_claim_range_check"
+        ),
+        CheckConstraint("failure_streak >= 0 AND reconcile_attempts >= 0", name="maintenance_retry_counter_check"),
+        CheckConstraint(
+            "application_outcome IS NULL OR claim_token IS NOT NULL", name="maintenance_application_claim_check"
+        ),
+        Index(
+            "maintenance_parked_claim_idx",
+            "reconcile_attempts",
+            "updated_at",
+            "conversation_id",
+            "operation",
+            postgresql_where=sa.text("claim_token IS NOT NULL"),
+        ),
+        Index(
+            "maintenance_failure_streak_idx",
+            "failure_streak",
+            postgresql_where=sa.text("failure_streak > 0"),
         ),
     )
 
