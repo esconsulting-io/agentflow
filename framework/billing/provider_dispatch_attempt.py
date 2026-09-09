@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import sqlalchemy as sa
@@ -12,14 +11,10 @@ import sqlalchemy as sa
 from framework.billing.attempt_evidence import prepare_attempt_in_session, transition_attempt_in_session
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
-from framework.billing.execution_charges import request_ceiling_charge
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.database.connection import get_current_tenant, get_database, tenant_context
-from framework.logging.enhanced_logger import get_logger
 from framework.services.outbox_service import TerminalOutboxError, enqueue_outbox_in_session
 from framework.utils.validation import require_non_empty_str
-
-logger = get_logger()
 
 HANDLER_PROVIDER_DISPATCH_ATTEMPT = "provider_dispatch_attempt"
 HANDLER_RELEASE_LLM_BUDGET_RESERVATIONS = "release_llm_budget_reservations"
@@ -27,7 +22,6 @@ PROVIDER_DISPATCH_ATTEMPT_SCHEMA = "provider-dispatch-attempt/v2"
 STALE_DISPATCH_ERROR_TYPE = "ProviderDispatchAttemptStale"
 _PHASE_PRE_DISPATCH = "pre_dispatch"
 _PHASE_DISPATCHABLE = "dispatchable"
-_CEILING_PRICING_VERSION = "budget-reservation-ceiling"
 
 
 @dataclass(frozen=True)
@@ -241,142 +235,35 @@ async def record_provider_dispatch_unknown(attempt: ProviderDispatchAttempt, *, 
             await session.commit()
 
 
-def _stale_dispatch_ceiling_event(
-    *,
-    tenant_id: str,
-    usage_event_key: str,
-    evidence: dict[str, Any],
-    snapshot: AttemptPriceSnapshot | None,
-) -> LlmUsageOutboxPayload | None:
-    """Bound a dispatch that outlived its process by its captured price ceiling.
-
-    The request reached the provider and may well have been billed, but no
-    outcome ever came back, so no token count exists to price. The immutable
-    pre-dispatch snapshot is the durable upper bound on what that request could
-    have cost. During the rollout, older attempts can still carry only their
-    reservation ceiling. Returns ``None`` when neither captured bound exists;
-    resolving today's repository pricing would rewrite history.
-    """
-    raw_ceiling = evidence.get("reservation_ceiling_usd")
-    if snapshot is not None:
-        amount = snapshot.ceiling_usd
-        pricing_version = snapshot.source_version
-        pricing_source = "attempt_price_snapshot"
-        cost_source = "captured_ceiling"
-        reference = f"attempt_price_snapshot:{snapshot.digest}"
-    elif raw_ceiling is not None:
-        # Rollout compatibility for attempts armed before snapshots were
-        # deployed. New snapshot-bearing attempts never consult this value.
-        try:
-            amount = Decimal(raw_ceiling)
-        except InvalidOperation as exc:
-            raise ValueError("dispatch_evidence.reservation_ceiling_usd must be an exact decimal string") from exc
-        pricing_source = "budget_reservation_ceiling"
-        cost_source = "reservation_basis"
-        reference = f"budget_reservation:{usage_event_key}"
-        pricing_version = _CEILING_PRICING_VERSION
-    else:
-        return None
-    return LlmUsageOutboxPayload(
-        usage_event_key=usage_event_key,
-        created_at=datetime.now(timezone.utc),
-        tenant_name=tenant_id,
-        user_id=None,
-        principal_type=evidence["principal_type"],
-        agent_id=None,
-        agent_name=None,
-        conversation_id=None,
-        call_id=None,
-        provider=evidence["provider"],
-        model_name=evidence["model_name"],
-        input_tokens=0,
-        output_tokens=0,
-        cached_tokens=0,
-        cache_write_tokens=0,
-        reasoning_tokens=0,
-        input_cost_usd=Decimal(0),
-        output_cost_usd=Decimal(0),
-        cached_cost_usd=Decimal(0),
-        cache_write_cost_usd=Decimal(0),
-        total_cost_usd=amount,
-        pricing_version=pricing_version,
-        pricing_basis={
-            "pricing_source": pricing_source,
-            "cost_source": cost_source,
-            "operation": evidence["operation"],
-            # This is a request-total upper bound, not a per-meter allocation.
-            # The full captured card remains attached as immutable evidence,
-            # but claiming its id as the charge source would falsely imply
-            # that the ceiling line itself was calculated from a card meter.
-            "rate_card_id": evidence.get("rate_card_id") if snapshot is None else None,
-            "provider_request_id": evidence.get("provider_request_id"),
-            "request_digest": evidence["request_digest"],
-        },
-        duration_ms=None,
-        success=False,
-        error_type=STALE_DISPATCH_ERROR_TYPE,
-        metadata={"operation": evidence["operation"], "provider_dispatch_phase": _PHASE_DISPATCHABLE},
-        execution_charge=request_ceiling_charge(
-            amount=amount,
-            reference=reference,
-            dimensions={
-                "provider": evidence["provider"],
-                "model_name": evidence["model_name"],
-                "operation": evidence["operation"],
-            },
-        ),
-        installation_id=evidence["installation_id"],
-        billing_scope_id=evidence["billing_scope_id"],
-        credential_version_id=evidence["credential_version_id"],
-        price_snapshot=snapshot,
-        operation_name=evidence["operation"],
-        requested_model_name=evidence.get("requested_model_name"),
-        resolved_model_name=evidence.get("resolved_model_name"),
-        served_model_name=evidence.get("served_model_name"),
-    )
-
-
 async def release_stale_provider_dispatch_attempt(payload: dict[str, Any], *, session: Any) -> None:
-    """Release pre-dispatch holds; settle post-dispatch evidence as a ceiling."""
-    from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE
+    """Park legacy ambiguous dispatches; a queue timestamp is not spend evidence.
 
-    tenant_id, usage_event_key, release_payload, phase, evidence, snapshot = _decode_payload(payload)
+    A stale pre-dispatch payload can also belong to an already dispatched attempt.
+    Only the locked durable terminal phase authorizes a legacy reservation release.
+    New enrolled attempts settle/release through the funder delivery lane instead.
+    """
+    tenant_id, usage_event_key, release_payload, _, _, _ = _decode_payload(payload)
     if get_current_tenant() != tenant_id:
         raise ValueError("Provider dispatch attempt does not belong to the active tenant")
-    if phase == _PHASE_DISPATCHABLE:
-        ceiling_event = _stale_dispatch_ceiling_event(
-            tenant_id=tenant_id,
-            usage_event_key=usage_event_key,
-            evidence=evidence,
-            snapshot=snapshot,
-        )
-        if ceiling_event is None:
-            raise TerminalOutboxError(
-                f"Provider dispatch {usage_event_key!r} outlived its process with neither a price snapshot "
-                f"nor reserved capacity available to bound its spend: {evidence!r}"
+    row = (
+        (
+            await session.execute(
+                sa.text("""
+                SELECT p.phase, EXISTS(SELECT 1 FROM funder_attempt_bindings b
+                    WHERE b.attempt_id=p.attempt_id) AS enrolled
+                FROM provider_attempt_evidence p
+                WHERE p.tenant_name=:tenant AND p.usage_event_key=:key FOR UPDATE OF p
+            """),
+                {"tenant": tenant_id, "key": usage_event_key},
             )
-        logger.error(
-            f"Provider dispatch {usage_event_key!r} never reported an outcome; recording its captured price ceiling",
-            event="llm.provider_dispatch.stale_ceiling_recorded",
-            data={
-                "tenant_id": tenant_id,
-                "usage_event_key": usage_event_key,
-                "provider": evidence["provider"],
-                "model_name": evidence["model_name"],
-                "operation": evidence["operation"],
-                "provider_request_id": evidence.get("provider_request_id"),
-                "ceiling_usd": str(ceiling_event.total_cost_usd),
-            },
         )
-        # Idempotent on usage_event_key: if the original turn did settle and
-        # simply lost the race, the durable event already there wins.
-        await enqueue_outbox_in_session(session, HANDLER_RECORD_LLM_USAGE, ceiling_event.to_payload())
-    if release_payload is not None:
-        await enqueue_outbox_in_session(
-            session,
-            HANDLER_RELEASE_LLM_BUDGET_RESERVATIONS,
-            release_payload,
-        )
+        .mappings()
+        .one_or_none()
+    )
+    if row is None or row["phase"] not in {"settled", "rejected"}:
+        raise TerminalOutboxError("Legacy dispatch requires a durable terminal outcome; uncertain exposure retained")
+    if not row["enrolled"] and release_payload is not None:
+        await enqueue_outbox_in_session(session, HANDLER_RELEASE_LLM_BUDGET_RESERVATIONS, release_payload)
 
 
 __all__ = [

@@ -119,6 +119,7 @@ local function hash_or_absent(key)
   return redis.call('TYPE', key).ok == 'none' or persistent_hash(key)
 end
 if not persistent_hash(KEYS[1]) then return {'unavailable', 'state_missing_or_expiring'} end
+if redis.call('HEXISTS', KEYS[1], 'blocked') == 1 then return {'unavailable', 'recovery_in_progress'} end
 local s = redis.call('HMGET', KEYS[1], 'schema', 'generation', 'policy', 'cap', 'settled', 'reserved', 'active')
 if s[1] ~= '1' or s[2] ~= ARGV[2] or s[3] ~= ARGV[3] or s[4] ~= ARGV[4] then
   return {'unavailable', 'fence_mismatch'}

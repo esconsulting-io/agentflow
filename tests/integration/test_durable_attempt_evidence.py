@@ -22,7 +22,7 @@ from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
 from framework.budget.context import BudgetContext, BudgetLineageRef, BudgetSubject, budget_context_scope
 from framework.database import connection
-from framework.database.migration_models import LLMUsageEvent, PersistenceOutbox
+from framework.database.migration_models import LLMUsageAdjustment, LLMUsageEvent, PersistenceOutbox
 from framework.llm import litellm_service as llm
 from framework.observability.usage_context import LLMUsageContext
 from framework.services.outbox_service import enqueue_outbox_in_session
@@ -49,7 +49,7 @@ async def isolated_attempts(monkeypatch, *, link=True, pool_size=3):
                 "PRIMARY KEY(period_start, operation_id))"
             )
         )
-        for table in (LLMUsageEvent.__table__, PersistenceOutbox.__table__):
+        for table in (LLMUsageEvent.__table__, PersistenceOutbox.__table__, LLMUsageAdjustment.__table__):
             await conn.run_sync(lambda sync, table=table: table.create(sync))
         migration = importlib.import_module("migrations.versions.0218_durable_attempt_evidence")
 
@@ -66,6 +66,13 @@ async def isolated_attempts(monkeypatch, *, link=True, pool_size=3):
 
         if link:
             await conn.run_sync(upgrade_link)
+        recovery_migration = importlib.import_module("migrations.versions.0220_funder_recovery")
+
+        def upgrade_recovery(sync):
+            with Operations.context(MigrationContext.configure(sync)):
+                recovery_migration.upgrade()
+
+        await conn.run_sync(upgrade_recovery)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
 
     original_get_or_create = connection._tenant_database_registry.get_or_create
@@ -100,12 +107,16 @@ def scope(account, *, independent=False):
     )
 
 
-async def arm(context):
+async def arm(context, *, ceiling=None):
     return await llm.arm_provider_dispatch_accounting(
         tenant_id="es268-disposable",
         model="openai/gpt-5.4-mini",
         usage_event_key=uuid.uuid4().hex,
-        budget_reservations=None,
+        budget_reservations=llm._BudgetReservationBundle(
+            tenant=llm._BudgetReservation("unused-test-reservation", ceiling, uuid.uuid4().hex)
+        )
+        if ceiling is not None
+        else None,
         context=LLMUsageContext(budget_context=context),
     )
 

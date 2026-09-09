@@ -211,6 +211,9 @@ async def insert_llm_usage_adjustment_in_session(session: Any, adjustment: LlmUs
             ) from exc
         raise
     if inserted.scalar_one_or_none() is not None:
+        from framework.budget.funder_delivery import append_funder_adjustment_in_session
+
+        await append_funder_adjustment_in_session(session, adjustment)
         return True
     existing_digest = await session.scalar(
         sa.text("SELECT adjustment_digest FROM llm_usage_adjustments WHERE adjustment_key = :adjustment_key"),

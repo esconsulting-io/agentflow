@@ -1,5 +1,6 @@
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+import pytest
 
 _ARTIFACT_REVIEW_REVISION = "0146_backfill_artifact_review_markers"
 _DATABASE_TELEMETRY_REVISION = "0148_database_query_telemetry"
@@ -44,6 +45,24 @@ def _ancestors(script: ScriptDirectory, revision_id: str) -> set[str]:
 
 def test_alembic_has_single_head() -> None:
     assert len(_script_directory().get_heads()) == 1
+
+
+@pytest.mark.parametrize(
+    ("current", "pending"),
+    [
+        ("0219_usage_attempt_link", {"0220_maintenance_progress", "0220_funder_recovery"}),
+        ("0220_maintenance_progress", {"0220_funder_recovery"}),
+        ("0220_funder_recovery", {"0220_maintenance_progress"}),
+        (("0220_maintenance_progress", "0220_funder_recovery"), set()),
+    ],
+)
+def test_recovery_merge_applies_only_missing_branch_migrations(current, pending) -> None:
+    script = _script_directory()
+    revisions = [step.revision.revision for step in script._upgrade_revs("0221_merge_recovery_maintenance", current)]
+
+    assert revisions[-1] == "0221_merge_recovery_maintenance"
+    assert set(revisions[:-1]) == pending
+    assert len(revisions) == len(pending) + 1
 
 
 def test_exact_accounting_appends_to_the_deployed_chain_tip() -> None:

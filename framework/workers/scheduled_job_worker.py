@@ -58,7 +58,10 @@ def _build_execution_key(job_id: str, scheduled_run_at: datetime) -> str:
     return f"{job_id}:{scheduled_utc.isoformat(timespec='seconds')}"
 
 
-async def _claim_due_jobs(tenant_id: str, *, limit: int = 10) -> list[dict[str, Any]]:
+FUNDER_RECOVERY_JOB_TYPES = frozenset({"funder_reservation_recovery", "funder_settlement_delivery"})
+
+
+async def _claim_due_jobs(tenant_id: str, *, limit: int = 10, funder_recovery: bool = False) -> list[dict[str, Any]]:
     """Atomically claim due jobs by scheduled occurrence.
 
     The scheduled job row is locked, an execution row is inserted with a key
@@ -70,7 +73,7 @@ async def _claim_due_jobs(tenant_id: str, *, limit: int = 10) -> list[dict[str, 
     if limit < 1:
         raise ValueError("limit must be >= 1")
 
-    registered_job_types = sorted(_HANDLERS)
+    registered_job_types = sorted(name for name in _HANDLERS if (name in FUNDER_RECOVERY_JOB_TYPES) == funder_recovery)
     if not registered_job_types:
         return []
 
@@ -326,7 +329,7 @@ async def _warn_catalog_drift(tenant_id: str) -> None:
     )
 
 
-async def poll_tenant(tenant_id: str) -> None:
+async def poll_tenant(tenant_id: str, *, funder_recovery: bool = False) -> None:
     async with tenant_context(tenant_id):
         await _warn_catalog_drift(tenant_id)
 
@@ -334,7 +337,11 @@ async def poll_tenant(tenant_id: str) -> None:
         if reaped:
             logger.warning(f"Reaped {reaped} stale scheduled job execution(s) for tenant {tenant_id}")
 
-        claimed_jobs = await _claim_due_jobs(tenant_id, limit=CLAIM_LIMIT)
+        claimed_jobs = (
+            await _claim_due_jobs(tenant_id, limit=2, funder_recovery=True)
+            if funder_recovery
+            else await _claim_due_jobs(tenant_id, limit=CLAIM_LIMIT)
+        )
         if not claimed_jobs:
             return
 

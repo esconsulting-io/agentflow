@@ -180,4 +180,7 @@ async def transition_attempt_in_session(
         sa.text("UPDATE provider_attempt_evidence SET phase = :phase WHERE attempt_id = :id"),
         {"id": params["id"], "phase": phase},
     )
+    from framework.budget.funder_delivery import append_funder_outcome_in_session
+
+    await append_funder_outcome_in_session(session, attempt_id=params["id"], phase=phase, payload=payload)
     return True

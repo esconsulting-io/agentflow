@@ -74,6 +74,28 @@ async def test_claim_due_jobs_without_registered_handlers_performs_no_io(monkeyp
         scheduled_job_worker._HANDLERS.update(saved_handlers)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recovery", [False, True])
+async def test_recovery_lane_and_general_lane_have_disjoint_claims(monkeypatch, recovery):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from framework.workers import scheduled_job_worker as worker
+
+    # Keep expected ownership independent of the production partition: widening
+    # that partition must not silently move reporting or provider work to recovery.
+    recovery_jobs = {"funder_reservation_recovery", "funder_settlement_delivery"}
+    general_jobs = {"usage_summary_daily", "account_summary_refresh"}
+    names = general_jobs | recovery_jobs
+    monkeypatch.setattr(worker, "_HANDLERS", {name: AsyncMock() for name in names})
+    result = MagicMock()
+    result.mappings.return_value.all.return_value = []
+    session = MagicMock(execute=AsyncMock(return_value=result), commit=AsyncMock(), rollback=AsyncMock())
+    monkeypatch.setattr(worker, "get_async_session", lambda: _FakeSessionContext(session))
+    assert await worker._claim_due_jobs("tenant", funder_recovery=recovery) == []
+    selected = set(session.execute.call_args.args[1]["registered_job_types"])
+    assert selected == (recovery_jobs if recovery else general_jobs)
+
+
 class _FakeRowcountResult:
     def __init__(self, rowcount: int):
         self.rowcount = rowcount
