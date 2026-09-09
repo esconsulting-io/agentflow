@@ -466,3 +466,54 @@ async def test_wiki_curation_skips_empty_replacement(monkeypatch) -> None:
 
     edit_mock.assert_not_awaited()
     assert outcomes == ["wiki_skipped_malformed_patch"]
+
+
+@pytest.mark.parametrize("action", ["create", "update"])
+async def test_empty_content_response_is_not_completed_as_unchanged(monkeypatch, action):
+    llm = AsyncMock(
+        side_effect=[
+            _llm_response({"action": action, "path": "projects/acme.md", "confidence": "high"}),
+            SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=None))]),
+        ]
+    )
+    monkeypatch.setattr(sleep_time_curator, "get_tenant_id", lambda: "tenant-1")
+    monkeypatch.setattr(sleep_time_curator, "list_relevant_wiki_page_summaries", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        sleep_time_curator, "get_wiki_page", AsyncMock(return_value=None if action == "create" else _wiki_page())
+    )
+    monkeypatch.setattr(
+        "framework.services.service_registry.ServiceRegistry.get",
+        lambda *_args: SimpleNamespace(create_chat_completion=llm),
+    )
+    write = AsyncMock()
+    monkeypatch.setattr(sleep_time_curator, "upsert_wiki_page", write)
+    monkeypatch.setattr(sleep_time_curator, "edit_wiki_page", write)
+    outcomes = []
+    await run_sleep_time_wiki_curation(
+        conversation_id="conv", user_id="u1", conversation_text="a decision", outcome=outcomes.append
+    )
+    assert outcomes == ["wiki_skipped_empty_response"]
+    write.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_wiki_curation_propagates_failure_before_provider_dispatch(monkeypatch) -> None:
+    monkeypatch.setattr(
+        sleep_time_curator,
+        "list_relevant_wiki_page_summaries",
+        AsyncMock(side_effect=RuntimeError("database unavailable")),
+    )
+    outcomes: list[str] = []
+    provider_dispatches: list[None] = []
+
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        await run_sleep_time_wiki_curation(
+            conversation_id="conv",
+            user_id="u1",
+            conversation_text="a decision",
+            outcome=outcomes.append,
+            on_provider_dispatch=lambda: provider_dispatches.append(None),
+        )
+
+    assert outcomes == []
+    assert provider_dispatches == []

@@ -601,6 +601,34 @@ class GoalContinuation(Base):
     )
 
 
+class ConversationMaintenanceEpoch(Base):
+    __tablename__ = "conversation_maintenance_epoch"
+    singleton = Column(Boolean, primary_key=True, server_default=sa.true())
+    eligible_since = Column(DateTime, nullable=False, server_default=sa.text("(clock_timestamp() AT TIME ZONE 'UTC')"))
+    __table_args__ = (CheckConstraint("singleton", name="maintenance_epoch_singleton_check"),)
+
+
+class ConversationMaintenanceProgress(Base):
+    __tablename__ = "conversation_maintenance_progress"
+    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
+    operation = Column(Text, primary_key=True)
+    structural_version = Column(BigInteger, nullable=False)
+    completed_seq = Column(BigInteger, nullable=False, server_default="-1")
+    claim_token = Column(postgresql.UUID(as_uuid=True))
+    claimed_through_seq = Column(BigInteger)
+    review_digest = Column(String(64))
+    last_outcome = Column(Text)
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=sa.func.now())
+    __table_args__ = (
+        CheckConstraint("operation IN ('memory', 'wiki')", name="maintenance_operation_check"),
+        CheckConstraint("completed_seq >= -1", name="maintenance_completed_seq_check"),
+        CheckConstraint("(claim_token IS NULL) = (claimed_through_seq IS NULL)", name="maintenance_claim_pair_check"),
+        CheckConstraint(
+            "claimed_through_seq IS NULL OR claimed_through_seq > completed_seq", name="maintenance_claim_range_check"
+        ),
+    )
+
+
 class ConversationGrant(Base):
     """Generic conversation access grants."""
 

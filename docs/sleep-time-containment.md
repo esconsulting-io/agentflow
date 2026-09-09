@@ -3,8 +3,12 @@
 Sleep-time memory extraction and Wiki curation can amplify a missing embedding
 price into repeated paid work. ES-290 adds admission controls and validates the
 memory embedding model's effective, scope-bound rate card before either
-maintainer runs. This is containment; durable independent checkpoints and
-bounded replay remain ES-291 through ES-293.
+maintainer runs. This provides containment; pending-work scheduling and bounded automated
+replay remain ES-292 and ES-293.
+
+The stacked ES-291 change adds [durable progress](maintenance-progress.md).
+With that change installed, restarting a process clears the pricing circuit but
+does not clear an interrupted durable claim; follow its reconciliation procedure.
 
 ## Pause and drain
 
@@ -23,9 +27,10 @@ the normal approved rollout/restart. Use graceful draining: these admission
 controls do not cancel an already dispatched provider request or disable its
 usage settlement. Do not force-kill workers to implement a pause.
 
-The first switch prevents event admission, debounced work, and recovery scans.
-The second independently disables the historical recovery scan. Admission is
-also checked between memory and Wiki work. Pausing does not delete conversation
+The first switch prevents event admission and debounced work. The recovery flag
+is reserved: setting it to `true` cannot enable recovery before ES-292 provides
+durable, bounded pending-work scheduling. Admission is also checked between
+memory and Wiki work. Pausing does not delete conversation
 parts, clear checkpoints, alter user memory preferences, or change chat access.
 Pending work is retained as conversation data, not a new durable job queue.
 The existing checkpoint cache can expire during a pause; retaining conversation
@@ -68,18 +73,17 @@ live billing proof.
 
 ## Resume conservatively
 
-1. Keep recovery disabled while repairing and validating the effective card.
+1. Leave the reserved recovery flag disabled while repairing and validating the effective card.
 2. For an approved small environment/cohort, restart repaired processes with
    `AGENTFLOW_SLEEP_TIME_ENABLED=true` and
    `AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED=false`.
 3. Observe new activity, successful progress, missing-pricing events, maintenance
    attempts, and attributed spend. A new event can still expose pending history
    for that conversation; this setting does not impose a per-conversation budget.
-4. If pricing failures or repeated unchanged work return, pause again. Keep
-   historical recovery disabled until durable progress and bounded replay are
-   available, or a separately reviewed bounded recovery procedure is approved.
+4. If pricing failures or repeated unchanged work return, pause again. Recovery
+   remains unavailable until ES-292 supplies durable, bounded pending-work scheduling.
 
-Do not clear Redis checkpoints, broadly reactivate old conversations, or enable
-recovery across all environments as a repair step. This change contains missing
+Do not clear Redis checkpoints, broadly reactivate old conversations, or treat
+the reserved recovery flag as a repair mechanism. This change contains missing
 pricing and permits an operational pause; it does not fix every generic failure
 retry or enforce the workload budgets planned in ES-294.

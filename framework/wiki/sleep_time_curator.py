@@ -14,9 +14,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework.context.tool_context import get_tenant_id
 from framework.database.base import WikiPageSummaryData
+from framework.llm.litellm_service import ModelPricingMissingError
 from framework.llm.model_registry import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
+from framework.memory.maintenance_progress import maintenance_usage_context
 from framework.observability.usage_context import main_agent_usage_attribution
 from framework.services.system_events import OpenWikiPageSystemEventAction, SystemEventKind, write_system_event
 from framework.wiki.wiki_service import (
@@ -209,10 +211,21 @@ async def _call_json_llm(
     output_type: type[_CuratorOutputT],
     *,
     max_tokens: int,
+    on_provider_dispatch: Callable[[], None] | None = None,
 ) -> _CuratorOutputT | None:
     from framework.services.service_registry import ServiceRegistry
 
     llm_service = ServiceRegistry.get("llm_service")
+    dispatch_reported = False
+
+    def report_provider_dispatch() -> None:
+        nonlocal dispatch_reported
+        if dispatch_reported:
+            return
+        dispatch_reported = True
+        if on_provider_dispatch is not None:
+            on_provider_dispatch()
+
     with main_agent_usage_attribution():
         response = await llm_service.create_chat_completion(
             messages=[{"role": "user", "content": prompt}],
@@ -226,7 +239,10 @@ async def _call_json_llm(
             max_tokens=max_tokens,
             response_format=schema,
             tenant_id=get_tenant_id(),
+            context=maintenance_usage_context(),
+            _on_provider_dispatch=report_provider_dispatch,
         )
+        report_provider_dispatch()
     raw_content = response.choices[0].message.content
     if not raw_content:
         return None
@@ -270,8 +286,17 @@ async def run_sleep_time_wiki_curation(
     user_id: str,
     conversation_text: str,
     outcome: Callable[..., None],
+    on_provider_dispatch: Callable[[], None] | None = None,
 ) -> None:
     """Create or update at most one Wiki page after a settled conversation."""
+    provider_dispatch_started = False
+
+    def mark_provider_dispatch_started() -> None:
+        nonlocal provider_dispatch_started
+        provider_dispatch_started = True
+        if on_provider_dispatch is not None:
+            on_provider_dispatch()
+
     try:
         pages = await list_relevant_wiki_page_summaries(
             user_id,
@@ -286,6 +311,7 @@ async def run_sleep_time_wiki_curation(
             WIKI_DECISION_SCHEMA,
             _WikiDecision,
             max_tokens=500,
+            on_provider_dispatch=mark_provider_dispatch_started,
         )
         if not decision:
             outcome("wiki_skipped_empty_response")
@@ -313,8 +339,12 @@ async def run_sleep_time_wiki_curation(
                 WIKI_CREATE_SCHEMA,
                 _WikiCreate,
                 max_tokens=3500,
+                on_provider_dispatch=mark_provider_dispatch_started,
             )
-            if not content_payload or content_payload.unchanged:
+            if content_payload is None:
+                outcome("wiki_skipped_empty_response")
+                return
+            if content_payload.unchanged:
                 outcome("wiki_unchanged")
                 return
 
@@ -338,8 +368,12 @@ async def run_sleep_time_wiki_curation(
                 WIKI_UPDATE_SCHEMA,
                 _WikiUpdate,
                 max_tokens=3500,
+                on_provider_dispatch=mark_provider_dispatch_started,
             )
-            if not content_payload or content_payload.unchanged:
+            if content_payload is None:
+                outcome("wiki_skipped_empty_response")
+                return
+            if content_payload.unchanged:
                 outcome("wiki_unchanged")
                 return
 
@@ -373,5 +407,9 @@ async def run_sleep_time_wiki_curation(
             )
         await _record_wiki_update_event(conversation_id=conversation_id, path=path, action=action)
         outcome("wiki_updated")
+    except ModelPricingMissingError:
+        raise
     except (ValueError, TypeError, RuntimeError) as e:
+        if not provider_dispatch_started:
+            raise
         outcome("wiki_skipped_error", level=logging.WARNING, error=repr(str(e)))

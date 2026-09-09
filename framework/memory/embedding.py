@@ -7,6 +7,7 @@ override — a divergent dimension would silently break the fixed-width vector
 column, so the dimension is asserted at construction.
 """
 
+from collections.abc import Callable
 from datetime import datetime, timezone
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
@@ -62,9 +63,9 @@ def _validate_vector(vector: list[float]) -> list[float]:
     return vector
 
 
-async def embed_memory_query(query: str) -> list[float]:
+async def embed_memory_query(query: str, *, on_provider_dispatch: Callable[[], None] | None = None) -> list[float]:
     """Embed a recall query. Raises on failure — callers decide how to degrade."""
-    return _validate_vector(await get_memory_embedder().embed_query(query))
+    return _validate_vector(await get_memory_embedder().embed_query(query, on_provider_dispatch=on_provider_dispatch))
 
 
 async def embed_memory_contents(contents: list[str]) -> list[list[float]]:

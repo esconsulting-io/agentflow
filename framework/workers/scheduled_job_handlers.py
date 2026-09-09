@@ -494,36 +494,19 @@ async def handle_system_kb_reindex(tenant_id: str, config: dict[str, Any]) -> di
 
 
 async def handle_sleep_time_memory_recovery(tenant_id: str, _config: dict[str, Any]) -> dict[str, int]:
-    """Requeue settled conversations after a worker or process interruption."""
+    """Keep scan recovery inert until ES-292 provides a bounded durable pending-work queue."""
     from config.settings import AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED
-    from framework.memory.sleep_time import CREATION_DELAY_SECONDS, schedule_memory_creation, sleep_time_enabled
+    from framework.memory.sleep_time import sleep_time_enabled
 
     if not AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED or not sleep_time_enabled(tenant_id):
         return {"scheduled": 0}
 
-    async with get_async_session() as session:
-        result = await session.execute(
-            text(
-                "SELECT id, owner_user_id, agent_id "
-                "FROM conversations "
-                "WHERE is_active = true "
-                "AND owner_user_id IS NOT NULL "
-                "AND updated_at <= now() - (:delay * interval '1 second') "
-                "ORDER BY updated_at ASC "
-                "LIMIT 100"
-            ),
-            {"delay": CREATION_DELAY_SECONDS},
-        )
-        conversations = result.mappings().all()
-
-    for row in conversations:
-        schedule_memory_creation(
-            str(row["id"]),
-            str(row["owner_user_id"]),
-            tenant_id,
-            str(row["agent_id"]) if row["agent_id"] is not None else None,
-        )
-    return {"scheduled": len(conversations)}
+    logger.warning(
+        "Sleep-time recovery remains disabled pending ES-292 durable pending-work scheduling",
+        event="sleep_time_recovery_blocked",
+        data={"tenant_id": tenant_id},
+    )
+    return {"scheduled": 0}
 
 
 def register_all_handlers() -> None:

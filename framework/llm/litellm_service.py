@@ -7328,6 +7328,7 @@ class LiteLLMService:
         _resolved_model: ResolvedTenantModel | None = None,
         _model_pricing_checked: bool = False,
         response_metadata: ResponseMetadata | None = None,
+        _on_provider_dispatch: Callable[[], None] | None = None,
     ) -> Any:
         """
         Create chat completions using LiteLLM with tenant-aware API key injection.
@@ -7933,6 +7934,8 @@ class LiteLLMService:
                                         resolved_model_name=target_model,
                                     )
                                     provider_started = True
+                                    if _on_provider_dispatch is not None:
+                                        _on_provider_dispatch()
                                     result = await litellm.acompletion(
                                         **attempt_params,
                                         num_retries=0,
@@ -8140,6 +8143,8 @@ class LiteLLMService:
                                 resolved_model_name=target_model,
                             )
                             provider_started = True
+                            if _on_provider_dispatch is not None:
+                                _on_provider_dispatch()
                             result = await litellm.acompletion(
                                 **attempt_params,
                                 num_retries=0,

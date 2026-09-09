@@ -17,7 +17,6 @@ from framework.memory.sleep_time import (
     _consume_memory_suppression,
     _format_current_memories,
     _format_parts,
-    _last_creation_seq,
     _lru_touch,
     _parse_memory_operations,
     _resolve_agent_label,
@@ -28,6 +27,9 @@ from framework.memory.sleep_time import (
 )
 
 pytestmark = [pytest.mark.unit]
+
+# Persistence is a real ownership boundary; PostgreSQL semantics are tested in integration.
+_last_creation_seq = {}
 
 TEST_MEMORY_ID = "00000000-0000-4000-8000-000000000001"
 TEST_AGENT_MEMORY_ID = "00000000-0000-4000-8000-000000000002"
@@ -177,11 +179,15 @@ async def test_select_archival_candidates_bounds_embedding_query(monkeypatch):
     monkeypatch.setattr("framework.memory.embedding.embed_memory_query", embed_mock)
     monkeypatch.setattr("framework.memory.memory_service.select_archival_candidates", select_mock)
 
-    await sleep_time._select_archival_candidates("u1", "x" * 200, agent_id=None)
+    dispatches = []
+    await sleep_time._select_archival_candidates(
+        "u1", "x" * 200, agent_id=None, on_provider_dispatch=lambda: dispatches.append(None)
+    )
 
     embedding_query = embed_mock.await_args.args[0]
     assert len(embedding_query) <= 100
     assert sleep_time._TRANSCRIPT_OMISSION_MARKER.strip() in embedding_query
+    assert dispatches == []  # A cache hit returns without invoking the service's provider boundary.
 
 
 def test_count_transcript_tokens_surfaces_unavailable_counter(monkeypatch):
@@ -418,6 +424,34 @@ def _patch_sleep_time_runtime(monkeypatch, *, captured_coros: list) -> None:
     async def _no_sleep(_seconds):
         return None
 
+    from uuid import uuid4
+
+    from framework.memory.maintenance_progress import MaintenanceClaim
+
+    wiki_progress = {}
+
+    async def claim(conversation, _user, operation):
+        progress = _last_creation_seq if operation == "memory" else wiki_progress
+        return MaintenanceClaim(conversation, operation, uuid4(), 0, progress.get(conversation, -1), 999999, _user)
+
+    async def finish(claim, *, completed_seq, outcome):
+        if completed_seq is not None:
+            progress = _last_creation_seq if claim.operation == "memory" else wiki_progress
+            progress[claim.conversation_id] = completed_seq
+        return True
+
+    async def prepare(claim, *, reviewed_parts):
+        return claim
+
+    async def abandon(claim, *, outcome):
+        return await finish(claim, completed_seq=None, outcome=outcome)
+
+    monkeypatch.setattr(sleep_time, "abandon_maintenance_safely", abandon)
+    monkeypatch.setattr(sleep_time, "prepare_maintenance", prepare)
+    monkeypatch.setattr(sleep_time, "claim_maintenance", claim)
+    monkeypatch.setattr(sleep_time, "finish_maintenance", finish)
+    monkeypatch.setattr(sleep_time, "has_claimable_maintenance", AsyncMock(return_value=False))
+
     monkeypatch.setattr(sleep_time, "fire_and_forget", _capture)
     monkeypatch.setattr(sleep_time.asyncio, "sleep", _no_sleep)
     monkeypatch.setattr(sleep_time, "_get_redis", AsyncMock(return_value=None))
@@ -457,7 +491,7 @@ async def test_containment_stops_event_and_queued_work_without_consuming_progres
         schedule_memory_creation("conv-paused", "u1", "tenant-1")
         assert len(captured) == 1
         await captured.pop()
-    assert fake_db.get_conversation_parts.call_args.kwargs["min_seq"] == 3
+    assert fake_db.get_conversation_parts.call_args_list[0].kwargs["min_seq"] == 3
     memory.assert_awaited_once()
     sleep_time._run_wiki_curation.assert_awaited_once()
 
@@ -602,7 +636,7 @@ async def test_create_user_only_path_applies_row_operations(monkeypatch):
         await captured[0]
 
     list_mock.assert_awaited_once_with("u1", scope="user")
-    fake_db.get_conversation_parts.assert_awaited_once_with("conv-user", parent_call_id=None, limit=1000, min_seq=3)
+    assert fake_db.get_conversation_parts.call_args_list[0].kwargs["min_seq"] == 3
     apply_mock.assert_awaited_once()
     user_id_arg, operations = apply_mock.await_args.args
     assert user_id_arg == "u1"
@@ -790,7 +824,7 @@ async def test_create_agent_path_fetches_user_and_agent_memories(monkeypatch):
     assert list_mock.await_args_list[1].args == ("u1",)
     assert list_mock.await_args_list[1].kwargs == {"scope": "agent", "agent_id": "agent-emails"}
     candidates_mock.assert_awaited_once()
-    assert candidates_mock.await_args.kwargs == {"agent_id": "agent-emails"}
+    assert candidates_mock.await_args.kwargs["agent_id"] == "agent-emails"
     _, operations = apply_mock.await_args.args
     assert [(op.scope, op.agent_id, op.kind) for op in operations] == [("agent", "agent-emails", "archival")]
     prompt = llm_mock.await_args.kwargs["messages"][0]["content"]
@@ -1109,3 +1143,12 @@ async def test_memory_cancellation_propagates_without_starting_wiki(monkeypatch)
 
     memory_mock.assert_awaited_once()
     wiki_mock.assert_not_awaited()
+
+
+def test_streaming_content_is_not_checkpointed_or_skipped_over():
+    streaming = _part("agent_text", "still composing", seq=1)
+    streaming.status = "streaming"
+    parts = [_part("user", "a decision", seq=0), streaming, _part("user", "later content", seq=2)]
+    reviewed, cursor = sleep_time._select_review_parts(parts)
+    assert reviewed == parts[:1]
+    assert cursor == 0
