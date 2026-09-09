@@ -7,21 +7,46 @@ its eviction, expiry, or absence cannot erase completion evidence.
 ## Enrollment and rollout
 
 Migration `0220_maintenance_progress` creates empty progress state and a tenant
-enrollment epoch. It does not scan, backfill, or mark historical conversations
-complete. Conversations created after that epoch enroll lazily. Existing
-conversations, including those receiving new messages after the migration, stay
-un-enrolled until explicitly selected. Their parts remain intact and unprocessed.
-This is an intentional containment boundary, not a claim that history was handled.
+enrollment epoch. It neither scans, backfills, nor marks historical
+conversations complete.
 
-Apply the migration before running this code. Keep both ES-290 maintenance
+A conversation enrolls on its next activity, at the epoch boundary. The initial
+cursor is the sequence immediately below the first part that started at or after
+`eligible_since`:
+
+```sql
+completed_seq = COALESCE(
+    MIN(seq) FILTER (WHERE started_at >= eligible_since) - 1,  -- first post-epoch row
+    MAX(seq),                                                  -- wholly pre-epoch
+    -1)                                                        -- no parts yet
+```
+
+Everything predating the system counts as done and is never reviewed or paid
+for; the first post-epoch part and everything after it is pending. The rule is
+idempotent and independent of run boundaries, so re-running enrollment cannot
+move the boundary. It follows start order, not sequence order: part sequences
+are block-reserved and `started_at` is caller-supplied, so a row written after
+the epoch can carry a lower sequence than one written before it. Taking the
+prefix below the first post-epoch row — rather than the highest pre-epoch
+sequence — is what keeps the invariant that no content created after the epoch
+is silently declared processed. A conversation with no post-epoch activity
+enrolls fully complete and cannot be claimed, so enrolling costs nothing.
+
+This restores Memory and Wiki for conversations that existed before the
+migration without paying for their back-transcript. It is not a claim that
+history was handled: pre-epoch parts remain intact and unprocessed.
+
+Apply the migrations before running this code. Keep both ES-290 maintenance
 switches disabled during an approved rollout, then resume a small cohort with
-the reserved recovery flag disabled. Do not enable all old conversations to make
-a rollout appear complete. The recovery handler remains deliberately inert even
-if its flag is set to `true`; ES-292 must provide durable, bounded pending-work
-scheduling before recovery can be enabled.
+historical recovery still disabled. Do not enable all old conversations to make
+a rollout appear complete. ES-291 kept the recovery handler deliberately inert
+because it had no durable notion of pending work; this change supplies that
+queue, so setting the recovery flag now dispatches real, paid work. Enable it
+only after a cohort has been observed, and lower its per-tick `scan_limit` first.
 
-For a separately approved single-conversation enrollment, use bound parameters
-in a tenant-scoped administrative session:
+For a separately approved single-conversation review of back-transcript — the
+deliberate opt-in that boundary enrollment declines to make — use bound
+parameters in a tenant-scoped administrative session:
 
 ```sql
 INSERT INTO conversation_maintenance_progress
@@ -34,11 +59,11 @@ WHERE c.id = :conversation_id AND c.owner_user_id = :owner_user_id
 ON CONFLICT (conversation_id, operation) DO NOTHING;
 ```
 
-The initial cursor is `-1`: no content is silently declared processed. Each run
-still applies the bounded source window, but an enrolled long conversation can
-continue through multiple windows. Enrollment is therefore a reviewed spend
-decision until the later workload/retry controls are available. This SQL is an
-operator procedure, not permission to execute against any live environment.
+This forces the cursor to `-1`, which is why it is a reviewed spend decision:
+unlike boundary enrollment, it commits to reviewing the entire back-transcript.
+Each run still applies the bounded source window, but an enrolled long
+conversation can continue through multiple windows. This SQL is an operator
+procedure, not permission to execute against any live environment.
 
 ## Claims and completion
 
@@ -72,8 +97,8 @@ to replay all history when the general conversation revision changes.
 
 Claims have no automatic lease-expiry takeover. An interrupted claimed operation
 stays pending but cannot make another paid call until reconciled. The independent
-operation can continue. A restart, Redis reset, or invocation of the reserved
-recovery handler does not clear the claim.
+operation can continue. A restart, Redis reset, or a recovery scan pass does not
+clear the claim: the scan skips claimed rows rather than stealing them.
 
 Cancellation or a known failure before the first embedding/chat provider dispatch
 releases the exact token-fenced claim, even if its review digest was already
@@ -218,6 +243,56 @@ reaper settles with `call_id = NULL` — sorts behind newly parked claims and
 cannot crowd them out of a bounded batch. That is still an observation count,
 not a clock, and it authorizes no takeover.
 
+## Pending-work scheduling
+
+The `sleep_time_memory_recovery` job is a safety net for activity whose
+event-driven task was interrupted. ES-291 made it inert: ordering by conversation
+age, it could not tell a conversation with pending work from one that was
+complete or never enrolled, so the only safe setting was off. This is the durable
+queue it was held for.
+
+It now selects work from `conversation_maintenance_progress`, not by conversation
+age: a conversation is scheduled only when it holds an enrolled row whose
+`claim_token` is NULL and a live, top-level persisted conversation part exists
+beyond `completed_seq`. An un-enrolled or already-complete conversation therefore
+cannot consume a scan slot. A claimed row is skipped and never stolen; ES-293
+owns those.
+
+That predicate lives once, as `_CLAIMABLE_WORK` in
+`framework/memory/maintenance_progress.py`, and is composed into all three places
+that ask whether maintenance is pending: the `claim_maintenance` update, the
+post-run `has_claimable_maintenance` wake-up check, and this scan. The scan
+therefore cannot offer a conversation whose claim would immediately be refused,
+and the three cannot drift into different notions of pending. Only owner scoping
+differs between them: a claim and a wake-up bind one user, the scan accepts any
+owned conversation.
+
+Rows are ordered least-recently-attempted first (`min(updated_at)` over the
+conversation's pending operations). Both claiming and releasing stamp
+`updated_at`, so an attempted conversation rotates behind the rest of the
+backlog and the oldest rows cannot monopolise every tick. A tick issues one
+statement and schedules at most `scan_limit` conversations (default 100,
+lowerable per tenant through the job config for a staged resume).
+
+That cap bounds what a tick schedules, not what it reads. Pendingness uses an
+indexed existence probe into persisted conversation parts, while the fairness
+ordering is over an aggregate (`min(p.updated_at)`). The tick may therefore read
+every unclaimed enrolled row, probe for source work, aggregate, sort, and only
+then apply `scan_limit`; its cost is proportional to enrolled rows rather than
+to `scan_limit`. A partial progress index was measured and rejected because the
+planner never chose it and no index can serve the aggregate ordering. The
+existing `(conversation_id, seq)` part index serves the source existence probe.
+
+The scan reaches only enrolled conversations. A conversation whose very first
+maintenance attempt is interrupted before any claim is never enrolled and is not
+recovered by the scan; its next activity enrolls it at the boundary and it
+proceeds normally from there.
+
+`next_conversation_part_seq` remains the claim's upper fence, but it is not an
+admission signal: the counter is block-reserved and can sit far ahead of the
+highest persisted part. Admission from persisted live parts prevents an unused
+reservation from making a completed conversation look pending forever.
+
 ## Validation and cost boundary
 
 Per admitted operation, progress adds two claim statements, one freeze
@@ -226,17 +301,25 @@ statements (including the bounded source recheck), in short transactions. A
 successful bounded run performs one final claimable-work query so
 a newer turn cannot lose its wake-up behind an older in-flight claim. The normal
 transcript read is one additional statement. The count is independent of the
-number of source rows up to the 1,000-row cap. Completed or un-enrolled operations
-return before transcript/provider work. Memory and Wiki may need different windows
-and therefore intentionally read independently.
+number of source rows up to the 1,000-row cap. Boundary enrollment adds no
+statement: it is a subquery inside the existing claim insert, evaluated only on
+the claim that enrolls each operation — twice per conversation, once for memory
+and once for wiki — and bounded by that one conversation's parts. Completed or
+un-enrolled operations return before transcript/provider work. The recovery tick
+is likewise one statement that schedules at most `scan_limit` conversations, but
+its own read cost grows with the tenant's enrolled rows, not with `scan_limit`.
+Memory and Wiki may need different windows and therefore intentionally read
+independently.
 
 PostgreSQL tests cover concurrent claims, token fencing, source edits, new content,
-tenant-database isolation, historical enrollment, bounded statement counts, and
-crashes at provider/application/completion boundaries. Provider boundaries use
-test doubles; these checks do not prove a live provider invoice or deployment.
+tenant-database isolation, boundary enrollment, pending-work selection and its
+fairness rotation, agreement between the scan, the wake-up check and the claim,
+bounded statement counts, and crashes at provider/application/completion
+boundaries. Provider boundaries use test doubles;
+these checks do not prove a live provider invoice or deployment.
 
 See [sleep-time containment](sleep-time-containment.md) for the process switches.
-Rollback must preserve durable completion tables; downgrading this migration is
-rejected because dropping them can reintroduce paid replay. Rolling application
-code back to a Redis-only checkpoint implementation also loses the protection,
-so keep maintenance paused during such a rollback.
+Rollback must preserve durable completion tables; downgrading `0220` is rejected
+because dropping them can reintroduce paid replay. Rolling application code back
+to a Redis-only checkpoint implementation also loses the protection, so keep
+maintenance paused during such a rollback.

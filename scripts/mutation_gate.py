@@ -548,21 +548,6 @@ MUTATIONS: tuple[Mutation, ...] = (
         requires_database=True,
     ),
     Mutation(
-        "M44-maintenance-recovery-flag-reserved",
-        "framework/workers/scheduled_job_handlers.py",
-        '        event="sleep_time_recovery_blocked",\n'
-        '        data={"tenant_id": tenant_id},\n'
-        '    )\n    return {"scheduled": 0}',
-        '        event="sleep_time_recovery_blocked",\n'
-        '        data={"tenant_id": tenant_id},\n'
-        '    )\n    return {"scheduled": 100}',
-        "Recovery appears enabled before ES-292 can bound or fairly schedule pending work.",
-        (
-            "tests/unit/framework/test_scheduled_job_handlers.py::"
-            "test_sleep_time_recovery_stays_inert_when_switch_is_accidentally_enabled",
-        ),
-    ),
-    Mutation(
         "M45-maintenance-claim-acquisition-cleanup",
         "framework/memory/maintenance_progress.py",
         '                await abandon_maintenance_safely(claim, outcome="claim_acquisition_interrupted")',

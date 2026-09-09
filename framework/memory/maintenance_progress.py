@@ -117,6 +117,33 @@ class MaintenanceClaim:
 
 current_maintenance_claim: ContextVar[MaintenanceClaim | None] = ContextVar("maintenance_claim", default=None)
 
+# The one definition of "this enrolled operation has unclaimed work": no claim
+# is held and a live, top-level persisted part exists beyond the durable cursor,
+# on a conversation that is still an active, unpartitioned maintenance subject.
+# The existence check deliberately does not use the block-reserved conversation
+# sequence counter: unused reservations are not work and must not keep an idle
+# conversation pending forever. Every site that decides whether maintenance
+# is pending -- the claim UPDATE, the post-run wake-up check, and the recovery
+# scan -- composes this one string over the aliases ``p``
+# (conversation_maintenance_progress) and ``c`` (conversations), so the three
+# cannot drift into different notions of pending. Owner scoping is deliberately
+# excluded: a claim and a wake-up bind one user, the scan accepts any owned
+# conversation, and that is the only axis on which the three legitimately differ.
+_CLAIMABLE_WORK = (
+    "c.is_active AND c.scope_partition_key IS NULL "
+    "AND p.claim_token IS NULL "
+    "AND EXISTS ("
+    "SELECT 1 FROM conversation_parts pending_part "
+    "WHERE pending_part.conversation_id = p.conversation_id "
+    "AND pending_part.seq > p.completed_seq "
+    "AND pending_part.parent_call_id IS NULL "
+    "AND pending_part.replaced_at IS NULL "
+    "AND (pending_part.status IS NULL OR pending_part.status != 'pending_reflection')"
+    ") "
+    "AND p.failure_streak < :max_streak "
+    "AND (p.retry_not_before IS NULL OR p.retry_not_before <= now())"
+)
+
 
 def maintenance_usage_context(*, agent_id: str | None = None):
     from framework.observability.usage_context import LLMUsageContext
@@ -142,32 +169,52 @@ async def claim_maintenance(conversation_id: str, user_id: str, operation: Opera
     claim: MaintenanceClaim | None = None
     try:
         async with get_async_session() as session:
-            # No transcript scan/backfill at migration time. Pre-migration
-            # conversations remain un-enrolled, with all source data intact.
+            # No transcript scan/backfill at migration time. A conversation enrolls
+            # on its next activity, at the epoch boundary: the cursor starts one
+            # below the first part that started at or after ``eligible_since``, so
+            # back-transcript is never reviewed and nothing created after the epoch
+            # is silently declared processed. ``MIN(seq) FILTER (...)`` — not
+            # ``MAX(seq) WHERE started_at < eligible_since`` — because part
+            # sequences are block-reserved and ``started_at`` is caller-supplied, so
+            # sequence order and start order can diverge; taking the prefix below
+            # the first post-epoch row is the only form that keeps the invariant.
+            # ``NOT EXISTS`` is scoped by ``operation``, so the bounded per-conversation
+            # part scan runs on the one claim that enrolls each operation — twice per
+            # conversation, once for memory and once for wiki. Every later claim is a
+            # primary-key probe.
             await session.execute(
                 text("""
-                INSERT INTO conversation_maintenance_progress (conversation_id, operation, structural_version)
-                SELECT c.id, :operation, c.structural_version
+                INSERT INTO conversation_maintenance_progress
+                    (conversation_id, operation, structural_version, completed_seq)
+                SELECT c.id, :operation, c.structural_version, (
+                    SELECT COALESCE(
+                        MIN(part.seq) FILTER (WHERE part.started_at >= e.eligible_since) - 1,
+                        MAX(part.seq),
+                        -1
+                    )
+                    FROM conversation_parts part WHERE part.conversation_id = c.id
+                )
                 FROM conversations c CROSS JOIN conversation_maintenance_epoch e
                 WHERE c.id = :conversation AND c.owner_user_id = :user AND c.is_active
-                  AND c.scope_partition_key IS NULL AND c.created_at >= e.eligible_since
+                  AND c.scope_partition_key IS NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM conversation_maintenance_progress enrolled
+                      WHERE enrolled.conversation_id = c.id AND enrolled.operation = :operation
+                  )
                 ON CONFLICT (conversation_id, operation) DO NOTHING
             """),
                 params,
             )
             result = await session.execute(
-                text("""
+                text(f"""
                 UPDATE conversation_maintenance_progress p
                 SET claim_token = :token, claimed_through_seq = c.next_conversation_part_seq - 1,
                     structural_version = c.structural_version,
                     last_outcome = 'running', updated_at = now()
                 FROM conversations c
                 WHERE p.conversation_id = :conversation AND p.operation = :operation
-                  AND c.id = p.conversation_id AND c.owner_user_id = :user AND c.is_active
-                  AND c.scope_partition_key IS NULL
-                  AND p.claim_token IS NULL AND c.next_conversation_part_seq - 1 > p.completed_seq
-                  AND p.failure_streak < :max_streak
-                  AND (p.retry_not_before IS NULL OR p.retry_not_before <= now())
+                  AND c.id = p.conversation_id AND c.owner_user_id = :user
+                  AND {_CLAIMABLE_WORK}
                 RETURNING p.completed_seq, p.claimed_through_seq, p.structural_version
             """),
                 params,
@@ -290,25 +337,20 @@ async def abandon_maintenance_safely(claim: MaintenanceClaim, *, outcome: str) -
 async def has_claimable_maintenance(conversation_id: str, user_id: str) -> bool:
     """Return whether an enrolled operation has unclaimed source beyond its durable cursor.
 
-    This mirrors ``claim_maintenance``'s admission predicate, no-progress bounds
-    included. A suspended or backed-off operation is not claimable, so reporting
-    it as claimable would only buy a wake-up that must immediately give up.
+    One conversation's answer to the question ``select_pending_maintenance``
+    asks of the whole tenant, over the same ``_CLAIMABLE_WORK`` predicate,
+    including the no-progress suspension and backoff bounds.
     """
     async with get_async_session() as session:
         return bool(
             await session.scalar(
-                text("""
+                text(f"""
                     SELECT EXISTS (
                         SELECT 1
                         FROM conversation_maintenance_progress p
                         JOIN conversations c ON c.id = p.conversation_id
-                        WHERE p.conversation_id = :conversation
-                          AND c.owner_user_id = :user AND c.is_active
-                          AND c.scope_partition_key IS NULL
-                          AND p.claim_token IS NULL
-                          AND c.next_conversation_part_seq - 1 > p.completed_seq
-                          AND p.failure_streak < :max_streak
-                          AND (p.retry_not_before IS NULL OR p.retry_not_before <= now())
+                        WHERE p.conversation_id = :conversation AND c.owner_user_id = :user
+                          AND {_CLAIMABLE_WORK}
                     )
                 """),
                 {"conversation": conversation_id, "user": user_id, "max_streak": MAX_NO_PROGRESS_STREAK},
@@ -916,3 +958,58 @@ def _emit_reconciliation_observability(tenant_id: str, report: MaintenanceReconc
                 "rejected_attempts": claim.rejected_attempts,
             },
         )
+
+
+@dataclass(frozen=True)
+class PendingMaintenance:
+    """One settled conversation with at least one enrolled operation behind its transcript."""
+
+    conversation_id: str
+    user_id: str
+    agent_id: str | None
+
+
+async def select_pending_maintenance(*, settle_delay_seconds: int, limit: int) -> list[PendingMaintenance]:
+    """Return settled conversations that actually have unclaimed maintenance work.
+
+    Pending is ``_CLAIMABLE_WORK``: the same predicate ``claim_maintenance``
+    fences its UPDATE with and ``has_claimable_maintenance`` probes one
+    conversation with, so the scan cannot offer a conversation the claim would
+    refuse. A claimed row is reconciliation's business: it is skipped here and
+    never stolen.
+
+    Selection is driven by ``conversation_maintenance_progress`` so an
+    un-enrolled conversation cannot consume a scan slot. Rows are ordered by the
+    least recently attempted operation, and every claim or release stamps
+    ``updated_at``, so an attempted conversation rotates to the back of the queue
+    instead of monopolising each tick. This is one statement whose result is
+    capped at ``limit`` regardless of how many conversations the tenant has.
+    """
+    if not isinstance(settle_delay_seconds, int) or isinstance(settle_delay_seconds, bool) or settle_delay_seconds < 0:
+        raise ValueError(f"settle_delay_seconds must be a non-negative integer, got {settle_delay_seconds!r}")
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
+        raise ValueError(f"limit must be a positive integer, got {limit!r}")
+    async with get_async_session() as session:
+        result = await session.execute(
+            text(f"""
+                SELECT c.id AS conversation_id, c.owner_user_id, c.agent_id
+                FROM conversation_maintenance_progress p
+                JOIN conversations c ON c.id = p.conversation_id
+                WHERE c.owner_user_id IS NOT NULL
+                  AND {_CLAIMABLE_WORK}
+                  AND c.updated_at <= now() - (:delay * interval '1 second')
+                GROUP BY c.id, c.owner_user_id, c.agent_id
+                ORDER BY min(p.updated_at) ASC, c.id ASC
+                LIMIT :limit
+            """),
+            {"delay": settle_delay_seconds, "limit": limit, "max_streak": MAX_NO_PROGRESS_STREAK},
+        )
+        rows = result.mappings().all()
+    return [
+        PendingMaintenance(
+            conversation_id=str(row["conversation_id"]),
+            user_id=str(row["owner_user_id"]),
+            agent_id=str(row["agent_id"]) if row["agent_id"] is not None else None,
+        )
+        for row in rows
+    ]

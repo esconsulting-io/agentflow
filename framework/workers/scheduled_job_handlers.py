@@ -34,6 +34,13 @@ from framework.workers.scheduled_job_worker import register_job_handler
 
 logger = get_logger()
 
+# Maximum conversations one sleep-time recovery tick may requeue. Selected rows
+# hold a cursor behind the conversation's part-sequence counter, so this is a
+# spend/concurrency ceiling far more than a scan budget; operators can lower it
+# per tenant with the job config key ``scan_limit`` while resuming a cohort. It
+# caps dispatch, not the tick's read cost — see docs/maintenance-progress.md.
+SLEEP_TIME_RECOVERY_SCAN_LIMIT = 100
+
 # Canonical per-tenant scheduled jobs. Seeded into each tenant's ``scheduled_jobs``
 # table during tenant bootstrap (idempotent, one row per (tenant, job_type)).
 # ``schedule`` is a standard 5-field cron expression evaluated in ``timezone``.
@@ -506,20 +513,40 @@ async def handle_system_kb_reindex(tenant_id: str, config: dict[str, Any]) -> di
     }
 
 
-async def handle_sleep_time_memory_recovery(tenant_id: str, _config: dict[str, Any]) -> dict[str, int]:
-    """Keep scan recovery inert until ES-292 provides a bounded durable pending-work queue."""
+async def handle_sleep_time_memory_recovery(tenant_id: str, config: dict[str, Any]) -> dict[str, int]:
+    """Requeue settled conversations that still have unclaimed maintenance work.
+
+    ES-291 left this handler inert because a scan ordered by conversation age
+    has no way to tell pending work from work that is complete or was never
+    enrolled. Selection is now driven by durable progress: a conversation is
+    offered only when it holds an enrolled row that ``claim_maintenance`` would
+    still accept, so an un-enrolled or already-complete conversation cannot
+    consume a scan slot, and a claimed operation is left to reconciliation
+    rather than stolen. One statement per tick, capped at ``scan_limit`` rows
+    regardless of tenant size.
+    """
     from config.settings import AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED
-    from framework.memory.sleep_time import sleep_time_enabled
+    from framework.memory.maintenance_progress import select_pending_maintenance
+    from framework.memory.sleep_time import CREATION_DELAY_SECONDS, schedule_memory_creation, sleep_time_enabled
 
     if not AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED or not sleep_time_enabled(tenant_id):
         return {"scheduled": 0}
 
-    logger.warning(
-        "Sleep-time recovery remains disabled pending ES-292 durable pending-work scheduling",
-        event="sleep_time_recovery_blocked",
-        data={"tenant_id": tenant_id},
+    scan_limit = _resolve_positive_int_config(config, "scan_limit", SLEEP_TIME_RECOVERY_SCAN_LIMIT)
+    pending = await select_pending_maintenance(settle_delay_seconds=CREATION_DELAY_SECONDS, limit=scan_limit)
+    for conversation in pending:
+        schedule_memory_creation(
+            conversation.conversation_id,
+            conversation.user_id,
+            tenant_id,
+            conversation.agent_id,
+        )
+    logger.info(
+        f"sleep_time_memory_recovery scheduled {len(pending)} pending conversation(s) for tenant {tenant_id}",
+        event="sleep_time.recovery_scan",
+        data={"tenant_id": tenant_id, "scheduled": len(pending), "scan_limit": scan_limit},
     )
-    return {"scheduled": 0}
+    return {"scheduled": len(pending)}
 
 
 async def handle_sleep_time_maintenance_reconciliation(tenant_id: str, config: dict[str, Any]) -> dict[str, int]:

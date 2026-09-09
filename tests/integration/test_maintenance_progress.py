@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import datetime
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -150,19 +150,349 @@ async def test_new_content_remains_pending_and_structural_edits_fence_completion
     assert (await _rows(db, identity))[0]["completed_seq"] == 1
 
 
-async def test_historical_and_wrong_owner_conversations_are_not_silently_enrolled(conversation):
-    db, identity, user = conversation
-    assert await progress.claim_maintenance(identity, canonical_test_user_id("other-owner"), "memory") is None
-    assert await _rows(db, identity) == []
+async def _make_pre_epoch(db, identity):
+    """Move the conversation and its existing parts entirely before the maintenance epoch."""
     async with db.async_session_factory() as session:
+        eligible_since = await session.scalar(sa.text("SELECT eligible_since FROM conversation_maintenance_epoch"))
+        before = eligible_since - timedelta(days=1)
         await session.execute(
-            sa.text("UPDATE conversations SET created_at = :created WHERE id = :id"),
-            {"id": identity, "created": datetime(2000, 1, 1)},
+            sa.text("UPDATE conversations SET created_at = :before, updated_at = :before WHERE id = :id"),
+            {"id": identity, "before": before},
+        )
+        await session.execute(
+            sa.text("UPDATE conversation_parts SET started_at = :before WHERE conversation_id = :id"),
+            {"id": identity, "before": before},
         )
         await session.commit()
-    assert await progress.claim_maintenance(identity, user, "memory") is None
-    assert await progress.claim_maintenance(identity, user, "wiki") is None
+    return eligible_since
+
+
+async def test_wrong_owner_conversations_are_never_enrolled(conversation):
+    db, identity, _user = conversation
+    assert await progress.claim_maintenance(identity, canonical_test_user_id("other-owner"), "memory") is None
     assert await _rows(db, identity) == []
+
+
+async def test_pre_epoch_history_enrolls_at_the_boundary_without_replaying_it(conversation):
+    """New activity restores maintenance for an old conversation; its back-transcript stays unreviewed."""
+    db, identity, user = conversation
+    await _make_pre_epoch(db, identity)
+
+    # Nothing new yet: enrollment records the whole pre-epoch transcript as done
+    # and there is no claimable work, so no paid review is possible.
+    assert await progress.claim_maintenance(identity, user, "memory") is None
+    assert [(row["operation"], row["completed_seq"]) for row in await _rows(db, identity)] == [("memory", 1)]
+
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text("""
+            INSERT INTO conversation_parts (id, conversation_id, part_type, seq, content)
+            VALUES (:id || '-after', :id, 'user', 2, 'a question asked after the migration')
+        """),
+            {"id": identity},
+        )
+        await session.execute(
+            sa.text("UPDATE conversations SET next_conversation_part_seq = 3 WHERE id = :id"), {"id": identity}
+        )
+        await session.commit()
+
+    claim = await progress.claim_maintenance(identity, user, "memory")
+    assert claim is not None and (claim.after_seq, claim.through_seq) == (1, 2)
+    wiki = await progress.claim_maintenance(identity, user, "wiki")
+    assert wiki is not None and (wiki.after_seq, wiki.through_seq) == (1, 2)
+
+
+async def test_post_epoch_content_below_a_pre_epoch_sequence_is_never_declared_processed(conversation):
+    """Sequence order and start order can disagree, and the boundary must follow start order.
+
+    Part sequences are block-reserved, so a row written after the epoch can carry
+    a lower sequence than one written before it. Only the prefix strictly below
+    the first post-epoch row is history; a highest-pre-epoch-sequence rule would
+    silently mark the post-epoch row at seq 0 as already processed.
+    """
+    db, identity, user = conversation
+    eligible_since = await _make_pre_epoch(db, identity)
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text("UPDATE conversation_parts SET started_at = :after WHERE conversation_id = :id AND seq = 0"),
+            {"id": identity, "after": eligible_since + timedelta(seconds=1)},
+        )
+        await session.commit()
+
+    claim = await progress.claim_maintenance(identity, user, "memory")
+    assert claim is not None and (claim.after_seq, claim.through_seq) == (-1, 1)
+
+
+async def test_pending_scan_selects_unclaimed_behind_conversations_and_leaves_claims_alone(conversation):
+    """The scan spends its slots on real work: no un-enrolled, complete, claimed or unsettled rows."""
+    db, identity, user = conversation
+    others = {}
+    async with db.async_session_factory() as session:
+        for name in ("unenrolled", "complete", "claimed", "unsettled"):
+            others[name] = f"{identity}-{name}"
+            await session.execute(
+                sa.text("""
+                INSERT INTO conversations (id, owner_user_id, title, next_conversation_part_seq, updated_at)
+                VALUES (:id, :user, 'scan fixture', 2, now() - interval '1 hour')
+            """),
+                {"id": others[name], "user": user},
+            )
+        await session.execute(
+            sa.text("UPDATE conversations SET updated_at = now() WHERE id = :id"), {"id": others["unsettled"]}
+        )
+        await session.execute(
+            sa.text("""
+            INSERT INTO conversation_maintenance_progress
+                (conversation_id, operation, structural_version, completed_seq)
+            VALUES (:complete, 'memory', 0, 1), (:claimed, 'memory', 0, -1), (:unsettled, 'memory', 0, -1)
+        """),
+            {"complete": others["complete"], "claimed": others["claimed"], "unsettled": others["unsettled"]},
+        )
+        await session.execute(
+            sa.text("""
+            UPDATE conversation_maintenance_progress SET claim_token = gen_random_uuid(), claimed_through_seq = 1
+            WHERE conversation_id = :id
+        """),
+            {"id": others["claimed"]},
+        )
+        await session.execute(
+            sa.text("UPDATE conversations SET updated_at = now() - interval '1 hour' WHERE id = :id"), {"id": identity}
+        )
+        await session.commit()
+    # ``conversation`` itself enrolls on this claim and is released with work still pending.
+    claim = await progress.claim_maintenance(identity, user, "memory")
+    assert claim is not None
+    # A benign release stays immediately eligible; ES-293 intentionally backs
+    # off unknown outcomes such as ``released``.
+    assert await progress.finish_maintenance(claim, completed_seq=None, outcome="paused")
+
+    statements = []
+
+    def count(_connection, _cursor, statement, _parameters, _context, _executemany):
+        statements.append(statement)
+
+    sa.event.listen(db.engine.sync_engine, "before_cursor_execute", count)
+    try:
+        pending = await progress.select_pending_maintenance(settle_delay_seconds=30, limit=100)
+        sa.event.remove(db.engine.sync_engine, "before_cursor_execute", count)
+        assert len(statements) == 1
+        assert [item.conversation_id for item in pending] == [identity]
+        assert pending[0].user_id == user
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.text("DELETE FROM conversations WHERE id = ANY(:ids)"), {"ids": list(others.values())}
+            )
+            await session.commit()
+
+
+async def test_the_scan_the_wakeup_check_and_the_claim_agree_on_what_is_pending(conversation):
+    """Fails if the three sites that decide "has unclaimed work" ever disagree.
+
+    ``select_pending_maintenance``, ``has_claimable_maintenance`` and
+    ``claim_maintenance`` compose one shared predicate, so a divergence cannot be
+    written by accident; this proves the composition is correct at each site over
+    the same rows -- behind, complete, claimed, inactive, partitioned -- and that
+    claiming the pending row withdraws it from both readers at once.
+    """
+    db, _identity, user = conversation
+    names = (
+        "behind",
+        "complete",
+        "claimed",
+        "inactive",
+        "partitioned",
+        "suspended",
+        "backed_off",
+        "parented",
+        "replaced",
+        "pending_reflection",
+    )
+    fixtures = {name: f"{uuid4().hex}" for name in names}
+    async with db.async_session_factory() as session:
+        for name, other in fixtures.items():
+            await session.execute(
+                sa.text("""
+                INSERT INTO conversations (id, owner_user_id, title, next_conversation_part_seq, updated_at,
+                                           is_active, scope_partition_key)
+                VALUES (:id, :user, 'predicate fixture', 2, now() - interval '1 hour', :active, :partition)
+            """),
+                {
+                    "id": other,
+                    "user": user,
+                    "active": name != "inactive",
+                    "partition": "partitioned-scope" if name == "partitioned" else None,
+                },
+            )
+            await session.execute(
+                sa.text("""
+                INSERT INTO conversation_maintenance_progress
+                    (conversation_id, operation, structural_version, completed_seq,
+                     failure_streak, retry_not_before)
+                VALUES (:id, 'memory', 0, :completed, :failure_streak, :retry_not_before)
+            """),
+                {
+                    "id": other,
+                    "completed": 1 if name == "complete" else -1,
+                    "failure_streak": progress.MAX_NO_PROGRESS_STREAK if name == "suspended" else 0,
+                    "retry_not_before": None,
+                },
+            )
+            await session.execute(
+                sa.text("""
+                INSERT INTO conversation_parts (id, conversation_id, part_type, seq, content)
+                VALUES (:id || '-user', :id, 'user', 0, 'Pending fixture content'),
+                       (:id || '-agent', :id, 'agent_text', 1, 'Pending fixture response')
+            """),
+                {"id": other},
+            )
+            if name == "parented":
+                await session.execute(
+                    sa.text("UPDATE conversation_parts SET parent_call_id = 'child-call' WHERE conversation_id = :id"),
+                    {"id": other},
+                )
+            elif name == "replaced":
+                await session.execute(
+                    sa.text("UPDATE conversation_parts SET replaced_at = now() WHERE conversation_id = :id"),
+                    {"id": other},
+                )
+            elif name == "pending_reflection":
+                await session.execute(
+                    sa.text("UPDATE conversation_parts SET status = 'pending_reflection' WHERE conversation_id = :id"),
+                    {"id": other},
+                )
+        await session.execute(
+            sa.text("""
+            UPDATE conversation_maintenance_progress SET claim_token = gen_random_uuid(), claimed_through_seq = 1
+            WHERE conversation_id = :id
+        """),
+            {"id": fixtures["claimed"]},
+        )
+        await session.execute(
+            sa.text("""
+            UPDATE conversation_maintenance_progress
+            SET retry_not_before = now() + interval '1 hour'
+            WHERE conversation_id = :id AND operation = 'memory'
+        """),
+            {"id": fixtures["backed_off"]},
+        )
+        await session.commit()
+    try:
+        scanned = {
+            item.conversation_id
+            for item in await progress.select_pending_maintenance(settle_delay_seconds=30, limit=100)
+        }
+        wakeup = {name: await progress.has_claimable_maintenance(other, user) for name, other in fixtures.items()}
+        claimable = {name for name, other in fixtures.items() if other in scanned}
+
+        assert wakeup == {n: n == "behind" for n in names}
+        assert claimable == {name for name, pending in wakeup.items() if pending}
+
+        claims = {name: await progress.claim_maintenance(other, user, "memory") for name, other in fixtures.items()}
+        assert {name for name, claim in claims.items() if claim is not None} == claimable
+
+        assert not await progress.has_claimable_maintenance(fixtures["behind"], user)
+        assert fixtures["behind"] not in {
+            item.conversation_id
+            for item in await progress.select_pending_maintenance(settle_delay_seconds=30, limit=100)
+        }
+
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.text("""
+                UPDATE conversation_maintenance_progress
+                SET retry_not_before = now() - interval '1 second'
+                WHERE conversation_id = :id AND operation = 'memory'
+            """),
+                {"id": fixtures["backed_off"]},
+            )
+            await session.commit()
+        assert await progress.has_claimable_maintenance(fixtures["backed_off"], user)
+        assert fixtures["backed_off"] in {
+            item.conversation_id
+            for item in await progress.select_pending_maintenance(settle_delay_seconds=30, limit=100)
+        }
+        assert await progress.claim_maintenance(fixtures["backed_off"], user, "memory") is not None
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.text("DELETE FROM conversations WHERE id = ANY(:ids)"), {"ids": list(fixtures.values())}
+            )
+            await session.commit()
+
+
+async def test_unused_sequence_reservation_does_not_make_completed_work_pending(conversation):
+    """A block-reserved cursor ahead of persisted parts is capacity, not source work."""
+    db, identity, user = conversation
+    claim = await progress.claim_maintenance(identity, user, "memory")
+    assert claim is not None
+    claim = await _prepare(db, claim)
+    assert await progress.finish_maintenance(claim, completed_seq=1, outcome="unchanged")
+
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text("""
+            UPDATE conversations
+            SET next_conversation_part_seq = 65538, updated_at = now() - interval '1 hour'
+            WHERE id = :id
+        """),
+            {"id": identity},
+        )
+        await session.commit()
+
+    assert not await progress.has_claimable_maintenance(identity, user)
+    assert await progress.claim_maintenance(identity, user, "memory") is None
+    assert identity not in {
+        item.conversation_id for item in await progress.select_pending_maintenance(settle_delay_seconds=30, limit=100)
+    }
+
+
+async def test_pending_scan_rotates_an_attempted_conversation_behind_the_rest_of_the_backlog(conversation):
+    """Fairness: the oldest pending row cannot monopolise every tick, because attempting it stamps it."""
+    db, identity, user = conversation
+    backlog = [f"{identity}-backlog-{index}" for index in range(2)]
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text("UPDATE conversations SET updated_at = now() - interval '1 hour' WHERE id = :id"), {"id": identity}
+        )
+        for other in backlog:
+            await session.execute(
+                sa.text("""
+                INSERT INTO conversations (id, owner_user_id, title, next_conversation_part_seq, updated_at)
+                VALUES (:id, :user, 'backlog fixture', 2, now() - interval '1 hour')
+            """),
+                {"id": other, "user": user},
+            )
+            await session.execute(
+                sa.text("""
+                INSERT INTO conversation_maintenance_progress
+                    (conversation_id, operation, structural_version, completed_seq, updated_at)
+                VALUES (:id, 'memory', 0, -1, now() - interval '1 day')
+            """),
+                {"id": other},
+            )
+            await session.execute(
+                sa.text("""
+                INSERT INTO conversation_parts (id, conversation_id, part_type, seq, content)
+                VALUES (:id || '-user', :id, 'user', 0, 'Backlog fixture content'),
+                       (:id || '-agent', :id, 'agent_text', 1, 'Backlog fixture response')
+            """),
+                {"id": other},
+            )
+        await session.commit()
+    try:
+        first = await progress.select_pending_maintenance(settle_delay_seconds=30, limit=1)
+        assert [item.conversation_id for item in first] == [backlog[0]]
+        claim = await progress.claim_maintenance(backlog[0], user, "memory")
+        assert claim is not None
+        assert await progress.finish_maintenance(claim, completed_seq=None, outcome="paused")
+
+        second = await progress.select_pending_maintenance(settle_delay_seconds=30, limit=1)
+        assert [item.conversation_id for item in second] == [backlog[1]]
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(sa.text("DELETE FROM conversations WHERE id = ANY(:ids)"), {"ids": backlog})
+            await session.commit()
 
 
 @pytest.mark.parametrize("part_count", [2, 1000])
@@ -337,6 +667,14 @@ async def test_claim_tokens_cannot_cross_tenant_databases(conversation):
                     VALUES (:id, :user, 2)
                 """),
                     {"id": identity, "user": user},
+                )
+                await session.execute(
+                    sa.text("""
+                    INSERT INTO conversation_parts (id, conversation_id, part_type, seq, content)
+                    VALUES (:id || '-user', :id, 'user', 0, 'Tenant-isolated content'),
+                           (:id || '-agent', :id, 'agent_text', 1, 'Tenant-isolated response')
+                """),
+                    {"id": identity},
                 )
                 await session.commit()
             other_claim = await progress.claim_maintenance(identity, user, "memory")

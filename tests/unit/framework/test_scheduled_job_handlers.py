@@ -99,39 +99,82 @@ async def test_kb_processing_reaper_fails_stranded_kbs(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_sleep_time_recovery_stays_inert_when_switch_is_accidentally_enabled(monkeypatch):
+async def test_sleep_time_recovery_schedules_only_the_pending_conversations_it_was_given(monkeypatch):
+    """Fails when a tick requeues conversations the pending query did not return.
+
+    Also fails when the settle delay or the operator scan limit stops reaching
+    the selection query, which is what bounds what one tick may dispatch.
+    """
     from config import settings
+    from framework.memory import maintenance_progress
+    from framework.memory.maintenance_progress import PendingMaintenance
+    from framework.memory.sleep_time import CREATION_DELAY_SECONDS
 
     monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_ENABLED", True)
     monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED", True)
-    database = AsyncMock(side_effect=AssertionError("reserved recovery must not query the database"))
-    schedule = Mock(side_effect=AssertionError("recovery must not schedule"))
-    monkeypatch.setattr(handlers, "get_async_session", database)
-    monkeypatch.setattr("framework.memory.sleep_time.schedule_memory_creation", schedule, raising=False)
 
-    result = await handlers.handle_sleep_time_memory_recovery(_TENANT_ID, {})
+    selections: list[dict[str, int]] = []
 
-    assert result == {"scheduled": 0}
-    database.assert_not_called()
-    schedule.assert_not_called()
+    async def fake_select(*, settle_delay_seconds: int, limit: int):  # noqa: ANN202
+        selections.append({"settle_delay_seconds": settle_delay_seconds, "limit": limit})
+        return [
+            PendingMaintenance(conversation_id="conversation-1", user_id="user-1", agent_id="agent-1"),
+            PendingMaintenance(conversation_id="conversation-2", user_id="user-2", agent_id=None),
+        ]
+
+    scheduled: list[tuple[str, str, str, str | None]] = []
+
+    def fake_schedule(conversation_id, user_id, tenant_id, agent_id):  # noqa: ANN001
+        scheduled.append((conversation_id, user_id, tenant_id, agent_id))
+
+    monkeypatch.setattr(maintenance_progress, "select_pending_maintenance", fake_select)
+    monkeypatch.setattr("framework.memory.sleep_time.schedule_memory_creation", fake_schedule)
+
+    result = await handlers.handle_sleep_time_memory_recovery(_TENANT_ID, {"scan_limit": 25})
+
+    assert result == {"scheduled": 2}
+    assert scheduled == [
+        ("conversation-1", "user-1", _TENANT_ID, "agent-1"),
+        ("conversation-2", "user-2", _TENANT_ID, None),
+    ]
+    assert selections == [{"settle_delay_seconds": CREATION_DELAY_SECONDS, "limit": 25}]
+
+
+@pytest.mark.asyncio
+async def test_sleep_time_recovery_defaults_to_the_scan_ceiling_and_rejects_a_malformed_one(monkeypatch):
+    """Fails when a malformed ``scan_limit`` is coerced instead of rejected at the boundary."""
+    from config import settings
+    from framework.memory import maintenance_progress
+
+    monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_ENABLED", True)
+    monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED", True)
+    select = AsyncMock(return_value=[])
+    monkeypatch.setattr(maintenance_progress, "select_pending_maintenance", select)
+
+    assert await handlers.handle_sleep_time_memory_recovery(_TENANT_ID, {}) == {"scheduled": 0}
+    assert select.await_args.kwargs["limit"] == handlers.SLEEP_TIME_RECOVERY_SCAN_LIMIT
+
+    for invalid in (0, -1, True, "50", 25.0):
+        with pytest.raises(ValueError, match="scan_limit must be a positive integer"):
+            await handlers.handle_sleep_time_memory_recovery(_TENANT_ID, {"scan_limit": invalid})
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reason", ["paused", "recovery_paused", "pricing_blocked"])
 async def test_sleep_time_containment_prevents_recovery_work(monkeypatch, reason):
     from config import settings
-    from framework.memory import sleep_time
+    from framework.memory import maintenance_progress, sleep_time
 
     monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_ENABLED", reason != "paused")
     monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED", reason != "recovery_paused")
     monkeypatch.setattr(sleep_time, "_pricing_blocked_tenants", {_TENANT_ID} if reason == "pricing_blocked" else set())
-    get_session = AsyncMock()
-    monkeypatch.setattr(handlers, "get_async_session", get_session)
+    select = AsyncMock()
+    monkeypatch.setattr(maintenance_progress, "select_pending_maintenance", select)
     scheduled = Mock()
     monkeypatch.setattr(sleep_time, "schedule_memory_creation", scheduled)
 
     assert await handlers.handle_sleep_time_memory_recovery(_TENANT_ID, {}) == {"scheduled": 0}
-    get_session.assert_not_called()
+    select.assert_not_awaited()
     scheduled.assert_not_called()
 
 
