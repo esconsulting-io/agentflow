@@ -48,12 +48,27 @@ after the monthly-spend table became unused. Tenants that already applied the
 old revision can run the normal `alembic upgrade head`; do not edit
 `alembic_version` by hand. Fresh databases do not create the retired table.
 
-For a production tenant showing the old marker, first deploy an image containing
-this compatibility revision, then run the normal tenant migration task with that
-tenant selected (`TENANT=<name> scripts/migrate_all_databases.sh`). Verify that
-the task reaches `0185_merge_provider_poll_and_snapshot_heads` before promoting
-the application. If the marker is any other unknown revision, stop and inspect
-the database history rather than stamping or updating `alembic_version` manually.
+For a production tenant showing `0182_llm_monthly_spend`, first deploy an image
+containing its compatibility revision, then run the normal tenant migration
+task with that tenant selected (`TENANT=<name>
+scripts/migrate_all_databases.sh`). Verify that the task reaches
+`0185_merge_provider_poll_and_snapshot_heads` before promoting the application.
+
+The deployed `0223_merge_recovery_reconciliation` revision is also retained as
+a no-op compatibility marker. Its original two-parent merge became redundant
+after `0222_maintenance_claim_reconciliation` was chained directly after
+`0221_merge_recovery_maintenance`, but tenant databases had already recorded
+the `0223` revision ID. It must remain in the graph as the linear successor to
+`0222`; do not remove it or edit tenant `alembic_version` rows. An image restored
+this way should resolve a tenant already at `0223` without applying schema
+operations and should report the repository's current single Alembic head.
+
+Before recovering either compatibility case, verify that `alembic_version`
+contains exactly one row. Multiple rows can be valid residue from an interrupted
+historical multi-head migration, but must be investigated against the graph that
+created them; do not collapse, stamp, or update those rows manually. If the
+single marker is any other unknown revision, stop and inspect the database
+history instead of modifying `alembic_version`.
 
 ## Reviewing a migration
 

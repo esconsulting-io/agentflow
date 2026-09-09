@@ -16,6 +16,7 @@ _DEPLOYED_TIP_REVISION = "0210_snapshot_capture_reason"
 _EXACT_COST_REVISION = "0211_exact_provider_cost_precision"
 _EXECUTION_CHARGE_REVISION = "0212_execution_charges"
 _BYO_PRICING_AUTHORIZATION_REVISION = "0213_byo_pricing_authorization"
+_DEPLOYED_RECOVERY_RECONCILIATION_REVISION = "0223_merge_recovery_reconciliation"
 
 
 def _script_directory() -> ScriptDirectory:
@@ -45,6 +46,14 @@ def _ancestors(script: ScriptDirectory, revision_id: str) -> set[str]:
 
 def test_alembic_has_single_head() -> None:
     assert len(_script_directory().get_heads()) == 1
+
+
+def test_deployed_recovery_reconciliation_revision_remains_in_current_history() -> None:
+    script = _script_directory()
+
+    assert _DEPLOYED_RECOVERY_RECONCILIATION_REVISION in {revision.revision for revision in script.walk_revisions()}, (
+        "tenant databases are stamped at this revision; it must stay in the graph"
+    )
 
 
 @pytest.mark.parametrize(
