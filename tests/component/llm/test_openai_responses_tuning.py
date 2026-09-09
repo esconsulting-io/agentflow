@@ -5,6 +5,7 @@ Covers:
 - ``service_tier`` and ``store`` plumbing through ``create_response``
 - Responses API ``text.format`` and ``text.verbosity`` plumbing
 - ``service_tier`` plumbing through ``create_chat_completion``
+- Cache routing/retention reaches both dispatch APIs; unsupported models omit retention
 - ``AGENTFLOW_CHAT_SERVICE_TIER`` / ``AGENTFLOW_BACKGROUND_SERVICE_TIER``
   env-var resolution with validation + warn-once fallback
 """
@@ -21,7 +22,7 @@ import pytest
 
 from framework.context.tool_context import clear_context, set_agent_name
 from framework.llm import service_tier as service_tier_module
-from framework.llm._prompt_cache import _openai_prompt_cache_key
+from framework.llm._prompt_cache import _openai_prompt_cache_key, _openai_prompt_cache_retention
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.model_registry import ReasoningConfig
 from framework.llm.response_formats import strict_json_schema
@@ -248,8 +249,19 @@ async def test_create_response_forwards_service_tier_and_store():
     assert captured_params.get("store") is True
 
 
+@pytest.mark.parametrize(
+    ("model", "retention", "expected"),
+    [
+        ("openai/gpt-5.4", None, "24h"),
+        ("openai/gpt-5.4-2026-03-05", "in_memory", "in_memory"),
+        ("openai/gpt-5.4-mini", None, None),
+    ],
+)
 @pytest.mark.asyncio
-async def test_create_response_forwards_openai_prompt_cache_key():
+async def test_create_response_forwards_openai_prompt_cache_key(monkeypatch, model, retention, expected):
+    monkeypatch.delenv("OPENAI_PROMPT_CACHE_RETENTION", raising=False)
+    if retention is not None:
+        monkeypatch.setenv("OPENAI_PROMPT_CACHE_RETENTION", retention)
     svc = _make_service()
 
     captured_params: dict = {}
@@ -260,13 +272,13 @@ async def test_create_response_forwards_openai_prompt_cache_key():
         with (
             patch(
                 "framework.llm.litellm_service.resolve_tenant_model",
-                new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+                new=AsyncMock(return_value=SimpleNamespace(model=model)),
             ),
             _patched_response_call(captured_params),
         ):
             await svc.create_response(
                 messages=[{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}],
-                model="openai/gpt-5.4",
+                model=model,
                 temperature=1.0,
                 stream=True,
                 context=context,
@@ -276,10 +288,14 @@ async def test_create_response_forwards_openai_prompt_cache_key():
         clear_context()
 
     assert captured_params.get("prompt_cache_key") == _openai_prompt_cache_key(
-        model="openai/gpt-5.4",
+        model=model,
         tenant_id="tenant-a",
         agent_name="MainAgent",
     )
+    if expected is None:
+        assert "prompt_cache_retention" not in captured_params
+    else:
+        assert captured_params["prompt_cache_retention"] == expected
 
 
 @pytest.mark.asyncio
@@ -503,8 +519,19 @@ async def test_create_chat_completion_forwards_service_tier():
     assert captured_kwargs.get("service_tier") == "flex"
 
 
+@pytest.mark.parametrize(
+    ("model", "retention", "expected"),
+    [
+        ("openai/gpt-5.4", None, "24h"),
+        ("openai/gpt-5.4-2026-03-05", "in_memory", "in_memory"),
+        ("openai/gpt-5.4-mini", None, None),
+    ],
+)
 @pytest.mark.asyncio
-async def test_create_chat_completion_forwards_openai_prompt_cache_key():
+async def test_create_chat_completion_forwards_openai_prompt_cache_key(monkeypatch, model, retention, expected):
+    monkeypatch.delenv("OPENAI_PROMPT_CACHE_RETENTION", raising=False)
+    if retention is not None:
+        monkeypatch.setenv("OPENAI_PROMPT_CACHE_RETENTION", retention)
     svc = _make_service()
 
     captured_kwargs: dict = {}
@@ -514,13 +541,13 @@ async def test_create_chat_completion_forwards_openai_prompt_cache_key():
         with (
             patch(
                 "framework.llm.litellm_service.resolve_tenant_model",
-                new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+                new=AsyncMock(return_value=SimpleNamespace(model=model)),
             ),
             _patched_chat_completion(captured_kwargs),
         ):
             await svc.create_chat_completion(
                 messages=[{"role": "user", "content": "hi"}],
-                model="openai/gpt-5.4",
+                model=model,
                 temperature=0.7,
                 stream=False,
                 tenant_id="tenant-a",
@@ -529,10 +556,14 @@ async def test_create_chat_completion_forwards_openai_prompt_cache_key():
         clear_context()
 
     assert captured_kwargs.get("prompt_cache_key") == _openai_prompt_cache_key(
-        model="openai/gpt-5.4",
+        model=model,
         tenant_id="tenant-a",
         agent_name="MainAgent",
     )
+    if expected is None:
+        assert "prompt_cache_retention" not in captured_kwargs
+    else:
+        assert captured_kwargs["prompt_cache_retention"] == expected
 
 
 @pytest.mark.asyncio
@@ -552,6 +583,7 @@ async def test_create_chat_completion_omits_service_tier_for_unsupported_provide
 
     assert "service_tier" not in captured_kwargs
     assert "prompt_cache_key" not in captured_kwargs
+    assert "prompt_cache_retention" not in captured_kwargs
 
 
 @pytest.mark.asyncio
@@ -587,3 +619,10 @@ async def test_create_chat_completion_omits_service_tier_when_none():
         )
 
     assert "service_tier" not in captured_kwargs
+
+
+@pytest.mark.parametrize("retention", ["1h", "", "24H"])
+def test_openai_cache_retention_rejects_invalid_configuration(monkeypatch, retention):
+    monkeypatch.setenv("OPENAI_PROMPT_CACHE_RETENTION", retention)
+    with pytest.raises(ValueError, match="OPENAI_PROMPT_CACHE_RETENTION must be"):
+        _openai_prompt_cache_retention("openai/gpt-5.4")

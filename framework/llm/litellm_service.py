@@ -164,6 +164,7 @@ from framework.llm._prompt_cache import (
     _cache_write_quantities_for_pricing,
     _emit_anthropic_cache_metric,
     _openai_prompt_cache_key,
+    _openai_prompt_cache_retention,
     _strip_system_cache_breakpoint_offset,
     _supports_anthropic_prompt_cache,
     _validate_anthropic_ordered_system_messages,
@@ -7556,6 +7557,9 @@ class LiteLLMService:
         )
         if prompt_cache_key is not None:
             litellm_params["prompt_cache_key"] = prompt_cache_key
+        cache_retention = _openai_prompt_cache_retention(target_model)
+        if cache_retention is not None:
+            litellm_params["prompt_cache_retention"] = cache_retention
 
         # Normalize parameters based on model-specific requirements
         litellm_params = normalize_llm_parameters(target_model, **litellm_params)
@@ -9761,6 +9765,9 @@ class LiteLLMService:
             )
             if prompt_cache_key is not None:
                 params["prompt_cache_key"] = prompt_cache_key
+            cache_retention = _openai_prompt_cache_retention(target_model)
+            if cache_retention is not None:
+                params["prompt_cache_retention"] = cache_retention
 
             reasoning_disabled_reason: str | None = None
             if reasoning_decision.effective_effort is not None or reasoning_config.mode == "disabled":

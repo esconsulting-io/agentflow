@@ -13,6 +13,8 @@ stays focused on dispatch/streaming/accounting:
   Anthropic allows at most four breakpoints per request.
 - **OpenAI prompt_cache_key.** ``_openai_prompt_cache_key`` derives the stable
   routing key OpenAI uses for its automatic prompt cache.
+  ``_openai_prompt_cache_retention`` selects explicit retention on supported models
+  from ``OPENAI_PROMPT_CACHE_RETENTION`` (24h by default).
 - **TTL.** ``resolve_anthropic_cache_ttls`` resolves both breakpoint classes'
   5m vs 1h TTLs once per dispatch, from ``ANTHROPIC_CACHE_TTL`` /
   ``ANTHROPIC_HISTORY_CACHE_TTL`` and the catalog's published Bedrock TTLs;
@@ -332,6 +334,38 @@ def _openai_prompt_cache_key(
     model_part = _prompt_cache_key_part(model.rsplit("/", 1)[-1], fallback="model", max_len=18)
     agent_part = _prompt_cache_key_part(agent_name, fallback="agent", max_len=14)
     return f"af:{tenant_key}:{model_part}:{agent_part}"
+
+
+# Models with a published choice between in-memory and extended retention.
+# Exact families avoid accidentally enabling 24h on mini/nano or newer APIs.
+# https://developers.openai.com/api/docs/guides/prompt-caching#extended-retention-models
+_OPENAI_EXTENDED_CACHE_MODELS = frozenset(
+    {
+        "gpt-5.4",
+        "gpt-5.2",
+        "gpt-5.1-codex-max",
+        "gpt-5.1",
+        "gpt-5.1-codex",
+        "gpt-5.1-codex-mini",
+        "gpt-5.1-chat-latest",
+        "gpt-5",
+        "gpt-5-codex",
+        "gpt-4.1",
+    }
+)
+
+
+def _openai_prompt_cache_retention(model: str) -> str | None:
+    """Select explicit retention only for models supporting both retention policies."""
+    if extract_provider(model) != "openai":
+        return None
+    model_name = re.sub(r"-\d{4}-\d{2}-\d{2}$", "", model.rsplit("/", 1)[-1])
+    if model_name not in _OPENAI_EXTENDED_CACHE_MODELS:
+        return None
+    retention = os.getenv("OPENAI_PROMPT_CACHE_RETENTION", "24h")
+    if retention not in {"24h", "in_memory"}:
+        raise ValueError("OPENAI_PROMPT_CACHE_RETENTION must be '24h' or 'in_memory'")
+    return retention
 
 
 def _is_message_user_role(msg: dict[str, Any]) -> bool:
