@@ -1,16 +1,20 @@
 """One-funder authority contracts, exercised on real Redis (never provider I/O)."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 import hashlib
 import os
+import subprocess
 import time
+from urllib.parse import urlsplit, urlunsplit
 import uuid
 
 import pytest
 import pytest_asyncio
+from redis.exceptions import ConnectionError as RedisConnectionError, OutOfMemoryError, ResponseError
 
 from framework.budget.funder_authority import (
     AuthorityConflict,
@@ -29,8 +33,8 @@ def digest(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-@pytest_asyncio.fixture
-async def authority():
+@asynccontextmanager
+async def initialized_authority(url):
     # Unique tenant and explicit keys: no FLUSHDB or shared-QA data changes.
     fence = FunderFence(
         shard=TenantShardIdentity.from_tenant_database(environment="test", tenant_database=f"qa_{uuid.uuid4().hex}"),
@@ -40,9 +44,7 @@ async def authority():
         policy_digest=digest("policy"),
         cap_usd=Decimal("10"),
     )
-    async with FunderRedisAuthority.connect(
-        os.environ.get("BUDGET_TEST_REDIS_URL", "redis://localhost:6379/15"), max_connections=8
-    ) as engine:
+    async with FunderRedisAuthority.connect(url, max_connections=8) as engine:
         # Test-only fixture stands in for ES-270's privileged audited activation.
         # The runtime engine deliberately has no initialize-on-missing operation.
         await engine.redis.hset(
@@ -63,6 +65,130 @@ async def authority():
             keys = [key async for key in engine.redis.scan_iter(match=f"{fence.prefix}:*")]
             if keys:
                 await engine.redis.delete(*keys)
+
+
+@pytest_asyncio.fixture
+async def authority():
+    async with initialized_authority(os.environ.get("BUDGET_TEST_REDIS_URL", "redis://localhost:6379/15")) as pair:
+        yield pair
+
+
+@pytest_asyncio.fixture(params=["noeviction", "volatile-lru"])
+async def pressure_authority(request):
+    # Never CONFIG SET the configured/shared Redis. Pressure requires a new,
+    # test-owned server; Docker is also available on the CI integration runner.
+    import redis.asyncio as aioredis
+
+    name = f"funder-pressure-{uuid.uuid4().hex}"
+    subprocess.run(
+        [
+            "docker",
+            "run",
+            "--detach",
+            "--name",
+            name,
+            "--publish",
+            "127.0.0.1::6379",
+            "redis:7",
+            "redis-server",
+            "--save",
+            "",
+            "--appendonly",
+            "no",
+            "--maxmemory-policy",
+            request.param,
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    try:
+        address = subprocess.run(
+            ["docker", "port", name, "6379/tcp"], check=True, capture_output=True, text=True, timeout=10
+        ).stdout.strip()
+        url = f"redis://{address}/0"
+        async with aioredis.Redis.from_url(url, decode_responses=True, socket_connect_timeout=1) as admin:
+            async with asyncio.timeout(10):
+                while True:
+                    try:
+                        await admin.ping()
+                        break
+                    except RedisConnectionError:
+                        await asyncio.sleep(0.05)
+            async with initialized_authority(url) as pair:
+                yield *pair, admin, request.param
+    finally:
+        subprocess.run(["docker", "rm", "--force", name], check=True, capture_output=True, timeout=10)
+
+
+async def test_memory_pressure_preserves_authority_and_retries_without_double_accounting(pressure_authority):
+    engine, fence, admin, policy = pressure_authority
+    first, second, third, fourth = [uuid.uuid4() for _ in range(4)]
+    for attempt in (first, second, third):
+        await engine.reserve(fence, attempt, digest(str(attempt)), Decimal("1"))
+    await engine.settle(fence, first, digest(str(first)), digest("settled"), Decimal("0.3"))
+    correction = uuid.uuid4()
+    await engine.correct(fence, first, correction, digest("settled"), digest("corrected"), Decimal("0.2"))
+    keys = [fence.state_key, *(fence.attempt_key(a) for a in (first, second, third)), fence.correction_key(correction)]
+    before = {key: await admin.hgetall(key) for key in keys}
+    assert [await admin.pttl(key) for key in keys] == [-1] * len(keys)
+
+    # Reproduce a shared instance full of TTL-bearing cache/legacy receipt keys.
+    used = (await admin.info("memory"))["used_memory"]
+    await admin.config_set("maxmemory", used + 512 * 1024)
+    try:
+        for index in range(128):
+            try:
+                await admin.set(f"cache:{index}", "x" * 16384, ex=3600)
+            except OutOfMemoryError:
+                assert policy == "noeviction"
+                break
+        if policy == "volatile-lru":
+            assert (await admin.info("stats"))["evicted_keys"] > 0
+        else:
+            assert (await admin.info("stats"))["evicted_keys"] == 0
+        assert {key: await admin.hgetall(key) for key in keys} == before
+        assert [await admin.pttl(key) for key in keys] == [-1] * len(keys)
+
+        next_correction = uuid.uuid4()
+
+        async def reserve():
+            return await engine.reserve(fence, fourth, digest(str(fourth)), Decimal("1"))
+
+        async def settle():
+            return await engine.settle(fence, second, digest(str(second)), digest("second"), Decimal("0.4"))
+
+        async def release():
+            return await engine.release(fence, third, digest(str(third)), digest("no-spend"))
+
+        async def correct():
+            return await engine.correct(
+                fence, first, next_correction, digest("corrected"), digest("next"), Decimal("0.1")
+            )
+
+        # Even after every eligible cache key can be evicted, persistent state
+        # alone exceeds this limit. No operation may partially change balances
+        # or create a receipt before returning unavailable.
+        await admin.config_set("maxmemory", 1)
+        for operation in (reserve, settle, release, correct):
+            with pytest.raises(AuthorityUnavailable, match="retry the same evidence") as error:
+                await operation()
+            assert isinstance(error.value.__cause__, OutOfMemoryError)
+            assert {key: await admin.hgetall(key) for key in keys} == before
+            assert await admin.exists(fence.attempt_key(fourth), fence.correction_key(next_correction)) == 0
+    finally:
+        await admin.config_set("maxmemory", 0)
+
+    # The same-evidence retry after capacity recovers applies each outcome
+    # once, using the SAME identities that received OOM (no replacement IDs).
+    for operation in (reserve, settle, release, correct):
+        assert await operation() == "applied"
+        assert await operation() == "existing"
+    state = await engine.read(fence)
+    assert state.settled_usd == Decimal("0.5")
+    assert state.reserved_usd == Decimal("1")
+    assert state.active_attempts == 1
 
 
 async def test_five_hundred_contenders_cannot_overbook_one_pool(authority):
@@ -116,6 +242,24 @@ async def test_settlement_release_and_corrections_are_exact_and_idempotent(autho
     with pytest.raises(AuthorityConflict):
         await engine.correct(fence, first, uuid.uuid4(), digest("outcome"), digest("stale"), Decimal("0.1"))
     assert await engine.read(fence) == state
+
+
+async def test_authority_starts_and_reads_fenced_state_when_config_is_forbidden(authority):
+    engine, fence = authority
+    username, password = f"budget_{uuid.uuid4().hex}", uuid.uuid4().hex
+    url = urlsplit(os.environ.get("BUDGET_TEST_REDIS_URL", "redis://localhost:6379/15"))
+    restricted_url = urlunsplit(url._replace(netloc=f"{username}:{password}@{url.netloc.rsplit('@', 1)[-1]}"))
+    # The fixture's operator connection owns this temporary ACL user. Runtime
+    # can read INFO but cannot use CONFIG, as on managed Redis services.
+    await engine.redis.execute_command("ACL", "SETUSER", username, "on", f">{password}", "~*", "+@all", "-config")
+    try:
+        async with FunderRedisAuthority.connect(restricted_url, max_connections=2) as restricted:
+            with pytest.raises(ResponseError):
+                await restricted.redis.execute_command("CONFIG GET", "maxmemory-policy")
+            state = await restricted.read(fence)
+            assert (state.fence, state.settled_usd, state.reserved_usd, state.active_attempts) == (fence, 0, 0, 0)
+    finally:
+        await engine.redis.execute_command("ACL", "DELUSER", username)
 
 
 async def test_missing_or_changed_authority_never_means_zero(authority):

@@ -37,11 +37,27 @@ SQL, pricing lookup or provider I/O. A shared pool bounds connections (default
 16, configurable 1..64), waits and socket timeouts. Construct one authority per
 application lifespan, not per request. Script registration/loading is reused.
 
-The connection factory checks connectivity, script loading and `noeviction`.
-It currently requires permission to read `CONFIG GET maxmemory-policy`; an ACL
-that forbids that command blocks startup. Hosted topology/ACL compatibility is
-not certified. Connectivity alone is insufficient: activation must also read
-and validate the expected funder fence.
+The connection factory checks connectivity, script loading and an explicitly
+supported eviction policy: `noeviction` or `volatile-lru`.
+It reads `maxmemory_policy` from `INFO memory`, not the administrative `CONFIG`
+command blocked by managed Redis services. Missing, unreadable, all-keys or other
+unsupported policies block startup before script loading; there is no configuration
+override or assume-safe fallback. Permit `INFO` for the runtime Redis principal.
+
+`volatile-lru` can evict TTL-bearing cache keys, but authority, attempt, correction
+and rebuild keys have **no TTL**. They are not eviction candidates. Do not add TTLs
+to financial keys to relieve pressure. Redis OOM remains unavailable, never an
+admission grant or zero balance; immutable delivery events remain queued for retry.
+The engine checks persistent state and receipts on each operation. See Redis's
+[eviction rules](https://redis.io/docs/latest/develop/reference/eviction/) and
+[Lua OOM behavior](https://redis.io/docs/latest/develop/programmability/eval-intro/).
+
+This removes a policy-change prerequisite for the existing `volatile-lru` target;
+it does not add memory capacity, guarantee availability when full, or make legacy
+TTL-bearing reservations safe. The policy must remain supported for the lifetime
+of the connection. Hosted topology, capacity and failover certification remain
+separate. Connectivity alone is insufficient: activation must also read and
+validate the expected funder fence.
 
 Missing, expiring, corrupt or mismatched state is unavailable, never zero spend.
 Connection failure or a lost reply is uncertain: retry the same durable identity,
@@ -56,9 +72,13 @@ this engine indefinitely without that lifecycle and a capacity plan.
 
 ES-270 owns privileged audited initialization/rebuild, fencing, durable outcome
 and adjustment delivery, retries, generation retirement, and crash recovery.
-ES-271 owns paid-surface dispatch integration and rollout. Application readiness
-must incorporate authority checks before activation. No worker, outbox drain,
-legacy sweeper, migration, deployment workflow or historical rewrite is added.
+ES-271 owns paid-surface dispatch integration and rollout, including the reviewed
+historical cutover and stopping legacy admission writers for activated surfaces.
+Application readiness must incorporate authority checks before activation. The
+managed-Redis compatibility change does not activate chat, drain outboxes, sweep
+legacy keys, change deployment infrastructure or rewrite historical accounting.
+Its accompanying no-op Alembic merge joins recovery and maintenance reconciliation
+heads without changing either deployed migration.
 
 Before chat enforcement QA, compose those integrations and prove a denied request
 never dispatches, successful settlement updates the correct funder, Redis loss
@@ -67,7 +87,7 @@ estimated charges. Engine tests alone do not establish these properties.
 
 ## Engine tests
 
-On a disposable Redis configured with `noeviction`, set `BUDGET_TEST_REDIS_URL`
+On a disposable Redis configured with `noeviction` or `volatile-lru`, set `BUDGET_TEST_REDIS_URL`
 and run these two test files with the repository's Python environment:
 
 ```sh
@@ -75,8 +95,15 @@ python -m pytest tests/integration/test_funder_redis_authority.py tests/unit/fra
 ```
 
 Fixtures initialize only random test-tenant namespaces and delete only those
-keys afterward. They do not flush databases, flush scripts or change Redis
-configuration. Initialization in a test fixture is not an operator rebuild path.
+keys afterward. They do not flush databases, flush scripts or change the configured
+Redis server's policy/memory limits. The memory-pressure fixture requires Docker
+and creates its own loopback-only `redis:7` containers, one per supported policy.
+Only those isolated servers have their memory limits changed; containers are
+removed afterward. It proves cache eviction preserves financial hashes, OOM leaves
+all four write operations unchanged, and same-identity retries apply exactly once.
+The restricted-command test creates and removes one random ACL
+user with `CONFIG` forbidden, so the disposable test Redis must allow ACL user
+management. Initialization in a test fixture is not an operator rebuild path.
 
 Coverage includes 500 concurrent contenders, replay/digest conflicts, settlement
 and correction ordering, unknown exposure, lost replies, generation changes,

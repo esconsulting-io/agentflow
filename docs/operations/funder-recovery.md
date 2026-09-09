@@ -154,9 +154,17 @@ SELECT run_id, generation, epoch, event_cutoff, enrollment_cutoff, checkpoint_cu
 FROM funder_rebuild_runs ORDER BY started_at DESC LIMIT 20;
 ```
 
-For QA, use disposable PostgreSQL and real noeviction Redis, not the user's existing
+For QA, use disposable PostgreSQL and real `noeviction` or `volatile-lru` Redis, not the user's existing
 mixed outbox/leases. Run `tests/integration/test_funder_recovery.py` plus durable
 attempt, authority, scheduler, and legacy dispatch regressions. Fault-injection tests
 simulate time only in random disposable schemas. No provider credentials/calls or
 new chats are needed to test this inactive engine. ES-271 owns denied-chat proof;
 ES-265/ES-274 own hosted mixed-load, recovery-window and exact-composition evidence.
+
+Managed Redis readiness uses `INFO memory` (not `CONFIG`) and accepts only those
+two tested policies. Financial keys must remain persistent; TTL-bearing legacy
+reservations are not protected by this contract. OOM is an unavailable authority,
+not spare capacity: preserve delivery intents and retry the same evidence after
+capacity recovers. See [the authority contract](../funder-redis-authority.md) for
+the isolated pressure test and ES-271 cutover boundary. Do not delete financial
+keys, reset balances, or drain the mixed outbox to relieve memory pressure.

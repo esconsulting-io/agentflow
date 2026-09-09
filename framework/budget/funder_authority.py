@@ -234,9 +234,17 @@ class FunderRedisAuthority:
             try:
                 async with asyncio.timeout(5):
                     await redis.execute_command("PING")
-                    policy = await redis.execute_command("CONFIG GET", "maxmemory-policy")
-                    if policy != {"maxmemory-policy": "noeviction"}:
-                        raise AuthorityUnavailable("Budget authority requires noeviction Redis")
+                    # Managed Redis blocks CONFIG. INFO reports the effective
+                    # policy without administrative configuration permission.
+                    memory = await redis.info("memory")
+                    # Every authority/receipt key is persistent, so volatile-lru
+                    # can evict cache keys but not financial evidence. OOM still
+                    # fails closed; this does not initialize missing authority.
+                    if not isinstance(memory, dict) or memory.get("maxmemory_policy") not in (
+                        "noeviction",
+                        "volatile-lru",
+                    ):
+                        raise AuthorityUnavailable("Budget authority requires noeviction or volatile-lru Redis")
                     await redis.script_load(_SCRIPT)
             except Exception as exc:  # noqa: BLE001 - startup uncertainty fails closed
                 raise AuthorityUnavailable("Budget Redis startup failed") from exc
