@@ -578,7 +578,7 @@ class _CapturingSession:
 
 @pytest.mark.asyncio
 async def test_enqueue_index_and_handler_use_identical_codec_projections() -> None:
-    payload = _payload()
+    payload = _payload(cached_cost_usd=0, cache_write_cost_usd=0, total_cost_usd=0.003, **_charge_fields())
     usage_event = LlmUsageOutboxPayload.decode(payload)
     enqueue_session = _CapturingSession()
     handler_session = _CapturingSession()
