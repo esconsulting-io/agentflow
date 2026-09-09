@@ -54,13 +54,18 @@ from framework.models.enums import (
 _ORDERED_SYSTEM_PREFIX_PROVIDERS = frozenset({"anthropic", "bedrock"})
 
 
+def _is_openrouter_claude_model(model: str) -> bool:
+    return model.startswith("openrouter/anthropic/claude-")
+
+
 def _supports_anthropic_prompt_cache(model_name: str | None) -> bool:
     """Return True when the target model should honour Anthropic prompt caching.
 
-    Direct Anthropic models all accept ``cache_control`` markers. Bedrock
-    serves Claude through the Converse API, where LiteLLM converts the
-    markers to ``cachePoint`` blocks — but AWS enables prompt caching per
-    model, so Bedrock models are gated on registry data
+    Direct Anthropic models all accept ``cache_control`` markers. OpenRouter
+    forwards Anthropic Claude routes' content-block markers to the selected
+    upstream provider. Bedrock serves Claude through the Converse API, where
+    LiteLLM converts the markers to ``cachePoint`` blocks — but AWS enables
+    prompt caching per model, so Bedrock models are gated on registry data
     (``ModelSpec.supports_prompt_caching``).
     """
     if not isinstance(model_name, str):
@@ -68,6 +73,8 @@ def _supports_anthropic_prompt_cache(model_name: str | None) -> bool:
     provider = extract_provider(model_name, default=None)
     if provider == "anthropic":
         return True
+    if provider == "openrouter":
+        return _is_openrouter_claude_model(model_name)
     if provider == "bedrock":
         spec = get_model_spec(model_name)
         if spec is None:
@@ -249,8 +256,15 @@ def resolve_anthropic_cache_ttls(model_name: str | None) -> AnthropicCacheTtls:
             static=_DEFAULT_STATIC_ANTHROPIC_CACHE_TTL,
             history=_DEFAULT_HISTORY_ANTHROPIC_CACHE_TTL,
         )
+    # New OpenRouter routes use the provider's cheaper 5m default; explicit
+    # Anthropic TTL overrides apply equally to direct and routed Claude.
+    static_default = (
+        "5m"
+        if isinstance(model_name, str) and _is_openrouter_claude_model(model_name)
+        else _DEFAULT_STATIC_ANTHROPIC_CACHE_TTL
+    )
     return AnthropicCacheTtls(
-        static=_resolve_cache_ttl(model_name, _DEFAULT_STATIC_ANTHROPIC_CACHE_TTL, _STATIC_ANTHROPIC_CACHE_TTL_ENV),
+        static=_resolve_cache_ttl(model_name, static_default, _STATIC_ANTHROPIC_CACHE_TTL_ENV),
         history=_resolve_cache_ttl(model_name, _DEFAULT_HISTORY_ANTHROPIC_CACHE_TTL, _HISTORY_ANTHROPIC_CACHE_TTL_ENV),
     )
 
@@ -359,7 +373,9 @@ def _validate_anthropic_ordered_system_messages(
     ``_supports_anthropic_prompt_cache`` — a Bedrock Claude model with caching
     disabled still loses the block's position.
     """
-    if extract_provider(model_name, default=None) not in _ORDERED_SYSTEM_PREFIX_PROVIDERS:
+    if extract_provider(
+        model_name, default=None
+    ) not in _ORDERED_SYSTEM_PREFIX_PROVIDERS and not _is_openrouter_claude_model(model_name):
         return
 
     first_user_idx = next((index for index, message in enumerate(messages) if _is_message_user_role(message)), None)
