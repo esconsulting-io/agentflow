@@ -5,7 +5,12 @@ from typing import Any
 
 from fastapi import HTTPException, Request
 
-from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database, request_scope_kwargs
+from app.endpoints.knowledge_bases.helpers import (
+    get_authorized_kb_from_database,
+    request_scope_kwargs,
+    visible_knowledge_base_ids,
+)
+from app.endpoints.knowledge_bases.scope_context import resolve_knowledge_base_scope_context
 from app.endpoints.shared import logger
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.connection import get_database
@@ -22,11 +27,22 @@ async def resolve_requested_agent_knowledge_base_scope(
 ) -> list[str] | None:
     """Resolve a request KB scope while preserving allowlist semantics.
 
-    None means "use all assigned KBs"; [] means "disable KBs for this run".
+    Unscoped ``None`` means "use all assigned KBs". Under selected/runtime
+    authority it becomes the explicit visible subset so downstream tools never
+    fall back to foreign durable assignments. ``[]`` disables KBs for the run.
     """
     requested = requested_kb_ids
     if requested is None:
-        return None
+        if http_request is None:
+            return None
+        scope_context = await resolve_knowledge_base_scope_context(http_request, current_user)
+        if scope_context.authority is None:
+            return None
+        if not agent_db_id:
+            return []
+        active_db = db or await get_database()
+        assigned = await active_db.get_knowledge_bases(agent_db_id)
+        return await visible_knowledge_base_ids(http_request, current_user, assigned)
     if not requested:
         return []
     return await resolve_agent_knowledge_base_scope(

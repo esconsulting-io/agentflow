@@ -9,7 +9,7 @@ import pytest
 
 from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
 from config.settings import MAIN_AGENT_NAME
-from framework.context.tool_context import clear_context, set_auth_principal
+from framework.context.tool_context import clear_context, set_auth_principal, set_knowledge_bases
 from framework.exceptions import ToolError
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
@@ -300,6 +300,25 @@ async def test_resource_settings_hide_durable_kb_assignments_outside_signed_scop
         clear_context()
 
     assert result.values[0].value == []
+
+
+async def test_resource_settings_use_request_projected_kb_assignments(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database = _database(_agent())
+    database.get_knowledge_bases.return_value = ["kb-local", "kb-foreign"]
+    monkeypatch.setattr(read_settings_module, "get_database", AsyncMock(return_value=database))
+    set_knowledge_bases(["kb-local"])
+    try:
+        result = await read_settings_module.read_settings(
+            scope="agent",
+            paths=["resources.knowledgeBaseIds"],
+            runtime=_authenticated_runtime(agent_id=_AGENT_ID),
+        )
+    finally:
+        clear_context()
+
+    assert result.values[0].value == ["kb-local"]
 
 
 async def test_exact_resource_path_does_not_load_other_assignment_sources(monkeypatch: pytest.MonkeyPatch) -> None:

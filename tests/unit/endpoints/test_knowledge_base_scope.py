@@ -1,4 +1,5 @@
 import asyncio
+from unittest.mock import ANY, AsyncMock
 
 from fastapi import HTTPException
 import pytest
@@ -104,6 +105,32 @@ async def test_requested_agent_kb_scope_none_does_not_touch_database(monkeypatch
         )
         is None
     )
+
+
+@pytest.mark.asyncio
+async def test_requested_agent_kb_scope_none_projects_all_assignments_when_scoped(monkeypatch):
+    http_request = Request({"type": "http", "method": "POST", "path": "/", "headers": [], "state": {}})
+    current_user = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|scoped-reader"),
+        tenant_name="syncly",
+        runtime_provider="xplor",
+        runtime_scope_path=({"provider": "xplor", "scopeType": "account", "scopeId": "account-downtown"},),
+        runtime_effective_config={},
+    )
+    visible = AsyncMock(return_value=[])
+    monkeypatch.setattr(knowledge_base_scope, "visible_knowledge_base_ids", visible)
+
+    result = await knowledge_base_scope.resolve_requested_agent_knowledge_base_scope(
+        db=_FakeDb(),
+        agent_db_id="agent-db-id",
+        agent_name="MainAgent",
+        requested_kb_ids=None,
+        current_user=current_user,
+        http_request=http_request,
+    )
+
+    assert result == []
+    visible.assert_awaited_once_with(http_request, ANY, ["private-kb"])
 
 
 @pytest.mark.asyncio

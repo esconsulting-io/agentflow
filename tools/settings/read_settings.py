@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework import ToolRuntimeContext, tool
-from framework.context.tool_context import get_is_tenant_admin
+from framework.context.tool_context import get_is_tenant_admin, get_knowledge_bases
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.models.agent_models import AgentConfig
@@ -405,7 +405,11 @@ async def _load_agent_resource_values(db: object, agent_id: str, paths: tuple[st
         loaded["resources.toolIds"] = list(assignments.tool_ids)
     knowledge_base_ids = loaded.get("resources.knowledgeBaseIds")
     if knowledge_base_ids is not None:
-        loaded["resources.knowledgeBaseIds"] = runtime_visible_knowledge_base_ids(knowledge_base_ids)
+        scoped_ids = get_knowledge_bases()
+        if scoped_ids is not None:
+            loaded["resources.knowledgeBaseIds"] = [kb_id for kb_id in knowledge_base_ids if kb_id in scoped_ids]
+        else:
+            loaded["resources.knowledgeBaseIds"] = runtime_visible_knowledge_base_ids(knowledge_base_ids)
     return loaded
 
 

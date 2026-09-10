@@ -328,6 +328,7 @@ async def _direct_tool_persisting_stream(
 @router.post("/{id}/tools/{tool_id}/run", name="run_tool")
 async def run_tool_directly(
     request: ToolCallRequest,
+    http_request: HTTPRequest = None,  # type: ignore[assignment]
     id: str = Path(..., description="The agent ID"),
     tool_id: str = Path(..., description="The tool ID or name"),
     idempotency_key_header: str | None = Header(None, alias="Idempotency-Key"),
@@ -443,6 +444,15 @@ async def run_tool_directly(
         set_agent_id(tool_owner._db_agent_id)
         set_agent_name(tool_owner.name)
         tool_owner_db_id = _resolve_agent_db_id(tool_owner, id)
+        allowed_kb_ids = await resolve_requested_agent_knowledge_base_scope(
+            agent_db_id=tool_owner_db_id,
+            agent_name=tool_owner.name,
+            requested_kb_ids=None,
+            current_user=current_user,
+            http_request=http_request,
+        )
+        if allowed_kb_ids is not None:
+            set_knowledge_bases(allowed_kb_ids)
 
         idempotency_key = _direct_tool_idempotency_key(request, idempotency_key_header)
         message_id = request.message_id or idempotency_key or f"msg_{uuid.uuid4().hex}"

@@ -11,6 +11,7 @@ import pytest
 
 from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
 from config.settings import MAIN_AGENT_NAME
+from framework.context.tool_context import clear_context, set_knowledge_bases
 from framework.exceptions import ToolError
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
@@ -105,6 +106,19 @@ async def test_tool_contract_requires_framework_approval_and_has_no_confirmation
     assert schema["properties"]["changes"]["maxItems"] == 8
     assert set(schema["properties"]) == {"scope", "changes", "agent_id", "expected_revision"}
     assert "confirm" not in " ".join(schema["properties"]).lower()
+
+
+async def test_scoped_settings_kb_authorizer_fails_management_closed_without_runtime_path() -> None:
+    set_knowledge_bases([_KB_ID])
+    try:
+        authorizer = await edit_settings_module._settings_kb_assignment_authorizer()
+        assert authorizer is not None
+        authorization = await authorizer([_KB_ID, "66666666-6666-4666-8666-666666666666"], None)
+    finally:
+        clear_context()
+
+    assert authorization.readable_ids == frozenset({_KB_ID})
+    assert authorization.manageable_ids == frozenset()
 
 
 async def test_editable_paths_are_visible_through_read_settings_but_read_only_paths_stay_excluded() -> None:

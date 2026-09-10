@@ -2642,8 +2642,8 @@ async def _chat_with_agent_impl(
         if request.knowledge_bases:
             # Non-empty KB selections can fail authorization; preserve the
             # contract that denied KBs reject before conversation access or
-            # creation. Omitted/empty selections cannot deny and continue to
-            # overlap with conversation resolution below.
+            # creation. Omitted/empty selections continue to overlap with
+            # conversation resolution and are awaited before execution.
             step_at = time.perf_counter()
             allowed_kb_ids = await allowed_kb_ids_task
             stamp_preflight("kb_scope_wait", step_at)
