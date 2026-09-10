@@ -424,7 +424,14 @@ async def test_refresh_submit_route_returns_accepted_durable_job(monkeypatch: py
 
 @pytest.mark.asyncio
 async def test_refresh_status_route_rejects_unauthorized_knowledge_base(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def deny(_kb_id: str, _current_user: object, *, write: bool) -> None:
+    async def deny(
+        _kb_id: str,
+        _current_user: object,
+        *,
+        request: object | None = None,
+        write: bool,
+    ) -> None:
+        assert request is None
         assert write is False
         raise HTTPException(status_code=403, detail="forbidden")
 

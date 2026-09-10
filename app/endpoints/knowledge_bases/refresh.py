@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import Depends, HTTPException, Path, Query, status  # type: ignore
+from fastapi import Depends, HTTPException, Path, Query, Request, status  # type: ignore
 
 from app.endpoints.knowledge_bases import router
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
@@ -249,6 +249,7 @@ async def _submitted_job_response(
 )
 async def refresh_knowledge_base(
     id: Annotated[UUID, Path(description="Knowledge base ID")],
+    request: Request = None,
     force: bool = Query(False, description="Accepted for API compatibility; a refresh always recrawls the source."),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> KnowledgeBaseRefreshJobResponse:
@@ -257,7 +258,7 @@ async def refresh_knowledge_base(
     # Preserve the KB authorization error verbatim. A missing or inaccessible
     # KB is distinct from a missing refresh job and must not be reported as
     # the latter to clients.
-    kb = await get_authorized_kb_from_database(kb_id, current_user, write=True)
+    kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True)
     try:
         submission = await submit_refresh_job(
             kb=kb,
@@ -294,11 +295,12 @@ async def refresh_knowledge_base(
 )
 async def reindex_knowledge_base(
     id: Annotated[UUID, Path(description="Knowledge base ID")],
+    request: Request = None,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> KnowledgeBaseRefreshJobResponse:
     """Re-chunk and re-embed every stored source file with the KB's current settings."""
     kb_id = str(id)
-    kb = await get_authorized_kb_from_database(kb_id, current_user, write=True)
+    kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True)
     try:
         submission = await submit_reindex_job(
             kb=kb,
@@ -333,11 +335,12 @@ async def reindex_knowledge_base(
 async def get_knowledge_base_refresh_status(
     id: Annotated[UUID, Path(description="Knowledge base ID")],
     job_id: Annotated[UUID, Path(description="Durable refresh job ID")],
+    request: Request = None,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> KnowledgeBaseRefreshJobResponse:
     """Return queued, processing, completed, failed, or cancelled job state."""
     kb_id = str(id)
-    kb = await get_authorized_kb_from_database(kb_id, current_user, write=False)
+    kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, write=False)
     job = await get_status(str(job_id))
     if job is None:
         raise HTTPException(
@@ -368,11 +371,12 @@ async def get_knowledge_base_refresh_status(
 async def get_knowledge_base_reindex_status(
     id: Annotated[UUID, Path(description="Knowledge base ID")],
     job_id: Annotated[UUID, Path(description="Durable reindex job ID")],
+    request: Request = None,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> KnowledgeBaseRefreshJobResponse:
     """Return queued, processing, completed, failed, or cancelled job state."""
     kb_id = str(id)
-    await get_authorized_kb_from_database(kb_id, current_user, write=False)
+    await get_authorized_kb_from_database(kb_id, current_user, request=request, write=False)
     job = await get_status(str(job_id))
     if job is None:
         raise HTTPException(
@@ -387,12 +391,13 @@ async def get_knowledge_base_reindex_status(
 
 @router.post("/{id}/documents/{document_id}/refresh")
 async def refresh_single_document(
+    request: Request = None,
     id: str = Path(..., description="Knowledge base ID"),
     document_id: str = Path(..., description="Document ID to refresh"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Refresh a single document in a database-backed knowledge base."""
-    kb = await get_authorized_kb_from_database(id, current_user, write=True)
+    kb = await get_authorized_kb_from_database(id, current_user, request=request, write=True)
 
     if kb.vector_db_type != "pgvector":
         raise HTTPException(

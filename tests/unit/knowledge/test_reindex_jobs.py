@@ -502,7 +502,14 @@ async def test_reindex_submit_route_maps_conflict_to_409(monkeypatch: pytest.Mon
 
 @pytest.mark.asyncio
 async def test_reindex_submit_route_preserves_authorization_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def deny(_kb_id: str, _current_user: object, *, write: bool) -> None:
+    async def deny(
+        _kb_id: str,
+        _current_user: object,
+        *,
+        request: object | None = None,
+        write: bool,
+    ) -> None:
+        assert request is None
         assert write is True
         raise HTTPException(status_code=403, detail="forbidden")
 

@@ -8,11 +8,11 @@ Useful for browsing, administrative views, and filtering by enriched metadata.
 from datetime import datetime
 from typing import Any
 
-from fastapi import Depends, Path, Query
+from fastapi import Depends, Path, Query, Request
 from pydantic import BaseModel, Field
 
 from app.endpoints.knowledge_bases import router
-from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
+from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database, request_scope_kwargs
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 
 
@@ -86,6 +86,7 @@ class DocumentFilterResponse(BaseModel):
 )
 async def filter_kb_documents(
     request: DocumentFilterRequest,
+    http_request: Request = None,
     id: str = Path(..., description="UUID of the knowledge base"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> DocumentFilterResponse:
@@ -141,7 +142,7 @@ async def filter_kb_documents(
     }
     ```
     """
-    kb = await get_authorized_kb_from_database(id, current_user)
+    kb = await get_authorized_kb_from_database(id, current_user, **request_scope_kwargs(http_request))
 
     # List documents with filters
     documents = await kb.list_documents(
@@ -191,6 +192,7 @@ async def filter_kb_documents(
     ),
 )
 async def get_kb_metadata_schema(
+    request: Request = None,
     id: str = Path(..., description="UUID of the knowledge base"),
     sample_size: int = Query(100, ge=10, le=1000, description="Number of documents to sample for analysis"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
@@ -202,7 +204,7 @@ async def get_kb_metadata_schema(
     a dynamic schema showing what fields are available and what values they contain.
     Perfect for building dynamic filter UIs that only show relevant options.
     """
-    kb = await get_authorized_kb_from_database(id, current_user)
+    kb = await get_authorized_kb_from_database(id, current_user, request=request)
 
     # Sample documents to analyze metadata
     sample_docs = await kb.list_documents(limit=sample_size, include_content=False)

@@ -1,4 +1,4 @@
-from fastapi import Depends, Path  # type: ignore
+from fastapi import Depends, Path, Request  # type: ignore
 
 from app.endpoints.knowledge_bases import router
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_for_deletion
@@ -9,10 +9,11 @@ from framework.knowledge.kb_lifecycle import delete_kb_resources
 
 @router.delete("/{id}", response_model=MessageResponse)
 async def delete_knowledge_base(
+    request: Request = None,
     id: str = Path(...),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
-    kb = await get_authorized_kb_for_deletion(id, current_user)
+    kb = await get_authorized_kb_for_deletion(id, current_user, request=request)
     # ``delete_kb_resources`` already logs the per-step outcomes; no extra
     # endpoint-level log needed.
     await delete_kb_resources(kb)

@@ -1,10 +1,14 @@
 import asyncio
 from typing import Any
 
-from fastapi import Depends, HTTPException, Path  # type: ignore
+from fastapi import Depends, HTTPException, Path, Request  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database, resolve_history_for_rewrite
+from app.endpoints.knowledge_bases.helpers import (
+    get_authorized_kb_from_database,
+    request_scope_kwargs,
+    resolve_history_for_rewrite,
+)
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseSearchResponse
 from app.endpoints.knowledge_bases.serialization import document_to_chunk, search_documents_payload
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
@@ -68,6 +72,7 @@ from framework.knowledge.search_contract import build_search_contract_metadata, 
 )
 async def search_knowledge_base(
     search_request: KBSearchRequest,
+    request: Request = None,
     id: str = Path(..., description="UUID of the knowledge base to search"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -83,7 +88,7 @@ async def search_knowledge_base(
     Search results are ranked by relevance and can be filtered using metadata
     with metadata filters for precise control over returned documents.
     """
-    kb = await get_authorized_kb_from_database(id, current_user)
+    kb = await get_authorized_kb_from_database(id, current_user, **request_scope_kwargs(request))
 
     history_for_rewrite = await resolve_history_for_rewrite(
         conversation_id=search_request.conversation_id,
@@ -128,12 +133,14 @@ async def search_knowledge_base(
 )
 async def search_multiple_knowledge_bases(
     search_request: MultiKBSearchRequest,
+    request: Request = None,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Search across multiple knowledge bases and return ranked results."""
     if len(search_request.kb_ids) == 1:
         return await search_knowledge_base(
             search_request,
+            request=request,
             id=search_request.kb_ids[0],
             current_user=current_user,
         )
@@ -143,7 +150,7 @@ async def search_multiple_knowledge_bases(
 
     async def _load(kb_id: str):
         async with sem:
-            return await get_authorized_kb_from_database(kb_id, current_user)
+            return await get_authorized_kb_from_database(kb_id, current_user, **request_scope_kwargs(request))
 
     kb_results = await asyncio.gather(
         *(_load(kb_id) for kb_id in search_request.kb_ids),

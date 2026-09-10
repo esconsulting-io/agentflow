@@ -828,7 +828,11 @@ async def test_canonical_document_viewer_route_dispatches_to_kb_viewer(monkeypat
     expected_response["content_preview_truncated"] = False
     assert response.status_code == 200
     assert response.json() == expected_response
-    assert state == {"current_user": _auth_user(), "kb_id": "kb-1", "document_id": "doc-1", "file_path": None}
+    assert state["current_user"] == _auth_user()
+    assert state["kb_id"] == "kb-1"
+    assert state["document_id"] == "doc-1"
+    assert state["file_path"] is None
+    assert state["request"] is not None
 
 
 async def test_canonical_document_viewer_route_dispatches_to_attachment_viewer(monkeypatch: pytest.MonkeyPatch):

@@ -15,24 +15,19 @@ from app.endpoints.knowledge_bases.helpers import (
     ensure_kb_connected,
     get_authorized_kb_from_database,
     knowledge_base_access_predicate,
-    selected_knowledge_base_scope_path,
+    request_scope_kwargs,
 )
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentResponse
+from app.endpoints.knowledge_bases.scope_context import resolve_knowledge_base_scope_context
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_database
-from framework.execution.scoped_runtime import (
-    runtime_effective_resources,
-    runtime_managed_file_is_enabled,
-    runtime_resource_is_enabled,
-    runtime_resource_type_is_governed,
-)
+from framework.execution.scoped_runtime import runtime_managed_file_is_enabled, runtime_resource_is_enabled
 from framework.knowledge.document_source import (
     build_knowledge_base_viewer_locator,
     document_viewer_is_addressable,
     resolve_document_source_type,
 )
-from framework.services.scoped_config_effective_service import ScopedConfigEffectiveService
 from framework.utils.file_utils import get_file_metadata
 
 LEGACY_ESTIMATED_CHARS_PER_CHUNK = 500
@@ -63,29 +58,25 @@ def _estimate_document_characters(doc: dict, *, size_bytes: int) -> int:
 
 @router.get("")
 async def list_knowledge_bases(
-    request: Request,
+    request: Request = None,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
     include_unavailable: bool = Query(False, description="Include globally unavailable knowledge bases"),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
     search: str | None = Query(None, max_length=255),
 ):
-    selected_scope_path = await selected_knowledge_base_scope_path(request, current_user)
+    scope_context = await resolve_knowledge_base_scope_context(request, current_user) if request is not None else None
     scoped_kb_ids: list[str] | None = None
-    include_legacy_unbound = False
-    if selected_scope_path is not None:
-        effective = await ScopedConfigEffectiveService().get_effective_config(
-            provider=selected_scope_path[0].provider,
-            path=selected_scope_path,
-        )
-        scoped_kb_ids = [
-            binding.resource_id
-            for binding in effective.effective_resource_bindings
-            if binding.resource_type == "knowledge_base"
+    owner_scope_keys: list[str] | None = None
+    allow_owned_unbound = False
+    if scope_context is not None and scope_context.authority is not None:
+        selected_scope_path = scope_context.authority.selected_path
+        owner_scope_keys = [
+            "\x1f".join((scope.provider, scope.scope_type, scope.scope_id)) for scope in selected_scope_path
         ]
-        include_legacy_unbound = True
-    elif runtime_resource_type_is_governed(current_user, resource_type="knowledge_base"):
-        scoped_kb_ids = runtime_effective_resources(current_user).knowledge_bases or []
+        if not scope_context.runtime or scope_context.exact_projection:
+            scoped_kb_ids = list(scope_context.effective_kb_ids or ())
+        allow_owned_unbound = not scope_context.runtime
 
     if include_unavailable:
         await require_tenant_admin_principal(
@@ -98,15 +89,24 @@ async def list_knowledge_bases(
         if not include_unavailable:
             where_clause += " AND k.available = true"
         params: dict[str, object] = {"limit": limit, "offset": offset}
+        if owner_scope_keys is not None:
+            params["owner_scope_keys"] = owner_scope_keys
+            where_clause += (
+                " AND concat_ws(chr(31), k.owner_provider, k.owner_scope_type, k.owner_scope_id) "
+                "= ANY(CAST(:owner_scope_keys AS text[]))"
+            )
         if scoped_kb_ids is not None:
             params["scoped_kb_ids"] = scoped_kb_ids
             scope_clause = "k.id::text = ANY(CAST(:scoped_kb_ids AS text[]))"
-            if include_legacy_unbound:
-                scope_clause += (
-                    " OR NOT EXISTS (SELECT 1 FROM scoped_resource_bindings binding "
-                    "WHERE binding.resource_type = 'knowledge_base' AND binding.resource_id = k.id::text)"
+            if allow_owned_unbound:
+                where_clause += (
+                    " AND ("
+                    f"{scope_clause} OR NOT EXISTS (SELECT 1 FROM scoped_resource_bindings binding "
+                    "WHERE binding.provider = k.owner_provider "
+                    "AND binding.resource_type = 'knowledge_base' AND binding.resource_id = k.id::text))"
                 )
-            where_clause += f" AND ({scope_clause})"
+            else:
+                where_clause += f" AND ({scope_clause})"
         if include_unavailable:
             access_clause, access_params = "", {}
         else:
@@ -251,8 +251,12 @@ def _serialize_catalog_row(row: Any) -> dict:
 
 
 @router.get("/{id}")
-async def get_knowledge_base(id: str = Path(...), current_user: AuthenticatedPrincipal = Depends(get_current_user)):
-    kb = await get_authorized_kb_from_database(id, current_user)
+async def get_knowledge_base(
+    request: Request = None,
+    id: str = Path(...),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    kb = await get_authorized_kb_from_database(id, current_user, **request_scope_kwargs(request))
     await ensure_kb_connected(kb)
     kb_info = kb.to_dict()
     kb_stats = await kb.get_stats()

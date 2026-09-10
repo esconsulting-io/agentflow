@@ -12,11 +12,16 @@ unscoped search) live under ``/knowledge-bases/*`` in
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, HTTPException, Path, Request
 
 from app.endpoints.knowledge_bases.helpers import (
     get_authorized_kb_from_database,
+    request_scope_kwargs,
     resolve_history_for_rewrite,
+)
+from app.endpoints.knowledge_bases.scope_context import (
+    resolve_knowledge_base_scope_context,
+    scope_context_allows_knowledge_base,
 )
 from app.endpoints.knowledge_bases.serialization import search_documents_payload
 from app.endpoints.principal_guards import is_tenant_admin_user_principal, require_tenant_admin_principal
@@ -76,6 +81,7 @@ def _require_agent_db_id(agent, agent_label: str) -> str:
     summary="List Agent Knowledge Bases",
 )
 async def get_agent_knowledge_bases(
+    request: Request = None,
     id: str = Path(..., description="The agent ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
@@ -89,16 +95,20 @@ async def get_agent_knowledge_bases(
         include_private=await _is_agent_kb_admin(current_user),
         enforce_read_policy=True,
     )
-    return [
-        _kb_to_dict(kb)
-        for kb in kbs
-        if runtime_resource_is_enabled(
+    scope_context = await resolve_knowledge_base_scope_context(request, current_user) if request is not None else None
+    visible = []
+    for kb in kbs:
+        if not runtime_resource_is_enabled(
             current_user,
             resource_type="knowledge_base",
             resource_name=kb.name,
             resource_id=kb.id,
-        )
-    ]
+        ):
+            continue
+        if scope_context is not None and not await scope_context_allows_knowledge_base(scope_context, kb, manage=False):
+            continue
+        visible.append(_kb_to_dict(kb))
+    return visible
 
 
 @router.post(
@@ -107,6 +117,7 @@ async def get_agent_knowledge_bases(
     response_model=MessageResponse,
 )
 async def attach_knowledge_base_to_agent(
+    request: Request = None,
     id: str = Path(..., description="The agent ID"),
     knowledge_base_id: str = Path(..., description="Knowledge base ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
@@ -120,6 +131,7 @@ async def attach_knowledge_base_to_agent(
         current_user,
         write=True,
         require_available=True,
+        **request_scope_kwargs(request),
     )
     _require_runtime_kb_access(kb, current_user)
     await attach_agent_resource_with_required_tools(
@@ -139,6 +151,7 @@ async def attach_knowledge_base_to_agent(
     response_model=MessageResponse,
 )
 async def detach_knowledge_base_from_agent(
+    request: Request = None,
     id: str = Path(..., description="The agent ID"),
     knowledge_base_id: str = Path(..., description="Knowledge base ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
@@ -151,6 +164,7 @@ async def detach_knowledge_base_from_agent(
         knowledge_base_id,
         current_user,
         write=True,
+        **request_scope_kwargs(request),
     )
     _require_runtime_kb_access(kb, current_user)
     await detach_agent_resource(
@@ -169,6 +183,7 @@ async def detach_knowledge_base_from_agent(
 )
 async def search_agent_knowledge_base(
     request: KBSearchRequest,
+    http_request: Request = None,
     id: str = Path(..., description="The agent ID"),
     knowledge_base_id: str = Path(..., description="Knowledge base ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
@@ -187,6 +202,7 @@ async def search_agent_knowledge_base(
         knowledge_base_id,
         current_user,
         require_available=True,
+        **request_scope_kwargs(http_request),
     )
     history = await resolve_history_for_rewrite(
         conversation_id=request.conversation_id,

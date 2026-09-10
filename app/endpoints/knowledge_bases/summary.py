@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from fastapi import Depends, Path  # type: ignore
+from fastapi import Depends, Path, Request  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
@@ -10,10 +10,11 @@ from framework.utils.file_utils import get_file_metadata
 
 @router.get("/{id}/summary")
 async def get_kb_content_summary(
+    request: Request = None,
     id: str = Path(...),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
-    kb = await get_authorized_kb_from_database(id, current_user)
+    kb = await get_authorized_kb_from_database(id, current_user, request=request)
 
     stats = await kb.get_stats()
     files_data: list[dict] = []

@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, NotRequired, TypedDict
+import uuid
 
 from fastapi import HTTPException, Request
+import sqlalchemy as sa
 
-from app.endpoints.admin_scopes import require_resolved_scope_leaf
-from app.endpoints.principal_guards import is_tenant_admin_user_principal, require_tenant_admin_principal
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, selected_scope_from_headers
-from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_resource_is_enabled
+from app.endpoints.knowledge_bases.scope_context import (
+    foreign_knowledge_base,
+    resolve_knowledge_base_scope_context,
+    scope_context_allows_knowledge_base,
+    selected_knowledge_base_scope_path as selected_knowledge_base_scope_path,
+)
+from app.endpoints.principal_guards import is_tenant_admin_user_principal
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.database.connection import get_database
+from framework.database.migration_models import KnowledgeBaseModel
+from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.knowledge.access_policy import (
     can_read_knowledge_base as _can_read_knowledge_base,
     read_policy_sql_predicate,
@@ -21,34 +31,99 @@ from framework.knowledge.kb_lookup import (
     load_knowledge_base_without_initialization,
 )
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.scope_policy import owner_scope_from_columns
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
 from framework.services.access_control_service import verify_conversation_access
 from framework.services.conversation_service import ConversationService
+from framework.services.knowledge_base_assignments import KnowledgeBaseAssignmentAuthorizer
 
 logger = get_logger()
 
 
-async def selected_knowledge_base_scope_path(
-    request: Request,
+@dataclass(frozen=True, slots=True)
+class _KnowledgeBaseOwnerProjection:
+    id: str
+    owner_scope: ScopeRef | None
+
+
+class RequestScopeKwargs(TypedDict):
+    request: NotRequired[Request]
+
+
+def request_scope_kwargs(request: Request | None) -> RequestScopeKwargs:
+    """Forward real HTTP context without breaking direct-call test doubles."""
+    return {"request": request} if request is not None else {}
+
+
+def _knowledge_base_scope_authorizer(
+    request: Request | None,
     current_user: AuthenticatedPrincipal,
-) -> tuple[ScopeRef, ...] | None:
-    """Resolve an optional Admin-selected scope; never trust headers alone."""
-    if has_runtime_scope_context(current_user):
+    *,
+    manage: bool,
+) -> KnowledgeBaseAssignmentAuthorizer | None:
+    """Build a batched owner/binding guard from the direct-route authority."""
+    if request is None:
         return None
-    selected = selected_scope_from_headers(request)
-    if selected is None:
-        return None
-    await require_tenant_admin_principal(
-        current_user,
-        detail="Tenant admin permission required for scoped knowledge bases.",
-    )
-    return await require_resolved_scope_leaf(
-        provider_id=selected.provider,
-        scope_type=selected.scope_type,
-        scope_id=selected.scope_id,
-        current_principal=current_user,
-    )
+
+    async def authorize(kb_ids: list[str]) -> set[str]:
+        if not kb_ids:
+            return set()
+        scope_context = await resolve_knowledge_base_scope_context(request, current_user)
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            rows = await session.execute(
+                sa.select(
+                    KnowledgeBaseModel.id,
+                    KnowledgeBaseModel.owner_provider,
+                    KnowledgeBaseModel.owner_scope_type,
+                    KnowledgeBaseModel.owner_scope_id,
+                ).where(
+                    KnowledgeBaseModel.id.in_([uuid.UUID(kb_id) for kb_id in kb_ids]),
+                    KnowledgeBaseModel.is_active.is_(True),
+                    KnowledgeBaseModel.available.is_(True),
+                )
+            )
+            knowledge_bases = rows.all()
+        return {
+            str(kb.id)
+            for kb in knowledge_bases
+            if await scope_context_allows_knowledge_base(
+                scope_context,
+                _KnowledgeBaseOwnerProjection(
+                    id=str(kb.id),
+                    owner_scope=owner_scope_from_columns(
+                        kb.owner_provider,
+                        kb.owner_scope_type,
+                        kb.owner_scope_id,
+                    ),
+                ),
+                manage=manage,
+            )
+        }
+
+    return authorize
+
+
+def knowledge_base_assignment_authorizer(
+    request: Request | None,
+    current_user: AuthenticatedPrincipal,
+) -> KnowledgeBaseAssignmentAuthorizer | None:
+    """Build a batched management guard for durable KB assignments."""
+    return _knowledge_base_scope_authorizer(request, current_user, manage=True)
+
+
+async def visible_knowledge_base_ids(
+    request: Request | None,
+    current_user: AuthenticatedPrincipal,
+    kb_ids: list[str],
+) -> list[str]:
+    """Project assigned IDs through selected/runtime read authority in one query."""
+    authorizer = _knowledge_base_scope_authorizer(request, current_user, manage=False)
+    if authorizer is None or not kb_ids:
+        return kb_ids
+    allowed = await authorizer(list(dict.fromkeys(kb_ids)))
+    return [kb_id for kb_id in kb_ids if kb_id in allowed]
 
 
 def knowledge_base_binding_target(scope_path: tuple[ScopeRef, ...] | None) -> dict[str, str] | None:
@@ -85,6 +160,7 @@ async def get_authorized_kb_from_database(
     kb_id: str,
     current_user: AuthenticatedPrincipal,
     *,
+    request: Request | None = None,
     write: bool = False,
     require_available: bool = False,
 ) -> KnowledgeBase:
@@ -108,7 +184,11 @@ async def get_authorized_kb_from_database(
         resource_name=getattr(kb, "name", None) or kb_id,
         resource_id=str(getattr(kb, "id", None) or kb_id),
     ):
-        raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
+        raise foreign_knowledge_base(kb_id)
+    if request is not None:
+        scope_context = await resolve_knowledge_base_scope_context(request, current_user)
+        if not await scope_context_allows_knowledge_base(scope_context, kb, manage=write):
+            raise foreign_knowledge_base(kb_id)
     if require_available and not kb.available:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
     if write:
@@ -127,6 +207,8 @@ async def get_authorized_kb_from_database(
 async def get_authorized_kb_for_deletion(
     kb_id: str,
     current_user: AuthenticatedPrincipal,
+    *,
+    request: Request | None = None,
 ) -> KnowledgeBase:
     """Authorize deletion without initializing or reloading the KB source."""
     kb = await load_knowledge_base_without_initialization(kb_id)
@@ -138,7 +220,11 @@ async def get_authorized_kb_for_deletion(
         resource_name=getattr(kb, "name", None) or kb_id,
         resource_id=str(getattr(kb, "id", None) or kb_id),
     ):
-        raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
+        raise foreign_knowledge_base(kb_id)
+    if request is not None:
+        scope_context = await resolve_knowledge_base_scope_context(request, current_user)
+        if not await scope_context_allows_knowledge_base(scope_context, kb, manage=True):
+            raise foreign_knowledge_base(kb_id)
     if not await can_write_knowledge_base(kb, current_user):
         raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
     return kb

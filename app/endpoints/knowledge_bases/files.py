@@ -1,7 +1,7 @@
 import asyncio
 
 from botocore.exceptions import BotoCoreError, ClientError
-from fastapi import Depends, HTTPException, Path  # type: ignore
+from fastapi import Depends, HTTPException, Path, Request  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.file_metadata import (
@@ -11,7 +11,11 @@ from app.endpoints.knowledge_bases.file_metadata import (
     get_document_filename,
     resolve_document_size_bytes,
 )
-from app.endpoints.knowledge_bases.helpers import ensure_kb_connected, get_authorized_kb_from_database
+from app.endpoints.knowledge_bases.helpers import (
+    ensure_kb_connected,
+    get_authorized_kb_from_database,
+    request_scope_kwargs,
+)
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentResponse
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
@@ -46,8 +50,12 @@ async def _get_s3_file_size(
 
 
 @router.get("/{id}/files", response_model=list[KnowledgeBaseDocumentResponse])
-async def list_kb_files(id: str = Path(...), current_user: AuthenticatedPrincipal = Depends(get_current_user)):
-    kb = await get_authorized_kb_from_database(id, current_user)
+async def list_kb_files(
+    request: Request = None,
+    id: str = Path(...),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    kb = await get_authorized_kb_from_database(id, current_user, **request_scope_kwargs(request))
 
     # Only pgvector KBs are creatable or loadable; a different persisted type
     # is a corrupt row and must fail loudly instead of returning an empty list.

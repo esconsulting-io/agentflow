@@ -2,12 +2,26 @@
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Awaitable, Callable
+from typing import Any, NotRequired, TypedDict
 import uuid
 
 import sqlalchemy as sa
 
 from framework.database.migration_models import AgentKnowledgeBases, KnowledgeBaseModel
+
+KnowledgeBaseAssignmentAuthorizer = Callable[[list[str]], Awaitable[set[str]]]
+
+
+class KnowledgeBaseAssignmentAuthorizerKwargs(TypedDict):
+    authorize_assignment: NotRequired[KnowledgeBaseAssignmentAuthorizer]
+
+
+def assignment_authorizer_kwargs(
+    authorizer: KnowledgeBaseAssignmentAuthorizer | None,
+) -> KnowledgeBaseAssignmentAuthorizerKwargs:
+    """Preserve compatibility with validators that predate scoped assignment."""
+    return {"authorize_assignment": authorizer} if authorizer is not None else {}
 
 
 def runtime_visible_knowledge_base_ids(
@@ -41,6 +55,7 @@ async def validate_knowledge_base_ids(
     agent_id: str | None = None,
     session: Any | None = None,
     lock_for_assignment: bool = False,
+    authorize_assignment: KnowledgeBaseAssignmentAuthorizer | None = None,
 ) -> list[str]:
     """Validate available KBs while retaining existing disabled registrations."""
     if knowledge_bases is None:
@@ -126,6 +141,15 @@ async def validate_knowledge_base_ids(
                 resource_id=kb_id,
             )
         }
+        if authorize_assignment is not None:
+            candidates = list(dict.fromkeys([*validated, *sorted(retained)]))
+            authorized = await authorize_assignment(candidates)
+            denied_by_owner_scope = [kb_id for kb_id in validated if kb_id not in retained and kb_id not in authorized]
+            if denied_by_owner_scope:
+                raise ValueError(
+                    "Knowledge base ids are unavailable in this selected scope: " + ", ".join(denied_by_owner_scope)
+                )
+            retained_denied.update(kb_id for kb_id in retained if kb_id not in authorized)
         denied_by_runtime_scope = [
             kb_id
             for kb_id in validated

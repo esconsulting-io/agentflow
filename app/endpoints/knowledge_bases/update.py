@@ -4,11 +4,11 @@ from pathlib import Path as PathLib
 from typing import Literal, Self, cast
 from urllib.parse import urlparse
 
-from fastapi import Body, Depends, File, Form, HTTPException, Path, UploadFile  # type: ignore
+from fastapi import Body, Depends, File, Form, HTTPException, Path, Request, UploadFile  # type: ignore
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
+from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database, request_scope_kwargs
 from app.endpoints.knowledge_bases.processors import (
     MAX_KB_CHUNK_SIZE,
     MAX_KB_CRAWL_DELAY_SECONDS,
@@ -281,10 +281,11 @@ class UpdateKnowledgeBaseFilesJsonRequest(BaseModel):
 @router.put("/{id}", response_model=KnowledgeBaseUpdateResponse, response_model_exclude_none=True)
 async def update_knowledge_base(
     body: UpdateKnowledgeBaseRequest = Body(...),
+    request: Request = None,
     id: str = Path(...),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
-    kb = await get_authorized_kb_from_database(id, current_user, write=True)
+    kb = await get_authorized_kb_from_database(id, current_user, write=True, **request_scope_kwargs(request))
 
     # ``model_fields_set`` lets us distinguish "field was sent" from
     # "field defaulted to None", so callers can intentionally clear a
@@ -411,13 +412,14 @@ async def update_knowledge_base(
 
 @router.post("/{id}/update-files")
 async def update_kb_files(
+    request: Request = None,
     id: str = Path(...),
     action: str = Form(...),  # append | replace | remove
     files: list[UploadFile] | None = File(None),
     remove_filenames: str | None = Form(None),  # JSON array of basenames
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
-    kb = await get_authorized_kb_from_database(id, current_user, write=True)
+    kb = await get_authorized_kb_from_database(id, current_user, request=request, write=True)
 
     new_paths: list[str] = []
     if action in ("append", "replace"):
@@ -481,6 +483,7 @@ async def update_kb_files(
 @router.post("/{id}/update-files-json")
 async def update_kb_files_json(
     request: UpdateKnowledgeBaseFilesJsonRequest = Body(...),
+    http_request: Request = None,
     id: str = Path(...),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
@@ -494,7 +497,7 @@ async def update_kb_files_json(
     - Replace:
       { "action": "replace", "file_paths": ["/abs/or/relative/path"] }
     """
-    kb = await get_authorized_kb_from_database(id, current_user, write=True)
+    kb = await get_authorized_kb_from_database(id, current_user, request=http_request, write=True)
 
     # Set updated_at BEFORE the lifecycle call so the internal
     # ``save_to_database`` inside add_content / replace_files /

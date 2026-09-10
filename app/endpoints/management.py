@@ -16,12 +16,16 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, model_validator
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from app.endpoints.catalog_exposure import exposed_artifact_assignment_ids, exposed_tool_assignment_ids
+from app.endpoints.knowledge_bases.helpers import (
+    knowledge_base_assignment_authorizer,
+    visible_knowledge_base_ids,
+)
 from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
 from app.endpoints.shared import (
     AGENT_MENTION_TYPE_KEYS_METADATA_KEY,
@@ -82,6 +86,7 @@ from framework.services.agent_tool_assignment_service import (
     require_active_agent_tool_assignments,
 )
 from framework.services.knowledge_base_assignments import (
+    assignment_authorizer_kwargs,
     runtime_visible_knowledge_base_ids,
     validate_knowledge_base_ids,
 )
@@ -1078,6 +1083,8 @@ async def _validate_agent_mention_type_keys(db: Any, mention_type_keys: list[str
 async def _apply_agent_config_updates(
     agent_id: str,
     config_update: AgentConfigUpdate,
+    *,
+    authorize_kb_assignment=None,
 ) -> AgentConfigResponse:
     """Apply config updates to an agent and return the updated response."""
     db = await get_database()
@@ -1135,7 +1142,12 @@ async def _apply_agent_config_updates(
             await validate_tool_ids(db, raw_tool_ids, agent_id=agent_id) if "tool_ids" in resource_fields else None
         )
         new_kb_ids = (
-            await validate_knowledge_base_ids(db, raw_kb_ids, agent_id=agent_id)
+            await validate_knowledge_base_ids(
+                db,
+                raw_kb_ids,
+                agent_id=agent_id,
+                **assignment_authorizer_kwargs(authorize_kb_assignment),
+            )
             if "kb_ids" in resource_fields
             else None
         )
@@ -1183,6 +1195,7 @@ async def _apply_agent_config_updates(
                     agent_id=agent_id,
                     session=session,
                     lock_for_assignment=True,
+                    **assignment_authorizer_kwargs(authorize_kb_assignment),
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -1461,6 +1474,7 @@ async def remove_agent(
 async def get_agent_config(
     id: str,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),  # noqa: ARG001 — router auth plus explicit schema
+    http_request: Request = None,
 ) -> AgentConfigResponse:
     """Get complete agent configuration."""
     db = await get_database()
@@ -1469,6 +1483,7 @@ async def get_agent_config(
     kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = await _load_agent_resource_assignments(
         db, agent_id
     )
+    kb_ids = await visible_knowledge_base_ids(http_request, current_user, kb_ids)
     return _build_agent_config_response(
         agent,
         kb_ids,
@@ -1484,6 +1499,7 @@ async def patch_agent_config(
     config_update: AgentConfigUpdate,
     id: str = Path(..., description="The agent ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    http_request: Request = None,
 ) -> AgentConfigResponse:
     """
     Update main agent configuration (partial update, authenticated).
@@ -1492,8 +1508,13 @@ async def patch_agent_config(
     Requires authentication.
     """
     await _require_agent_control_plane_admin(current_user)
-    before = await get_agent_config(id, current_user)
-    response = await _apply_agent_config_updates(id, config_update)
+    before = await get_agent_config(id, current_user, http_request)
+    response = await _apply_agent_config_updates(
+        id,
+        config_update,
+        authorize_kb_assignment=knowledge_base_assignment_authorizer(http_request, current_user),
+    )
+    response.kb_ids = await visible_knowledge_base_ids(http_request, current_user, response.kb_ids)
     await record_audit_event(
         tenant_name=current_user.tenant_name,
         actor_user_id=current_user.user_id,

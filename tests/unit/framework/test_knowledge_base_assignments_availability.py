@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 import uuid
 
 import pytest
@@ -35,6 +36,17 @@ class _Session:
         self.statement = statement
         self.statements.append(statement)
         return _Rows(self.ids)
+
+
+class _SequencedSession(_Session):
+    def __init__(self, results: list[list[uuid.UUID]]) -> None:
+        super().__init__([])
+        self.results = iter(results)
+
+    async def execute(self, statement: Any) -> _Rows:
+        self.statement = statement
+        self.statements.append(statement)
+        return _Rows(next(self.results))
 
 
 class _SessionContext:
@@ -109,6 +121,54 @@ async def test_existing_registration_can_retain_an_unavailable_knowledge_base() 
     assert "agent_knowledge_bases.is_active IS true" in query
     assert len(session.statements) == 2
     assert all("FOR UPDATE" not in str(statement) for statement in session.statements)
+
+
+@pytest.mark.asyncio
+async def test_selected_scope_authorizes_every_new_assignment() -> None:
+    knowledge_base_id = uuid.uuid4()
+    session = _SequencedSession([[], [knowledge_base_id]])
+    authorize = AsyncMock(return_value={str(knowledge_base_id)})
+
+    result = await validate_knowledge_base_ids(
+        _Database(session),
+        [str(knowledge_base_id)],
+        agent_id="agent-1",
+        authorize_assignment=authorize,
+    )
+
+    assert result == [str(knowledge_base_id)]
+    authorize.assert_awaited_once_with([str(knowledge_base_id)])
+
+
+@pytest.mark.asyncio
+async def test_selected_scope_preserves_retained_assignment_that_is_no_longer_authorized() -> None:
+    knowledge_base_id = uuid.uuid4()
+    session = _SequencedSession([[knowledge_base_id], [knowledge_base_id]])
+    authorize = AsyncMock(return_value=set())
+
+    result = await validate_knowledge_base_ids(
+        _Database(session),
+        [str(knowledge_base_id)],
+        agent_id="agent-1",
+        authorize_assignment=authorize,
+    )
+
+    assert result == [str(knowledge_base_id)]
+    authorize.assert_awaited_once_with([str(knowledge_base_id)])
+
+
+@pytest.mark.asyncio
+async def test_selected_scope_rejects_new_unauthorized_assignment() -> None:
+    knowledge_base_id = uuid.uuid4()
+    session = _SequencedSession([[], [knowledge_base_id]])
+
+    with pytest.raises(ValueError, match="unavailable in this selected scope"):
+        await validate_knowledge_base_ids(
+            _Database(session),
+            [str(knowledge_base_id)],
+            agent_id="agent-1",
+            authorize_assignment=AsyncMock(return_value=set()),
+        )
 
 
 @pytest.mark.asyncio

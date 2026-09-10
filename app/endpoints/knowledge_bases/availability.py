@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import Depends, HTTPException, Path
+from fastapi import Depends, HTTPException, Path, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.endpoints.knowledge_bases import router
@@ -23,6 +23,7 @@ class KnowledgeBaseAvailabilityUpdate(BaseModel):
 @router.patch("/{id}/availability", summary="Set Knowledge Base Availability")
 async def update_knowledge_base_availability(
     request: KnowledgeBaseAvailabilityUpdate,
+    http_request: Request = None,
     id: UUID = Path(..., description="Knowledge base ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
@@ -34,6 +35,7 @@ async def update_knowledge_base_availability(
     await get_authorized_kb_from_database(
         knowledge_base_id,
         current_user,
+        request=http_request,
         write=True,
     )
     db = await get_database()
