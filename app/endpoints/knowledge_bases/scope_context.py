@@ -56,9 +56,12 @@ async def selected_knowledge_base_scope_path(
     request: Request,
     current_user: AuthenticatedPrincipal,
 ) -> tuple[ScopeRef, ...] | None:
-    """Resolve an optional admin-selected scope; headers only select authority."""
+    """Resolve durable creation ownership from runtime authority or admin selection."""
     if has_runtime_scope_context(current_user):
-        return None
+        path = scope_refs_from_runtime_path(current_user.runtime_scope_path)
+        if not path:
+            raise HTTPException(status_code=403, detail="Runtime knowledge-base scope is unavailable.")
+        return path
     selected = selected_scope_from_headers(request)
     if selected is None:
         return None

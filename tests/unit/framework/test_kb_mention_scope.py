@@ -125,3 +125,5 @@ async def test_kb_mention_search_and_hydration_apply_owner_projection(monkeypatc
     assert [result.id for result in results] == [local_id]
     assert hydrated is None
     assert project.await_count == 2
+    assert project.await_args_list[0].args[0] == [local_id, foreign_id]
+    assert project.await_args_list[1].args[0] == [foreign_id]

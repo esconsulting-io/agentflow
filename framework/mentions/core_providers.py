@@ -72,24 +72,19 @@ class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
             include_private=get_is_tenant_admin(),
             enforce_read_policy=True,
         )
-        visible_ids = set(await runtime_visible_knowledge_base_scope([kb.id for kb in knowledge_bases]))
+        match = next((kb for kb in knowledge_bases if kb.id == ref_id), None)
+        if match is None:
+            return None
+        visible_ids = set(await runtime_visible_knowledge_base_scope([ref_id]))
         principal = get_auth_principal()
-        match = next(
-            (
-                kb
-                for kb in knowledge_bases
-                if kb.id == ref_id
-                and kb.id in visible_ids
-                and runtime_resource_is_enabled(
-                    principal,
-                    resource_type="knowledge_base",
-                    resource_name=kb.name,
-                    resource_id=kb.id,
-                )
-            ),
-            None,
-        )
-        return MentionHydrationResult(id=ref_id, name=match.name) if match else None
+        if ref_id not in visible_ids or not runtime_resource_is_enabled(
+            principal,
+            resource_type="knowledge_base",
+            resource_name=match.name,
+            resource_id=match.id,
+        ):
+            return None
+        return MentionHydrationResult(id=ref_id, name=match.name)
 
     async def search(
         self,

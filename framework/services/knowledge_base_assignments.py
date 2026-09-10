@@ -168,6 +168,7 @@ async def validate_knowledge_base_ids(
                 kb_id
                 for kb_id in sorted(retained)
                 if kb_id not in seen
+                and kb_id not in retained_denied
                 and kb_id in authorization.readable_ids
                 and kb_id not in authorization.manageable_ids
             ]

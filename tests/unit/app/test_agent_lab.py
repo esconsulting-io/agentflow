@@ -3,7 +3,7 @@ import importlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
-from fastapi import HTTPException, status
+from fastapi import HTTPException, Request, status
 from pydantic import ValidationError
 import pytest
 
@@ -16,6 +16,7 @@ from app.endpoints.agent_lab import (
     AgentLabLane,
     AgentLabMessage,
     AgentLabMessageLane,
+    AgentLabPromotionRequest,
     AgentLabSeed,
     AgentLabSeedRequest,
     AgentLabUpdateCandidateOverridesRequest,
@@ -42,6 +43,7 @@ from app.endpoints.agent_lab import (
     get_agent_lab_session,
     list_agent_lab_candidates,
     list_agent_lab_sessions,
+    promote_agent_lab_lane,
     remove_agent_lab_candidate,
     replace_agent_lab_candidate,
     update_agent_lab_candidate_overrides,
@@ -59,6 +61,7 @@ from framework.database.base import (
 from framework.database.migration_models import Conversation
 from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig, AgentLabProposal
 from framework.models.agent_models import AgentConfig
+from framework.models.memory_policy import MemoryPolicy
 from framework.services.agent_lab_conversations import (
     AGENT_LAB_CHILD_RECORD_TYPE,
     AGENT_LAB_METADATA_KEY,
@@ -116,6 +119,79 @@ def _canonical_assignment_reader(monkeypatch):
 
 def _agent_lab_metadata(record_type: str, **payload):
     return {AGENT_LAB_METADATA_KEY: {AGENT_LAB_RECORD_TYPE_KEY: record_type, **payload}}
+
+
+@pytest.mark.asyncio
+async def test_agent_lab_promotion_passes_request_scope_assignment_authorizer(monkeypatch) -> None:
+    conversation = _legacy_session_conversation()
+    part = SimpleNamespace(
+        extra_metadata={
+            "lanes": [
+                {
+                    "target_id": "agent-main",
+                    "conversation_id": "lane-1",
+                    "message_id": "lane-message-1",
+                    "observed": False,
+                }
+            ]
+        }
+    )
+    source_agent = SimpleNamespace(
+        name="MainAgent",
+        llm_config={},
+        enable_reflection=False,
+        memory_policy=MemoryPolicy(),
+        knowledge_bases=["foreign-kb"],
+        max_reflection_attempts=1,
+        reflection_model=None,
+        reflection_criteria=None,
+    )
+    database = SimpleNamespace(
+        get_agent=AsyncMock(return_value=source_agent),
+        get_skills=AsyncMock(return_value=[]),
+        get_artifacts=AsyncMock(return_value=[]),
+        get_guardrails=AsyncMock(return_value=[]),
+    )
+    created = SimpleNamespace(id="created-agent", name="Promoted", description="Scoped")
+    create_sub_agent = AsyncMock(return_value=created)
+    authorizer = AsyncMock()
+    binder = AsyncMock()
+    monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", AsyncMock(return_value=conversation))
+    monkeypatch.setattr("app.endpoints.agent_lab._require_writable_agent_lab_session", AsyncMock())
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.get_conversation_part",
+        AsyncMock(return_value=part),
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.list_runs",
+        AsyncMock(return_value=[SimpleNamespace(status="completed")]),
+    )
+    monkeypatch.setattr("app.endpoints.agent_lab.get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.get_prompt_config_service",
+        AsyncMock(return_value=SimpleNamespace(get_effective_prompt_config=AsyncMock(return_value={"block_ids": []}))),
+    )
+    monkeypatch.setattr("app.endpoints.agent_lab.SubAgentService.create_sub_agent", create_sub_agent)
+    monkeypatch.setattr("app.endpoints.agent_lab.bind_knowledge_base_scope_authority", binder)
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.runtime_knowledge_base_assignment_authorizer",
+        AsyncMock(return_value=authorizer),
+    )
+    current_user = SimpleNamespace(user_id="user-1", tenant_name="tenant-1")
+
+    result = await promote_agent_lab_lane(
+        AgentLabPromotionRequest(name="Promoted", description="Scoped"),
+        Request({"type": "http", "method": "POST", "path": "/", "headers": []}),
+        session_id=conversation.id,
+        message_id="message-1",
+        candidate_id="agent-main",
+        current_user=current_user,
+    )
+
+    assert result.agent_id == "created-agent"
+    binder.assert_awaited_once()
+    assert binder.await_args.args[1] is current_user
+    assert create_sub_agent.await_args.kwargs["authorize_kb_assignment"] is authorizer
 
 
 def _legacy_session_conversation(*, auto: dict[str, object] | None = None) -> ConversationData:

@@ -18,6 +18,7 @@ from app.endpoints.knowledge_bases.scope_context import (
     KnowledgeBaseScopeContext,
     resolve_knowledge_base_scope_context,
     scope_context_allows_knowledge_base,
+    selected_knowledge_base_scope_path,
 )
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
 from framework.plugins.contracts import ScopeRef
@@ -36,6 +37,18 @@ def _path() -> tuple[ScopeRef, ...]:
         ScopeRef(provider="xplor", scope_type="hq", scope_id="national"),
         ScopeRef(provider="xplor", scope_type="account", scope_id="downtown"),
     )
+
+
+async def test_runtime_scope_path_is_creation_ownership_intent(monkeypatch: pytest.MonkeyPatch) -> None:
+    principal = SimpleNamespace(
+        runtime_scope_path=[
+            {"provider": ref.provider, "scopeType": ref.scope_type, "scopeId": ref.scope_id}
+            for ref in _path()
+        ],
+    )
+    monkeypatch.setattr(scope_context_module, "has_runtime_scope_context", lambda _principal: True)
+
+    assert await selected_knowledge_base_scope_path(_request(), principal) == _path()
 
 
 def _binding(resource_id: str, scope: ScopeRef | None = None) -> ScopedResourceBinding:

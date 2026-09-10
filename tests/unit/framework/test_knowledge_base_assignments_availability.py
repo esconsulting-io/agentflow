@@ -383,3 +383,33 @@ async def test_replacement_preserves_existing_registration_outside_request_selec
         clear_context()
 
     assert result == [str(selected_id), str(omitted_id)]
+
+
+@pytest.mark.asyncio
+async def test_selection_hidden_inherited_registration_does_not_block_edit() -> None:
+    from framework.context.tool_context import clear_context, set_knowledge_bases
+
+    selected_id = uuid.uuid4()
+    added_id = uuid.uuid4()
+    inherited_id = uuid.uuid4()
+    session = _SequencedSession(
+        [[selected_id, inherited_id], [selected_id, added_id, inherited_id]],
+    )
+    authorize = AsyncMock(
+        return_value=KnowledgeBaseAssignmentAuthorization(
+            readable_ids=frozenset({str(selected_id), str(added_id), str(inherited_id)}),
+            manageable_ids=frozenset({str(selected_id), str(added_id)}),
+        )
+    )
+    set_knowledge_bases([str(selected_id), str(added_id)])
+    try:
+        result = await validate_knowledge_base_ids(
+            _Database(session),
+            [str(selected_id), str(added_id)],
+            agent_id="agent-1",
+            authorize_assignment=authorize,
+        )
+    finally:
+        clear_context()
+
+    assert result == [str(selected_id), str(added_id), str(inherited_id)]

@@ -13,7 +13,7 @@ import json
 from typing import Any, Literal
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.endpoints.conversation_title_generation import (
@@ -21,6 +21,7 @@ from app.endpoints.conversation_title_generation import (
     log_title_generation_error,
     title_service,
 )
+from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import AgentRuntimeOverrides, InlinePromptBlock
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
@@ -82,6 +83,7 @@ from framework.services.agent_tool_assignment_service import (
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.execution_service import ExecutionService
+from framework.services.knowledge_base_scope_service import runtime_knowledge_base_assignment_authorizer
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.subagent_service import SubAgentService
 from framework.services.tenant_config_service import get_agent_display_name_overrides
@@ -1946,11 +1948,13 @@ async def approve_agent_lab_recommendation(
 )
 async def promote_agent_lab_lane(
     request: AgentLabPromotionRequest,
+    http_request: Request,
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
     message_id: str = Path(..., description="Agent Lab message ID"),
     candidate_id: str = Path(..., description="Agent Lab candidate ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabPromotedAgent:
+    await bind_knowledge_base_scope_authority(http_request, current_user)
     conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
     await _require_writable_agent_lab_session(conversation)
     part = await ConversationService.get_conversation_part(message_id, conversation_id=session_id)
@@ -2098,6 +2102,7 @@ async def promote_agent_lab_lane(
         parent_ids=[parent_agent_id],
         block_ids=block_ids,
         block_mutations=block_mutations or None,
+        authorize_kb_assignment=await runtime_knowledge_base_assignment_authorizer(),
     )
     logger.info(
         f"Promoted Agent Lab lane: {session_id}/{candidate_id}",
