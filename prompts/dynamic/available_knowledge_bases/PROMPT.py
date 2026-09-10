@@ -7,7 +7,7 @@ by the per-call ``get_knowledge_bases()`` scope contextvar.
 
 from __future__ import annotations
 
-from framework.context.tool_context import get_is_tenant_admin, get_knowledge_bases
+from framework.context.tool_context import get_is_tenant_admin, get_knowledge_base_scope, get_knowledge_bases
 from framework.evals.context import active_prompt_fixture_set
 from framework.evals.dispatcher import get_fixture_initial_state_value
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
@@ -21,7 +21,13 @@ from framework.prompts.catalog_block import (
 )
 from framework.prompts.resource_catalogs import render_knowledge_base_catalog
 
-_knowledge_base_resource_scope_key = make_scope_key(get_knowledge_bases)
+
+def _knowledge_base_authority_cache_value() -> object:
+    projection = get_knowledge_base_scope()
+    return projection.to_payload() if projection is not None else None
+
+
+_knowledge_base_resource_scope_key = make_scope_key(get_knowledge_bases, _knowledge_base_authority_cache_value)
 
 # The full-doc-access guidance instructs a ``retrieval`` → ``read_kb_document`` workflow;
 # omit it when either tool is absent from the bound catalog so the catalog never
@@ -31,12 +37,16 @@ _doc_access_scope_key = make_tool_scope_key(*_DOC_ACCESS_TOOLS)
 
 
 async def _list_readable_knowledge_bases(*, db, agent_id: str, scope: list[str] | None) -> list[KnowledgeBase]:
-    return await list_knowledge_bases(
+    catalog = await list_knowledge_bases(
         db=db,
         agent_id=agent_id,
         scope=scope,
         enforce_read_policy=True,
     )
+    from framework.services.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
+
+    visible_ids = set(await runtime_visible_knowledge_base_scope([kb.id for kb in catalog]))
+    return [kb for kb in catalog if kb.id in visible_ids]
 
 
 def _knowledge_base_scope_key() -> str:

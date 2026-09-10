@@ -108,17 +108,14 @@ async def test_tool_contract_requires_framework_approval_and_has_no_confirmation
     assert "confirm" not in " ".join(schema["properties"]).lower()
 
 
-async def test_scoped_settings_kb_authorizer_fails_management_closed_without_runtime_path() -> None:
+async def test_explicit_kb_selection_does_not_impersonate_scope_authority() -> None:
     set_knowledge_bases([_KB_ID])
     try:
         authorizer = await edit_settings_module._settings_kb_assignment_authorizer()
-        assert authorizer is not None
-        authorization = await authorizer([_KB_ID, "66666666-6666-4666-8666-666666666666"], None)
     finally:
         clear_context()
 
-    assert authorization.readable_ids == frozenset({_KB_ID})
-    assert authorization.manageable_ids == frozenset()
+    assert authorizer is None
 
 
 async def test_editable_paths_are_visible_through_read_settings_but_read_only_paths_stay_excluded() -> None:

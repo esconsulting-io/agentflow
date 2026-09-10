@@ -133,6 +133,9 @@ async def _get_available_kbs(
 
         db = await get_database()
         assigned_kb_ids = await db.get_knowledge_bases(agent_id)
+        from framework.services.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
+
+        assigned_kb_ids = await runtime_visible_knowledge_base_scope(assigned_kb_ids)
 
         if not assigned_kb_ids:
             return []

@@ -42,7 +42,10 @@ from app.endpoints.detached_stream import (
     _start_detached_sse_response,
 )
 from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
+from app.endpoints.knowledge_base_scope import (
+    bind_knowledge_base_scope_authority,
+    resolve_requested_agent_knowledge_base_scope,
+)
 from app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
     require_user_or_scoped_machine_principal_any,
@@ -2646,6 +2649,7 @@ async def _chat_with_agent_impl(
             # conversation resolution and are awaited before execution.
             step_at = time.perf_counter()
             allowed_kb_ids = await allowed_kb_ids_task
+            await bind_knowledge_base_scope_authority(http_request, current_user)
             stamp_preflight("kb_scope_wait", step_at)
             set_knowledge_bases(allowed_kb_ids)
 
@@ -2770,6 +2774,7 @@ async def _chat_with_agent_impl(
 
         if not request.knowledge_bases and not request.stream:
             allowed_kb_ids = await allowed_kb_ids_task
+            await bind_knowledge_base_scope_authority(http_request, current_user)
             if allowed_kb_ids is not None:
                 set_knowledge_bases(allowed_kb_ids)
 
@@ -2848,6 +2853,7 @@ async def _chat_with_agent_impl(
                     background_allowed_kb_ids = allowed_kb_ids
                     if not request.knowledge_bases:
                         background_allowed_kb_ids = await allowed_kb_ids_task
+                        await bind_knowledge_base_scope_authority(http_request, current_user)
                         if background_allowed_kb_ids is not None:
                             set_knowledge_bases(background_allowed_kb_ids)
                     prepared_run = await _prepare_agent_chat_run(

@@ -1,5 +1,4 @@
 import asyncio
-from unittest.mock import ANY, AsyncMock
 
 from fastapi import HTTPException
 import pytest
@@ -7,6 +6,7 @@ from starlette.requests import Request
 
 from app.endpoints import knowledge_base_scope
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.context.tool_context import clear_context, get_knowledge_base_scope
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
@@ -108,7 +108,7 @@ async def test_requested_agent_kb_scope_none_does_not_touch_database(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_requested_agent_kb_scope_none_projects_all_assignments_when_scoped(monkeypatch):
+async def test_requested_agent_kb_scope_none_carries_authority_separately_from_agent_assignments():
     http_request = Request({"type": "http", "method": "POST", "path": "/", "headers": [], "state": {}})
     current_user = authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|scoped-reader"),
@@ -117,20 +117,57 @@ async def test_requested_agent_kb_scope_none_projects_all_assignments_when_scope
         runtime_scope_path=({"provider": "xplor", "scopeType": "account", "scopeId": "account-downtown"},),
         runtime_effective_config={},
     )
-    visible = AsyncMock(return_value=[])
-    monkeypatch.setattr(knowledge_base_scope, "visible_knowledge_base_ids", visible)
+    try:
+        result = await knowledge_base_scope.resolve_requested_agent_knowledge_base_scope(
+            db=_FakeDb(),
+            agent_db_id="agent-db-id",
+            agent_name="MainAgent",
+            requested_kb_ids=None,
+            current_user=current_user,
+            http_request=http_request,
+        )
+        projection = get_knowledge_base_scope()
+    finally:
+        clear_context()
 
-    result = await knowledge_base_scope.resolve_requested_agent_knowledge_base_scope(
-        db=_FakeDb(),
-        agent_db_id="agent-db-id",
-        agent_name="MainAgent",
-        requested_kb_ids=None,
-        current_user=current_user,
-        http_request=http_request,
+    assert result is None
+    assert projection is not None
+    assert projection.authority.selected_scope is not None
+    assert projection.authority.selected_scope.scope_id == "account-downtown"
+
+
+@pytest.mark.asyncio
+async def test_parallel_scope_resolution_is_rebound_in_parent_execution_task():
+    http_request = Request({"type": "http", "method": "POST", "path": "/", "headers": [], "state": {}})
+    current_user = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|scoped-reader"),
+        tenant_name="syncly",
+        runtime_provider="xplor",
+        runtime_scope_path=({"provider": "xplor", "scopeType": "account", "scopeId": "account-downtown"},),
+        runtime_effective_config={},
     )
+    clear_context()
+    try:
+        task = asyncio.create_task(
+            knowledge_base_scope.resolve_requested_agent_knowledge_base_scope(
+                agent_db_id="agent-db-id",
+                agent_name="MainAgent",
+                requested_kb_ids=None,
+                current_user=current_user,
+                http_request=http_request,
+            )
+        )
+        assert await task is None
+        assert get_knowledge_base_scope() is None
 
-    assert result == []
-    visible.assert_awaited_once_with(http_request, ANY, ["private-kb"])
+        await knowledge_base_scope.bind_knowledge_base_scope_authority(http_request, current_user)
+        projection = get_knowledge_base_scope()
+    finally:
+        clear_context()
+
+    assert projection is not None
+    assert projection.authority.selected_scope is not None
+    assert projection.authority.selected_scope.scope_id == "account-downtown"
 
 
 @pytest.mark.asyncio

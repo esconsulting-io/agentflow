@@ -10,6 +10,7 @@ from typing import Any
 
 from framework.budget.context import BudgetContext
 from framework.goals.outbound_actions import GoalAutonomy, validate_goal_autonomy
+from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 
 
 class AgentInvocationMode(StrEnum):
@@ -40,6 +41,7 @@ class RuntimeContext:
     archival_recall_items: list[dict[str, Any]] = field(default_factory=list)
     browser_location: dict[str, Any] | None = None
     knowledge_bases: list[str] | None = None
+    knowledge_base_scope: KnowledgeBaseScopeProjection | None = None
     skills: list[str] | None = None
     artifacts: list[str] | None = None
     tool_approval_policies: str | dict[str, list[str]] | None = None
@@ -87,6 +89,7 @@ class RuntimeContext:
         self.set_archival_recall_items(self.archival_recall_items)
         self.browser_location = _optional_mapping_copy(self.browser_location, "browser_location")
         self.knowledge_bases = _optional_exact_string_list(self.knowledge_bases, "knowledge_bases")
+        self.knowledge_base_scope = _optional_knowledge_base_scope(self.knowledge_base_scope)
         self.skills = _optional_exact_string_list(self.skills, "skills")
         self.artifacts = _optional_exact_string_list(self.artifacts, "artifacts")
         self.tool_approval_policies = _tool_approval_policies(self.tool_approval_policies)
@@ -203,6 +206,8 @@ class RuntimeContext:
             payload["interactive_client"] = False
         _set_optional(payload, "origin_type", context.origin_type)
         _set_optional(payload, "eval_fixture_set", context.eval_fixture_set)
+        if context.knowledge_base_scope is not None:
+            payload["knowledge_base_scope"] = context.knowledge_base_scope.to_payload()
         for key in ("knowledge_bases", "skills", "artifacts", "tool_approval_policies"):
             value = getattr(context, key)
             if value is not None:
@@ -364,6 +369,17 @@ def _optional_budget_context(value: Any) -> BudgetContext | None:
         return BudgetContext.model_validate(value)
     except ValueError as exc:
         raise ValueError("Runtime context field 'budget_context' is invalid") from exc
+
+
+def _optional_knowledge_base_scope(value: Any) -> KnowledgeBaseScopeProjection | None:
+    if value is None:
+        return None
+    if isinstance(value, KnowledgeBaseScopeProjection):
+        return value
+    try:
+        return KnowledgeBaseScopeProjection.from_payload(value)
+    except ValueError as exc:
+        raise ValueError("Runtime context field 'knowledge_base_scope' is invalid") from exc
 
 
 def _archival_recall_items(value: Any) -> list[dict[str, Any]]:

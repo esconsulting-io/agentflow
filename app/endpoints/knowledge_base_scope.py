@@ -8,11 +8,11 @@ from fastapi import HTTPException, Request
 from app.endpoints.knowledge_bases.helpers import (
     get_authorized_kb_from_database,
     request_scope_kwargs,
-    visible_knowledge_base_ids,
 )
 from app.endpoints.knowledge_bases.scope_context import resolve_knowledge_base_scope_context
 from app.endpoints.shared import logger
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.context.tool_context import set_knowledge_base_scope
 from framework.database.connection import get_database
 
 
@@ -27,22 +27,16 @@ async def resolve_requested_agent_knowledge_base_scope(
 ) -> list[str] | None:
     """Resolve a request KB scope while preserving allowlist semantics.
 
-    Unscoped ``None`` means "use all assigned KBs". Under selected/runtime
-    authority it becomes the explicit visible subset so downstream tools never
-    fall back to foreign durable assignments. ``[]`` disables KBs for the run.
+    ``None`` means "use each executing agent's assigned KBs". Selected/runtime
+    owner authority is carried separately so delegated agents project their own
+    assignments instead of inheriting the root agent's list. ``[]`` disables
+    KBs for the run.
     """
     requested = requested_kb_ids
+    if http_request is not None:
+        await bind_knowledge_base_scope_authority(http_request, current_user)
     if requested is None:
-        if http_request is None:
-            return None
-        scope_context = await resolve_knowledge_base_scope_context(http_request, current_user)
-        if scope_context.authority is None:
-            return None
-        if not agent_db_id:
-            return []
-        active_db = db or await get_database()
-        assigned = await active_db.get_knowledge_bases(agent_db_id)
-        return await visible_knowledge_base_ids(http_request, current_user, assigned)
+        return None
     if not requested:
         return []
     return await resolve_agent_knowledge_base_scope(
@@ -53,6 +47,18 @@ async def resolve_requested_agent_knowledge_base_scope(
         current_user=current_user,
         http_request=http_request,
     )
+
+
+async def bind_knowledge_base_scope_authority(
+    request: Request | None,
+    current_user: AuthenticatedPrincipal,
+) -> None:
+    """Bind cached request authority in the current asyncio task context."""
+    if request is None:
+        set_knowledge_base_scope(None)
+        return
+    scope_context = await resolve_knowledge_base_scope_context(request, current_user)
+    set_knowledge_base_scope(scope_context.execution_projection())
 
 
 async def resolve_agent_knowledge_base_scope(

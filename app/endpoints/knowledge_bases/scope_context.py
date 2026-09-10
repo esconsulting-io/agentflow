@@ -16,7 +16,11 @@ from framework.execution.scoped_runtime import (
     runtime_effective_resources,
     runtime_resource_type_is_governed,
 )
-from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, scope_refs_from_runtime_path
+from framework.knowledge.scope_policy import (
+    KnowledgeBaseScopeAuthority,
+    KnowledgeBaseScopeProjection,
+    scope_refs_from_runtime_path,
+)
 from framework.plugins.contracts import ScopeRef
 from framework.services.scoped_config_effective_service import compute_effective_resource_bindings
 from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
@@ -34,6 +38,18 @@ class KnowledgeBaseScopeContext:
     bound_kb_ids: frozenset[str] | None = None
     exact_projection: bool = False
     runtime: bool = False
+
+    def execution_projection(self) -> KnowledgeBaseScopeProjection | None:
+        """Return the serializable authority carried by agent/tool execution."""
+        if self.authority is None:
+            return None
+        return KnowledgeBaseScopeProjection(
+            authority=self.authority,
+            effective_kb_ids=self.effective_kb_ids,
+            bound_kb_ids=self.bound_kb_ids,
+            exact_projection=self.exact_projection,
+            runtime=self.runtime,
+        )
 
 
 async def selected_knowledge_base_scope_path(
@@ -126,32 +142,12 @@ async def scope_context_allows_knowledge_base(
     manage: bool,
 ) -> bool:
     """Apply owner boundary first, then binding/snapshot narrowing."""
-    if context.authority is None:
+    projection = context.execution_projection()
+    if projection is None:
         return True
     owner_scope = getattr(kb, "owner_scope", None)
-    if owner_scope is None:
-        return False
-    owner_allowed = (
-        context.authority.can_manage_owner(owner_scope) if manage else context.authority.can_read_owner(owner_scope)
-    )
-    if not owner_allowed:
-        return False
-    if manage:
-        # Distribution bindings can hide a KB from reads, but its immutable
-        # owner must retain management authority to repair or remove them.
-        return True
-
     kb_id = str(getattr(kb, "id", ""))
-    effective_ids = context.effective_kb_ids or frozenset()
-    if context.runtime:
-        return not context.exact_projection or kb_id in effective_ids
-
-    # A binding is an explicit narrowing/distribution decision inside the
-    # immutable owner boundary. Unbound, explicitly owned KBs inherit directly
-    # from their owner; ownerless rows were already denied above.
-    if context.bound_kb_ids is not None:
-        return kb_id not in context.bound_kb_ids or kb_id in effective_ids
-    return True
+    return projection.allows(kb_id=kb_id, owner_scope=owner_scope, manage=manage)
 
 
 def foreign_knowledge_base(kb_id: str) -> HTTPException:

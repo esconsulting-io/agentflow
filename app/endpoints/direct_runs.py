@@ -65,6 +65,7 @@ from app.middleware.auth0_middleware import (
     security,
 )
 from framework.context.tool_context import (
+    get_knowledge_base_scope,
     set_agent_id,
     set_agent_name,
     set_artifacts,
@@ -145,6 +146,7 @@ def _direct_tool_runtime_context(
     origin_type: str,
 ) -> RuntimeContext:
     return RuntimeContext(
+        knowledge_base_scope=get_knowledge_base_scope(),
         tool_approval_policies=_direct_tool_approval_policy_context(request.tool_approval_policies),
         automated=_resolve_automated_turn(request, origin_type),
         origin_type=origin_type,

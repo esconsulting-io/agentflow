@@ -9,7 +9,6 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, model_validator
 from sqlalchemy.exc import SQLAlchemyError
-from starlette.requests import Request
 
 from config.settings import REFLECTION_ATTEMPTS_CEILING
 from framework import ToolRuntimeContext, tool
@@ -19,10 +18,9 @@ from framework.agent_request_options import (
 )
 from framework.agents import shared_registry
 from framework.agents.identity import is_main_agent
-from framework.context.tool_context import get_auth_principal, get_is_tenant_admin, get_knowledge_bases
+from framework.context.tool_context import get_is_tenant_admin, get_knowledge_bases
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
-from framework.execution.scoped_runtime import has_runtime_scope_context
 from framework.llm.model_registry import (
     JsonSchemaModelId,
     apply_llm_config_update,
@@ -47,11 +45,14 @@ from framework.services.agent_resource_tool_requirements import (
 )
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.knowledge_base_assignments import (
-    KnowledgeBaseAssignmentAuthorization,
     KnowledgeBaseAssignmentAuthorizer,
     assignment_authorizer_kwargs,
     runtime_visible_knowledge_base_ids,
     validate_knowledge_base_ids,
+)
+from framework.services.knowledge_base_scope_service import (
+    runtime_knowledge_base_assignment_authorizer,
+    runtime_visible_knowledge_base_scope,
 )
 from framework.services.prompt_config_service import (
     PromptConfigRevisionConflict,
@@ -447,7 +448,9 @@ async def _load_agent_resource_values(db: Any, agent_id: str, paths: set[str]) -
         loaded["resources.toolIds"] = list(assignments.tool_ids)
     knowledge_base_ids = loaded.get("resources.knowledgeBaseIds")
     if knowledge_base_ids is not None:
-        loaded["resources.knowledgeBaseIds"] = runtime_visible_knowledge_base_ids(knowledge_base_ids)
+        loaded["resources.knowledgeBaseIds"] = await runtime_visible_knowledge_base_scope(
+            runtime_visible_knowledge_base_ids(knowledge_base_ids)
+        )
     return loaded
 
 
@@ -482,33 +485,7 @@ async def _validate_resource_updates(
 
 async def _settings_kb_assignment_authorizer() -> KnowledgeBaseAssignmentAuthorizer | None:
     """Apply the execution's KB ceiling to settings-tool mutations."""
-    scoped_ids = get_knowledge_bases()
-    if scoped_ids is None:
-        return None
-    principal = get_auth_principal()
-    if principal is not None and has_runtime_scope_context(principal):
-        # Runtime principals carry the verified path and exact projection on
-        # the principal, so no HTTP selector is needed to rebuild authority.
-        from app.endpoints.knowledge_bases.helpers import knowledge_base_assignment_authorizer
-
-        scope_request = Request({"type": "http", "method": "POST", "path": "/", "headers": [], "state": {}})
-        return await knowledge_base_assignment_authorizer(scope_request, principal)
-
-    readable = frozenset(scoped_ids)
-
-    async def scoped_read_only(
-        kb_ids: list[str],
-        _session: Any | None = None,
-    ) -> KnowledgeBaseAssignmentAuthorization:
-        # Selected-scope path data is deliberately not serialized into tool
-        # arguments. Fail management closed while retaining the already
-        # projected readable set, rather than treating the tool as unscoped.
-        return KnowledgeBaseAssignmentAuthorization(
-            readable_ids=frozenset(kb_id for kb_id in kb_ids if kb_id in readable),
-            manageable_ids=frozenset(),
-        )
-
-    return scoped_read_only
+    return await runtime_knowledge_base_assignment_authorizer()
 
 
 def _agent_updates(
@@ -705,11 +682,12 @@ async def _update_agent_settings(
         if "tool_ids" in validated_resources:
             after_values["resources.toolIds"] = list(resolved_tool_ids or [])
         if "kb_ids" in validated_resources:
+            visible_kb_ids = await runtime_visible_knowledge_base_scope(validated_resources["kb_ids"])
             scoped_ids = get_knowledge_bases()
             after_values["resources.knowledgeBaseIds"] = (
-                [kb_id for kb_id in validated_resources["kb_ids"] if kb_id in scoped_ids]
+                [kb_id for kb_id in visible_kb_ids if kb_id in scoped_ids]
                 if scoped_ids is not None
-                else runtime_visible_knowledge_base_ids(validated_resources["kb_ids"])
+                else runtime_visible_knowledge_base_ids(visible_kb_ids)
             )
         if "skill_ids" in validated_resources:
             after_values["resources.skillIds"] = validated_resources["skill_ids"]

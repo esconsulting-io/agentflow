@@ -5,8 +5,10 @@ import pytest
 from app.endpoints.direct_runs import _direct_tool_idempotency_key, _direct_tool_runtime_context
 from app.endpoints.execution import _error_info, _http_exception_message, _resolve_and_validate_tools
 from app.endpoints.shared import BaseAgentRequest, ToolCallRequest
-from framework.context.tool_context import clear_context, get_tools
+from framework.context.tool_context import clear_context, get_tools, set_knowledge_base_scope
 from framework.exceptions import ToolError
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from framework.plugins.contracts import ScopeRef
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -73,6 +75,25 @@ def test_direct_tool_runtime_context_flattens_request_approval_policies():
     context = _direct_tool_runtime_context(request, origin_type="manual")
 
     assert context.tool_approval_policies == {"never": ["create_record"]}
+
+
+def test_direct_tool_runtime_context_carries_kb_authority_without_a_selection_list():
+    projection = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(
+            (ScopeRef(provider="xplor", scope_type="account", scope_id="downtown"),)
+        )
+    )
+    set_knowledge_base_scope(projection)
+    try:
+        context = _direct_tool_runtime_context(
+            ToolCallRequest(arguments={}, stream=False),
+            origin_type="manual",
+        )
+    finally:
+        clear_context()
+
+    assert context.knowledge_bases is None
+    assert context.knowledge_base_scope == projection
 
 
 def test_request_tool_resolution_binds_catalog_before_prompt_snapshot_build():

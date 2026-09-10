@@ -1,0 +1,96 @@
+"""Execution-scoped KB owner/binding projection for framework consumers."""
+
+from __future__ import annotations
+
+from typing import Any
+import uuid
+
+import sqlalchemy as sa
+
+from framework.context.tool_context import get_knowledge_base_scope
+from framework.database.connection import get_database
+from framework.database.migration_models import KnowledgeBaseModel
+from framework.knowledge.scope_policy import owner_scope_from_columns
+from framework.services.knowledge_base_assignments import (
+    KnowledgeBaseAssignmentAuthorization,
+    KnowledgeBaseAssignmentAuthorizer,
+)
+
+
+async def runtime_knowledge_base_assignment_authorizer() -> KnowledgeBaseAssignmentAuthorizer | None:
+    """Build an authorizer only when an explicit execution authority exists."""
+    projection = get_knowledge_base_scope()
+    if projection is None:
+        return None
+
+    async def authorize(
+        kb_ids: list[str],
+        session: Any | None = None,
+    ) -> KnowledgeBaseAssignmentAuthorization:
+        if not kb_ids:
+            return KnowledgeBaseAssignmentAuthorization(frozenset(), frozenset())
+
+        async def project(active_session: Any) -> KnowledgeBaseAssignmentAuthorization:
+            valid_ids: list[uuid.UUID] = []
+            for kb_id in dict.fromkeys(kb_ids):
+                try:
+                    valid_ids.append(uuid.UUID(kb_id))
+                except ValueError:
+                    continue
+            if not valid_ids:
+                return KnowledgeBaseAssignmentAuthorization(frozenset(), frozenset())
+            rows = await active_session.execute(
+                sa.select(
+                    KnowledgeBaseModel.id,
+                    KnowledgeBaseModel.owner_provider,
+                    KnowledgeBaseModel.owner_scope_type,
+                    KnowledgeBaseModel.owner_scope_id,
+                ).where(
+                    KnowledgeBaseModel.id.in_(valid_ids),
+                    KnowledgeBaseModel.is_active.is_(True),
+                )
+            )
+            readable_ids: set[str] = set()
+            manageable_ids: set[str] = set()
+            for row in rows.all():
+                kb_id = str(row.id)
+                owner_scope = owner_scope_from_columns(
+                    row.owner_provider,
+                    row.owner_scope_type,
+                    row.owner_scope_id,
+                )
+                if projection.allows(kb_id=kb_id, owner_scope=owner_scope, manage=False):
+                    readable_ids.add(kb_id)
+                if projection.allows(kb_id=kb_id, owner_scope=owner_scope, manage=True):
+                    manageable_ids.add(kb_id)
+            return KnowledgeBaseAssignmentAuthorization(
+                readable_ids=frozenset(readable_ids),
+                manageable_ids=frozenset(manageable_ids),
+            )
+
+        if session is not None:
+            return await project(session)
+        db = await get_database()
+        async with db.async_session_factory() as owned_session:
+            return await project(owned_session)
+
+    return authorize
+
+
+async def runtime_visible_knowledge_base_scope(
+    kb_ids: list[str],
+    *,
+    session: Any | None = None,
+) -> list[str]:
+    """Project IDs through execution authority while preserving input order."""
+    authorizer = await runtime_knowledge_base_assignment_authorizer()
+    if authorizer is None or not kb_ids:
+        return kb_ids
+    authorization = await authorizer(list(dict.fromkeys(kb_ids)), session)
+    return [kb_id for kb_id in kb_ids if kb_id in authorization.readable_ids]
+
+
+__all__ = [
+    "runtime_knowledge_base_assignment_authorizer",
+    "runtime_visible_knowledge_base_scope",
+]

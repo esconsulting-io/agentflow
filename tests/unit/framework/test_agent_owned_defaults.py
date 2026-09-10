@@ -6,9 +6,11 @@ import pytest
 
 from framework.agents.tool_executor import _apply_delegated_agent_memory
 from framework.execution.runtime_context import RuntimeContext
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.memory.recall import ArchivalRecallMatch
 from framework.models.agent_models import AgentConfig
 from framework.models.memory_policy import MemoryPolicy, resolve_memory_policy
+from framework.plugins.contracts import ScopeRef
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -52,6 +54,20 @@ def test_explicit_memory_policy_overrides_agent_default() -> None:
     explicit = MemoryPolicy(conversation_auto_recall=True, min_score=0.4)
 
     assert resolve_memory_policy(explicit, agent_policy, memory_enabled=True) is explicit
+
+
+def test_delegated_agent_inherits_kb_authority_without_root_assignment_selection() -> None:
+    projection = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(
+            (ScopeRef(provider="xplor", scope_type="hq", scope_id="north"),)
+        )
+    )
+    root_context = RuntimeContext(knowledge_bases=None, knowledge_base_scope=projection)
+
+    child_context = root_context.for_child_agent()
+
+    assert child_context.knowledge_bases is None
+    assert child_context.knowledge_base_scope == projection
 
 
 @pytest.mark.asyncio

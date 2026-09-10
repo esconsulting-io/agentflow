@@ -5,6 +5,7 @@ import pytest
 from framework.knowledge.scope_policy import (
     KnowledgeBaseOwnerError,
     KnowledgeBaseScopeAuthority,
+    KnowledgeBaseScopeProjection,
     owner_scope_from_columns,
     scope_refs_from_runtime_path,
 )
@@ -61,6 +62,23 @@ def test_inventory_can_report_unknowns_without_granting_management() -> None:
     assert authority.can_read_owner(AIRPORT)
     assert not authority.can_manage_owner(None)
     assert not authority.can_manage_owner(AIRPORT)
+
+
+def test_execution_projection_round_trips_and_separates_owner_from_binding_narrowing() -> None:
+    projection = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority((PRODUCT, NATIONAL_HQ, DOWNTOWN)),
+        effective_kb_ids=frozenset({"hq-kb", "local-kb"}),
+        bound_kb_ids=frozenset({"hq-kb", "hidden-hq-kb"}),
+    )
+
+    restored = KnowledgeBaseScopeProjection.from_payload(projection.to_payload())
+
+    assert restored == projection
+    assert restored.allows(kb_id="local-kb", owner_scope=DOWNTOWN, manage=True)
+    assert restored.allows(kb_id="hq-kb", owner_scope=NATIONAL_HQ, manage=False)
+    assert not restored.allows(kb_id="hidden-hq-kb", owner_scope=NATIONAL_HQ, manage=False)
+    assert not restored.allows(kb_id="sibling-kb", owner_scope=AIRPORT, manage=False)
+    assert not restored.allows(kb_id="ownerless-kb", owner_scope=None, manage=False)
 
 
 def test_owner_columns_are_all_or_none_and_trimmed() -> None:

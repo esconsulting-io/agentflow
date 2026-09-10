@@ -16,6 +16,7 @@ from framework.models.agent_models import AgentConfig
 from framework.models.prompt_chips import effective_prompt_chips, prompt_chip_source
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.knowledge_base_assignments import runtime_visible_knowledge_base_ids
+from framework.services.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.settings_service import (
     SETTINGS_SECTION_MODELS,
@@ -405,6 +406,7 @@ async def _load_agent_resource_values(db: object, agent_id: str, paths: tuple[st
         loaded["resources.toolIds"] = list(assignments.tool_ids)
     knowledge_base_ids = loaded.get("resources.knowledgeBaseIds")
     if knowledge_base_ids is not None:
+        knowledge_base_ids = await runtime_visible_knowledge_base_scope(knowledge_base_ids)
         scoped_ids = get_knowledge_bases()
         if scoped_ids is not None:
             loaded["resources.knowledgeBaseIds"] = [kb_id for kb_id in knowledge_base_ids if kb_id in scoped_ids]

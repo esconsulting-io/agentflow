@@ -33,6 +33,7 @@ from framework.agents.conversation_memory import MemoryCheckpoint, is_memory_che
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import (
     ensure_request_cache,
+    get_knowledge_base_scope,
     resolve_interactive_client,
     set_agent_id,
     set_agent_name,
@@ -1766,6 +1767,7 @@ async def _prepare_agent_chat_run(
     )
     record_preparation_timing("build_request_context", step_start)
     request_context.knowledge_bases = list(allowed_kb_ids) if allowed_kb_ids is not None else None
+    request_context.knowledge_base_scope = get_knowledge_base_scope()
     request_context.skills = list(request.skills) if request.skills is not None else None
     request_context.artifacts = list(request.artifacts) if request.artifacts is not None else None
     request_context.automated = automated_turn

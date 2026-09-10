@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 from framework.plugins.contracts import ScopeRef
 
@@ -121,9 +121,105 @@ class KnowledgeBaseScopeAuthority:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class KnowledgeBaseScopeProjection:
+    """Serializable read/manage ceiling carried across one execution.
+
+    This is intentionally separate from a run's optional KB selection.  The
+    projection describes account/HQ authority; each executing agent still
+    intersects its own durable assignments with that authority.
+    """
+
+    authority: KnowledgeBaseScopeAuthority
+    effective_kb_ids: frozenset[str] | None = None
+    bound_kb_ids: frozenset[str] | None = None
+    exact_projection: bool = False
+    runtime: bool = False
+
+    def allows(self, *, kb_id: str, owner_scope: ScopeRef | None, manage: bool) -> bool:
+        owner_allowed = (
+            self.authority.can_manage_owner(owner_scope)
+            if manage
+            else self.authority.can_read_owner(owner_scope)
+        )
+        if not owner_allowed:
+            return False
+        if manage:
+            return True
+
+        effective_ids = self.effective_kb_ids or frozenset()
+        if self.runtime:
+            return not self.exact_projection or kb_id in effective_ids
+        if self.bound_kb_ids is not None:
+            return kb_id not in self.bound_kb_ids or kb_id in effective_ids
+        return True
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "selected_path": [ref.model_dump(mode="json") for ref in self.authority.selected_path],
+            "inventory": self.authority.inventory,
+            "deny_all": self.authority.deny_all,
+            "effective_kb_ids": sorted(self.effective_kb_ids) if self.effective_kb_ids is not None else None,
+            "bound_kb_ids": sorted(self.bound_kb_ids) if self.bound_kb_ids is not None else None,
+            "exact_projection": self.exact_projection,
+            "runtime": self.runtime,
+        }
+
+    @classmethod
+    def from_payload(cls, payload: object) -> KnowledgeBaseScopeProjection:
+        if not isinstance(payload, Mapping):
+            raise KnowledgeBaseOwnerError("Knowledge-base scope projection must be an object")
+        expected = {
+            "selected_path",
+            "inventory",
+            "deny_all",
+            "effective_kb_ids",
+            "bound_kb_ids",
+            "exact_projection",
+            "runtime",
+        }
+        if set(payload) != expected:
+            raise KnowledgeBaseOwnerError("Knowledge-base scope projection fields are invalid")
+        raw_path = payload["selected_path"]
+        if not isinstance(raw_path, Sequence) or isinstance(raw_path, (str, bytes)):
+            raise KnowledgeBaseOwnerError("Knowledge-base scope projection path is invalid")
+        try:
+            path = tuple(ScopeRef.model_validate(ref) for ref in raw_path)
+        except ValueError as exc:
+            raise KnowledgeBaseOwnerError("Knowledge-base scope projection path is invalid") from exc
+        for field_name in ("inventory", "deny_all", "exact_projection", "runtime"):
+            if type(payload[field_name]) is not bool:
+                raise KnowledgeBaseOwnerError(f"Knowledge-base scope projection {field_name} must be boolean")
+        return cls(
+            authority=KnowledgeBaseScopeAuthority(
+                selected_path=path,
+                inventory=cast(bool, payload["inventory"]),
+                deny_all=cast(bool, payload["deny_all"]),
+            ),
+            effective_kb_ids=_optional_exact_id_set(payload["effective_kb_ids"], "effective_kb_ids"),
+            bound_kb_ids=_optional_exact_id_set(payload["bound_kb_ids"], "bound_kb_ids"),
+            exact_projection=cast(bool, payload["exact_projection"]),
+            runtime=cast(bool, payload["runtime"]),
+        )
+
+
+def _optional_exact_id_set(value: object, field_name: str) -> frozenset[str] | None:
+    if value is None:
+        return None
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
+        raise KnowledgeBaseOwnerError(f"Knowledge-base scope projection {field_name} must be a list")
+    ids = list(value)
+    if any(not isinstance(item, str) or not item or item != item.strip() for item in ids):
+        raise KnowledgeBaseOwnerError(f"Knowledge-base scope projection {field_name} contains an invalid id")
+    if len(ids) != len(set(ids)):
+        raise KnowledgeBaseOwnerError(f"Knowledge-base scope projection {field_name} contains duplicate ids")
+    return frozenset(cast(list[str], ids))
+
+
 __all__ = [
     "KnowledgeBaseOwnerError",
     "KnowledgeBaseScopeAuthority",
+    "KnowledgeBaseScopeProjection",
     "KnowledgeBaseScopeRelation",
     "owner_scope_from_columns",
     "scope_refs_from_runtime_path",

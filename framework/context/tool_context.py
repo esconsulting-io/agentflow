@@ -292,11 +292,13 @@ def ensure_request_cache() -> dict[str, Any]:
 
 
 _REQUEST_CACHE_KNOWLEDGE_BASES_KEY = "scoped_knowledge_bases"
+_REQUEST_CACHE_KNOWLEDGE_BASE_SCOPE_KEY = "knowledge_base_scope_authority"
 _REQUEST_CACHE_SKILLS_KEY = "scoped_skills"
 _REQUEST_CACHE_ARTIFACTS_KEY = "scoped_artifacts"
 _REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY = "tool_approval_policies"
 REQUEST_CONTEXT_TOOL_APPROVAL_POLICIES_KEY = "tool_approval_policies"
 REQUEST_CONTEXT_KNOWLEDGE_BASES_KEY = "knowledge_bases"
+REQUEST_CONTEXT_KNOWLEDGE_BASE_SCOPE_KEY = "knowledge_base_scope"
 REQUEST_CONTEXT_SKILLS_KEY = "skills"
 REQUEST_CONTEXT_ARTIFACTS_KEY = "artifacts"
 REQUEST_CONTEXT_INTERACTIVE_CLIENT_KEY = "interactive_client"
@@ -334,6 +336,30 @@ def get_knowledge_bases() -> list[str] | None:
         return None
     ids = cache.get(_REQUEST_CACHE_KNOWLEDGE_BASES_KEY)
     return list(ids) if isinstance(ids, list) else None
+
+
+def set_knowledge_base_scope(projection: object | None) -> None:
+    """Bind the verified KB ownership/binding authority for this execution."""
+    if projection is None:
+        _clear_request_cache_value(_REQUEST_CACHE_KNOWLEDGE_BASE_SCOPE_KEY)
+        return
+    from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
+
+    validated = (
+        projection
+        if isinstance(projection, KnowledgeBaseScopeProjection)
+        else KnowledgeBaseScopeProjection.from_payload(projection)
+    )
+    _set_request_cache_value(_REQUEST_CACHE_KNOWLEDGE_BASE_SCOPE_KEY, validated)
+
+
+def get_knowledge_base_scope():
+    """Return the explicit KB authority projection, or ``None`` in compatibility mode."""
+    from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
+
+    cache = current_request_cache.get()
+    projection = cache.get(_REQUEST_CACHE_KNOWLEDGE_BASE_SCOPE_KEY) if cache is not None else None
+    return projection if isinstance(projection, KnowledgeBaseScopeProjection) else None
 
 
 def set_skills(skill_ids: list[str]) -> None:
@@ -487,6 +513,8 @@ def bind_resource_scopes_from_request_context(request_context: Any) -> None:
         set_knowledge_bases(knowledge_bases)
     else:
         _clear_request_cache_value(_REQUEST_CACHE_KNOWLEDGE_BASES_KEY)
+    knowledge_base_scope = _request_context_value(request_context, REQUEST_CONTEXT_KNOWLEDGE_BASE_SCOPE_KEY)
+    set_knowledge_base_scope(knowledge_base_scope)
     skills = _request_context_value(request_context, REQUEST_CONTEXT_SKILLS_KEY)
     if skills is not None:
         set_skills(skills)
