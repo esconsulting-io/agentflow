@@ -4,7 +4,7 @@ import asyncio
 from types import SimpleNamespace
 from typing import get_args
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials
 import pytest
 
@@ -75,6 +75,10 @@ def _fake_get_database():
 
 async def _noop_request_tool_context(*, current_user, credentials) -> None:
     _ = (current_user, credentials)
+
+
+def _http_request() -> Request:
+    return Request({"type": "http", "method": "POST", "path": "/", "headers": []})
 
 
 class _MentionDb:
@@ -1770,6 +1774,7 @@ async def test_resolve_endpoint_returns_live_names_and_marks_missing_entities(mo
     )
 
     response = await resolve_mentions(
+        _http_request(),
         MentionResolveRequest(
             refs=[
                 MentionResolveRef(type="system:knowledge_base", id=requested_id),
@@ -1840,6 +1845,7 @@ async def test_resolve_endpoint_reports_unavailable_when_a_provider_cannot_hydra
     )
 
     response = await resolve_mentions(
+        _http_request(),
         MentionResolveRequest(refs=[MentionResolveRef(type="knowledge_base", id=requested_id)]),
         SimpleNamespace(user_id="u1", is_tenant_admin=True),
         None,
@@ -1898,6 +1904,7 @@ async def test_resolve_endpoint_returns_drawer_behavior_from_the_current_definit
     monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
 
     response = await resolve_mentions(
+        _http_request(),
         MentionResolveRequest(refs=[MentionResolveRef(type="support_ticket", id="T-1")]),
         SimpleNamespace(user_id="u1", is_tenant_admin=True),
         None,
@@ -1930,6 +1937,7 @@ async def test_resolve_endpoint_omits_drawer_behavior_for_missing_entities(monke
     monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
 
     response = await resolve_mentions(
+        _http_request(),
         MentionResolveRequest(refs=[MentionResolveRef(type="knowledge_base", id="kb-gone")]),
         SimpleNamespace(user_id="u1", is_tenant_admin=True),
         None,
@@ -2001,6 +2009,7 @@ async def test_resolve_endpoint_loads_catalog_once_and_bounds_provider_concurren
     refs = [MentionResolveRef(type="knowledge_base", id=f"kb-{index}") for index in range(20)]
     resolution = asyncio.create_task(
         resolve_mentions(
+            _http_request(),
             MentionResolveRequest(refs=refs),
             SimpleNamespace(user_id="u1", is_tenant_admin=True),
             None,
@@ -2141,6 +2150,7 @@ async def test_hover_endpoint_returns_configured_rows_with_live_labels(monkeypat
     monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
 
     response = await mention_hover(
+        _http_request(),
         MentionResolveRef(type="ticket", id="TICK-1"),
         SimpleNamespace(user_id="u1", is_tenant_admin=True),
         None,
@@ -2170,6 +2180,7 @@ async def test_hover_endpoint_is_empty_for_a_type_with_no_hover(monkeypatch):
     monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
 
     response = await mention_hover(
+        _http_request(),
         MentionResolveRef(type="ticket", id="TICK-1"),
         SimpleNamespace(user_id="u1", is_tenant_admin=True),
         None,

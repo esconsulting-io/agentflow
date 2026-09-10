@@ -18,6 +18,7 @@ from framework.mentions.models import (
 )
 from framework.mentions.providers import MentionSearchProvider
 from framework.services.access_control_service import require_conversation_access
+from framework.services.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
 
 
 def _exact_id(value: Any) -> str | None:
@@ -71,12 +72,14 @@ class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
             include_private=get_is_tenant_admin(),
             enforce_read_policy=True,
         )
+        visible_ids = set(await runtime_visible_knowledge_base_scope([kb.id for kb in knowledge_bases]))
         principal = get_auth_principal()
         match = next(
             (
                 kb
                 for kb in knowledge_bases
                 if kb.id == ref_id
+                and kb.id in visible_ids
                 and runtime_resource_is_enabled(
                     principal,
                     resource_type="knowledge_base",
@@ -109,9 +112,12 @@ class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
             include_private=get_is_tenant_admin(),
             enforce_read_policy=True,
         )
+        visible_ids = set(await runtime_visible_knowledge_base_scope([kb.id for kb in knowledge_bases]))
         normalized_query = query.casefold().strip()
         results: list[MentionOption] = []
         for kb in knowledge_bases:
+            if kb.id not in visible_ids:
+                continue
             if not runtime_resource_is_enabled(
                 current_user,
                 resource_type="knowledge_base",

@@ -3,10 +3,11 @@ from __future__ import annotations
 import asyncio
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request, status
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.shared import (
@@ -550,6 +551,7 @@ async def delete_mention_type(
 
 @router.get("/mention-types/{id_or_key}/search", summary="Search Mention Type Options")
 async def search_mention_type_options(
+    request: Request,
     id_or_key: str = Path(...),
     q: str = Query("", max_length=256),
     limit: int = Query(10, ge=1, le=50),
@@ -557,6 +559,7 @@ async def search_mention_type_options(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     await set_request_tool_context(current_user=current_user, credentials=credentials)
+    await bind_knowledge_base_scope_authority(request, current_user)
     db = await get_database()
     definition = await get_mention_type(db, id_or_key)
     if definition is None or not definition.is_enabled:
@@ -566,6 +569,7 @@ async def search_mention_type_options(
 
 @router.get("/agents/{id}/mentions/{id_or_key}/search", summary="Search Agent Mention Type Options")
 async def search_agent_mention_type_options(
+    request: Request,
     id: str = Path(..., description="The agent ID"),
     id_or_key: str = Path(...),
     q: str = Query("", max_length=256),
@@ -574,6 +578,7 @@ async def search_agent_mention_type_options(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     await set_request_tool_context(current_user=current_user, credentials=credentials)
+    await bind_knowledge_base_scope_authority(request, current_user)
     agent = await get_agent_by_id(id)
     agent_db_id = _resolve_agent_db_id(agent, id)
     db = await get_database()
@@ -718,7 +723,8 @@ class MentionHoverResponse(BaseModel):
     response_model=MentionHoverResponse,
 )
 async def mention_hover(
-    request: Annotated[MentionResolveRef, Body()],
+    request: Request,
+    body: Annotated[MentionResolveRef, Body()],
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
 ) -> MentionHoverResponse:
@@ -731,16 +737,17 @@ async def mention_hover(
     already written.
     """
     await set_request_tool_context(current_user=current_user, credentials=credentials)
+    await bind_knowledge_base_scope_authority(request, current_user)
     db = await get_database()
-    definition = await get_mention_type(db, request.type)
+    definition = await get_mention_type(db, body.type)
     if definition is None or not definition.is_enabled:
         return MentionHoverResponse()
 
     try:
         provider = get_provider(definition.provider_key)
-        hover = await provider.hover(definition, ref_id=request.id)
+        hover = await provider.hover(definition, ref_id=body.id)
     except (MentionProviderError, NotImplementedError) as exc:
-        logger.warning(f"Mention hover failed for {definition.key} {request.id}: {redact_text(str(exc))}")
+        logger.warning(f"Mention hover failed for {definition.key} {body.id}: {redact_text(str(exc))}")
         return MentionHoverResponse()
 
     return MentionHoverResponse(fields=list(hover.fields) if hover else [])
@@ -752,7 +759,8 @@ async def mention_hover(
     response_model=MentionResolveResponse,
 )
 async def resolve_mentions(
-    request: Annotated[MentionResolveRequest, Body()],
+    request: Request,
+    body: Annotated[MentionResolveRequest, Body()],
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
 ) -> MentionResolveResponse:
@@ -768,8 +776,9 @@ async def resolve_mentions(
     recoloring a badge applies retroactively to transcripts already written.
     """
     await set_request_tool_context(current_user=current_user, credentials=credentials)
+    await bind_knowledge_base_scope_authority(request, current_user)
     db = await get_database()
-    deduped = list({(ref.type, ref.id): ref for ref in request.refs}.values())
+    deduped = list({(ref.type, ref.id): ref for ref in body.refs}.values())
     definitions = await list_mention_types(db, enabled_only=False)
     definitions_by_id_or_key = {
         id_or_key: definition for definition in definitions for id_or_key in (definition.id, definition.key)

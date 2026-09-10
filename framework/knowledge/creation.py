@@ -40,6 +40,7 @@ from framework.database.migration_models import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
+from framework.plugins.contracts import ScopeRef
 
 logger = get_logger()
 _metrics = MetricsClient.get()
@@ -108,6 +109,19 @@ def _normalize_name(name: str) -> str:
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _knowledge_base_binding_scope(runtime_context: dict[str, Any] | None) -> ScopeRef | None:
+    """Parse the durable binding target that also owns a scoped creation."""
+    binding_target = (runtime_context or {}).get("knowledge_base_binding")
+    if binding_target is None:
+        return None
+    if not isinstance(binding_target, dict) or set(binding_target) != {"provider", "scope_type", "scope_id"}:
+        raise ValueError("knowledge_base_binding must identify one exact scope")
+    try:
+        return ScopeRef(**binding_target)
+    except ValueError as exc:
+        raise ValueError("knowledge_base_binding must identify one exact scope") from exc
 
 
 def _cancellation_requested(operation: KBCreationOperationModel, attempt: KBCreationAttemptModel) -> bool:
@@ -337,6 +351,7 @@ async def begin_operation(
         raise ValueError("Idempotency-Key must be a non-empty value of at most 255 characters")
     if not manifests:
         raise ValueError("At least one source manifest is required")
+    _knowledge_base_binding_scope(runtime_context)
     # The fingerprint covers the request's content identity only. object_key is
     # storage identity — it embeds a per-request random staging segment — so
     # including it would make every replay of an identical request look like
@@ -917,19 +932,17 @@ async def publish_operation(operation_id: str, tenant_id: str, lease_token: str)
             ),
             {"agent_id": main_agent_id, "kb_id": str(operation.target_kb_id)},
         )
-        binding_target = (operation.runtime_context or {}).get("knowledge_base_binding")
-        if binding_target is not None:
-            if not isinstance(binding_target, dict):
-                raise ValueError("knowledge_base_binding must be an object")
+        binding_scope = _knowledge_base_binding_scope(operation.runtime_context)
+        if binding_scope is not None:
             from framework.services.scoped_resource_binding_service import (
                 upsert_scoped_resource_binding_in_session,
             )
 
             await upsert_scoped_resource_binding_in_session(
                 session,
-                provider=binding_target.get("provider"),
-                scope_type=binding_target.get("scope_type"),
-                scope_id=binding_target.get("scope_id"),
+                provider=binding_scope.provider,
+                scope_type=binding_scope.scope_type,
+                scope_id=binding_scope.scope_id,
                 resource_type="knowledge_base",
                 resource_id=str(operation.target_kb_id),
                 binding_action="add",
@@ -1658,6 +1671,7 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
         enable_llm_enrichment = create_settings.pop("enable_llm_enrichment", True)
         create_settings["source_paths"] = source_paths
         create_settings["tenant"] = tenant_id
+        create_settings["owner_scope"] = _knowledge_base_binding_scope(operation.runtime_context)
         kb = create_kb_instance(**create_settings)
         kb._id = str(operation.target_kb_id)
         await _register_provisional_ledger(operation.id, operation_response["attempt"]["id"], operation.target_kb_id)

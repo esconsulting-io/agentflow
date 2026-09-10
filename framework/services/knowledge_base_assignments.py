@@ -99,10 +99,11 @@ async def validate_knowledge_base_ids(
     # active registrations may remain attached while scoped off so an unrelated
     # agent edit does not silently remove durable configuration; execution paths
     # still filter those registrations through the signed runtime policy.
-    from framework.context.tool_context import get_auth_principal
+    from framework.context.tool_context import get_auth_principal, get_knowledge_bases
     from framework.execution.scoped_runtime import runtime_resource_is_enabled
 
     principal = get_auth_principal()
+    selected_kb_ids = get_knowledge_bases()
 
     async def load_retained(active_session: Any) -> set[str]:
         if agent_id is None:
@@ -151,6 +152,8 @@ async def validate_knowledge_base_ids(
                 resource_id=kb_id,
             )
         }
+        if selected_kb_ids is not None:
+            retained_denied.update(kb_id for kb_id in retained if kb_id not in selected_kb_ids)
         if authorize_assignment is not None:
             candidates = list(dict.fromkeys([*validated, *sorted(retained)]))
             authorization = await authorize_assignment(candidates, active_session)

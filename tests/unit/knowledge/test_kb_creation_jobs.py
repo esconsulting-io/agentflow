@@ -12,6 +12,7 @@ from framework.batch import job_store
 from framework.budget.context import get_current_budget_context
 from framework.budget.providers import tenant_budget_context
 from framework.knowledge import creation, creation_runtime
+from framework.plugins.contracts import ScopeRef
 from framework.services import ServiceRegistry
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 
@@ -66,6 +67,11 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
         settings=settings,
         runtime_context={
             "version": 1,
+            "knowledge_base_binding": {
+                "provider": "xplor",
+                "scope_type": "account",
+                "scope_id": "location-1",
+            },
             "budget_context": budget_context.model_dump(mode="json", by_alias=True, exclude_none=True),
         },
     )
@@ -92,7 +98,13 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
     monkeypatch.setattr(creation, "operation_execution_context", AsyncMock(return_value=(operation, [manifest])))
     monkeypatch.setattr(creation, "_register_provisional_ledger", AsyncMock())
     monkeypatch.setattr(creation, "_mark_provisional_present", AsyncMock())
-    monkeypatch.setattr(creation_runtime, "create_kb_instance", lambda **_kwargs: kb)
+    create_kwargs = {}
+
+    def _create_kb_instance(**kwargs):
+        create_kwargs.update(kwargs)
+        return kb
+
+    monkeypatch.setattr(creation_runtime, "create_kb_instance", _create_kb_instance)
 
     async def _rebuild(_kb):
         rebuild_budget_contexts.append(get_current_budget_context())
@@ -113,6 +125,11 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
     assert kb.id == str(target_kb_id)
     assert tenant_contexts == ["tenant-1"]
     assert kb.saved_is_active is False
+    assert create_kwargs["owner_scope"] == ScopeRef(
+        provider="xplor",
+        scope_type="account",
+        scope_id="location-1",
+    )
     assert stages == ["validating", "publishing"]
     creation.publish_operation.assert_awaited_once()
     creation.finalize_ready_operation.assert_awaited_once_with(operation_id, "tenant-1")

@@ -363,3 +363,23 @@ async def test_replacement_preserves_scoped_off_existing_registration_when_omitt
     retained_query = str(session.statements[0])
     assert "agent_knowledge_bases.agent_id" in retained_query
     assert "agent_knowledge_bases.is_active IS true" in retained_query
+
+
+@pytest.mark.asyncio
+async def test_replacement_preserves_existing_registration_outside_request_selection() -> None:
+    from framework.context.tool_context import clear_context, set_knowledge_bases
+
+    selected_id = uuid.uuid4()
+    omitted_id = uuid.uuid4()
+    session = _SequencedSession([[selected_id, omitted_id], [selected_id, omitted_id]])
+    set_knowledge_bases([str(selected_id)])
+    try:
+        result = await validate_knowledge_base_ids(
+            _Database(session),
+            [str(selected_id)],
+            agent_id="agent-1",
+        )
+    finally:
+        clear_context()
+
+    assert result == [str(selected_id), str(omitted_id)]
