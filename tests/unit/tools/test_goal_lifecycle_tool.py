@@ -10,7 +10,10 @@ from framework.budget import tenant_budget_context
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
+from framework.goals.knowledge_base_context import GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY
 from framework.goals.models import GoalRunData, GoalSnapshot
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from framework.plugins.contracts import ScopeRef
 from framework.tools.runtime_context import build_tool_runtime_context
 from tools.goals import lifecycle
 from tools.goals.lifecycle import start_goal
@@ -36,6 +39,14 @@ def _snapshot(**overrides: Any) -> GoalSnapshot:
     return GoalSnapshot(goal=goal.model_copy(update=overrides))
 
 
+def _kb_scope() -> KnowledgeBaseScopeProjection:
+    return KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(
+            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+        )
+    )
+
+
 async def test_start_goal_tool_uses_current_turn_as_first_response(monkeypatch: pytest.MonkeyPatch) -> None:
     create_goal = AsyncMock(return_value=_snapshot())
     monkeypatch.setattr(lifecycle, "get_tenant_id", lambda: "syncly")
@@ -48,7 +59,10 @@ async def test_start_goal_tool_uses_current_turn_as_first_response(monkeypatch: 
             call_id="call_1",
             conversation_id="conv_1",
             user_id="auth0|user_1",
-            request_context=RuntimeContext(budget_context=tenant_budget_context("syncly")),
+            request_context=RuntimeContext(
+                budget_context=tenant_budget_context("syncly"),
+                knowledge_base_scope=_kb_scope(),
+            ),
         ),
     )
 
@@ -62,11 +76,13 @@ async def test_start_goal_tool_uses_current_turn_as_first_response(monkeypatch: 
     assert payload.metadata["created_by"] == "agent_tool"
     assert payload.metadata["tool_call_id"] == "call_1"
     assert payload.metadata[GOAL_BUDGET_CONTEXT_METADATA_KEY]["funderSubject"]["subjectId"] == "syncly"
+    assert payload.metadata[GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY] == _kb_scope().to_payload()
     assert set(payload.metadata) == {
         "autonomy",
         "created_by",
         "tool_call_id",
         GOAL_BUDGET_CONTEXT_METADATA_KEY,
+        GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY,
     }
     assert result == {
         "result": "created",

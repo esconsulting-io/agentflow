@@ -8,6 +8,8 @@ import pytest
 from app.endpoints import _artifact_action_helpers as action_helpers, artifacts
 from framework.artifacts import follow_up
 from framework.goals.models import GoalRunData, GoalSnapshot
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from framework.plugins.contracts import ScopeRef
 from framework.services.outbox_handlers import (
     HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
     HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
@@ -148,6 +150,12 @@ async def test_artifact_action_goal_progress_queue_uses_outbox(monkeypatch: pyte
 async def test_artifact_action_follow_up_queue_uses_outbox(monkeypatch: pytest.MonkeyPatch) -> None:
     enqueue_outbox = AsyncMock(return_value="outbox_1")
     monkeypatch.setattr(artifacts, "enqueue_outbox", enqueue_outbox)
+    projection = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(
+            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+        )
+    )
+    monkeypatch.setattr(artifacts, "get_knowledge_base_scope", lambda: projection)
 
     seed_part_id = await artifacts._queue_artifact_action_follow_up(
         conversation_id="conv_1",
@@ -175,5 +183,6 @@ async def test_artifact_action_follow_up_queue_uses_outbox(monkeypatch: pytest.M
             "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
             "summary": {"subject": "Hello"},
             "seed_part_id": "msg_art_art_1_email_sent_evt_1",
+            "knowledge_base_scope": projection.to_payload(),
         },
     )

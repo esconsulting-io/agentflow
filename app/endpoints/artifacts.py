@@ -5,7 +5,7 @@ Artifact Endpoints for managing interactive UI component artifacts.
 import json
 from typing import Any, Literal, Self
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request, status
 from fastapi.responses import Response
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, model_validator
@@ -17,6 +17,7 @@ from app.endpoints._artifact_action_helpers import (
 )
 from app.endpoints._artifact_response import ArtifactResponse, artifact_to_response as _artifact_to_response
 from app.endpoints.artifact_action_routes import register_artifact_action_routes
+from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
 from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
 )
@@ -25,7 +26,11 @@ from framework.artifacts import get_artifact as _lookup_artifact, list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
 from framework.artifacts.context_writer import write_artifact_action_part
 from framework.artifacts.defaults import get_artifact_runtime_config
-from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY, artifact_action_follow_up_part_id
+from framework.artifacts.follow_up import (
+    ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
+    KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY,
+    artifact_action_follow_up_part_id,
+)
 from framework.artifacts.specs import (
     ArtifactContentValidationError,
     ArtifactStateValidationError,
@@ -33,6 +38,7 @@ from framework.artifacts.specs import (
     get_event_actions,
     get_event_schema,
 )
+from framework.context.tool_context import get_knowledge_base_scope
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
 from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError, ToolError
@@ -219,25 +225,29 @@ async def _queue_artifact_action_follow_up(
     summary: dict[str, Any],
 ) -> str:
     """Queue a background agent response for an action that asks for one."""
+    knowledge_base_scope = get_knowledge_base_scope()
     seed_part_id = artifact_action_follow_up_part_id(
         artifact_id=artifact_id,
         action_name=action_name,
         event_id=event_id,
     )
+    payload: dict[str, Any] = {
+        "conversation_id": conversation_id,
+        "user_id": user_id,
+        "artifact_id": artifact_id,
+        "artifact_type": artifact_type,
+        "label": label,
+        "action_name": action_name,
+        "event_id": event_id,
+        ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
+        "summary": summary,
+        "seed_part_id": seed_part_id,
+    }
+    if knowledge_base_scope is not None:
+        payload[KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY] = knowledge_base_scope.to_payload()
     await enqueue_outbox(
         HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
-        {
-            "conversation_id": conversation_id,
-            "user_id": user_id,
-            "artifact_id": artifact_id,
-            "artifact_type": artifact_type,
-            "label": label,
-            "action_name": action_name,
-            "event_id": event_id,
-            ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
-            "summary": summary,
-            "seed_part_id": seed_part_id,
-        },
+        payload,
     )
     return seed_part_id
 
@@ -435,6 +445,7 @@ async def update_artifact_state(
 
 @router.post("/{artifact_id}/action", response_model=ArtifactActionResponse, response_model_exclude_none=True)
 async def record_artifact_action(
+    http_request: Request,
     artifact_id: str = Path(..., description="Artifact ID"),
     body: ArtifactActionRequest = Body(...),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
@@ -533,6 +544,7 @@ async def record_artifact_action(
     follow_up_part_id = None
     if triggers_follow_up:
         await _set_request_tool_context(current_user=current_user, credentials=credentials)
+        await bind_knowledge_base_scope_authority(http_request, current_user)
         follow_up_part_id = await _queue_artifact_action_follow_up(
             conversation_id=artifact.conversation_id,
             user_id=current_user.user_id,

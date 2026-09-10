@@ -5,7 +5,7 @@ from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 import pytest
 
 from app.endpoints import conversations
@@ -13,10 +13,23 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.goals import GoalStartRequest
 from framework.budget import tenant_budget_context
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
+from framework.goals.knowledge_base_context import GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY
 from framework.goals.models import GoalCriterionData, GoalRunData, GoalSnapshot
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from framework.plugins.contracts import ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+def _request() -> Request:
+    return Request({"type": "http", "method": "POST", "path": "/", "headers": []})
+
+
+@pytest.fixture(autouse=True)
+def _knowledge_base_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(conversations, "bind_knowledge_base_scope_authority", AsyncMock())
+    monkeypatch.setattr(conversations, "get_knowledge_base_scope", lambda: None)
 
 
 def _now() -> datetime:
@@ -66,6 +79,14 @@ def _snapshot() -> GoalSnapshot:
     )
 
 
+def _kb_scope() -> KnowledgeBaseScopeProjection:
+    return KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(
+            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+        )
+    )
+
+
 async def test_start_conversation_goal_schedules_title_from_goal_seed(monkeypatch: pytest.MonkeyPatch) -> None:
     snapshot = _snapshot()
     scheduled: list[str] = []
@@ -99,9 +120,11 @@ async def test_start_conversation_goal_schedules_title_from_goal_seed(monkeypatc
     monkeypatch.setattr(conversations, "_goal_overview_for_snapshot", AsyncMock(return_value=SimpleNamespace()))
     monkeypatch.setattr(conversations, "_generate_title_background", _generate_title_background)
     monkeypatch.setattr(conversations, "fire_and_forget", _fire_and_forget)
+    monkeypatch.setattr(conversations, "get_knowledge_base_scope", _kb_scope)
 
     try:
         await conversations.start_conversation_goal(
+            _request(),
             GoalStartRequest(
                 objective="Book a meeting with Contact A",
                 criteria=[
@@ -132,6 +155,7 @@ async def test_start_conversation_goal_schedules_title_from_goal_seed(monkeypatc
     ]
     create_payload = create_goal.await_args.args[0]
     assert create_payload.metadata[GOAL_BUDGET_CONTEXT_METADATA_KEY]["funderSubject"]["subjectId"] == "syncly"
+    assert create_payload.metadata[GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY] == _kb_scope().to_payload()
 
 
 async def test_start_conversation_goal_fails_closed_without_budget_context(
@@ -149,6 +173,7 @@ async def test_start_conversation_goal_fails_closed_without_budget_context(
 
     with pytest.raises(HTTPException) as exc_info:
         await conversations.start_conversation_goal(
+            _request(),
             GoalStartRequest(objective="Book a meeting with Contact A"),
             conversation_id="conv_1",
             current_user=user,
@@ -172,6 +197,7 @@ async def test_user_cannot_enable_fixture_execution_on_goal_seed(monkeypatch: py
 
     with pytest.raises(HTTPException, match="Fixture-backed goal seed requires a machine eval principal"):
         await conversations.start_conversation_goal(
+            _request(),
             GoalStartRequest(objective="Book a meeting with Contact A"),
             conversation_id="conv_1",
             current_user=_user(),
@@ -206,6 +232,7 @@ async def test_fixture_goal_start_records_and_propagates_driver_failure(monkeypa
 
     with pytest.raises(RuntimeError, match="scripted goal turn failed") as raised:
         await conversations.start_conversation_goal(
+            _request(),
             GoalStartRequest(objective="Book a meeting with Contact A"),
             conversation_id="conv_1",
             current_user=_user(),

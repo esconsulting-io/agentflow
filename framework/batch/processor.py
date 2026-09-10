@@ -2599,9 +2599,11 @@ async def process_artifact_goal_follow_up_job(
         ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
         ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
         GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
+        KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY,
         trigger_artifact_action_follow_up,
         trigger_goal_progress_after_artifact_action,
     )
+    from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 
     ownership = await mark_processing(job_id)
     if ownership is None:
@@ -2632,6 +2634,12 @@ async def process_artifact_goal_follow_up_job(
             summary = request_payload.get("summary")
             if not isinstance(summary, dict):
                 raise ValueError("summary must be a JSON object")
+            raw_knowledge_base_scope = request_payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
+            knowledge_base_scope = (
+                KnowledgeBaseScopeProjection.from_payload(raw_knowledge_base_scope)
+                if raw_knowledge_base_scope is not None
+                else None
+            )
             await trigger_artifact_action_follow_up(
                 conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
                 artifact_id=require_non_empty_str(request_payload.get("artifact_id"), "artifact_id"),
@@ -2644,6 +2652,7 @@ async def process_artifact_goal_follow_up_job(
                 ),
                 summary=summary,
                 seed_part_id=require_non_empty_str(request_payload.get("seed_part_id"), "seed_part_id"),
+                knowledge_base_scope=knowledge_base_scope,
             )
         elif operation == GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION:
             await trigger_goal_progress_after_artifact_action(

@@ -12,6 +12,10 @@ from framework.budget import tenant_budget_context
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
+from framework.goals.knowledge_base_context import (
+    GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY,
+    goal_knowledge_base_scope_payload,
+)
 from framework.goals.models import (
     GoalCheckpoint,
     GoalContinuationCreate,
@@ -19,8 +23,10 @@ from framework.goals.models import (
     GoalRunData,
     GoalSnapshot,
 )
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import EventType
+from framework.plugins.contracts import ScopeRef
 from framework.services.goal_follow_up_context import load_goal_follow_up_context
 from framework.services.goal_service import GoalService, GoalServiceError
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
@@ -39,6 +45,13 @@ def _snapshot(*, autonomy: str = "supervised", include_budget_context: bool = Tr
     metadata = {"autonomy": autonomy}
     if include_budget_context:
         metadata[GOAL_BUDGET_CONTEXT_METADATA_KEY] = goal_budget_context_payload(tenant_budget_context("tenant-a"))
+    metadata[GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY] = goal_knowledge_base_scope_payload(
+        KnowledgeBaseScopeProjection(
+            authority=KnowledgeBaseScopeAuthority(
+                selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+            )
+        )
+    )
     return GoalSnapshot(
         goal=GoalRunData(
             id="goal_1",
@@ -210,6 +223,10 @@ async def test_follow_up_context_scopes_supervised_and_autonomous_runs(
     assert supervised is not None
     assert supervised.request_context.goal_unattended is True
     assert supervised.request_context.budget_context == tenant_budget_context("tenant-a")
+    assert supervised.request_context.knowledge_base_scope is not None
+    assert supervised.request_context.knowledge_base_scope.authority.selected_scope == ScopeRef(
+        provider="xplor", scope_type="account", scope_id="account-a"
+    )
     assert supervised.request_context.goal_autonomy == "supervised"
     assert supervised.request_context.tool_approval_policies is None
     assert autonomous is not None

@@ -8,6 +8,7 @@ from framework.evals.context import active_fixture_set
 from framework.evals.reference import eval_fixture_operation_reminder
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.goals.budget_context import goal_budget_context_from_metadata
+from framework.goals.knowledge_base_context import goal_knowledge_base_scope_from_metadata
 from framework.goals.models import GoalSnapshot
 from framework.goals.outbound_actions import OUTBOUND_ACTION_TOOL_NAMES, goal_autonomy
 from framework.goals.turn_context import add_goal_prompt_blocks
@@ -52,6 +53,7 @@ async def load_goal_follow_up_context(
         agent_invocation_mode=AgentInvocationMode.DIRECT,
         eval_fixture_set=fixture_set,
         budget_context=budget_context,
+        knowledge_base_scope=goal_knowledge_base_scope_from_metadata(snapshot.goal.extra_metadata),
     )
     if fixture_set is not None:
         reminder = eval_fixture_operation_reminder(fixture_set)

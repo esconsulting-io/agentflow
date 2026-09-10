@@ -23,6 +23,8 @@ from asyncpg.exceptions import (
 import pytest
 from sqlalchemy.exc import IntegrityError
 
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from framework.plugins.contracts import ScopeRef
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.services.outbox_handlers import (
     HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
@@ -279,6 +281,11 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
     monkeypatch.setattr(follow_up, "enqueue_artifact_action_follow_up_job", enqueue_follow_up)
     monkeypatch.setattr("framework.services.outbox_handlers._validate_artifact_action_user", validate_action_user)
 
+    knowledge_base_scope = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(
+            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+        )
+    )
     await _artifact_action_follow_up(
         {
             "conversation_id": "conv_1",
@@ -291,6 +298,7 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
             "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
             "summary": {"recipient": "sam@example.com"},
             "seed_part_id": "msg_art_art_1_email_sent_evt_1",
+            "knowledge_base_scope": knowledge_base_scope.to_payload(),
         }
     )
 
@@ -310,6 +318,7 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
         artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
         summary={"recipient": "sam@example.com"},
         seed_part_id="msg_art_art_1_email_sent_evt_1",
+        knowledge_base_scope=knowledge_base_scope,
     )
 
 

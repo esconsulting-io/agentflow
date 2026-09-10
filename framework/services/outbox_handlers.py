@@ -500,12 +500,23 @@ async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any 
 
 
 async def _artifact_action_follow_up(payload: dict[str, Any]) -> None:
-    from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY, enqueue_artifact_action_follow_up_job
+    from framework.artifacts.follow_up import (
+        ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
+        KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY,
+        enqueue_artifact_action_follow_up_job,
+    )
+    from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 
     user_id = require_non_empty_str(payload.get("user_id"), "user_id")
     summary = payload.get("summary")
     if not isinstance(summary, dict):
         raise ValueError("Outbox summary must be a JSON object")
+    raw_knowledge_base_scope = payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
+    knowledge_base_scope = (
+        KnowledgeBaseScopeProjection.from_payload(raw_knowledge_base_scope)
+        if raw_knowledge_base_scope is not None
+        else None
+    )
 
     conversation_id = require_non_empty_str(payload.get("conversation_id"), "conversation_id")
     artifact_action_part_id = require_non_empty_str(
@@ -516,6 +527,9 @@ async def _artifact_action_follow_up(payload: dict[str, Any]) -> None:
         user_id=user_id,
         artifact_action_part_id=artifact_action_part_id,
     )
+    enqueue_kwargs: dict[str, Any] = {}
+    if knowledge_base_scope is not None:
+        enqueue_kwargs["knowledge_base_scope"] = knowledge_base_scope
     await enqueue_artifact_action_follow_up_job(
         conversation_id=conversation_id,
         user_id=user_id,
@@ -527,6 +541,7 @@ async def _artifact_action_follow_up(payload: dict[str, Any]) -> None:
         artifact_action_part_id=artifact_action_part_id,
         summary=summary,
         seed_part_id=require_non_empty_str(payload.get("seed_part_id"), "seed_part_id"),
+        **enqueue_kwargs,
     )
 
 
