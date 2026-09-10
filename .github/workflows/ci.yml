@@ -24,6 +24,101 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  migration-base-freshness:
+    if: github.event_name == 'pull_request'
+    name: migrations / base branch freshness
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          # Only commit and tree objects are needed to compare lineages.
+          # --no-renames below keeps every diff blob-free so nothing is
+          # lazily fetched from the promisor remote.
+          filter: blob:none
+
+      - name: Require the latest base migrations for migration changes
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+
+          # The webhook payload's base.sha is a snapshot from when the event
+          # fired, so it replays a stale answer on a re-run. fetch-depth: 0
+          # fetches every base-repo head, so read the live tip instead.
+          base_sha="$(git rev-parse "refs/remotes/origin/${BASE_REF}")"
+          merge_base="$(git merge-base "$base_sha" "$HEAD_SHA")"
+
+          # Each Alembic lineage is independent: a catalog migration landing on
+          # the base branch cannot collide with a tenant migration here.
+          lineages=('migrations/versions' 'catalog_migrations/versions')
+
+          touched_any=0
+          conflicting_lineages=()
+          pr_files=()
+          base_files=()
+
+          for lineage in "${lineages[@]}"; do
+            # Redirect to a file rather than a process substitution: set -e does
+            # not see a failure inside <(...), which would silently pass the job.
+            git diff --name-only --diff-filter=ACMRD --no-renames -z \
+              "$merge_base" "$HEAD_SHA" -- "$lineage" > "$RUNNER_TEMP/pr_migrations.nul"
+            lineage_pr_files=()
+            mapfile -d '' lineage_pr_files < "$RUNNER_TEMP/pr_migrations.nul"
+
+            if (( ${#lineage_pr_files[@]} == 0 )); then
+              continue
+            fi
+            touched_any=1
+
+            git diff --name-only --diff-filter=ACMRD --no-renames -z \
+              "$merge_base" "$base_sha" -- "$lineage" > "$RUNNER_TEMP/base_migrations.nul"
+            lineage_base_files=()
+            mapfile -d '' lineage_base_files < "$RUNNER_TEMP/base_migrations.nul"
+
+            if (( ${#lineage_base_files[@]} == 0 )); then
+              continue
+            fi
+
+            conflicting_lineages+=("$lineage")
+            pr_files+=("${lineage_pr_files[@]}")
+            base_files+=("${lineage_base_files[@]}")
+          done
+
+          if (( touched_any == 0 )); then
+            echo "No migration version files changed in this pull request."
+            exit 0
+          fi
+
+          if (( ${#conflicting_lineages[@]} == 0 )); then
+            echo "No migrations landed on ${BASE_REF} in the lineages this pull request changes."
+            exit 0
+          fi
+
+          {
+            echo "## Migration lineage conflicts with \`${BASE_REF}\`"
+            echo
+            echo "This pull request changes migration version files in a lineage that also gained"
+            echo "migrations on \`${BASE_REF}\` after the branch diverged. Merge or rebase onto"
+            echo "\`${BASE_REF}\` and resolve any migration numbering or Alembic head conflicts."
+            echo
+            echo "Affected lineages:"
+            printf -- "- \`%s\`\n" "${conflicting_lineages[@]}"
+            echo
+            echo "Migration files changed by this pull request:"
+            printf -- "- \`%s\`\n" "${pr_files[@]}"
+            echo
+            echo "Migration files added to or changed on \`${BASE_REF}\` since this pull request diverged:"
+            printf -- "- \`%s\`\n" "${base_files[@]}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "::error::Migrations landed on ${BASE_REF} in a lineage this pull request changes. Update the branch and resolve any migration conflicts."
+          exit 1
+
   protected-deploy-files:
     if: github.event_name == 'pull_request'
     runs-on: ubicloud-standard-2

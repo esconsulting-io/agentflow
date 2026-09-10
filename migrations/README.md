@@ -38,6 +38,18 @@ collapse the branches back to a single linear history.
 
 If you add a migration, take the next available integer based on
 `alembic heads` (not based on file listing) to avoid repeating this merge.
+CI also fails a pull request that changes version files under `migrations/` or
+`catalog_migrations/` when that same lineage gained migrations on the base
+branch after the pull request diverged. Merge or rebase onto the base branch
+before merging so a newly landed migration cannot silently create a numbering
+collision or a second Alembic head. The two lineages are checked independently,
+and unrelated base-branch commits do not fail the check.
+
+GitHub re-runs pull request checks only when the pull request branch is pushed,
+not when the base branch moves. Re-run CI on a long-lived migration branch
+before merging it, or the check reports a verdict from before the competing
+migration landed.
+
 If two PRs race and produce a new double-head, create a merge revision:
 
     alembic merge -m "merge heads" <rev1> <rev2>
