@@ -6,6 +6,7 @@ Covers:
 - Responses API ``text.format`` and ``text.verbosity`` plumbing
 - ``service_tier`` plumbing through ``create_chat_completion``
 - Cache routing/retention reaches both dispatch APIs; unsupported models omit retention
+- OpenRouter cache routing reaches the pinned LiteLLM adapter
 - ``AGENTFLOW_CHAT_SERVICE_TIER`` / ``AGENTFLOW_BACKGROUND_SERVICE_TIER``
   env-var resolution with validation + warn-once fallback
 """
@@ -18,11 +19,17 @@ import contextlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import litellm
+from litellm.llms.openrouter.chat.transformation import OpenrouterConfig
 import pytest
 
 from framework.context.tool_context import clear_context, set_agent_name
 from framework.llm import service_tier as service_tier_module
-from framework.llm._prompt_cache import _openai_prompt_cache_key, _openai_prompt_cache_retention
+from framework.llm._prompt_cache import (
+    _openai_prompt_cache_key,
+    _openai_prompt_cache_retention,
+    _openrouter_prompt_cache_key,
+)
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.model_registry import ReasoningConfig
 from framework.llm.response_formats import strict_json_schema
@@ -141,6 +148,55 @@ def test_openai_prompt_cache_key_omits_non_openai_models():
     )
 
 
+def test_openrouter_session_routing_key_is_tenant_and_conversation_scoped():
+    key = _openrouter_prompt_cache_key(
+        model="openrouter/openai/gpt-5.4",
+        tenant_id="tenant-a",
+        agent_name="MainAgent",
+        conversation_id="conv-1",
+    )
+
+    assert key is not None
+    assert key.startswith("af-or:")
+    assert len(key) <= 256
+    assert "conv-1" not in key
+    assert key == _openrouter_prompt_cache_key(
+        model="openrouter/openai/gpt-5.4",
+        tenant_id="tenant-a",
+        agent_name="MainAgent",
+        conversation_id="conv-1",
+    )
+    assert key != _openrouter_prompt_cache_key(
+        model="openrouter/openai/gpt-5.4",
+        tenant_id="tenant-b",
+        agent_name="MainAgent",
+        conversation_id="conv-1",
+    )
+    assert key != _openrouter_prompt_cache_key(
+        model="openrouter/openai/gpt-5.4",
+        tenant_id="tenant-a",
+        agent_name="MainAgent",
+        conversation_id="conv-2",
+    )
+    assert key != _openrouter_prompt_cache_key(
+        model="openrouter/openai/gpt-5.4",
+        tenant_id=None,
+        agent_name="MainAgent",
+        conversation_id="conv-1",
+    )
+    assert _openrouter_prompt_cache_key(
+        model="openrouter/openai/gpt-5.4",
+        tenant_id="tenant-a",
+        agent_name="MainAgent",
+        conversation_id=" ",
+    ) == _openrouter_prompt_cache_key(
+        model="openrouter/openai/gpt-5.4",
+        tenant_id="tenant-a",
+        agent_name="MainAgent",
+        conversation_id=None,
+    )
+
+
 # ---------------------------------------------------------------------------
 # create_response — service_tier + store plumbing
 # ---------------------------------------------------------------------------
@@ -156,6 +212,29 @@ def _make_service() -> LiteLLMService:
     svc._tenant_llm_service = None
     svc._llm_semaphore = asyncio.Semaphore(1)
     return svc
+
+
+async def _openrouter_wire_request(captured_kwargs: dict) -> dict:
+    """Run captured service params through LiteLLM's pinned OpenRouter adapter."""
+    params = dict(captured_kwargs)
+    request_model = params.pop("model")
+    messages = params.pop("messages")
+    params.pop("drop_params", None)
+    model = request_model.removeprefix("openrouter/")
+    optional_params = litellm.get_optional_params(
+        model=model,
+        custom_llm_provider="openrouter",
+        drop_params=True,
+        messages=messages,
+        **params,
+    )
+    return await OpenrouterConfig().async_transform_request(
+        model=model,
+        messages=messages,
+        optional_params=optional_params,
+        litellm_params={},
+        headers={},
+    )
 
 
 @contextlib.contextmanager
@@ -205,7 +284,6 @@ def _patched_chat_completion(captured_kwargs: dict) -> Iterator[None]:
 
     with (
         patch("framework.llm.litellm_service.litellm") as mock_litellm,
-        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service.finish_llm_span"),
         patch("framework.llm.litellm_service.annotate_llmobs_span"),
@@ -564,6 +642,68 @@ async def test_create_chat_completion_forwards_openai_prompt_cache_key(monkeypat
         assert "prompt_cache_retention" not in captured_kwargs
     else:
         assert captured_kwargs["prompt_cache_retention"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model, conversation_id, expected_field",
+    [
+        ("openrouter/openai/gpt-5.4", "conv-1", "session_id"),
+        ("openrouter/openai/gpt-5.4", None, "prompt_cache_key"),
+        ("openrouter/openai/gpt-5.4", "", "prompt_cache_key"),
+        ("openai/gpt-5.4", "conv-1", "prompt_cache_key"),
+    ],
+    ids=["openrouter-conversation", "openrouter-stateless", "openrouter-empty-conversation", "direct-openai"],
+)
+async def test_provider_cache_affinity_reaches_expected_wire_contract(model, conversation_id, expected_field):
+    """Provider-specific cache affinity is emitted at the correct request boundary."""
+    svc = _make_service()
+    captured_kwargs: dict = {}
+    clear_context()
+    context = ExecutionContext(call_id="c1", conversation_id=conversation_id)
+
+    try:
+        set_agent_name("MainAgent")
+        with (
+            patch(
+                "framework.llm.litellm_service.resolve_tenant_model",
+                new=AsyncMock(return_value=SimpleNamespace(model=model)),
+            ),
+            _patched_chat_completion(captured_kwargs),
+        ):
+            await svc.create_chat_completion(
+                messages=[{"role": "user", "content": "hi"}],
+                model=model,
+                temperature=0.7,
+                stream=False,
+                tenant_id="tenant-a",
+                context=context,
+            )
+    finally:
+        clear_context()
+
+    if model.startswith("openrouter/"):
+        assert "prompt_cache_retention" not in captured_kwargs
+        wire_request = await _openrouter_wire_request(captured_kwargs)
+        expected_key = _openrouter_prompt_cache_key(
+            model=model,
+            tenant_id="tenant-a",
+            agent_name="MainAgent",
+            conversation_id=conversation_id,
+        )
+        assert "prompt_cache_retention" not in wire_request
+    else:
+        wire_request = captured_kwargs
+        expected_key = _openai_prompt_cache_key(
+            model=model,
+            tenant_id="tenant-a",
+            agent_name="MainAgent",
+        )
+
+    assert wire_request[expected_field] == expected_key
+    unexpected_field = "prompt_cache_key" if expected_field == "session_id" else "session_id"
+    assert unexpected_field not in wire_request
+    assert len(wire_request[expected_field]) <= 256
 
 
 @pytest.mark.asyncio

@@ -165,6 +165,7 @@ from framework.llm._prompt_cache import (
     _emit_anthropic_cache_metric,
     _openai_prompt_cache_key,
     _openai_prompt_cache_retention,
+    _openrouter_prompt_cache_key,
     _strip_system_cache_breakpoint_offset,
     _supports_anthropic_prompt_cache,
     _validate_anthropic_ordered_system_messages,
@@ -7555,7 +7556,21 @@ class LiteLLMService:
             tenant_id=tenant_id,
             agent_name=get_agent_name(),
         )
-        if prompt_cache_key is not None:
+        if get_model_provider(target_model, default=None) == OPENROUTER_PROVIDER_ID:
+            conversation_id = getattr(context, "conversation_id", None)
+            if conversation_id is None:
+                conversation_id = get_conversation_id()
+            if isinstance(conversation_id, str) and not conversation_id.strip():
+                conversation_id = None
+            prompt_cache_key = _openrouter_prompt_cache_key(
+                model=target_model,
+                tenant_id=tenant_id,
+                agent_name=get_agent_name(),
+                conversation_id=conversation_id,
+            )
+            if prompt_cache_key is not None:
+                litellm_params["session_id" if conversation_id is not None else "prompt_cache_key"] = prompt_cache_key
+        elif prompt_cache_key is not None:
             litellm_params["prompt_cache_key"] = prompt_cache_key
         cache_retention = _openai_prompt_cache_retention(target_model)
         if cache_retention is not None:

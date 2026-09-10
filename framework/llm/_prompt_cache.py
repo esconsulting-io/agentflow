@@ -11,8 +11,10 @@ stays focused on dispatch/streaming/accounting:
   history with an intermediate lookback anchor when the system prompt has not
   already spent the spare breakpoint (``_apply_anthropic_history_cache``).
   Anthropic allows at most four breakpoints per request.
-- **OpenAI prompt_cache_key.** ``_openai_prompt_cache_key`` derives the stable
-  routing key OpenAI uses for its automatic prompt cache.
+- **OpenAI/OpenRouter prompt cache routing.** ``_openai_prompt_cache_key``
+  derives the stable routing key OpenAI uses for its automatic prompt cache.
+  OpenRouter uses a tenant-scoped conversation key as ``session_id`` and the
+  same bounded key shape as its ``prompt_cache_key`` fallback.
   ``_openai_prompt_cache_retention`` selects explicit retention on supported models
   from ``OPENAI_PROMPT_CACHE_RETENTION`` (24h by default).
 - **TTL.** ``resolve_anthropic_cache_ttls`` resolves both breakpoint classes'
@@ -38,6 +40,7 @@ from __future__ import annotations
 import contextlib
 from dataclasses import dataclass
 import hashlib
+import json
 import os
 import re
 from typing import Any, Mapping, Sequence
@@ -366,6 +369,36 @@ def _openai_prompt_cache_retention(model: str) -> str | None:
     if retention not in {"24h", "in_memory"}:
         raise ValueError("OPENAI_PROMPT_CACHE_RETENTION must be '24h' or 'in_memory'")
     return retention
+
+
+def _openrouter_prompt_cache_key(
+    *,
+    model: str,
+    tenant_id: str | None,
+    agent_name: str | None,
+    conversation_id: str | None,
+) -> str | None:
+    """Return one OpenRouter sticky-routing key for this request.
+
+    OpenRouter prefers a stable conversation ``session_id`` and falls back to
+    ``prompt_cache_key`` when no conversation exists. Hashing the tenant and
+    conversation together prevents cross-tenant routing collisions and avoids
+    sending a raw conversation identifier to the provider. The no-conversation
+    fallback keeps the existing tenant/model/agent cache grouping shape.
+    """
+    if extract_provider(model) != "openrouter":
+        return None
+    if conversation_id is not None:
+        if not isinstance(conversation_id, str):
+            raise ValueError("OpenRouter conversation_id must be a string when provided")
+        if conversation_id.strip():
+            session_payload = json.dumps((tenant_id, conversation_id), separators=(",", ":"))
+            return f"af-or:{hashlib.blake2s(session_payload.encode('utf-8'), digest_size=10).hexdigest()}"
+
+    tenant_key = hashlib.blake2s(tenant_id.encode("utf-8"), digest_size=5).hexdigest() if tenant_id else "no-tenant"
+    model_part = _prompt_cache_key_part(model.rsplit("/", 1)[-1], fallback="model", max_len=18)
+    agent_part = _prompt_cache_key_part(agent_name, fallback="agent", max_len=14)
+    return f"af:{tenant_key}:{model_part}:{agent_part}"
 
 
 def _is_message_user_role(msg: dict[str, Any]) -> bool:
