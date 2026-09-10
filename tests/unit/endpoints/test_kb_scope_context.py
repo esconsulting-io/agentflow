@@ -1,12 +1,16 @@
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import uuid
 
+from fastapi import HTTPException
 import pytest
 from starlette.requests import Request
 
 from app.endpoints.knowledge_bases import helpers as helpers_module, scope_context as scope_context_module
 from app.endpoints.knowledge_bases.helpers import (
+    get_authorized_kb_for_deletion,
+    get_authorized_kb_from_database,
     knowledge_base_assignment_authorizer,
     visible_knowledge_base_ids,
 )
@@ -17,7 +21,7 @@ from app.endpoints.knowledge_bases.scope_context import (
 )
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
 from framework.plugins.contracts import ScopeRef
-from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
+from framework.services.scoped_resource_binding_service import ScopedResourceBinding, ScopedResourceBindingService
 
 pytestmark = pytest.mark.asyncio
 
@@ -31,6 +35,25 @@ def _path() -> tuple[ScopeRef, ...]:
         ScopeRef(provider="xplor", scope_type="product", scope_id="demo-bms"),
         ScopeRef(provider="xplor", scope_type="hq", scope_id="national"),
         ScopeRef(provider="xplor", scope_type="account", scope_id="downtown"),
+    )
+
+
+def _binding(resource_id: str, scope: ScopeRef | None = None) -> ScopedResourceBinding:
+    owner = scope or _path()[2]
+    return ScopedResourceBinding(
+        id=f"binding-{resource_id}",
+        provider=owner.provider,
+        scope_type=owner.scope_type,
+        scope_id=owner.scope_id,
+        resource_type="knowledge_base",
+        resource_id=resource_id,
+        binding_action="add",
+        binding_document={},
+        inheritance_policy="inherit",
+        included_external_scope_ids=[],
+        excluded_external_scope_ids=[],
+        created_at=None,
+        updated_at=None,
     )
 
 
@@ -60,8 +83,6 @@ class _Session:
 async def test_owner_boundary_allows_inheritance_but_denies_sibling_ancestor_unrelated_and_unknown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    list_bindings = AsyncMock(return_value=[])
-    monkeypatch.setattr(ScopedResourceBindingService, "list_bindings", list_bindings)
     context = KnowledgeBaseScopeContext(authority=KnowledgeBaseScopeAuthority(selected_path=_path()))
 
     inherited = SimpleNamespace(id="hq-kb", owner_scope=_path()[1])
@@ -90,28 +111,46 @@ async def test_owner_boundary_allows_inheritance_but_denies_sibling_ancestor_unr
     assert not await scope_context_allows_knowledge_base(hq_context, descendant_from_hq, manage=False)
     assert not await scope_context_allows_knowledge_base(context, unrelated_hq, manage=False)
     assert not await scope_context_allows_knowledge_base(context, unknown, manage=False)
-    assert list_bindings.await_count == 2
 
 
-async def test_binding_narrows_owner_visibility(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        ScopedResourceBindingService,
-        "list_bindings",
-        AsyncMock(return_value=[SimpleNamespace(binding_action="remove")]),
-    )
-    kb = SimpleNamespace(id="hq-kb", owner_scope=_path()[1])
+async def test_path_binding_narrows_reads_but_not_owner_management() -> None:
+    kb = SimpleNamespace(id="account-kb", owner_scope=_path()[2])
 
     denied = KnowledgeBaseScopeContext(
         authority=KnowledgeBaseScopeAuthority(selected_path=_path()),
         effective_kb_ids=frozenset(),
+        bound_kb_ids=frozenset({"account-kb"}),
     )
     allowed = KnowledgeBaseScopeContext(
         authority=KnowledgeBaseScopeAuthority(selected_path=_path()),
-        effective_kb_ids=frozenset({"hq-kb"}),
+        effective_kb_ids=frozenset({"account-kb"}),
+        bound_kb_ids=frozenset({"account-kb"}),
     )
 
     assert not await scope_context_allows_knowledge_base(denied, kb, manage=False)
+    assert await scope_context_allows_knowledge_base(denied, kb, manage=True)
     assert await scope_context_allows_knowledge_base(allowed, kb, manage=False)
+
+
+async def test_binding_on_unrelated_branch_does_not_narrow_owner_or_sibling_path() -> None:
+    product_kb = SimpleNamespace(id="product-kb", owner_scope=_path()[0])
+    # The resolver includes only bindings on the selected canonical path. A
+    # Downtown-only decision therefore does not appear in either context.
+    product_context = KnowledgeBaseScopeContext(
+        authority=KnowledgeBaseScopeAuthority(selected_path=_path()[:1]),
+        effective_kb_ids=frozenset(),
+        bound_kb_ids=frozenset(),
+    )
+    airport_context = KnowledgeBaseScopeContext(
+        authority=KnowledgeBaseScopeAuthority(
+            selected_path=(*_path()[:2], ScopeRef(provider="xplor", scope_type="account", scope_id="airport"))
+        ),
+        effective_kb_ids=frozenset(),
+        bound_kb_ids=frozenset(),
+    )
+
+    assert await scope_context_allows_knowledge_base(product_context, product_kb, manage=True)
+    assert await scope_context_allows_knowledge_base(airport_context, product_kb, manage=False)
 
 
 async def test_exact_runtime_projection_denies_empty_without_binding_lookup(
@@ -133,18 +172,9 @@ async def test_exact_runtime_projection_denies_empty_without_binding_lookup(
 
 async def test_selected_scope_context_is_resolved_once_per_request(monkeypatch: pytest.MonkeyPatch) -> None:
     selected_path = AsyncMock(return_value=_path())
-    effective = SimpleNamespace(
-        effective_resource_bindings=[SimpleNamespace(resource_type="knowledge_base", resource_id="account-kb")]
-    )
-    get_effective_config = AsyncMock(return_value=effective)
-    list_bindings = AsyncMock(return_value=[SimpleNamespace(resource_type="knowledge_base", resource_id="account-kb")])
+    list_bindings_for_path = AsyncMock(return_value=[_binding("account-kb")])
     monkeypatch.setattr(scope_context_module, "selected_knowledge_base_scope_path", selected_path)
-    monkeypatch.setattr(
-        scope_context_module,
-        "ScopedConfigEffectiveService",
-        lambda: SimpleNamespace(get_effective_config=get_effective_config),
-    )
-    monkeypatch.setattr(ScopedResourceBindingService, "list_bindings", list_bindings)
+    monkeypatch.setattr(ScopedResourceBindingService, "list_bindings_for_path", list_bindings_for_path)
     principal = SimpleNamespace(runtime_scope_path=())
     monkeypatch.setattr(scope_context_module, "has_runtime_scope_context", lambda _principal: False)
     request = _request()
@@ -156,8 +186,27 @@ async def test_selected_scope_context_is_resolved_once_per_request(monkeypatch: 
     assert first.effective_kb_ids == frozenset({"account-kb"})
     assert first.bound_kb_ids == frozenset({"account-kb"})
     selected_path.assert_awaited_once_with(request, principal)
-    get_effective_config.assert_awaited_once_with(provider="xplor", path=_path())
-    list_bindings.assert_awaited_once_with(provider="xplor", resource_type="knowledge_base")
+    list_bindings_for_path.assert_awaited_once_with(
+        provider="xplor",
+        path=_path(),
+        resource_type="knowledge_base",
+    )
+
+
+async def test_selected_scope_context_single_flights_concurrent_loaders(monkeypatch: pytest.MonkeyPatch) -> None:
+    selected_path = AsyncMock(return_value=_path())
+    list_bindings_for_path = AsyncMock(return_value=[])
+    monkeypatch.setattr(scope_context_module, "selected_knowledge_base_scope_path", selected_path)
+    monkeypatch.setattr(ScopedResourceBindingService, "list_bindings_for_path", list_bindings_for_path)
+    monkeypatch.setattr(scope_context_module, "has_runtime_scope_context", lambda _principal: False)
+    request = _request()
+    principal = SimpleNamespace(runtime_scope_path=())
+
+    contexts = await asyncio.gather(*(resolve_knowledge_base_scope_context(request, principal) for _ in range(10)))
+
+    assert all(context is contexts[0] for context in contexts)
+    selected_path.assert_awaited_once()
+    list_bindings_for_path.assert_awaited_once()
 
 
 async def test_bulk_assignment_authorizer_loads_once_and_returns_only_manageable_ids(
@@ -203,9 +252,15 @@ async def test_bulk_assignment_authorizer_loads_once_and_returns_only_manageable
     authorizer = knowledge_base_assignment_authorizer(_request(), SimpleNamespace())
 
     assert authorizer is not None
-    assert await authorizer([local_id]) == {local_id}
+    session.execute.return_value = _Rows([local])
+    one = await authorizer([local_id])
+    assert one.readable_ids == frozenset({local_id})
+    assert one.manageable_ids == frozenset({local_id})
     assert session.execute.await_count == 1
-    assert await authorizer([local_id, sibling_id, inherited_id]) == {local_id}
+    session.execute.return_value = _Rows([local, sibling, inherited])
+    many = await authorizer([local_id, sibling_id, inherited_id])
+    assert many.readable_ids == frozenset({local_id, inherited_id})
+    assert many.manageable_ids == frozenset({local_id})
     assert session.execute.await_count == 2
     assert await visible_knowledge_base_ids(
         _request(),
@@ -220,3 +275,50 @@ async def test_bulk_assignment_authorizer_loads_once_and_returns_only_manageable
     assert "knowledge_bases.owner_scope_id" in statement
     assert "knowledge_bases.config" not in statement
     assert "knowledge_bases.metadata" not in statement
+
+
+async def test_unscoped_assignment_projection_is_a_noop_without_database_io(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kb_id = str(uuid.uuid4())
+    request = _request()
+    monkeypatch.setattr(
+        helpers_module,
+        "resolve_knowledge_base_scope_context",
+        AsyncMock(return_value=KnowledgeBaseScopeContext(authority=None)),
+    )
+    get_database = AsyncMock(side_effect=AssertionError("unscoped projection must not query knowledge bases"))
+    monkeypatch.setattr(helpers_module, "get_database", get_database)
+
+    assert await visible_knowledge_base_ids(request, SimpleNamespace(), [kb_id]) == [kb_id]
+    get_database.assert_not_awaited()
+
+
+@pytest.mark.parametrize("deletion", [False, True])
+async def test_unauthorized_scope_selector_is_rejected_before_kb_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+    deletion: bool,
+) -> None:
+    rejected_scope = AsyncMock(side_effect=HTTPException(status_code=403, detail="scope forbidden"))
+    database_lookup = AsyncMock(side_effect=AssertionError("foreign selector must be rejected before KB lookup"))
+    monkeypatch.setattr(helpers_module, "resolve_knowledge_base_scope_context", rejected_scope)
+    monkeypatch.setattr(helpers_module, "_is_tenant_admin", AsyncMock(return_value=False))
+    monkeypatch.setattr(helpers_module, "get_kb_from_database", database_lookup)
+    monkeypatch.setattr(helpers_module, "load_knowledge_base_without_initialization", database_lookup)
+
+    with pytest.raises(HTTPException) as exc_info:
+        if deletion:
+            await get_authorized_kb_for_deletion(
+                "private-kb-name",
+                SimpleNamespace(),
+                request=_request(),
+            )
+        else:
+            await get_authorized_kb_from_database(
+                "private-kb-name",
+                SimpleNamespace(),
+                request=_request(),
+            )
+
+    assert exc_info.value.status_code == 403
+    database_lookup.assert_not_awaited()

@@ -67,6 +67,7 @@ async def list_knowledge_bases(
 ):
     scope_context = await resolve_knowledge_base_scope_context(request, current_user) if request is not None else None
     scoped_kb_ids: list[str] | None = None
+    path_bound_kb_ids: list[str] | None = None
     owner_scope_keys: list[str] | None = None
     allow_owned_unbound = False
     if scope_context is not None and scope_context.authority is not None:
@@ -76,6 +77,7 @@ async def list_knowledge_bases(
         ]
         if not scope_context.runtime or scope_context.exact_projection:
             scoped_kb_ids = list(scope_context.effective_kb_ids or ())
+        path_bound_kb_ids = list(scope_context.bound_kb_ids or ())
         allow_owned_unbound = not scope_context.runtime
 
     if include_unavailable:
@@ -97,14 +99,10 @@ async def list_knowledge_bases(
             )
         if scoped_kb_ids is not None:
             params["scoped_kb_ids"] = scoped_kb_ids
+            params["path_bound_kb_ids"] = path_bound_kb_ids or []
             scope_clause = "k.id::text = ANY(CAST(:scoped_kb_ids AS text[]))"
             if allow_owned_unbound:
-                where_clause += (
-                    " AND ("
-                    f"{scope_clause} OR NOT EXISTS (SELECT 1 FROM scoped_resource_bindings binding "
-                    "WHERE binding.provider = k.owner_provider "
-                    "AND binding.resource_type = 'knowledge_base' AND binding.resource_id = k.id::text))"
-                )
+                where_clause += f" AND ({scope_clause} OR NOT (k.id::text = ANY(CAST(:path_bound_kb_ids AS text[]))))"
             else:
                 where_clause += f" AND ({scope_clause})"
         if include_unavailable:

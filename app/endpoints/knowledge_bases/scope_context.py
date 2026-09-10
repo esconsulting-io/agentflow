@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,10 +18,11 @@ from framework.execution.scoped_runtime import (
 )
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, scope_refs_from_runtime_path
 from framework.plugins.contracts import ScopeRef
-from framework.services.scoped_config_effective_service import ScopedConfigEffectiveService
+from framework.services.scoped_config_effective_service import compute_effective_resource_bindings
 from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
 
 _REQUEST_STATE_KEY = "_knowledge_base_scope_context"
+_REQUEST_STATE_LOCK_KEY = "_knowledge_base_scope_context_lock"
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,45 +66,57 @@ async def resolve_knowledge_base_scope_context(
     cached = getattr(request.state, _REQUEST_STATE_KEY, None)
     if isinstance(cached, KnowledgeBaseScopeContext):
         return cached
+    lock = getattr(request.state, _REQUEST_STATE_LOCK_KEY, None)
+    if not isinstance(lock, asyncio.Lock):
+        lock = asyncio.Lock()
+        setattr(request.state, _REQUEST_STATE_LOCK_KEY, lock)
 
-    if has_runtime_scope_context(current_user):
-        path = scope_refs_from_runtime_path(current_user.runtime_scope_path)
-        governed = runtime_resource_type_is_governed(current_user, resource_type="knowledge_base")
-        context = KnowledgeBaseScopeContext(
-            authority=KnowledgeBaseScopeAuthority(
-                selected_path=path,
-                deny_all=governed and not path,
-            ),
-            effective_kb_ids=frozenset(runtime_effective_resources(current_user).knowledge_bases or ()),
-            exact_projection=governed,
-            runtime=True,
-        )
-    else:
-        path = await selected_knowledge_base_scope_path(request, current_user)
-        if path is None:
-            # Compatibility mode for unscoped callers. Strict rollout later
-            # requires an explicit product selection as well.
-            context = KnowledgeBaseScopeContext(authority=None)
-        else:
-            effective = await ScopedConfigEffectiveService().get_effective_config(
-                provider=path[0].provider,
-                path=path,
-            )
-            all_bindings = await ScopedResourceBindingService().list_bindings(
-                provider=path[0].provider,
-                resource_type="knowledge_base",
-            )
+    # Multi-KB search authorizes several IDs concurrently. Single-flight the
+    # provider and database work so every loader shares one verified decision.
+    async with lock:
+        cached = getattr(request.state, _REQUEST_STATE_KEY, None)
+        if isinstance(cached, KnowledgeBaseScopeContext):
+            return cached
+
+        if has_runtime_scope_context(current_user):
+            path = scope_refs_from_runtime_path(current_user.runtime_scope_path)
+            governed = runtime_resource_type_is_governed(current_user, resource_type="knowledge_base")
             context = KnowledgeBaseScopeContext(
-                authority=KnowledgeBaseScopeAuthority(selected_path=path),
-                effective_kb_ids=frozenset(
-                    binding.resource_id
-                    for binding in effective.effective_resource_bindings
-                    if binding.resource_type == "knowledge_base"
+                authority=KnowledgeBaseScopeAuthority(
+                    selected_path=path,
+                    deny_all=governed and not path,
                 ),
-                bound_kb_ids=frozenset(binding.resource_id for binding in all_bindings),
+                effective_kb_ids=frozenset(runtime_effective_resources(current_user).knowledge_bases or ()),
+                exact_projection=governed,
+                runtime=True,
             )
-    setattr(request.state, _REQUEST_STATE_KEY, context)
-    return context
+        else:
+            path = await selected_knowledge_base_scope_path(request, current_user)
+            if path is None:
+                # Compatibility mode for unscoped callers. Strict rollout later
+                # requires an explicit product selection as well.
+                context = KnowledgeBaseScopeContext(authority=None)
+            else:
+                path_bindings = await ScopedResourceBindingService().list_bindings_for_path(
+                    provider=path[0].provider,
+                    path=path,
+                    resource_type="knowledge_base",
+                )
+                effective_bindings = compute_effective_resource_bindings(
+                    path_bindings,
+                    leaf_scope=path[-1],
+                )
+                context = KnowledgeBaseScopeContext(
+                    authority=KnowledgeBaseScopeAuthority(selected_path=path),
+                    effective_kb_ids=frozenset(
+                        binding.resource_id
+                        for binding in effective_bindings
+                        if binding.resource_type == "knowledge_base"
+                    ),
+                    bound_kb_ids=frozenset(binding.resource_id for binding in path_bindings),
+                )
+        setattr(request.state, _REQUEST_STATE_KEY, context)
+        return context
 
 
 async def scope_context_allows_knowledge_base(
@@ -122,6 +136,10 @@ async def scope_context_allows_knowledge_base(
     )
     if not owner_allowed:
         return False
+    if manage:
+        # Distribution bindings can hide a KB from reads, but its immutable
+        # owner must retain management authority to repair or remove them.
+        return True
 
     kb_id = str(getattr(kb, "id", ""))
     effective_ids = context.effective_kb_ids or frozenset()
@@ -133,12 +151,7 @@ async def scope_context_allows_knowledge_base(
     # from their owner; ownerless rows were already denied above.
     if context.bound_kb_ids is not None:
         return kb_id not in context.bound_kb_ids or kb_id in effective_ids
-    bindings = await ScopedResourceBindingService().list_bindings(
-        provider=owner_scope.provider,
-        resource_type="knowledge_base",
-        resource_id=kb_id,
-    )
-    return not bindings or kb_id in effective_ids
+    return True
 
 
 def foreign_knowledge_base(kb_id: str) -> HTTPException:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any, NotRequired, TypedDict
 import uuid
 
@@ -10,7 +11,16 @@ import sqlalchemy as sa
 
 from framework.database.migration_models import AgentKnowledgeBases, KnowledgeBaseModel
 
-KnowledgeBaseAssignmentAuthorizer = Callable[[list[str]], Awaitable[set[str]]]
+
+@dataclass(frozen=True, slots=True)
+class KnowledgeBaseAssignmentAuthorization:
+    """Scope decisions for one batched assignment projection."""
+
+    readable_ids: frozenset[str]
+    manageable_ids: frozenset[str]
+
+
+KnowledgeBaseAssignmentAuthorizer = Callable[[list[str]], Awaitable[KnowledgeBaseAssignmentAuthorization]]
 
 
 class KnowledgeBaseAssignmentAuthorizerKwargs(TypedDict):
@@ -143,13 +153,30 @@ async def validate_knowledge_base_ids(
         }
         if authorize_assignment is not None:
             candidates = list(dict.fromkeys([*validated, *sorted(retained)]))
-            authorized = await authorize_assignment(candidates)
-            denied_by_owner_scope = [kb_id for kb_id in validated if kb_id not in retained and kb_id not in authorized]
+            authorization = await authorize_assignment(candidates)
+            denied_by_owner_scope = [
+                kb_id for kb_id in validated if kb_id not in retained and kb_id not in authorization.manageable_ids
+            ]
             if denied_by_owner_scope:
                 raise ValueError(
                     "Knowledge base ids are unavailable in this selected scope: " + ", ".join(denied_by_owner_scope)
                 )
-            retained_denied.update(kb_id for kb_id in retained if kb_id not in authorized)
+            denied_visible_removals = [
+                kb_id
+                for kb_id in sorted(retained)
+                if kb_id not in seen
+                and kb_id in authorization.readable_ids
+                and kb_id not in authorization.manageable_ids
+            ]
+            if denied_visible_removals:
+                raise ValueError(
+                    "Knowledge base assignments cannot be removed from an inherited scope: "
+                    + ", ".join(denied_visible_removals)
+                )
+            # Preserve only assignments the selected scope cannot even read.
+            # They were omitted from the projected response and must not be
+            # detached by a full-form edit that could not include them.
+            retained_denied.update(kb_id for kb_id in retained if kb_id not in authorization.readable_ids)
         denied_by_runtime_scope = [
             kb_id
             for kb_id in validated

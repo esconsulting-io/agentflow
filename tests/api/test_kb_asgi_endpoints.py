@@ -152,11 +152,9 @@ class FakeSession:
                 ]
             if params and "scoped_kb_ids" in params:
                 scoped_kb_ids = {str(kb_id) for kb_id in params["scoped_kb_ids"]}
-                include_legacy_unbound = "or not exists" in statement_lower
+                path_bound_kb_ids = {str(kb_id) for kb_id in params.get("path_bound_kb_ids", [])}
                 records = [
-                    record
-                    for record in records
-                    if record.id in scoped_kb_ids or (include_legacy_unbound and record.id not in self._bound_kb_ids)
+                    record for record in records if record.id in scoped_kb_ids or record.id not in path_bound_kb_ids
                 ]
             if params and "owner_scope_keys" in params:
                 owner_scope_keys = {str(value) for value in params["owner_scope_keys"]}
@@ -1421,7 +1419,7 @@ async def test_selected_scope_catalog_matches_real_product_hq_account_binding_in
     ]
     fake_db = FakeDatabase(records=records, agent_rows=[], bound_kb_ids={record.id for record in records})
     paths = {name: tuple(ScopeRef(**segment) for segment in raw_path) for name, raw_path in fixture["paths"].items()}
-    effective_service = _fixture_effective_service({policy["id"]: policy["owner"] for policy in policies})
+    _install_fixture_scope_services(monkeypatch, {policy["id"]: policy["owner"] for policy in policies})
 
     async def resolve_selected_scope(*, provider_id: str, scope_type: str, scope_id: str, **_kwargs):
         path = next(path for path in paths.values() if path[-1].scope_id == scope_id)
@@ -1433,16 +1431,6 @@ async def test_selected_scope_catalog_matches_real_product_hq_account_binding_in
         return path
 
     monkeypatch.setattr(knowledge_base_scope_context, "require_resolved_scope_leaf", resolve_selected_scope)
-    monkeypatch.setattr(
-        knowledge_base_scope_context,
-        "ScopedConfigEffectiveService",
-        lambda: effective_service,
-    )
-    monkeypatch.setattr(
-        ScopedResourceBindingService,
-        "list_bindings",
-        AsyncMock(return_value=[SimpleNamespace(resource_id=record.id) for record in records]),
-    )
     monkeypatch.setattr(list_get_endpoints, "get_database", AsyncMock(return_value=fake_db))
 
     marker_by_id = {policy["id"]: policy["marker"] for policy in policies}
@@ -1478,6 +1466,55 @@ async def test_selected_scope_catalog_matches_real_product_hq_account_binding_in
         app.dependency_overrides.pop(get_current_user, None)
 
 
+async def test_selected_account_catalog_ignores_binding_on_unrelated_branch(
+    monkeypatch: pytest.MonkeyPatch,
+    admin_user: AuthenticatedPrincipal,
+) -> None:
+    """A Downtown-only binding cannot hide a product KB from Airport."""
+    fixture = _kb_isolation_fixture()
+    isolation = fixture["knowledgeBaseIsolation"]
+    product_policy = next(policy for policy in isolation["policies"] if policy["marker"] == "PRODUCT_GLOBAL_BLUE")
+    product_kb = FakeKnowledgeBaseRecord(
+        id=product_policy["id"],
+        name=product_policy["name"],
+        description=product_policy["marker"],
+        is_public=True,
+        owner_provider=product_policy["owner"]["provider"],
+        owner_scope_type=product_policy["owner"]["scope_type"],
+        owner_scope_id=product_policy["owner"]["scope_id"],
+    )
+    airport_path = tuple(ScopeRef(**segment) for segment in fixture["paths"]["airport"])
+    list_path_bindings = AsyncMock(return_value=[])
+    fake_db = FakeDatabase(records=[product_kb], agent_rows=[])
+    monkeypatch.setattr(
+        knowledge_base_scope_context,
+        "require_resolved_scope_leaf",
+        AsyncMock(return_value=airport_path),
+    )
+    monkeypatch.setattr(ScopedResourceBindingService, "list_bindings_for_path", list_path_bindings)
+    monkeypatch.setattr(list_get_endpoints, "get_database", AsyncMock(return_value=fake_db))
+
+    try:
+        _set_dependency_override(get_current_user, admin_user)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.get(
+                "/api/v1/knowledge-bases",
+                headers=_selected_scope_headers(scope_id=airport_path[-1].scope_id),
+            )
+
+        assert response.status_code == 200, response.text
+        assert {item["id"] for item in response.json()} == {product_kb.id}
+        assert fake_db.session.params[-1]["path_bound_kb_ids"] == []
+        list_path_bindings.assert_awaited_once_with(
+            provider="xplor",
+            path=airport_path,
+            resource_type="knowledge_base",
+        )
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
 async def test_selected_account_catalog_excludes_ownerless_legacy_knowledge_base(
     monkeypatch: pytest.MonkeyPatch,
     admin_user: AuthenticatedPrincipal,
@@ -1499,17 +1536,7 @@ async def test_selected_account_catalog_excludes_ownerless_legacy_knowledge_base
         for policy in (selected_policy, legacy_policy)
     ]
     fake_db = FakeDatabase(records=records, agent_rows=[], bound_kb_ids={selected_policy["id"]})
-    effective_service = _fixture_effective_service({selected_policy["id"]: selected_policy["owner"]})
-    monkeypatch.setattr(
-        knowledge_base_scope_context,
-        "ScopedConfigEffectiveService",
-        lambda: effective_service,
-    )
-    monkeypatch.setattr(
-        ScopedResourceBindingService,
-        "list_bindings",
-        AsyncMock(return_value=[SimpleNamespace(resource_id=selected_policy["id"])]),
-    )
+    _install_fixture_scope_services(monkeypatch, {selected_policy["id"]: selected_policy["owner"]})
     monkeypatch.setattr(list_get_endpoints, "get_database", AsyncMock(return_value=fake_db))
     monkeypatch.setattr(
         knowledge_base_scope_context,

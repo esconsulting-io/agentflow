@@ -8,6 +8,7 @@ from sqlalchemy.dialects import postgresql
 
 from framework.context.tool_context import clear_context, set_auth_principal
 from framework.services.knowledge_base_assignments import (
+    KnowledgeBaseAssignmentAuthorization,
     runtime_visible_knowledge_base_ids,
     validate_knowledge_base_ids,
 )
@@ -127,7 +128,12 @@ async def test_existing_registration_can_retain_an_unavailable_knowledge_base() 
 async def test_selected_scope_authorizes_every_new_assignment() -> None:
     knowledge_base_id = uuid.uuid4()
     session = _SequencedSession([[], [knowledge_base_id]])
-    authorize = AsyncMock(return_value={str(knowledge_base_id)})
+    authorize = AsyncMock(
+        return_value=KnowledgeBaseAssignmentAuthorization(
+            readable_ids=frozenset({str(knowledge_base_id)}),
+            manageable_ids=frozenset({str(knowledge_base_id)}),
+        )
+    )
 
     result = await validate_knowledge_base_ids(
         _Database(session),
@@ -144,7 +150,12 @@ async def test_selected_scope_authorizes_every_new_assignment() -> None:
 async def test_selected_scope_preserves_retained_assignment_that_is_no_longer_authorized() -> None:
     knowledge_base_id = uuid.uuid4()
     session = _SequencedSession([[knowledge_base_id], [knowledge_base_id]])
-    authorize = AsyncMock(return_value=set())
+    authorize = AsyncMock(
+        return_value=KnowledgeBaseAssignmentAuthorization(
+            readable_ids=frozenset(),
+            manageable_ids=frozenset(),
+        )
+    )
 
     result = await validate_knowledge_base_ids(
         _Database(session),
@@ -167,7 +178,32 @@ async def test_selected_scope_rejects_new_unauthorized_assignment() -> None:
             _Database(session),
             [str(knowledge_base_id)],
             agent_id="agent-1",
-            authorize_assignment=AsyncMock(return_value=set()),
+            authorize_assignment=AsyncMock(
+                return_value=KnowledgeBaseAssignmentAuthorization(
+                    readable_ids=frozenset(),
+                    manageable_ids=frozenset(),
+                )
+            ),
+        )
+
+
+@pytest.mark.asyncio
+async def test_selected_scope_rejects_removal_of_visible_inherited_assignment() -> None:
+    knowledge_base_id = uuid.uuid4()
+    session = _SequencedSession([[knowledge_base_id]])
+    authorize = AsyncMock(
+        return_value=KnowledgeBaseAssignmentAuthorization(
+            readable_ids=frozenset({str(knowledge_base_id)}),
+            manageable_ids=frozenset(),
+        )
+    )
+
+    with pytest.raises(ValueError, match="cannot be removed from an inherited scope"):
+        await validate_knowledge_base_ids(
+            _Database(session),
+            [],
+            agent_id="agent-1",
+            authorize_assignment=authorize,
         )
 
 
