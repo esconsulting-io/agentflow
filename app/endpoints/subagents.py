@@ -776,7 +776,7 @@ async def create_sub_agent(
                 if request.block_mutations is not None
                 else None
             ),
-            authorize_kb_assignment=knowledge_base_assignment_authorizer(http_request, current_user),
+            authorize_kb_assignment=await knowledge_base_assignment_authorizer(http_request, current_user),
         )
     except LookupError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
@@ -968,7 +968,7 @@ async def update_sub_agent(
             agent_id=subagent_id,
             updates=updates,
             parent_agent_id=id,
-            authorize_kb_assignment=knowledge_base_assignment_authorizer(http_request, current_user),
+            authorize_kb_assignment=await knowledge_base_assignment_authorizer(http_request, current_user),
         )
     except PermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e)) from e

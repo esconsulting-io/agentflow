@@ -748,6 +748,7 @@ def prompt_api_harness(monkeypatch):
         agent_name: str,
         requested_kb_ids: list[str] | None,
         current_user: AuthenticatedPrincipal,
+        http_request: Any | None = None,
     ) -> list[str] | None:
         return None if requested_kb_ids is None else list(requested_kb_ids)
 
@@ -1950,6 +1951,7 @@ async def test_full_prompt_preview_binds_catalog_scoping_before_dynamic_blocks(p
         agent_name: str,
         requested_kb_ids: list[str] | None,
         current_user: AuthenticatedPrincipal,
+        http_request: Any | None = None,
     ) -> list[str] | None:
         return ["kb-allowed"]
 
@@ -2080,6 +2082,7 @@ async def test_full_prompt_preview_uses_agent_scoped_kbs(prompt_api_harness, mon
         agent_name: str,
         requested_kb_ids: list[str] | None,
         current_user: AuthenticatedPrincipal,
+        http_request: Any | None = None,
     ) -> list[str] | None:
         assert agent_db_id == agent_id
         assert agent_name == "PromptAgent"

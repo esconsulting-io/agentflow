@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any
 import uuid
 
-from fastapi import Depends, Header, HTTPException, Path, Security
+from fastapi import Depends, Header, HTTPException, Path, Request as HTTPRequest, Security
 from fastapi.security import HTTPAuthorizationCredentials
 
 from app.endpoints.chat_preparation import (
@@ -673,6 +673,7 @@ async def run_tool_directly(
 @router.post("/{id}/subagents/{subagent_id}/run", name="run_sub_agent")
 async def run_sub_agent_directly(
     request: SubAgentCallRequest,
+    http_request: HTTPRequest = None,  # type: ignore[assignment]
     id: str = Path(..., description="The agent ID"),
     subagent_id: str = Path(..., description="The sub-agent ID"),
     current_user: AuthenticatedPrincipal = Security(
@@ -881,6 +882,7 @@ async def run_sub_agent_directly(
             agent_name=sub_agent.name,
             requested_kb_ids=request.knowledge_bases,
             current_user=current_user,
+            http_request=http_request,
         )
         if allowed_kb_ids is not None:
             set_knowledge_bases(allowed_kb_ids)

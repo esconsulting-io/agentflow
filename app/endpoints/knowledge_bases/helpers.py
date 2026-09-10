@@ -59,24 +59,27 @@ def request_scope_kwargs(request: Request | None) -> RequestScopeKwargs:
     return {"request": request} if request is not None else {}
 
 
-def _knowledge_base_scope_authorizer(
+async def _knowledge_base_scope_authorizer(
     request: Request | None,
     current_user: AuthenticatedPrincipal,
 ) -> KnowledgeBaseAssignmentAuthorizer | None:
     """Build a batched owner/binding guard from the direct-route authority."""
     if request is None:
         return None
+    scope_context = await resolve_knowledge_base_scope_context(request, current_user)
 
-    async def authorize(kb_ids: list[str]) -> KnowledgeBaseAssignmentAuthorization:
+    async def authorize(
+        kb_ids: list[str],
+        session: Any | None = None,
+    ) -> KnowledgeBaseAssignmentAuthorization:
         if not kb_ids:
             return KnowledgeBaseAssignmentAuthorization(frozenset(), frozenset())
-        scope_context = await resolve_knowledge_base_scope_context(request, current_user)
         if scope_context.authority is None:
             unscoped_ids = frozenset(kb_ids)
             return KnowledgeBaseAssignmentAuthorization(unscoped_ids, unscoped_ids)
-        db = await get_database()
-        async with db.async_session_factory() as session:
-            rows = await session.execute(
+
+        async def project(active_session: Any) -> KnowledgeBaseAssignmentAuthorization:
+            rows = await active_session.execute(
                 sa.select(
                     KnowledgeBaseModel.id,
                     KnowledgeBaseModel.owner_provider,
@@ -88,35 +91,41 @@ def _knowledge_base_scope_authorizer(
                 )
             )
             knowledge_bases = rows.all()
-        readable_ids: set[str] = set()
-        manageable_ids: set[str] = set()
-        for kb in knowledge_bases:
-            projection = _KnowledgeBaseOwnerProjection(
-                id=str(kb.id),
-                owner_scope=owner_scope_from_columns(
-                    kb.owner_provider,
-                    kb.owner_scope_type,
-                    kb.owner_scope_id,
-                ),
+            readable_ids: set[str] = set()
+            manageable_ids: set[str] = set()
+            for kb in knowledge_bases:
+                projection = _KnowledgeBaseOwnerProjection(
+                    id=str(kb.id),
+                    owner_scope=owner_scope_from_columns(
+                        kb.owner_provider,
+                        kb.owner_scope_type,
+                        kb.owner_scope_id,
+                    ),
+                )
+                if await scope_context_allows_knowledge_base(scope_context, projection, manage=False):
+                    readable_ids.add(projection.id)
+                if await scope_context_allows_knowledge_base(scope_context, projection, manage=True):
+                    manageable_ids.add(projection.id)
+            return KnowledgeBaseAssignmentAuthorization(
+                readable_ids=frozenset(readable_ids),
+                manageable_ids=frozenset(manageable_ids),
             )
-            if await scope_context_allows_knowledge_base(scope_context, projection, manage=False):
-                readable_ids.add(projection.id)
-            if await scope_context_allows_knowledge_base(scope_context, projection, manage=True):
-                manageable_ids.add(projection.id)
-        return KnowledgeBaseAssignmentAuthorization(
-            readable_ids=frozenset(readable_ids),
-            manageable_ids=frozenset(manageable_ids),
-        )
+
+        if session is not None:
+            return await project(session)
+        db = await get_database()
+        async with db.async_session_factory() as owned_session:
+            return await project(owned_session)
 
     return authorize
 
 
-def knowledge_base_assignment_authorizer(
+async def knowledge_base_assignment_authorizer(
     request: Request | None,
     current_user: AuthenticatedPrincipal,
 ) -> KnowledgeBaseAssignmentAuthorizer | None:
     """Build a batched management guard for durable KB assignments."""
-    return _knowledge_base_scope_authorizer(request, current_user)
+    return await _knowledge_base_scope_authorizer(request, current_user)
 
 
 async def visible_knowledge_base_ids(
@@ -125,10 +134,10 @@ async def visible_knowledge_base_ids(
     kb_ids: list[str],
 ) -> list[str]:
     """Project assigned IDs through selected/runtime read authority in one query."""
-    authorizer = _knowledge_base_scope_authorizer(request, current_user)
+    authorizer = await _knowledge_base_scope_authorizer(request, current_user)
     if authorizer is None or not kb_ids:
         return kb_ids
-    authorization = await authorizer(list(dict.fromkeys(kb_ids)))
+    authorization = await authorizer(list(dict.fromkeys(kb_ids)), None)
     return [kb_id for kb_id in kb_ids if kb_id in authorization.readable_ids]
 
 

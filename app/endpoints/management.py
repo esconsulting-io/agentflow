@@ -1512,7 +1512,7 @@ async def patch_agent_config(
     response = await _apply_agent_config_updates(
         id,
         config_update,
-        authorize_kb_assignment=knowledge_base_assignment_authorizer(http_request, current_user),
+        authorize_kb_assignment=await knowledge_base_assignment_authorizer(http_request, current_user),
     )
     response.kb_ids = await visible_knowledge_base_ids(http_request, current_user, response.kb_ids)
     await record_audit_event(

@@ -244,24 +244,24 @@ async def test_bulk_assignment_authorizer_loads_once_and_returns_only_manageable
         "resolve_knowledge_base_scope_context",
         AsyncMock(return_value=context),
     )
-    monkeypatch.setattr(
-        helpers_module,
-        "get_database",
-        AsyncMock(return_value=SimpleNamespace(async_session_factory=lambda: session)),
-    )
-    authorizer = knowledge_base_assignment_authorizer(_request(), SimpleNamespace())
+    get_database = AsyncMock(return_value=SimpleNamespace(async_session_factory=lambda: session))
+    monkeypatch.setattr(helpers_module, "get_database", get_database)
+    authorizer = await knowledge_base_assignment_authorizer(_request(), SimpleNamespace())
 
     assert authorizer is not None
     session.execute.return_value = _Rows([local])
-    one = await authorizer([local_id])
+    one = await authorizer([local_id], session)
     assert one.readable_ids == frozenset({local_id})
     assert one.manageable_ids == frozenset({local_id})
     assert session.execute.await_count == 1
     session.execute.return_value = _Rows([local, sibling, inherited])
-    many = await authorizer([local_id, sibling_id, inherited_id])
+    many = await authorizer([local_id, sibling_id, inherited_id], session)
     assert many.readable_ids == frozenset({local_id, inherited_id})
     assert many.manageable_ids == frozenset({local_id})
     assert session.execute.await_count == 2
+    # A validator-owned transaction supplies its active session, so assignment
+    # authorization never checks out a second pooled connection while locked.
+    get_database.assert_not_awaited()
     assert await visible_knowledge_base_ids(
         _request(),
         SimpleNamespace(),

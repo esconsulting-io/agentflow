@@ -3,9 +3,9 @@
 import asyncio
 from typing import Any
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
-from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
+from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database, request_scope_kwargs
 from app.endpoints.shared import logger
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.connection import get_database
@@ -18,6 +18,7 @@ async def resolve_requested_agent_knowledge_base_scope(
     agent_name: str,
     requested_kb_ids: list[str] | None,
     current_user: AuthenticatedPrincipal,
+    http_request: Request | None = None,
 ) -> list[str] | None:
     """Resolve a request KB scope while preserving allowlist semantics.
 
@@ -34,6 +35,7 @@ async def resolve_requested_agent_knowledge_base_scope(
         agent_name=agent_name,
         requested_kb_ids=requested,
         current_user=current_user,
+        http_request=http_request,
     )
 
 
@@ -44,6 +46,7 @@ async def resolve_agent_knowledge_base_scope(
     agent_name: str,
     requested_kb_ids: list[str] | None,
     current_user: AuthenticatedPrincipal,
+    http_request: Request | None = None,
 ) -> list[str] | None:
     """Return requested KB IDs after verifying assignment and caller read access."""
     requested = requested_kb_ids
@@ -78,6 +81,7 @@ async def resolve_agent_knowledge_base_scope(
                 kb_id,
                 current_user,
                 require_available=True,
+                **request_scope_kwargs(http_request),
             )
             for kb_id in requested
         )

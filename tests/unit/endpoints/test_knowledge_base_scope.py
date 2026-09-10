@@ -2,6 +2,7 @@ import asyncio
 
 from fastapi import HTTPException
 import pytest
+from starlette.requests import Request
 
 from app.endpoints import knowledge_base_scope
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
@@ -22,13 +23,17 @@ class _FakeDb:
 
 @pytest.mark.asyncio
 async def test_agent_kb_scope_requires_caller_read_access(monkeypatch):
+    http_request = Request({"type": "http", "method": "POST", "path": "/", "headers": [], "state": {}})
+
     async def deny_private_kb(
         _kb_id: str,
         _current_user: AuthenticatedPrincipal,
         *,
         require_available: bool,
+        request: Request,
     ):
         assert require_available is True
+        assert request is http_request
         raise HTTPException(status_code=404, detail="Knowledge base not found")
 
     monkeypatch.setattr(knowledge_base_scope, "get_authorized_kb_from_database", deny_private_kb)
@@ -40,6 +45,7 @@ async def test_agent_kb_scope_requires_caller_read_access(monkeypatch):
             agent_name="MainAgent",
             requested_kb_ids=["private-kb"],
             current_user=_user("auth0|not-owner"),
+            http_request=http_request,
         )
 
     assert exc_info.value.status_code == 404

@@ -20,7 +20,7 @@ class KnowledgeBaseAssignmentAuthorization:
     manageable_ids: frozenset[str]
 
 
-KnowledgeBaseAssignmentAuthorizer = Callable[[list[str]], Awaitable[KnowledgeBaseAssignmentAuthorization]]
+KnowledgeBaseAssignmentAuthorizer = Callable[[list[str], Any | None], Awaitable[KnowledgeBaseAssignmentAuthorization]]
 
 
 class KnowledgeBaseAssignmentAuthorizerKwargs(TypedDict):
@@ -153,7 +153,7 @@ async def validate_knowledge_base_ids(
         }
         if authorize_assignment is not None:
             candidates = list(dict.fromkeys([*validated, *sorted(retained)]))
-            authorization = await authorize_assignment(candidates)
+            authorization = await authorize_assignment(candidates, active_session)
             denied_by_owner_scope = [
                 kb_id for kb_id in validated if kb_id not in retained and kb_id not in authorization.manageable_ids
             ]

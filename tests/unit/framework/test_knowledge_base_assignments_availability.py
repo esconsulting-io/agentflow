@@ -143,7 +143,7 @@ async def test_selected_scope_authorizes_every_new_assignment() -> None:
     )
 
     assert result == [str(knowledge_base_id)]
-    authorize.assert_awaited_once_with([str(knowledge_base_id)])
+    authorize.assert_awaited_once_with([str(knowledge_base_id)], session)
 
 
 @pytest.mark.asyncio
@@ -165,7 +165,7 @@ async def test_selected_scope_preserves_retained_assignment_that_is_no_longer_au
     )
 
     assert result == [str(knowledge_base_id)]
-    authorize.assert_awaited_once_with([str(knowledge_base_id)])
+    authorize.assert_awaited_once_with([str(knowledge_base_id)], session)
 
 
 @pytest.mark.asyncio

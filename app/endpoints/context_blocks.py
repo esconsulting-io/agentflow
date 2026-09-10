@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Depends, Path, Query
+from fastapi import APIRouter, Body, Depends, Path, Query, Request as HTTPRequest
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -206,6 +206,7 @@ async def _bind_context_block_runtime(
     current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
     request: ContextBlocksBuildRequest,
+    http_request: HTTPRequest | None = None,
 ) -> None:
     await set_request_tool_context(current_user=current_user, credentials=credentials)
     user_settings = await _load_user_settings(current_user.user_id)
@@ -229,6 +230,7 @@ async def _bind_context_block_runtime(
         agent_name=agent.name,
         requested_kb_ids=request.knowledge_bases,
         current_user=current_user,
+        http_request=http_request,
     )
     if allowed_kb_ids is not None:
         set_knowledge_bases(allowed_kb_ids)
@@ -331,6 +333,7 @@ async def _build_context_blocks_response(
     current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
     request: ContextBlocksBuildRequest,
+    http_request: HTTPRequest | None = None,
     preload_only: bool = False,
 ) -> dict[str, Any]:
     agent = await get_agent_by_id(agent_id)
@@ -342,6 +345,7 @@ async def _build_context_blocks_response(
         current_user=current_user,
         credentials=credentials,
         request=request,
+        http_request=http_request,
     )
 
     registrations = _session_registrations(
@@ -431,6 +435,7 @@ async def build_context_blocks(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
     request: ContextBlocksBuildRequest = Body(default_factory=ContextBlocksBuildRequest),
+    http_request: HTTPRequest = None,  # type: ignore[assignment]
 ):
     """Build session context blocks for an agent.
 
@@ -442,6 +447,7 @@ async def build_context_blocks(
         current_user=current_user,
         credentials=credentials,
         request=request,
+        http_request=http_request,
     )
 
 
@@ -456,6 +462,7 @@ async def preload_context_blocks(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
     request: ContextBlocksBuildRequest = Body(default_factory=ContextBlocksBuildRequest),
+    http_request: HTTPRequest = None,  # type: ignore[assignment]
 ):
     """Preload cacheable conversation context blocks for an agent with per-block status.
 
@@ -468,5 +475,6 @@ async def preload_context_blocks(
         current_user=current_user,
         credentials=credentials,
         request=request,
+        http_request=http_request,
         preload_only=True,
     )

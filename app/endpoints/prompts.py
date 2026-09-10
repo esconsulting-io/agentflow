@@ -10,7 +10,7 @@ import contextlib
 from typing import Any, Awaitable, cast
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request as HTTPRequest
 from fastapi.security import HTTPAuthorizationCredentials
 import litellm
 
@@ -656,6 +656,7 @@ async def get_prompt_preview(
 @router.post("/{id}/prompts/full-preview", response_model=SystemPromptPreviewResponse)
 async def preview_system_prompt(
     request: SystemPromptPreviewRequest,
+    http_request: HTTPRequest = None,  # type: ignore[assignment]
     id: str = Path(..., description="The agent ID"),
     current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
@@ -667,12 +668,14 @@ async def preview_system_prompt(
         agent=agent,
         current_user=current_user,
         credentials=credentials,
+        http_request=http_request,
     )
 
 
 @router.post("/prompts/prospective-full-preview", response_model=SystemPromptPreviewResponse)
 async def preview_prospective_system_prompt(
     request: ProspectiveSystemPromptPreviewRequest,
+    http_request: HTTPRequest = None,  # type: ignore[assignment]
     current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> SystemPromptPreviewResponse:
@@ -770,6 +773,7 @@ async def preview_prospective_system_prompt(
         agent=agent,
         current_user=current_user,
         credentials=credentials,
+        http_request=http_request,
         prospective_agent=request,
         prospective_context_blocks=prospective_context_blocks,
     )
@@ -782,6 +786,7 @@ async def _preview_system_prompt_for_agent(
     agent: Agent,
     current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
+    http_request: HTTPRequest | None = None,
     prospective_agent: ProspectiveSystemPromptPreviewRequest | None = None,
     prospective_context_blocks: dict[str, str] | None = None,
 ) -> SystemPromptPreviewResponse:
@@ -835,6 +840,7 @@ async def _preview_system_prompt_for_agent(
                 agent_name=agent.name,
                 requested_kb_ids=request.knowledge_bases,
                 current_user=current_user,
+                http_request=http_request,
             )
 
             if request.skills is not None:
@@ -1357,6 +1363,7 @@ async def preview_subagent_system_prompt(
     request: SystemPromptPreviewRequest,
     id: str,
     subagent_id: str,
+    http_request: HTTPRequest = None,  # type: ignore[assignment]
     current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> SystemPromptPreviewResponse:
@@ -1368,4 +1375,5 @@ async def preview_subagent_system_prompt(
         agent=sub_agent,
         current_user=current_user,
         credentials=credentials,
+        http_request=http_request,
     )

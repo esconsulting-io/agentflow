@@ -1,8 +1,9 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 from fastapi import HTTPException
 import pytest
+from starlette.requests import Request
 
 from app.endpoints import knowledge_bases_catalog as catalog, shared as shared_endpoint
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
@@ -84,6 +85,28 @@ async def test_agent_kb_listing_hides_signed_scope_denials(monkeypatch: pytest.M
     result = await catalog.get_agent_knowledge_bases(id="MainAgent", current_user=_scoped_user())
 
     assert result == []
+
+
+@pytest.mark.asyncio
+async def test_agent_kb_listing_uses_batched_owner_projection_for_selected_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    request = Request({"type": "http", "method": "GET", "path": "/", "headers": [], "state": {}})
+    kb = KnowledgeBase(id="kb-local", name="Local", description="Account-owned")
+    visible = AsyncMock(return_value=[kb.id])
+    monkeypatch.setattr(catalog, "get_agent_by_id", AsyncMock(return_value=_agent()))
+    monkeypatch.setattr(catalog, "get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr(catalog, "list_knowledge_bases", AsyncMock(return_value=[kb]))
+    monkeypatch.setattr(catalog, "visible_knowledge_base_ids", visible)
+
+    result = await catalog.get_agent_knowledge_bases(
+        request=request,
+        id="MainAgent",
+        current_user=_user(admin=True),
+    )
+
+    assert result == [{"id": kb.id, "name": kb.name, "description": kb.description}]
+    visible.assert_awaited_once_with(request, ANY, [kb.id])
 
 
 @pytest.mark.asyncio

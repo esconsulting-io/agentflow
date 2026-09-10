@@ -2331,6 +2331,7 @@ async def chat_with_agent(
         id=id,
         current_user=current_user,
         credentials=credentials,
+        http_request=http_request,
         allow_root_agent_switch=True,
         request_started_at=(
             http_request.scope.get(REQUEST_RECEIVED_AT_SCOPE_KEY) if http_request is not None else None
@@ -2532,6 +2533,7 @@ async def _chat_with_agent_impl(
     id: str,
     current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
+    http_request: StarletteRequest | None = None,
     machine_scope_overrides: tuple[str, ...] | None = None,
     eval_fixture_set: str | None = None,
     eval_guardrails_enabled: bool | None = None,
@@ -2630,6 +2632,7 @@ async def _chat_with_agent_impl(
                 agent_name=agent.name,
                 requested_kb_ids=request.knowledge_bases,
                 current_user=current_user,
+                http_request=http_request,
             )
         )
         artifact_types_task = asyncio.create_task(prime_tenant_artifact_types_best_effort(current_user.tenant_name))
