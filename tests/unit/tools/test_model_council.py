@@ -345,6 +345,48 @@ async def test_member_turn_fallback_ignores_reasoning_deltas():
     assert text == "Visible member answer."
 
 
+async def test_member_turn_inherits_kb_selection_and_owner_authority():
+    from framework.context.tool_context import clear_context, set_knowledge_base_scope, set_knowledge_bases
+    from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+    from framework.models.executable import Event, EventType
+    from framework.plugins.contracts import ScopeRef
+    from tools.internal.model_council import _run_member_turn_with_model
+
+    projection = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(
+            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),),
+        ),
+    )
+    captured_contexts = []
+
+    async def _debater_events(self, **kwargs):  # noqa: ARG001
+        captured_contexts.append(kwargs["request_context"])
+        yield Event(type=EventType.END, call_id="sub", parent_call_id=_CALL_ID, content={"result": "Scoped"})
+
+    set_knowledge_bases(["kb-a"])
+    set_knowledge_base_scope(projection)
+    try:
+        with (
+            patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+            patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
+        ):
+            text, error = await _run_member_turn_with_model(
+                model="anthropic/claude-opus-4-6",
+                message="Debate this.",
+                conversation_id=None,
+                message_id=None,
+                parent_call_id=_CALL_ID,
+                cancellation_token=None,
+            )
+    finally:
+        clear_context()
+
+    assert error is None
+    assert text == "Scoped"
+    assert captured_contexts[0].knowledge_bases == ["kb-a"]
+    assert captured_contexts[0].knowledge_base_scope == projection
+
+
 async def test_model_council_llm_calls_use_long_tool_request_timeout():
     from tools.internal import model_council as council_module
 
