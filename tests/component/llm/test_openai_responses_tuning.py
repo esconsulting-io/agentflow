@@ -1,4 +1,4 @@
-"""Unit tests for the OpenAI/xAI Responses API parameter tuning PR.
+"""Unit tests for OpenAI/xAI Responses API and prompt-cache parameter tuning.
 
 Covers:
 
@@ -7,6 +7,7 @@ Covers:
 - ``service_tier`` plumbing through ``create_chat_completion``
 - Cache routing/retention reaches both dispatch APIs; unsupported models omit retention
 - OpenRouter cache routing reaches the pinned LiteLLM adapter
+- xAI prompt-cache routing through chat-completions and Responses adapters
 - ``AGENTFLOW_CHAT_SERVICE_TIER`` / ``AGENTFLOW_BACKGROUND_SERVICE_TIER``
   env-var resolution with validation + warn-once fallback
 """
@@ -16,6 +17,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 import contextlib
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -23,12 +25,13 @@ import litellm
 from litellm.llms.openrouter.chat.transformation import OpenrouterConfig
 import pytest
 
-from framework.context.tool_context import clear_context, set_agent_name
+from framework.context.tool_context import clear_context, set_agent_name, set_conversation_id
 from framework.llm import service_tier as service_tier_module
 from framework.llm._prompt_cache import (
     _openai_prompt_cache_key,
     _openai_prompt_cache_retention,
     _openrouter_prompt_cache_key,
+    _xai_prompt_cache_key,
 )
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.model_registry import ReasoningConfig
@@ -197,6 +200,57 @@ def test_openrouter_session_routing_key_is_tenant_and_conversation_scoped():
     )
 
 
+def test_xai_prompt_cache_key_is_bounded_hashed_and_scoped_to_tenant_conversation():
+    key = _xai_prompt_cache_key(
+        model="xai/grok-4",
+        tenant_id="tenant-with-a-long-identifier",
+        conversation_id="conversation-with-a-long-identifier",
+    )
+
+    assert key is not None
+    assert len(key) <= 64
+    assert key.startswith("af:xai:")
+    assert "tenant-with-a-long-identifier" not in key
+    assert "conversation-with-a-long-identifier" not in key
+    assert _xai_prompt_cache_key(model="xai/grok-4", tenant_id="tenant-a", conversation_id="conversation-a") != (
+        _xai_prompt_cache_key(model="xai/grok-4", tenant_id="tenant-b", conversation_id="conversation-a")
+    )
+    assert _xai_prompt_cache_key(model="xai/grok-4", tenant_id="tenant-a", conversation_id="conversation-a") != (
+        _xai_prompt_cache_key(model="xai/grok-4", tenant_id="tenant-a", conversation_id="conversation-b")
+    )
+
+
+@pytest.mark.parametrize(
+    ("model", "tenant_id", "conversation_id"),
+    [
+        ("openai/gpt-5.4", "tenant-a", "conversation-a"),
+        ("xai/grok-4", None, "conversation-a"),
+        ("xai/grok-4", "tenant-a", None),
+        ("xai/grok-4", "", "conversation-a"),
+        ("xai/grok-4", "tenant-a", ""),
+        ("xai/grok-4", "tenant-a", "   "),
+    ],
+)
+def test_xai_prompt_cache_key_omits_non_xai_or_incomplete_scope(model, tenant_id, conversation_id):
+    assert _xai_prompt_cache_key(model=model, tenant_id=tenant_id, conversation_id=conversation_id) is None
+
+
+@pytest.mark.parametrize(
+    ("tenant_id", "conversation_id", "message"),
+    [
+        (object(), "conversation-a", "xAI tenant_id must be a string when provided"),
+        ("tenant-a", object(), "xAI conversation_id must be a string when provided"),
+    ],
+)
+def test_xai_prompt_cache_key_rejects_malformed_scope(tenant_id, conversation_id, message):
+    with pytest.raises(ValueError, match=message):
+        _xai_prompt_cache_key(
+            model="xai/grok-4",
+            tenant_id=tenant_id,
+            conversation_id=conversation_id,
+        )
+
+
 # ---------------------------------------------------------------------------
 # create_response — service_tier + store plumbing
 # ---------------------------------------------------------------------------
@@ -272,7 +326,11 @@ def _patched_response_call(captured_params: dict) -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def _patched_chat_completion(captured_kwargs: dict) -> Iterator[None]:
+def _patched_chat_completion(
+    captured_kwargs: dict,
+    *,
+    credential_params: dict | None = None,
+) -> Iterator[None]:
     fake_response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None))],
         usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
@@ -280,6 +338,19 @@ def _patched_chat_completion(captured_kwargs: dict) -> Iterator[None]:
 
     async def _fake_acompletion(**kwargs):
         captured_kwargs.update(kwargs)
+        if kwargs.get("stream"):
+
+            async def _stream():
+                yield SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            delta=SimpleNamespace(content="ok", tool_calls=None),
+                            finish_reason="stop",
+                        )
+                    ]
+                )
+
+            return _stream()
         return fake_response
 
     with (
@@ -294,7 +365,7 @@ def _patched_chat_completion(captured_kwargs: dict) -> Iterator[None]:
         patch("framework.observability.metrics.MetricsClient.get"),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-            new=AsyncMock(return_value=ResolvedLiteLLMCredentials()),
+            new=AsyncMock(return_value=ResolvedLiteLLMCredentials(params=credential_params or {})),
         ),
         patch(
             "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
@@ -302,6 +373,48 @@ def _patched_chat_completion(captured_kwargs: dict) -> Iterator[None]:
         ),
     ):
         mock_litellm.acompletion = AsyncMock(side_effect=_fake_acompletion)
+        yield
+
+
+@contextlib.contextmanager
+def _patched_service_dependencies(handler, *, model: str):
+    with (
+        patch(
+            "framework.llm.litellm_service._install_shared_http_client_for_request",
+            return_value=handler,
+        ),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model=model)),
+        ),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+            new=AsyncMock(
+                return_value=ResolvedLiteLLMCredentials(
+                    params={
+                        "api_key": "synthetic-xai-key",
+                        "api_base": "https://api.x.ai/v1",
+                        "extra_headers": {"x-existing-header": "keep-me"},
+                    }
+                )
+            ),
+        ),
+        patch(
+            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+            new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
+        ),
+        patch("framework.llm.litellm_service.record_llm_request_snapshot", new=AsyncMock()),
+        patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llmobs_span"),
+        patch("framework.llm.litellm_service.annotation_context"),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.llm.litellm_service.start_span"),
+        patch("framework.llm.litellm_service._emit_llm_histograms_async"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+    ):
         yield
 
 
@@ -374,6 +487,37 @@ async def test_create_response_forwards_openai_prompt_cache_key(monkeypatch, mod
         assert "prompt_cache_retention" not in captured_params
     else:
         assert captured_params["prompt_cache_retention"] == expected
+
+
+@pytest.mark.asyncio
+async def test_create_response_uses_contextvar_conversation_for_xai_cache_key():
+    svc = _make_service()
+
+    captured_params: dict = {}
+    try:
+        set_conversation_id("conversation-from-contextvar")
+        with (
+            patch(
+                "framework.llm.litellm_service.resolve_tenant_model",
+                new=AsyncMock(return_value=SimpleNamespace(model="xai/grok-4")),
+            ),
+            _patched_response_call(captured_params),
+        ):
+            await svc.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="xai/grok-4",
+                temperature=1.0,
+                stream=True,
+                tenant_id="tenant-a",
+            )
+    finally:
+        clear_context()
+
+    assert captured_params.get("prompt_cache_key") == _xai_prompt_cache_key(
+        model="xai/grok-4",
+        tenant_id="tenant-a",
+        conversation_id="conversation-from-contextvar",
+    )
 
 
 @pytest.mark.asyncio
@@ -704,6 +848,211 @@ async def test_provider_cache_affinity_reaches_expected_wire_contract(model, con
     unexpected_field = "prompt_cache_key" if expected_field == "session_id" else "session_id"
     assert unexpected_field not in wire_request
     assert len(wire_request[expected_field]) <= 256
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_xai_chat_cache_header_reaches_pinned_litellm_http_adapter(stream: bool):
+    """The service's xAI cache key reaches LiteLLM's HTTP boundary for both modes."""
+    import httpx
+    from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
+
+    key = _xai_prompt_cache_key(model="xai/grok-4", tenant_id="tenant-a", conversation_id="conversation-a")
+    requests = []
+
+    async def capture(request):
+        requests.append(request)
+        if stream:
+            stream_events = [
+                {
+                    "id": "chat-stream",
+                    "object": "chat.completion.chunk",
+                    "created": 0,
+                    "model": "grok-4",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"role": "assistant", "content": "ok"},
+                            "finish_reason": None,
+                        }
+                    ],
+                },
+                {
+                    "id": "chat-stream",
+                    "object": "chat.completion.chunk",
+                    "created": 0,
+                    "model": "grok-4",
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                },
+            ]
+            body = "\n".join(
+                [
+                    *(f"data: {json.dumps(event)}" for event in stream_events),
+                    "data: [DONE]",
+                    "",
+                ]
+            )
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+        return httpx.Response(
+            200,
+            json={
+                "id": "chat-response",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "grok-4",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "ok"},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            },
+        )
+
+    handler = AsyncHTTPHandler()
+    await handler.close()
+    handler.client = httpx.AsyncClient(transport=httpx.MockTransport(capture))
+    try:
+        svc = _make_service()
+        context = ExecutionContext(call_id="c1", conversation_id="conversation-a")
+        with _patched_service_dependencies(handler, model="xai/grok-4"):
+            result = await svc.create_chat_completion(
+                messages=[{"role": "user", "content": "hi"}],
+                model="xai/grok-4",
+                temperature=0.7,
+                stream=stream,
+                context=context,
+                tenant_id="tenant-a",
+            )
+            if stream:
+                async for _ in result:
+                    pass
+    finally:
+        await handler.close()
+
+    assert len(requests) == 1
+    request = requests[0]
+    assert request.url == "https://api.x.ai/v1/chat/completions"
+    assert request.headers["x-grok-conv-id"] == key
+    assert request.headers["x-existing-header"] == "keep-me"
+    assert "prompt_cache_key" not in json.loads(request.content)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tenant_id", "conversation_id"),
+    [("", "conversation-a"), ("tenant-a", "")],
+    ids=["blank-tenant", "blank-conversation"],
+)
+async def test_xai_chat_omits_cache_header_without_complete_scope(tenant_id, conversation_id):
+    """Incomplete scope never pins unrelated xAI chat requests together."""
+    captured_kwargs: dict = {}
+    svc = _make_service()
+    context = ExecutionContext(call_id="c1", conversation_id=conversation_id)
+
+    with (
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model="xai/grok-4")),
+        ),
+        _patched_chat_completion(
+            captured_kwargs,
+            credential_params={"extra_headers": {"x-existing-header": "keep-me"}},
+        ),
+    ):
+        await svc.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model="xai/grok-4",
+            temperature=0.7,
+            stream=False,
+            context=context,
+            tenant_id=tenant_id,
+        )
+
+    assert captured_kwargs["extra_headers"] == {"x-existing-header": "keep-me"}
+
+
+@pytest.mark.asyncio
+async def test_xai_chat_uses_contextvar_conversation_for_cache_header():
+    """Chat requests retain affinity when conversation scope comes from context."""
+    captured_kwargs: dict = {}
+    svc = _make_service()
+    try:
+        set_conversation_id("conversation-from-contextvar")
+        with (
+            patch(
+                "framework.llm.litellm_service.resolve_tenant_model",
+                new=AsyncMock(return_value=SimpleNamespace(model="xai/grok-4")),
+            ),
+            _patched_chat_completion(captured_kwargs),
+        ):
+            await svc.create_chat_completion(
+                messages=[{"role": "user", "content": "hi"}],
+                model="xai/grok-4",
+                temperature=0.7,
+                stream=False,
+                tenant_id="tenant-a",
+            )
+    finally:
+        clear_context()
+
+    assert captured_kwargs["extra_headers"]["x-grok-conv-id"] == _xai_prompt_cache_key(
+        model="xai/grok-4",
+        tenant_id="tenant-a",
+        conversation_id="conversation-from-contextvar",
+    )
+
+
+@pytest.mark.asyncio
+async def test_xai_responses_cache_key_reaches_pinned_litellm_http_adapter():
+    """The service's xAI Responses cache key reaches LiteLLM's HTTP boundary."""
+    import httpx
+    from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
+
+    key = _xai_prompt_cache_key(model="xai/grok-4", tenant_id="tenant-a", conversation_id="conversation-a")
+    requests = []
+
+    async def capture(request):
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "id": "responses-response",
+                "object": "response",
+                "created_at": 0,
+                "status": "completed",
+                "output": [],
+                "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+            },
+        )
+
+    handler = AsyncHTTPHandler()
+    await handler.close()
+    handler.client = httpx.AsyncClient(transport=httpx.MockTransport(capture))
+    try:
+        svc = _make_service()
+        context = ExecutionContext(call_id="c1", conversation_id="conversation-a")
+        with _patched_service_dependencies(handler, model="xai/grok-4"):
+            await svc.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="xai/grok-4",
+                temperature=0.7,
+                stream=False,
+                context=context,
+                tenant_id="tenant-a",
+            )
+    finally:
+        await handler.close()
+
+    assert len(requests) == 1
+    request = requests[0]
+    assert request.url == "https://api.x.ai/v1/responses"
+    body = json.loads(request.content)
+    assert body["prompt_cache_key"] == key
+    assert "x-grok-conv-id" not in request.headers
 
 
 @pytest.mark.asyncio

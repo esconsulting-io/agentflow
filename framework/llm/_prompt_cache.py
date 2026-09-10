@@ -401,6 +401,28 @@ def _openrouter_prompt_cache_key(
     return f"af:{tenant_key}:{model_part}:{agent_part}"
 
 
+def _xai_prompt_cache_key(
+    *,
+    model: str,
+    tenant_id: str | None,
+    conversation_id: str | None,
+) -> str | None:
+    """Derive xAI's stable per-tenant, per-conversation cache routing key."""
+    if extract_provider(model) != "xai" or tenant_id is None or conversation_id is None:
+        return None
+    if not isinstance(tenant_id, str):
+        raise ValueError("xAI tenant_id must be a string when provided")
+    if not isinstance(conversation_id, str):
+        raise ValueError("xAI conversation_id must be a string when provided")
+    if not tenant_id.strip() or not conversation_id.strip():
+        return None
+    digest = hashlib.blake2s(
+        json.dumps((tenant_id, conversation_id), separators=(",", ":")).encode("utf-8"),
+        digest_size=16,
+    ).hexdigest()
+    return f"af:xai:{digest}"
+
+
 def _is_message_user_role(msg: dict[str, Any]) -> bool:
     """Return True when an outbound message dict represents a user turn.
 

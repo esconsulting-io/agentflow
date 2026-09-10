@@ -169,6 +169,7 @@ from framework.llm._prompt_cache import (
     _strip_system_cache_breakpoint_offset,
     _supports_anthropic_prompt_cache,
     _validate_anthropic_ordered_system_messages,
+    _xai_prompt_cache_key,
     resolve_anthropic_cache_ttls,
 )
 from framework.llm.http_client import (
@@ -7572,6 +7573,15 @@ class LiteLLMService:
                 litellm_params["session_id" if conversation_id is not None else "prompt_cache_key"] = prompt_cache_key
         elif prompt_cache_key is not None:
             litellm_params["prompt_cache_key"] = prompt_cache_key
+        elif extract_provider(target_model, default=None) == "xai":
+            conversation_id = getattr(context, "conversation_id", None)
+            if conversation_id is None:
+                conversation_id = get_conversation_id()
+            prompt_cache_key = _xai_prompt_cache_key(
+                model=target_model,
+                tenant_id=tenant_id,
+                conversation_id=conversation_id,
+            )
         cache_retention = _openai_prompt_cache_retention(target_model)
         if cache_retention is not None:
             litellm_params["prompt_cache_retention"] = cache_retention
@@ -7686,6 +7696,10 @@ class LiteLLMService:
                 }
         budget_reservations = _BudgetReservationBundle()
         litellm_params.update(credential_params.params)
+        if prompt_cache_key is not None and extract_provider(target_model, default=None) == "xai":
+            extra_headers = dict(litellm_params.get("extra_headers") or {})
+            extra_headers["x-grok-conv-id"] = prompt_cache_key
+            litellm_params["extra_headers"] = extra_headers
         required_litellm_params = (
             frozenset({"response_format"})
             if response_format is not None and response_format.get("type") == "json_schema"
@@ -9780,6 +9794,15 @@ class LiteLLMService:
             )
             if prompt_cache_key is not None:
                 params["prompt_cache_key"] = prompt_cache_key
+            elif extract_provider(target_model, default=None) == "xai":
+                conversation_id = getattr(context, "conversation_id", None)
+                if conversation_id is None:
+                    conversation_id = get_conversation_id()
+                prompt_cache_key = _xai_prompt_cache_key(
+                    model=target_model,
+                    tenant_id=tenant_id,
+                    conversation_id=conversation_id,
+                )
             cache_retention = _openai_prompt_cache_retention(target_model)
             if cache_retention is not None:
                 params["prompt_cache_retention"] = cache_retention
@@ -9835,6 +9858,8 @@ class LiteLLMService:
                 }
         budget_reservations = _BudgetReservationBundle()
         params.update(credential_params.params)
+        if prompt_cache_key is not None and extract_provider(target_model, default=None) == "xai":
+            params["prompt_cache_key"] = prompt_cache_key
         params = _preflight_litellm_params(
             params,
             model_name=target_model,
