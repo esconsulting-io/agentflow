@@ -1130,3 +1130,54 @@ async def test_sync_resource_catalog_skips_name_collisions_without_granting_defa
     assert [row["id"] for row in fake_db.artifacts] == ["artifact-ok"]
     assert fake_db.skill_assignments == [(MAIN_AGENT_ID, "skill-ok")]
     assert fake_db.artifact_assignments == [(MAIN_AGENT_ID, "artifact-ok")]
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_tenant_survives_a_failing_reserved_name_check():
+    """A failed reserved-attribution-name probe degrades to a warning.
+
+    The probe reports a pre-existing cosmetic condition — a tenant agent whose
+    name collides with a reserved platform attribution bucket. Fails if that
+    detection can take a tenant down: refusing to finish bootstrap because the
+    platform could not *look* for a merged reporting bar would turn an
+    observability nicety into an outage, so every failure mode of the probe,
+    including ones no other step tolerates, must land in ``warnings`` and leave
+    bootstrap successful.
+    """
+
+    class _FakeDb:
+        pass
+
+    async def _ok_int(*_args, **_kwargs):
+        return 1
+
+    async def _ok_pair(*_args, **_kwargs):
+        return 1, 1
+
+    async def _probe_boom(*_args, **_kwargs):
+        raise AttributeError("agents probe unavailable")
+
+    with (
+        patch("framework.bootstrap.tenant_bootstrap.AgentFactory.ensure_implementations_registered", lambda: None),
+        patch("framework.bootstrap.tenant_bootstrap._upsert_system_agents", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._delete_orphaned_system_agents", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._report_reserved_attribution_name_collisions", _probe_boom),
+        patch("framework.bootstrap.tenant_bootstrap._sync_relationships", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._sync_tenant_tools", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._sync_resource_catalog", _ok_pair),
+        patch("framework.bootstrap.tenant_bootstrap._sync_guardrail_catalog", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._sync_sub_agent_counts", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._sync_prompt_defaults", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._seed_scheduled_jobs", _ok_int),
+        patch("framework.bootstrap.seed_kbs.load_seed_kb_kwargs", new=AsyncMock(return_value=[])),
+        patch("framework.bootstrap.seed_kbs.apply_seed_kbs", new=lambda _: None),
+        patch(
+            "framework.knowledge.system_kbs.sync_system_kb_catalog",
+            new=AsyncMock(return_value={"kbs_upserted": 2}),
+        ),
+    ):
+        result = await bootstrap_tenant(_FakeDb())
+
+    assert result.errors == []
+    assert result.reserved_name_collisions == 0
+    assert any("Reserved attribution name check failed: agents probe unavailable" in w for w in result.warnings)

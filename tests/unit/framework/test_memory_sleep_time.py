@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime
+from decimal import Decimal
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -460,6 +461,7 @@ def _patch_sleep_time_runtime(monkeypatch, *, captured_coros: list) -> None:
     monkeypatch.setattr(sleep_time, "get_tenant_id", lambda: "tenant-1")
     monkeypatch.setattr(sleep_time, "_run_wiki_curation", AsyncMock())
     monkeypatch.setattr(sleep_time, "validate_memory_embedding_pricing", AsyncMock())
+    monkeypatch.setattr(sleep_time, "admit_maintenance_workload_spend", AsyncMock())
     monkeypatch.setattr(
         "framework.context.tool_context.build_internal_proxy_principal",
         lambda **_kwargs: object(),
@@ -840,52 +842,59 @@ async def test_create_agent_path_fetches_user_and_agent_memories(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_user_scope_memory_creation_attributes_to_main_agent(monkeypatch):
-    """The user-scope memory creation runs after ``_create`` cleared the agent
-    contextvars, so its memory LLM call would record agent_id/agent_name NULL
-    ("Unattributed") without explicit attribution. It is MainAgent's user-scope
-    work, so the call must run under the MainAgent attribution binding (name =
-    MAIN_AGENT_NAME, id cleared so a name-only row merges via the rollup)."""
-    from config.settings import MAIN_AGENT_NAME
+@pytest.mark.parametrize("agent_id", [None, "agent-emails"])
+async def test_memory_creation_attributes_to_maintenance_not_the_conversation_agent(monkeypatch, agent_id):
+    """Both memory scopes attribute recurring review spend to Maintenance."""
     from framework.context.tool_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
+    from framework.observability.usage_context import MAINTENANCE_USAGE_AGENT_NAME
 
     captured = []
     _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
 
-    fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(6)))
+    fake_db = SimpleNamespace(
+        get_conversation_parts=AsyncMock(return_value=_conversation_parts(6)),
+        get_agent=AsyncMock(return_value=SimpleNamespace(name="EmailsAgent")),
+    )
 
     async def _fake_get_db():
         return fake_db
 
     observed: dict[str, object] = {}
 
-    async def _llm(**kwargs):  # noqa: ARG001
+    async def _llm(**kwargs):
         # Capture attribution exactly as the usage recorder reads it at call time.
         observed["agent_name"] = get_agent_name()
         observed["agent_id"] = get_agent_id()
         observed["context_agent_id"] = getattr(kwargs.get("context"), "agent_id", "MISSING")
+        observed["context_conversation_id"] = getattr(kwargs.get("context"), "conversation_id", "MISSING")
         return _llm_response({"operations": []})
+
+    async def _archival_candidates(*_args, **_kwargs):
+        observed["embedding_agent_name"] = get_agent_name()
+        observed["embedding_agent_id"] = get_agent_id()
+        return [], []
 
     list_mock = AsyncMock(return_value=[])
 
     with (
         patch("framework.database.connection.get_database", new=_fake_get_db),
         patch("framework.memory.memory_service.list_core_memories", new=list_mock),
-        patch.object(sleep_time, "_select_archival_candidates", new=AsyncMock(return_value=([], []))),
+        patch.object(sleep_time, "_select_archival_candidates", new=_archival_candidates),
         patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=_llm)
         # A stale binding from prior work must not survive into the memory row.
         set_agent_id("leaked-id")
         set_agent_name("LeakedAgent")
-        schedule_memory_creation("conv-user-attr", "u1", "tenant-1", agent_id=None)
+        schedule_memory_creation("conv-user-attr", "u1", "tenant-1", agent_id=agent_id)
         await captured[0]
 
-    assert observed["agent_name"] == MAIN_AGENT_NAME
+    assert observed["agent_name"] == MAINTENANCE_USAGE_AGENT_NAME
     assert observed["agent_id"] is None
-    # The user-scope call carries no agent id on its context (resolution is via
-    # the MainAgent name binding, not a context id).
     assert observed["context_agent_id"] is None
+    assert observed["context_conversation_id"] == "conv-user-attr"
+    assert observed["embedding_agent_name"] == MAINTENANCE_USAGE_AGENT_NAME
+    assert observed["embedding_agent_id"] is None
     # The pre-existing binding is restored after the off-turn block exits.
     assert get_agent_name() == "LeakedAgent"
     assert get_agent_id() == "leaked-id"
@@ -1155,3 +1164,48 @@ def test_streaming_content_is_not_checkpointed_or_skipped_over():
     reviewed, cursor = sleep_time._select_review_parts(parts)
     assert reviewed == parts[:1]
     assert cursor == 0
+
+
+@pytest.mark.asyncio
+async def test_exhausted_maintenance_budget_pauses_without_consuming_the_claim(monkeypatch):
+    from framework.budget.maintenance_workload import MaintenanceWorkloadBudgetExhausted
+
+    captured = []
+    _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
+    abandoned: list[tuple[str, str]] = []
+
+    async def _abandon(claim, *, outcome):
+        abandoned.append((claim.operation, outcome))
+        return True
+
+    monkeypatch.setattr(sleep_time, "abandon_maintenance_safely", _abandon)
+    monkeypatch.setattr(
+        sleep_time,
+        "admit_maintenance_workload_spend",
+        AsyncMock(
+            side_effect=MaintenanceWorkloadBudgetExhausted(
+                tenant_id="tenant-1",
+                recorded_spend_usd=Decimal("25.00"),
+                monthly_cap_usd=Decimal("25.00"),
+            )
+        ),
+    )
+    fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(6)))
+
+    async def _fake_get_db():
+        return fake_db
+
+    llm_mock = AsyncMock()
+    with (
+        patch("framework.database.connection.get_database", new=_fake_get_db),
+        patch("framework.memory.memory_service.list_core_memories", new=AsyncMock(return_value=[])),
+        patch.object(sleep_time, "_select_archival_candidates", new=AsyncMock(return_value=([], []))),
+        patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
+    ):
+        svc_get.return_value = SimpleNamespace(create_chat_completion=llm_mock)
+        schedule_memory_creation("conv-budget", "u1", "tenant-1", agent_id=None)
+        await captured[0]
+
+    llm_mock.assert_not_awaited()
+    sleep_time._run_wiki_curation.assert_not_awaited()
+    assert abandoned == [("memory", "budget_exhausted")]

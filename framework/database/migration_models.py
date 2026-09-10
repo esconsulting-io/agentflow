@@ -1896,6 +1896,8 @@ class TenantConfigModel(Base):
 
     id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
     monthly_budget_usd = Column(sa.Numeric(10, 2), nullable=True)
+    # NULL inherits AGENTFLOW_MAINTENANCE_MONTHLY_CAP_USD; 0 stops maintenance.
+    maintenance_monthly_budget_usd = Column(sa.Numeric(10, 2), nullable=True)
     llm_key_mode = Column(String(20), nullable=False, server_default="platform")
     llm_disabled_providers = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     llm_disabled_models = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
@@ -3848,6 +3850,13 @@ class LLMUsageEvent(Base):
             "agent_id",
             created_at.desc(),
             postgresql_where=sa.text("agent_id IS NOT NULL"),
+        ),
+        Index(
+            "llm_usage_events_named_workload_month_idx",
+            "tenant_name",
+            "agent_name",
+            created_at.desc(),
+            postgresql_where=sa.text("agent_name IS NOT NULL AND agent_id IS NULL"),
         ),
         Index(
             "llm_usage_events_event_key_idx",

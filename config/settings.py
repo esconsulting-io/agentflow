@@ -4,6 +4,7 @@ Constants are defined BEFORE imports to avoid circular dependencies.
 """
 
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 import math
 import os
 from typing import Annotated, Any, Literal
@@ -515,6 +516,22 @@ AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME
 # have settled, so it is independent of the two spend switches above; it still
 # fails closed so a rollout can enable claim repair deliberately.
 AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED")
+
+
+def _maintenance_monthly_cap_env() -> Decimal:
+    """Return the deployment default for monthly per-tenant maintenance spend."""
+    name = "AGENTFLOW_MAINTENANCE_MONTHLY_CAP_USD"
+    raw = os.getenv(name, "25.00")
+    try:
+        value = Decimal(raw)
+    except InvalidOperation as exc:
+        raise ValueError(f"{name} must be a decimal USD amount") from exc
+    if not value.is_finite() or value < 0:
+        raise ValueError(f"{name} must be a finite, non-negative decimal USD amount")
+    return value
+
+
+AGENTFLOW_MAINTENANCE_MONTHLY_CAP_USD = _maintenance_monthly_cap_env()
 DEFAULT_CHUNK_CONTEXT_MODEL = None
 DEFAULT_ENABLE_SEMANTIC_CACHE = True
 REDIS_URL: str | None = os.getenv("REDIS_URL")

@@ -506,7 +506,14 @@ async def test_abandoning_a_frozen_claim_still_consumes_the_retry_bound(conversa
 
 
 @pytest.mark.parametrize(
-    "outcome", ["insufficient_content", "cancelled_before_dispatch", "claim_acquisition_interrupted"]
+    "outcome",
+    [
+        "insufficient_content",
+        "cancelled_before_dispatch",
+        "claim_acquisition_interrupted",
+        "budget_exhausted",
+        "budget_unavailable",
+    ],
 )
 async def test_benign_no_progress_outcome_does_not_consume_the_retry_bound(conversation, outcome: str):
     """Short conversations and graceful drains must not suspend a healthy operation.

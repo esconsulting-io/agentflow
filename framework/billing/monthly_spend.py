@@ -89,6 +89,60 @@ _TENANT_AND_USER_TOTALS_SQL = sa.text(
     """
 )
 
+# The workload half of the same question. It cannot reuse either half above:
+# ``tenant_month_spend`` counts a month per principal with no workload
+# dimension, and the outbox mirror carries no attribution name, so a workload's
+# pending spend is not attributable there. It therefore reads the ledger
+# directly, filtered on the reserved platform attribution name the workload
+# stamps on its rows. Bounded by ``llm_usage_events_named_workload_month_idx``
+# (tenant_name, agent_name, created_at) WHERE agent_name IS NOT NULL AND
+# agent_id IS NULL, so the scan is this tenant's platform-attributed rows for
+# this workload this month, not the tenant's usage history.
+#
+# ``agent_id IS NULL`` is what makes the name an exact platform identity rather
+# than a display string. A platform-attributed row never carries an agent id:
+# ``maintenance_usage_attribution`` clears the ``agent_id`` contextvar before
+# stamping the name, and ``_resolve_usage_agent_id`` returns ``None`` for any
+# row whose attribution came from a name. A real agent's rows always carry the
+# id the agent ran under. The agent catalog refuses the reserved names on
+# create and rename, but it cannot refuse a row that predates the reservation:
+# ``Maintenance`` is an entirely plausible name for a customer's own agent, and
+# without this predicate that tenant's ordinary chat spend would be summed into
+# the cap basis and pause background maintenance early. Narrowing the index by
+# the same predicate keeps the scan bounded in exactly that case, where the
+# collided agent may own a whole month of chat rows under this name.
+#
+# Counts ``llm_usage_adjustments`` because every other reader of this ledger
+# does. ``tenant_month_spend`` -- the basis the tenant/user caps enforce against
+# -- is moved by the ``llm_usage_adjustments_month_spend`` trigger ``0215``
+# installs, which adds each adjustment's ``amount_usd`` into the counter, and
+# ``USAGE_ROWS_CTE`` adds an event's linked adjustments into the
+# ``total_cost_usd`` the usage page reports. Summing the charge alone here would
+# be the one basis that ignores a correction, so the workload cap, the
+# tenant/user caps and the figure a tenant is shown would disagree about the
+# same rows.
+#
+# The lateral is driven by the event ids the index scan already matched and hits
+# ``llm_usage_adjustments_event_created_idx`` (usage_event_id, created_at, id),
+# so adjustments are never scanned independently of this month's workload rows.
+# Its aggregate always yields exactly one row, so the join neither drops nor
+# duplicates an event.
+_WORKLOAD_MONTH_SPEND_SQL = sa.text(
+    """
+    SELECT COALESCE(SUM(event.total_cost_usd + adjustments.total_cost_usd), 0) AS workload_spend_usd
+    FROM llm_usage_events event
+    LEFT JOIN LATERAL (
+        SELECT COALESCE(SUM(adjustment.amount_usd), 0) AS total_cost_usd
+        FROM llm_usage_adjustments adjustment
+        WHERE adjustment.usage_event_id = event.id
+    ) adjustments ON TRUE
+    WHERE event.tenant_name = :tenant
+      AND event.agent_name = :attribution_name
+      AND event.agent_id IS NULL
+      AND event.created_at >= :month_since
+    """
+)
+
 _BY_PRINCIPAL_SQL = sa.text(
     _MONTH_SPEND_CTE
     + """
@@ -184,8 +238,45 @@ async def month_spend_by_principal(
     ]
 
 
+async def recorded_workload_month_spend(
+    session: AsyncSession,
+    *,
+    tenant_name: str,
+    month_start: datetime,
+    attribution_name: str,
+) -> Decimal:
+    """Return one workload's recorded month-to-date spend for ``tenant_name``.
+
+    ``attribution_name`` is a reserved platform attribution name (see
+    ``framework.observability.usage_context``). The agent catalog refuses those
+    names on create and rename, but a tenant that already held an agent under
+    one keeps it, so the name alone is a display string a tenant can collide
+    with. The ``agent_id IS NULL`` predicate is what makes this an exact
+    identity: platform attribution clears the agent id before stamping the
+    name, so a collided agent's own usage rows -- which always carry its id --
+    are excluded from this basis even though they share the name.
+
+    One aggregate statement returning one row, independent of how many events
+    the workload produced. "Recorded" is exact: spend already dispatched but not
+    yet landed in the ledger is not counted here, so a caller enforcing a cap
+    admits at most its own in-flight work beyond the cap. Landed spend is the
+    effective cost -- each event's charge plus its linked adjustments -- the same
+    ledger the tenant/user cap counter and the usage page report.
+    """
+    spend = await session.scalar(
+        _WORKLOAD_MONTH_SPEND_SQL,
+        {
+            "tenant": tenant_name,
+            "attribution_name": attribution_name,
+            "month_since": month_start,
+        },
+    )
+    return Decimal(str(spend or 0))
+
+
 __all__ = [
     "MonthSpendByPrincipal",
     "month_spend_by_principal",
     "recorded_and_pending_month_spend",
+    "recorded_workload_month_spend",
 ]

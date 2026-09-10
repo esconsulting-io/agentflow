@@ -29,6 +29,8 @@ from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.llm.model_registry import build_llm_config
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
+from framework.observability.metrics import safe_increment
+from framework.observability.usage_context import RESERVED_USAGE_AGENT_NAMES
 from framework.services.execution_guard import acquire_locks, agent_lock_key
 
 logger = get_logger()
@@ -56,6 +58,10 @@ class BootstrapResult:
     counts_updated: int = 0
     prompt_defaults_seeded: int = 0
     scheduled_jobs_seeded: int = 0
+    # Detection only: a tenant agent already named after a reserved platform
+    # attribution bucket. Reported, never repaired -- see
+    # ``_report_reserved_attribution_name_collisions``.
+    reserved_name_collisions: int = 0
     # Errors mean the tenant is not ready; warnings are non-critical cleanup/default-sync failures.
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -257,6 +263,74 @@ async def _delete_orphaned_system_agents(db: Any) -> int:
         )
         await session.commit()
         return result.rowcount or 0
+
+
+async def _report_reserved_attribution_name_collisions(db: Any) -> int:
+    """Report tenant agents already named after a reserved platform attribution bucket.
+
+    ``framework.observability.usage_context`` reserves ``System`` and
+    ``Maintenance`` as attribution names for platform LLM work, and the agent
+    catalog refuses both on create and rename. That guard cannot reach a row
+    that predates the reservation, and ``Maintenance`` is an entirely plausible
+    name for a customer's own agent, so a tenant can hold one legitimately.
+
+    The consequence is reporting, not money: the by-agent rollup joins usage
+    rows to agents on ``lower(agents.name)``, so the platform's rows land on
+    that agent's bar and the two are shown merged. The maintenance cap basis is
+    unaffected -- it also requires ``agent_id IS NULL``, which no agent's own
+    usage row carries (``framework.billing.monthly_spend``).
+
+    Detection only, deliberately. A rename is the customer's data, a CHECK
+    constraint would fail migrations for a tenant that did nothing wrong, and
+    refusing the request would break an agent that already works. So this turns
+    a silent merge into an operator-visible one and stops there: it returns a
+    count, never raises past its caller's warning handler, and mutates nothing.
+
+    Bootstrap is the frequency this belongs at -- once per process per tenant,
+    level-triggered like every other convergence step here. Emitting it per
+    maintenance operation would repeat one unchanging fact per settled
+    conversation.
+    """
+    # Keyed by the rollup's join key -- ``lower(agents.name)`` -- so the canonical
+    # bucket name is recoverable for an agent stored under a different casing.
+    reserved_by_lookup_key = {name.lower(): name for name in RESERVED_USAGE_AGENT_NAMES}
+    reserved_lookup_keys = sorted(reserved_by_lookup_key)
+    async with db.async_session_factory() as session:
+        rows = (
+            await session.execute(
+                text(
+                    "SELECT id, name, is_active FROM agents "
+                    "WHERE lower(name) = ANY(:reserved_lookup_keys) ORDER BY name"
+                ),
+                {"reserved_lookup_keys": reserved_lookup_keys},
+            )
+        ).all()
+
+    if not rows:
+        return 0
+
+    from framework.database.connection import get_current_tenant
+
+    tenant = get_current_tenant() or ""
+    for row in rows:
+        reserved_name = reserved_by_lookup_key[row.name.lower()]
+        logger.warning(
+            f"Tenant agent '{row.name}' collides with the reserved platform attribution bucket "
+            f"'{reserved_name}'; platform usage is reported on this agent's bar until it is renamed",
+            event="usage_attribution.reserved_name_collision",
+            data={
+                "tenant": tenant,
+                "agent_id": str(row.id),
+                "agent_name": row.name,
+                "is_active": row.is_active,
+                "reserved_name": reserved_name,
+            },
+        )
+        safe_increment(
+            "usage_attribution.reserved_name_collision",
+            tags=[f"tenant:{tenant}", f"reserved_name:{reserved_name}"],
+        )
+    return len(rows)
 
 
 async def _sync_relationships(db: Any) -> int:
@@ -847,6 +921,16 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         logger.warning(f"Tenant bootstrap: orphan cleanup failed: {e}")
 
     try:
+        result.reserved_name_collisions = await _report_reserved_attribution_name_collisions(db)
+    except Exception as e:  # noqa: BLE001 - detection must never block a tenant's bootstrap
+        # Every other step here narrows its excepts because a failure there means
+        # the tenant is genuinely unconverged. This one reports a pre-existing
+        # cosmetic condition, so any failure to *look* is strictly less harmful
+        # than refusing to finish bootstrap over it.
+        result.warnings.append(f"Reserved attribution name check failed: {e}")
+        logger.warning(f"Tenant bootstrap: reserved attribution name check failed: {e}")
+
+    try:
         result.relationships_synced = await _sync_relationships(db)
     except (RuntimeError, ValueError, OSError) as e:
         result.errors.append(f"Relationship sync failed: {e}")
@@ -913,7 +997,8 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         f"{result.skills_synced} skills, {result.artifacts_synced} artifacts, "
         f"{result.guardrails_synced} guardrails, "
         f"{result.prompt_defaults_seeded} prompt defaults, "
-        f"{result.scheduled_jobs_seeded} scheduled jobs"
+        f"{result.scheduled_jobs_seeded} scheduled jobs, "
+        f"{result.reserved_name_collisions} reserved-name collisions"
     )
 
     if result.errors:

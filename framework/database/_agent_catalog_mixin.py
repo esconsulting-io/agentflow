@@ -16,7 +16,7 @@ from framework.guardrails.plan_cache import current_guardrail_cache_tenant, inva
 from framework.knowledge.kb_capabilities import KB_CAPABILITY_CONFIG_KEY
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
-from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
+from framework.observability.usage_context import is_reserved_usage_agent_name
 from framework.services.agent_resource_tool_requirements import InvalidToolAssignmentsError
 from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
 from framework.tools.assignment import (
@@ -49,8 +49,16 @@ class _AgentCatalogMixin:
         name: str,
         exclude_agent_id: str | None = None,
     ) -> None:
-        """Enforce unique agent names (case-insensitive) within a tenant DB."""
+        """Enforce unique, non-reserved agent names (case-insensitive) within a tenant DB.
+
+        Every create and rename path funnels through here, so the reserved
+        platform attribution names are refused in one place. A tenant agent
+        carrying one would absorb platform spend into its bar in the by-agent
+        rollup, which joins usage rows to agents on ``lower(agents.name)``.
+        """
         agent_name = _validate_agent_name(name)
+        if is_reserved_usage_agent_name(agent_name):
+            raise ValueError(f"Agent name '{agent_name}' is reserved")
 
         stmt = select(Agent.id).where(func.lower(Agent.name) == agent_name.lower())
         if exclude_agent_id:
@@ -63,8 +71,6 @@ class _AgentCatalogMixin:
 
     async def create_agent_in_session(self, session: AsyncSession, agent: AgentConfig) -> Agent:
         agent_name = _validate_agent_name(agent.name)
-        if agent_name.strip().lower() == SYSTEM_USAGE_AGENT_NAME.lower():
-            raise ValueError(f"Agent name '{agent_name}' is reserved")
         await self._assert_agent_name_available(session, name=agent_name)
         db_agent = Agent(
             id=agent.id,

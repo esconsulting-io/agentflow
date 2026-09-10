@@ -517,3 +517,40 @@ async def test_wiki_curation_propagates_failure_before_provider_dispatch(monkeyp
 
     assert outcomes == []
     assert provider_dispatches == []
+
+
+@pytest.mark.asyncio
+async def test_wiki_curation_attributes_spend_to_the_maintenance_workload(monkeypatch) -> None:
+    from framework.context.tool_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
+    from framework.observability.usage_context import MAINTENANCE_USAGE_AGENT_NAME
+
+    observed: list[tuple[str | None, str | None]] = []
+    responses = [
+        _llm_response({"action": "create", "path": "projects/acme.md", "confidence": "high"}),
+        _llm_response({"unchanged": False, "content": "# Acme\n\nDecision: use the new policy."}),
+    ]
+
+    async def _llm(**_kwargs):
+        observed.append((get_agent_name(), get_agent_id()))
+        return responses[len(observed) - 1]
+
+    monkeypatch.setattr(sleep_time_curator, "get_tenant_id", lambda: "tenant-1")
+    with (
+        patch("framework.wiki.sleep_time_curator.list_relevant_wiki_page_summaries", new=AsyncMock(return_value=[])),
+        patch("framework.wiki.sleep_time_curator.get_wiki_page", new=AsyncMock(return_value=None)),
+        patch("framework.wiki.sleep_time_curator.upsert_wiki_page", new=AsyncMock()),
+        patch("framework.services.conversation_service.ConversationService.add_system_event_part", new=AsyncMock()),
+        patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
+    ):
+        svc_get.return_value = SimpleNamespace(create_chat_completion=_llm)
+        set_agent_id("leaked-id")
+        set_agent_name("LeakedAgent")
+        await run_sleep_time_wiki_curation(
+            conversation_id="conv-1",
+            user_id="u1",
+            conversation_text="user: stable acme policy",
+            outcome=lambda *_args, **_kwargs: None,
+        )
+
+    assert observed == [(MAINTENANCE_USAGE_AGENT_NAME, None), (MAINTENANCE_USAGE_AGENT_NAME, None)]
+    assert (get_agent_name(), get_agent_id()) == ("LeakedAgent", "leaked-id")

@@ -51,6 +51,10 @@ BENIGN_NO_PROGRESS_OUTCOMES: frozenset[str] = frozenset(
         "skipped_disabled",
         "cancelled_before_dispatch",
         "claim_acquisition_interrupted",
+        # Policy pauses and unreadable budget state defer work; neither is a
+        # fault in the conversation and both may recur until capacity returns.
+        "budget_exhausted",
+        "budget_unavailable",
     }
 )
 
@@ -145,12 +149,11 @@ _CLAIMABLE_WORK = (
 )
 
 
-def maintenance_usage_context(*, agent_id: str | None = None):
+def maintenance_usage_context():
     from framework.observability.usage_context import LLMUsageContext
 
     claim = current_maintenance_claim.get()
     return LLMUsageContext(
-        agent_id=agent_id,
         conversation_id=claim.conversation_id if claim else None,
         call_id=str(claim.token) if claim else None,
     )
