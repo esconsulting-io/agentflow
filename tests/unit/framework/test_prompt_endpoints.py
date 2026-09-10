@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 import uuid
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from pydantic import ValidationError
 import pytest
 
@@ -407,6 +407,7 @@ async def test_prospective_preview_rejects_kb_outside_signed_scope_before_render
         "list_knowledge_bases",
         AsyncMock(return_value=[KnowledgeBase(id=kb_id, name="Denied", description=None)]),
     )
+    monkeypatch.setattr(prompts_endpoint, "visible_knowledge_base_ids", AsyncMock(return_value=[]))
     preview = AsyncMock(side_effect=AssertionError("denied KB must not reach prompt rendering or search"))
     monkeypatch.setattr(prompts_endpoint, "_preview_system_prompt_for_agent", preview)
     request = ProspectiveSystemPromptPreviewRequest(
@@ -423,12 +424,13 @@ async def test_prospective_preview_rejects_kb_outside_signed_scope_before_render
     with pytest.raises(HTTPException) as exc_info:
         await prompts_endpoint.preview_prospective_system_prompt(
             request,
+            http_request=Request({"type": "http", "method": "POST", "path": "/", "headers": []}),
             current_user=_scoped_principal(),
             credentials=None,
         )
 
-    assert exc_info.value.status_code == 400
-    assert exc_info.value.detail == f"Selected knowledge base ids are unavailable: {kb_id}"
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == f"Knowledge base '{kb_id}' not found"
     preview.assert_not_awaited()
 
 

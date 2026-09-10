@@ -169,6 +169,41 @@ async def test_selected_scope_preserves_retained_assignment_that_is_no_longer_au
 
 
 @pytest.mark.asyncio
+async def test_locked_recheck_rederives_hidden_retention_from_original_request() -> None:
+    requested_id = uuid.uuid4()
+    foreign_retained_id = uuid.uuid4()
+    authorize = AsyncMock(
+        return_value=KnowledgeBaseAssignmentAuthorization(
+            readable_ids=frozenset({str(requested_id)}),
+            manageable_ids=frozenset({str(requested_id)}),
+        )
+    )
+    first_session = _SequencedSession(
+        [[foreign_retained_id], [requested_id, foreign_retained_id]]
+    )
+    first_pass = await validate_knowledge_base_ids(
+        _Database(first_session),
+        [str(requested_id)],
+        agent_id="agent-1",
+        authorize_assignment=authorize,
+    )
+    assert first_pass == [str(requested_id), str(foreign_retained_id)]
+
+    locked_session = _SequencedSession([[], [requested_id]])
+    locked_pass = await validate_knowledge_base_ids(
+        _Database(locked_session),
+        [str(requested_id)],
+        agent_id="agent-1",
+        session=locked_session,
+        lock_for_assignment=True,
+        authorize_assignment=authorize,
+    )
+
+    assert locked_pass == [str(requested_id)]
+    assert authorize.await_args_list[-1].args[0] == [str(requested_id)]
+
+
+@pytest.mark.asyncio
 async def test_selected_scope_rejects_new_unauthorized_assignment() -> None:
     knowledge_base_id = uuid.uuid4()
     session = _SequencedSession([[], [knowledge_base_id]])

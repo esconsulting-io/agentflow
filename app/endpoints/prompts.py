@@ -15,7 +15,12 @@ from fastapi.security import HTTPAuthorizationCredentials
 import litellm
 
 from app.endpoints.attachment_access import gather_authorized_attachment_contents
-from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
+from app.endpoints.knowledge_base_scope import (
+    bind_knowledge_base_scope_authority,
+    resolve_requested_agent_knowledge_base_scope,
+)
+from app.endpoints.knowledge_bases.helpers import visible_knowledge_base_ids
+from app.endpoints.knowledge_bases.scope_context import foreign_knowledge_base
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.request_context import set_resolved_request_tool_context
 from app.endpoints.shared import (
@@ -65,7 +70,6 @@ from framework.execution.request_preparation import (
     _load_user_settings,
 )
 from framework.execution.runtime_context import AgentInvocationMode
-from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.extensions import RequestUserProfile
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
@@ -702,19 +706,17 @@ async def preview_prospective_system_prompt(
             detail=f"Selected tool ids are unavailable: {', '.join(hidden_requested_tool_ids)}",
         )
     artifacts = [artifact for artifact in artifacts if is_artifact_exposed_in_catalog(artifact.name)]
+    await bind_knowledge_base_scope_authority(http_request, current_user)
     knowledge_bases = (
         await list_knowledge_bases(db=db, scope=request.kb_ids, enforce_read_policy=True) if request.kb_ids else []
     )
-    knowledge_bases = [
-        kb
-        for kb in knowledge_bases
-        if runtime_resource_is_enabled(
-            current_user,
-            resource_type="knowledge_base",
-            resource_name=kb.name,
-            resource_id=kb.id,
-        )
-    ]
+    visible_kb_ids = set(
+        await visible_knowledge_base_ids(http_request, current_user, [kb.id for kb in knowledge_bases])
+    )
+    knowledge_bases = [kb for kb in knowledge_bases if kb.id in visible_kb_ids]
+    missing_kb_ids = [kb_id for kb_id in request.kb_ids if kb_id not in visible_kb_ids]
+    if missing_kb_ids:
+        raise foreign_knowledge_base(missing_kb_ids[0])
     selected_resources = (
         ("tool", preview_tool_ids, [tool.id for tool in tool_rows]),
         ("skill", request.skill_ids, [skill.id for skill in skills]),
@@ -821,16 +823,8 @@ async def _preview_system_prompt_for_agent(
         agent_db_id = _resolve_agent_db_id(agent, id)
 
         if prospective_agent is not None:
-            allowed_kb_ids = [
-                kb_id
-                for kb_id in prospective_agent.kb_ids
-                if runtime_resource_is_enabled(
-                    current_user,
-                    resource_type="knowledge_base",
-                    resource_name=kb_id,
-                    resource_id=kb_id,
-                )
-            ]
+            await bind_knowledge_base_scope_authority(http_request, current_user)
+            allowed_kb_ids = list(prospective_agent.kb_ids)
             set_skills(prospective_agent.skill_ids)
             set_artifacts(prospective_agent.artifact_ids)
             set_knowledge_bases(allowed_kb_ids)

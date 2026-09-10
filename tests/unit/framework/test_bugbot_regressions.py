@@ -513,7 +513,8 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
     )
     monkeypatch.setattr(management, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(management, "validate_tool_ids", AsyncMock(return_value=[tool_id]))
-    monkeypatch.setattr(management, "validate_knowledge_base_ids", AsyncMock(return_value=[kb_id]))
+    validate_kbs = AsyncMock(return_value=[kb_id])
+    monkeypatch.setattr(management, "validate_knowledge_base_ids", validate_kbs)
     monkeypatch.setattr(management, "validate_skill_ids", AsyncMock(return_value=[skill_id]))
     monkeypatch.setattr(management, "validate_artifact_ids", AsyncMock(return_value=[artifact_id]))
     monkeypatch.setattr(
@@ -614,6 +615,8 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
         "tool_approval_overrides": None,
         "preserve_existing_tool_sources": False,
     }
+    assert validate_kbs.await_count == 2
+    assert validate_kbs.await_args_list[1].args[1] == [kb_id]
     assert response.icon_color == "green"
     assert response.prompt_chips_source == "default"
 

@@ -923,7 +923,6 @@ def prompt_api_harness(monkeypatch):
     monkeypatch.setattr(prompts_endpoints.ToolService, "list_tools_by_ids", AsyncMock(return_value=[]))
     monkeypatch.setattr(prompts_endpoints, "list_skills", AsyncMock(return_value=[]))
     monkeypatch.setattr(prompts_endpoints, "list_artifacts", AsyncMock(return_value=[]))
-    monkeypatch.setattr(prompts_endpoints, "list_knowledge_bases", AsyncMock(return_value=[]))
     monkeypatch.setattr(
         prompts_endpoints,
         "route_configured_registered_prompt_blocks",
@@ -1689,12 +1688,14 @@ async def test_prospective_full_preview_renders_staged_resource_assignments(prom
     skill_loader = AsyncMock(return_value=skills)
     artifact_loader = AsyncMock(return_value=artifacts)
     kb_loader = AsyncMock(return_value=knowledge_bases)
+    visible_kb_ids = AsyncMock(return_value=[kb_id])
     required_tool_loader = AsyncMock(return_value=tool_ids)
     monkeypatch.setattr(prompts_endpoints, "expand_required_tool_ids", required_tool_loader)
     monkeypatch.setattr(prompts_endpoints.ToolService, "list_tools_by_ids", tool_loader)
     monkeypatch.setattr(prompts_endpoints, "list_skills", skill_loader)
     monkeypatch.setattr(prompts_endpoints, "list_artifacts", artifact_loader)
     monkeypatch.setattr(prompts_endpoints, "list_knowledge_bases", kb_loader)
+    monkeypatch.setattr(prompts_endpoints, "visible_knowledge_base_ids", visible_kb_ids)
     payload = _prospective_payload(
         ["available_skills", "available_artifacts", "available_knowledge_bases"],
     ) | {
@@ -1724,6 +1725,29 @@ async def test_prospective_full_preview_renders_staged_resource_assignments(prom
     skill_loader.assert_awaited_once()
     artifact_loader.assert_awaited_once()
     kb_loader.assert_awaited_once()
+    visible_kb_ids.assert_awaited_once()
+
+
+async def test_prospective_full_preview_rejects_kb_outside_owner_scope(prompt_api_harness, monkeypatch):
+    kb_id = str(uuid.uuid4())
+    kb_loader = AsyncMock(return_value=[KnowledgeBase(id=kb_id, name="Airport", description="Foreign policy")])
+    visible_kb_ids = AsyncMock(return_value=[])
+    search = AsyncMock()
+    monkeypatch.setattr(prompts_endpoints, "list_knowledge_bases", kb_loader)
+    monkeypatch.setattr(prompts_endpoints, "visible_knowledge_base_ids", visible_kb_ids)
+    monkeypatch.setattr(prompts_endpoints, "search_knowledge_bases_by_ids", search)
+
+    response = await _request(
+        "POST",
+        "/api/v1/agent/prompts/prospective-full-preview",
+        json=_prospective_payload(["available_knowledge_bases"])
+        | {"kb_ids": [kb_id], "message": "parking policy"},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == f"Knowledge base '{kb_id}' not found"
+    assert visible_kb_ids.await_args.args[0] is not None
+    search.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

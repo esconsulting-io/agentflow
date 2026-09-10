@@ -634,10 +634,12 @@ class SubAgentService:
         original_metadata = dict(agent.metadata or {})
         kb_update_requested = "kb_ids" in updates
         new_kb_ids: list[str] = []
+        requested_kb_ids: list[str] = []
         if kb_update_requested:
+            requested_kb_ids = updates.pop("kb_ids")
             new_kb_ids = await validate_knowledge_base_ids(
                 db,
-                updates.pop("kb_ids"),
+                requested_kb_ids,
                 agent_id=agent_id,
                 **assignment_authorizer_kwargs(authorize_kb_assignment),
             )
@@ -720,7 +722,7 @@ class SubAgentService:
             if kb_update_requested:
                 new_kb_ids = await validate_knowledge_base_ids(
                     db,
-                    new_kb_ids,
+                    requested_kb_ids,
                     agent_id=agent_id,
                     session=session,
                     lock_for_assignment=True,

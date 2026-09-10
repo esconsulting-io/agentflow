@@ -1191,7 +1191,7 @@ async def _apply_agent_config_updates(
             try:
                 new_kb_ids = await validate_knowledge_base_ids(
                     db,
-                    new_kb_ids,
+                    raw_kb_ids,
                     agent_id=agent_id,
                     session=session,
                     lock_for_assignment=True,

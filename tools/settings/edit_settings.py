@@ -647,7 +647,7 @@ async def _update_agent_settings(
             if "kb_ids" in validated_resources:
                 validated_resources["kb_ids"] = await validate_knowledge_base_ids(
                     db,
-                    validated_resources["kb_ids"],
+                    raw_resources["kb_ids"],
                     agent_id=agent_id,
                     session=session,
                     lock_for_assignment=True,

@@ -796,9 +796,10 @@ async def test_update_system_sub_agent_accepts_exact_resource_snapshot(fake_data
     fake_database.active_artifacts["child"] = {old_artifact_id}
     fake_database.active_skill_ids.add(new_skill_id)
     fake_database.active_artifact_ids.add(new_artifact_id)
+    validate_kbs = AsyncMock(return_value=[new_kb_id])
     monkeypatch.setattr(
         "framework.services.subagent_service.validate_knowledge_base_ids",
-        AsyncMock(return_value=[new_kb_id]),
+        validate_kbs,
     )
     resolve_snapshot = AsyncMock(return_value=([tool_id], False))
     monkeypatch.setattr(
@@ -818,6 +819,8 @@ async def test_update_system_sub_agent_accepts_exact_resource_snapshot(fake_data
     )
 
     assert updated is fake_database.agents["child"]
+    assert validate_kbs.await_count == 2
+    assert validate_kbs.await_args_list[1].args[1] == [new_kb_id]
     resolve_snapshot.assert_awaited_once_with(
         fake_database.session,
         "child",

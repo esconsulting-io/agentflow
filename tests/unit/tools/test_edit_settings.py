@@ -366,7 +366,8 @@ async def test_resource_changes_have_bounded_validation_and_one_transaction(monk
         return_value={_AGENT_ID: SimpleNamespace(tool_ids=("existing-tool",))},
     )
     validate_tools = AsyncMock(return_value=[_TOOL_ID])
-    validate_kbs = AsyncMock(side_effect=[[_KB_ID], [_KB_ID]])
+    retained_foreign_kb_id = "66666666-6666-4666-8666-666666666666"
+    validate_kbs = AsyncMock(side_effect=[[_KB_ID, retained_foreign_kb_id], [_KB_ID]])
     validate_skills = AsyncMock(return_value=[_SKILL_ID])
     validate_artifacts = AsyncMock(return_value=[_ARTIFACT_ID])
     resolve_snapshot = AsyncMock(return_value=([_TOOL_ID, "required-tool"], True))
@@ -406,6 +407,7 @@ async def test_resource_changes_have_bounded_validation_and_one_transaction(monk
     database.get_artifacts.assert_awaited_once_with(_AGENT_ID)
     validate_tools.assert_awaited_once()
     assert validate_kbs.await_count == 2
+    assert validate_kbs.await_args_list[1].args[1] == [_KB_ID]
     validate_skills.assert_awaited_once()
     validate_artifacts.assert_awaited_once()
     resolve_snapshot.assert_awaited_once()
