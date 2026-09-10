@@ -2083,27 +2083,38 @@ async def promote_agent_lab_lane(
     }
     enable_reflection = effective_runtime.get("enable_reflection", source_agent.enable_reflection)
     memory_policy = effective_runtime.get("memory_policy", source_agent.memory_policy)
-    created = await SubAgentService.create_sub_agent(
-        parent_agent_id=parent_agent_id,
-        user_id=current_user.user_id,
-        name=request.name,
-        description=request.description,
-        tool_ids=tool_ids,
-        kb_ids=list(source_agent.knowledge_bases or await db.get_knowledge_bases(candidate.agent_id)),
-        skill_ids=skill_ids,
-        artifact_ids=artifact_ids,
-        guardrail_ids=await db.get_guardrails(candidate.agent_id),
-        llm_config=llm_config,
-        memory_policy=memory_policy,
-        enable_reflection=enable_reflection,
-        max_reflection_attempts=source_agent.max_reflection_attempts,
-        reflection_model=source_agent.reflection_model,
-        reflection_criteria=source_agent.reflection_criteria,
-        parent_ids=[parent_agent_id],
-        block_ids=block_ids,
-        block_mutations=block_mutations or None,
-        authorize_kb_assignment=await runtime_knowledge_base_assignment_authorizer(),
-    )
+    kb_ids = list(source_agent.knowledge_bases or await db.get_knowledge_bases(candidate.agent_id))
+    assignment_authorizer = await runtime_knowledge_base_assignment_authorizer()
+    if assignment_authorizer is not None and kb_ids:
+        assignment_authorization = await assignment_authorizer(kb_ids, None)
+        kb_ids = [kb_id for kb_id in kb_ids if kb_id in assignment_authorization.manageable_ids]
+    try:
+        created = await SubAgentService.create_sub_agent(
+            parent_agent_id=parent_agent_id,
+            user_id=current_user.user_id,
+            name=request.name,
+            description=request.description,
+            tool_ids=tool_ids,
+            kb_ids=kb_ids,
+            skill_ids=skill_ids,
+            artifact_ids=artifact_ids,
+            guardrail_ids=await db.get_guardrails(candidate.agent_id),
+            llm_config=llm_config,
+            memory_policy=memory_policy,
+            enable_reflection=enable_reflection,
+            max_reflection_attempts=source_agent.max_reflection_attempts,
+            reflection_model=source_agent.reflection_model,
+            reflection_criteria=source_agent.reflection_criteria,
+            parent_ids=[parent_agent_id],
+            block_ids=block_ids,
+            block_mutations=block_mutations or None,
+            authorize_kb_assignment=assignment_authorizer,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="The promoted agent contains unavailable configuration",
+        ) from exc
     logger.info(
         f"Promoted Agent Lab lane: {session_id}/{candidate_id}",
         event="agent_lab_lane_promoted",
