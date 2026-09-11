@@ -19,6 +19,7 @@ from framework.billing.canonical_json import canonical_json_digest
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority, usd_units
 from framework.budget.identity import TenantShardIdentity
+from framework.budget.policy import exact_usd
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
 
@@ -150,8 +151,9 @@ async def append_funder_outcome_in_session(
 ) -> None:
     """Same transaction as the validated ES-268 transition; no Redis I/O.
 
-    Current USD cost budgets charge the retained exact execution total, at par. This
-    explicit captured amount is NOT recalculated from a model catalog at delivery.
+    Capture the measured execution total at budget-counter precision, rounding up
+    by less than one counter unit. The full-precision receipt stays in the usage
+    payload; delivery never recalculates a charge from a model catalog.
     """
     if phase not in {"settled", "rejected"}:
         return
@@ -176,7 +178,7 @@ async def append_funder_outcome_in_session(
         event = LlmUsageOutboxPayload.decode(payload)
         if event.execution_charge is None or event.execution_charge.source == "estimated_ceiling":
             raise ValueError("Funder settlement requires measured execution charge")
-        amount = event.execution_charge.total
+        amount = exact_usd(event.execution_charge.total)
         usd_units(amount)
     else:
         amount = Decimal(0)
@@ -238,7 +240,18 @@ async def append_funder_adjustment_in_session(session: Any, adjustment: Any) -> 
     )
     if previous["kind"] == "release":
         raise ValueError("A no-spend release cannot receive a paid correction")
-    amount = previous["budget_charge_usd"] + adjustment.amount_usd
+    # Recompute from exact ledger evidence, including the just-inserted
+    # correction, rather than adding to a previously rounded counter value.
+    effective_total = await session.scalar(
+        sa.text("""
+        SELECT u.total_cost_usd + COALESCE((
+            SELECT sum(c.amount_usd) FROM llm_usage_adjustments c WHERE c.usage_event_id=u.id
+        ), 0)
+        FROM llm_usage_events u WHERE u.id=:usage
+    """),
+        {"usage": uuid.UUID(adjustment.usage_event_id)},
+    )
+    amount = exact_usd(effective_total)
     usd_units(amount)
     digest = canonical_json_digest(
         {

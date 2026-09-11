@@ -75,15 +75,15 @@ async def test_claim_due_jobs_without_registered_handlers_performs_no_io(monkeyp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("recovery", [False, True])
-async def test_recovery_lane_and_general_lane_have_disjoint_claims(monkeypatch, recovery):
+@pytest.mark.parametrize("recovery,reporting", [(False, False), (True, False), (False, True)])
+async def test_worker_modes_claim_only_their_allowed_jobs(monkeypatch, recovery, reporting):
     from unittest.mock import AsyncMock, MagicMock
 
     from framework.workers import scheduled_job_worker as worker
 
     # Keep expected ownership independent of the production partition: widening
     # that partition must not silently move reporting or provider work to recovery.
-    recovery_jobs = {"funder_reservation_recovery", "funder_settlement_delivery"}
+    recovery_jobs = {"funder_reservation_recovery", "funder_settlement_delivery", "funder_hourly_reconciliation"}
     general_jobs = {"usage_summary_daily", "account_summary_refresh"}
     names = general_jobs | recovery_jobs
     monkeypatch.setattr(worker, "_HANDLERS", {name: AsyncMock() for name in names})
@@ -91,9 +91,17 @@ async def test_recovery_lane_and_general_lane_have_disjoint_claims(monkeypatch, 
     result.mappings.return_value.all.return_value = []
     session = MagicMock(execute=AsyncMock(return_value=result), commit=AsyncMock(), rollback=AsyncMock())
     monkeypatch.setattr(worker, "get_async_session", lambda: _FakeSessionContext(session))
-    assert await worker._claim_due_jobs("tenant", funder_recovery=recovery) == []
+    assert await worker._claim_due_jobs("tenant", funder_recovery=recovery, reporting_only=reporting) == []
     selected = set(session.execute.call_args.args[1]["registered_job_types"])
-    assert selected == (recovery_jobs if recovery else general_jobs)
+    assert selected == ({"usage_summary_daily"} if reporting else recovery_jobs if recovery else general_jobs)
+
+
+@pytest.mark.asyncio
+async def test_conflicting_worker_modes_are_rejected_before_io():
+    from framework.workers import scheduled_job_worker as worker
+
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        await worker.poll_tenant("tenant", funder_recovery=True, reporting_only=True)
 
 
 class _FakeRowcountResult:

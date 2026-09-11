@@ -277,7 +277,7 @@ async def test_signed_corrections_remain_ordered_absolute_and_survive_rebuild(mo
                 sa.text("SELECT id FROM llm_usage_events WHERE provider_attempt_id=:id"),
                 {"id": uuid.UUID(attempt.attempt_id)},
             )
-        for amount in ("-0.05", "0.10"):
+        for amount in ("-0.050000001", "0.100000001"):
             adjustment = LlmUsageAdjustment(
                 uuid.uuid4().hex,
                 str(usage_id),

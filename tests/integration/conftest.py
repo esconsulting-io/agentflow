@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
+from datetime import datetime, timezone
+from decimal import Decimal
 import os
 import uuid
 
@@ -20,6 +22,45 @@ from framework.database.connection import (
 from framework.database.tenant_provisioning import TenantProvisioner
 
 _PROCESSING_TENANT_PREFIX = "processing-test-"
+
+
+@pytest_asyncio.fixture
+async def funded_processing_tenant(processing_tenant, monkeypatch):
+    """Real admission for provider tests; the owning processing DB is disposable."""
+    from config import settings as config
+    from framework.budget import funder_runtime
+    from framework.budget.context import BudgetContext, BudgetSubject
+    from framework.budget.funder_authority import FunderFence, FunderRedisAuthority
+    from framework.budget.funder_rebuild import initialize_funder
+    from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
+
+    context = BudgetContext(
+        provider="default",
+        funder_subject=BudgetSubject(provider="default", subject_type="tenant", subject_id=uuid.uuid4().hex),
+    )
+    fence = FunderFence(
+        TenantShardIdentity.from_tenant_database(
+            environment=config.settings.ENVIRONMENT, tenant_database=processing_tenant
+        ),
+        canonical_budget_subject_key(context),
+        datetime.now(timezone.utc).date().replace(day=1),
+        uuid.uuid4(),
+        "a" * 64,
+        Decimal("1000"),
+    )
+    url = os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
+    async with FunderRedisAuthority.connect(url) as authority:
+        db = await get_database()
+        await initialize_funder(db.async_session_factory, authority, fence, actor="test", reason="provider integration")
+        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        try:
+            yield context, fence, authority
+        finally:
+            keys = [key async for key in authority.redis.scan_iter(match=f"{fence.prefix}:*")]
+            if keys:
+                await authority.redis.delete(*keys)
+            # Immutable attempts and audits survive until the fixture drops the
+            # entire disposable processing database; no financial history reset.
 
 
 _MISSING_DATABASE_PREREQUISITE = (

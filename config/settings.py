@@ -106,6 +106,20 @@ def platform_provider_pricing_authorization(provider: str) -> Literal["standard_
     return "standard_list" if provider in AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS else "scope_bound"
 
 
+def platform_provider_defaults_to_code_prices(provider: str) -> bool:
+    """Use JSON for ordinary platform chats without rewriting legacy scope facts.
+
+    The old authorization marker was persisted as scope_bound when the allowlist
+    was absent. It is not evidence of an operator-selected custom rate contract.
+    An explicit allowlist (including an empty one) retains its existing policy.
+    BYO authorization is independently owned by the tenant configuration.
+    """
+    return (
+        provider in _STANDARD_LIST_DIRECT_PROVIDER_IDS
+        and os.getenv("AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS") is None
+    )
+
+
 def _platform_catalog_credential_providers() -> frozenset[str]:
     """Read providers whose platform credentials may enrich the global model catalog."""
     name = "AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS"
@@ -1054,6 +1068,7 @@ __all__ = [
     # Settings instance
     "local_development_features_enabled",
     "platform_provider_pricing_authorization",
+    "platform_provider_defaults_to_code_prices",
     "production_like_environment",
     "settings",
 ]

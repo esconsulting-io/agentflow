@@ -68,7 +68,7 @@ local statekind = redis.call('TYPE', KEYS[2]).ok
 if statekind ~= 'none' and statekind ~= 'hash' then return 'corrupt' end
 redis.call('HSET', KEYS[1], 'epoch', ARGV[1], 'token', ARGV[2], 'generation', ARGV[3], 'until', ARGV[4])
 redis.call('HSET', KEYS[2], 'blocked', ARGV[2])
-redis.call('HSET', KEYS[3], 'cursor', '0', 'settled', '0', 'reserved', '0', 'active', '0', 'checksum', ARGV[5])
+redis.call('HSET', KEYS[3], 'cursor', '0', 'settled', ARGV[6], 'reserved', '0', 'active', '0', 'checksum', ARGV[5])
 return 'applied'
 """
 
@@ -274,6 +274,7 @@ async def rebuild_funder(
                     await session.execute(
                         sa.text("""
                 SELECT generation, epoch, policy_digest, cap_usd, environment, shard_key,
+                    track_legacy, include_unscoped, legacy_revision, legacy_dirty,
                     lease_until > clock_timestamp() AS leased
                 FROM funder_authorities WHERE subject_key=:subject AND period_start=:period
                     AND tenant_name=:tenant FOR UPDATE
@@ -284,7 +285,7 @@ async def rebuild_funder(
                 .mappings()
                 .one()
             )
-            if current["leased"]:
+            if current["leased"] and not current["legacy_dirty"]:
                 raise AuthorityUnavailable("A funder rebuild lease is already held")
             if initial and (current["epoch"] != 0 or current["generation"] != fence.generation):
                 raise AuthorityUnavailable("Initialization cannot reuse an existing generation")
@@ -296,6 +297,17 @@ async def rebuild_funder(
             ):
                 raise AuthorityUnavailable("Rebuild shard identity differs from durable authority")
             epoch = current["epoch"] + 1
+            legacy = {"legacy_settled_usd": Decimal(0), "legacy_event_count": 0}
+            if current["track_legacy"]:
+                from framework.budget.funder_cutover import legacy_snapshot_in_session
+
+                legacy = await legacy_snapshot_in_session(
+                    session,
+                    tenant=tenant or "",
+                    subject=fence.subject_key,
+                    period=fence.period_start,
+                    include_unscoped=current["include_unscoped"],
+                )
             cutoffs = (
                 (
                     await session.execute(
@@ -309,9 +321,11 @@ async def rebuild_funder(
                 .mappings()
                 .one()
             )
+            cutoffs = {**dict(cutoffs), **legacy, "legacy_revision": current["legacy_revision"]}
             lease_until = await session.scalar(
                 sa.text("""
                 UPDATE funder_authorities SET status='rebuilding', epoch=:epoch, generation=:generation,
+                    legacy_dirty=false,
                     lease_token=:token, lease_until=clock_timestamp()+make_interval(secs => :seconds)
                 WHERE subject_key=:subject AND period_start=:period RETURNING lease_until
             """),
@@ -320,8 +334,10 @@ async def rebuild_funder(
             await session.execute(
                 sa.text("""
                 INSERT INTO funder_rebuild_runs(run_id, subject_key, period_start, epoch, generation,
-                    previous_generation, actor, reason, event_cutoff, enrollment_cutoff)
-                VALUES (:token, :subject, :period, :epoch, :generation, :previous, :actor, :reason, :events, :bindings)
+                    previous_generation, actor, reason, event_cutoff, enrollment_cutoff,
+                    legacy_revision, legacy_settled_usd, legacy_event_count)
+                VALUES (:token, :subject, :period, :epoch, :generation, :previous, :actor, :reason, :events, :bindings,
+                    :legacy_revision,:legacy_settled_usd,:legacy_event_count)
             """),
                 {
                     **params,
@@ -333,6 +349,8 @@ async def rebuild_funder(
                     "reason": reason,
                     "events": cutoffs["event_cutoff"],
                     "bindings": cutoffs["enrollment_cutoff"],
+                    **legacy,
+                    "legacy_revision": current["legacy_revision"],
                 },
             )
             await session.commit()
@@ -355,20 +373,37 @@ async def rebuild_funder(
         # advanced the live state. Only finish the idempotent opening step.
         await _run_script(authority, _OPEN, [guard, stage, target.state_key], [str(token), str(target.generation)])
         return target
-    checksum = hashlib.sha256(b"agentflow-funder-checkpoint-v1").hexdigest()
+    checksum = hashlib.sha256(
+        json.dumps(
+            {
+                "schema": "agentflow-funder-checkpoint-v2",
+                "legacy_revision": cutoffs["legacy_revision"],
+                "legacy_settled_usd": str(cutoffs["legacy_settled_usd"]),
+                "legacy_event_count": cutoffs["legacy_event_count"],
+            },
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
     await _run_script(
         authority,
         _BEGIN,
         [guard, fence.state_key, stage],
-        [epoch, str(token), str(target.generation), int(lease_until.timestamp()) - 5, checksum],
+        [
+            epoch,
+            str(token),
+            str(target.generation),
+            int(lease_until.timestamp()) - 5,
+            checksum,
+            usd_units(cutoffs["legacy_settled_usd"]),
+        ],
     )
     cursor = 0
-    settled, reserved, active = Decimal(0), Decimal(0), 0
+    settled, reserved, active = cutoffs["legacy_settled_usd"], Decimal(0), 0
     if checkpoint is not None:
         cursor = checkpoint["checkpoint_cursor"]
         checksum = checkpoint["checkpoint_checksum"] or checksum
         settled, reserved, active = (
-            checkpoint["checkpoint_settled"],
+            checkpoint["checkpoint_settled"] if cursor else checkpoint["legacy_settled_usd"],
             checkpoint["checkpoint_reserved"],
             checkpoint["checkpoint_active"],
         )
@@ -473,6 +508,7 @@ async def rebuild_funder(
             UPDATE funder_authorities SET status='active', replay_cutoff=:cutoff
             WHERE subject_key=:subject AND period_start=:period AND tenant_name=:tenant
                 AND generation=:generation AND epoch=:epoch AND lease_token=:token
+                AND legacy_revision=:legacy_revision AND NOT legacy_dirty
                 AND lease_until > clock_timestamp()+interval '5 seconds' RETURNING generation
         """),
             {
@@ -481,6 +517,7 @@ async def rebuild_funder(
                 "epoch": epoch,
                 "token": token,
                 "cutoff": cutoffs["event_cutoff"],
+                "legacy_revision": cutoffs["legacy_revision"],
             },
         )
         if certified is None:

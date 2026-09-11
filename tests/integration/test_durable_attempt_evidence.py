@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from framework.billing import provider_dispatch_attempt as dispatch
 from framework.billing.attempt_evidence import transition_attempt_in_session
+from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge, request_ceiling_charge
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
@@ -73,6 +74,20 @@ async def isolated_attempts(monkeypatch, *, link=True, pool_size=3):
                 recovery_migration.upgrade()
 
         await conn.run_sync(upgrade_recovery)
+        policy_migration = importlib.import_module("migrations.versions.0224_funder_policy_changes")
+
+        def upgrade_policy(sync):
+            with Operations.context(MigrationContext.configure(sync)):
+                policy_migration.upgrade()
+
+        await conn.run_sync(upgrade_policy)
+        cutover_migration = importlib.import_module("migrations.versions.0225_funder_ledger_cutover")
+
+        def upgrade_cutover(sync):
+            with Operations.context(MigrationContext.configure(sync)):
+                cutover_migration.upgrade()
+
+        await conn.run_sync(upgrade_cutover)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
 
     original_get_or_create = connection._tenant_database_registry.get_or_create
@@ -108,16 +123,32 @@ def scope(account, *, independent=False):
 
 
 async def arm(context, *, ceiling=None):
-    return await llm.arm_provider_dispatch_accounting(
+    # This fixture exercises retained evidence/recovery below admission. Live
+    # dispatch admission is covered separately by test_funder_dispatch_wiring.
+    funding = AttemptFundingEvidence(
         tenant_id="es268-disposable",
-        model="openai/gpt-5.4-mini",
+        captured_at=llm.datetime.now(timezone.utc),
+        context=context,
+        user_id=None,
+        principal_type="system",
+    )
+    return await llm.arm_provider_dispatch_attempt(
+        tenant_id="es268-disposable",
         usage_event_key=uuid.uuid4().hex,
-        budget_reservations=llm._BudgetReservationBundle(
-            tenant=llm._BudgetReservation("unused-test-reservation", ceiling, uuid.uuid4().hex)
-        )
-        if ceiling is not None
-        else None,
-        context=LLMUsageContext(budget_context=context),
+        budget_reservation_release=None,
+        dispatchable=True,
+        dispatch_evidence={
+            "funding": funding.model_dump(mode="json", by_alias=True),
+            "provider": "openai",
+            "model_name": "openai/gpt-5.4-mini",
+            "operation": "chat_completion",
+            "installation_id": llm._agentflow_execution_installation_id(),
+            "billing_scope_id": "local-development",
+            "credential_version_id": "local-development",
+            "principal_type": "system",
+            "request_digest": "a" * 64,
+            "reservation_ceiling_usd": str(ceiling) if ceiling is not None else None,
+        },
     )
 
 
@@ -355,13 +386,30 @@ async def test_bedrock_stream_settles_scoped_usage_exactly_once(monkeypatch, ind
     async with isolated_attempts(monkeypatch) as (sessions, _engine):
         context = LLMUsageContext(budget_context=scope("a", independent=independent))
         event_key = uuid.uuid4().hex
-        attempt = await llm.arm_provider_dispatch_accounting(
+        funding = AttemptFundingEvidence(
             tenant_id="es268-disposable",
-            model=model,
+            captured_at=now,
+            context=context.budget_context,
+            user_id=None,
+            principal_type="system",
+        )
+        attempt = await dispatch.arm_provider_dispatch_attempt(
+            tenant_id="es268-disposable",
             usage_event_key=event_key,
-            budget_reservations=None,
-            context=context,
-            charge_plan=plan,
+            budget_reservation_release=None,
+            dispatchable=True,
+            dispatch_evidence={
+                "funding": funding.model_dump(mode="json", by_alias=True),
+                "provider": "bedrock",
+                "model_name": model,
+                "operation": "chat_completion",
+                "installation_id": plan.installation_id,
+                "billing_scope_id": plan.billing_scope_id,
+                "credential_version_id": plan.credential_version_id,
+                "principal_type": "system",
+                "request_digest": "b" * 64,
+                "rate_card_id": plan.rate_card_id,
+            },
         )
         semaphore = asyncio.BoundedSemaphore(1)
         await semaphore.acquire()

@@ -58,10 +58,15 @@ def _build_execution_key(job_id: str, scheduled_run_at: datetime) -> str:
     return f"{job_id}:{scheduled_utc.isoformat(timespec='seconds')}"
 
 
-FUNDER_RECOVERY_JOB_TYPES = frozenset({"funder_reservation_recovery", "funder_settlement_delivery"})
+FUNDER_RECOVERY_JOB_TYPES = frozenset(
+    {"funder_reservation_recovery", "funder_settlement_delivery", "funder_hourly_reconciliation"}
+)
+REPORTING_JOB_TYPES = frozenset({"usage_summary_daily"})
 
 
-async def _claim_due_jobs(tenant_id: str, *, limit: int = 10, funder_recovery: bool = False) -> list[dict[str, Any]]:
+async def _claim_due_jobs(
+    tenant_id: str, *, limit: int = 10, funder_recovery: bool = False, reporting_only: bool = False
+) -> list[dict[str, Any]]:
     """Atomically claim due jobs by scheduled occurrence.
 
     The scheduled job row is locked, an execution row is inserted with a key
@@ -72,8 +77,17 @@ async def _claim_due_jobs(tenant_id: str, *, limit: int = 10, funder_recovery: b
     """
     if limit < 1:
         raise ValueError("limit must be >= 1")
+    if funder_recovery and reporting_only:
+        raise ValueError("funder_recovery and reporting_only are mutually exclusive")
 
-    registered_job_types = sorted(name for name in _HANDLERS if (name in FUNDER_RECOVERY_JOB_TYPES) == funder_recovery)
+    # Reporting remains in the general lane for existing deployments. The
+    # explicit reporting-only mode shares atomic occurrence claims with it.
+    if reporting_only:
+        registered_job_types = sorted(_HANDLERS.keys() & REPORTING_JOB_TYPES)
+    else:
+        registered_job_types = sorted(
+            name for name in _HANDLERS if (name in FUNDER_RECOVERY_JOB_TYPES) == funder_recovery
+        )
     if not registered_job_types:
         return []
 
@@ -192,6 +206,7 @@ async def reap_stale_executions(
     *,
     stale_after_seconds: int = STALE_EXECUTION_AFTER_SECONDS,
     stale_queued_after_seconds: int = STALE_QUEUED_EXECUTION_AFTER_SECONDS,
+    job_types: frozenset[str] | None = None,
 ) -> int:
     """Mark orphaned queued/running executions failed so crashes do not leave them forever-active."""
     if stale_after_seconds <= 0:
@@ -211,6 +226,12 @@ async def reap_stale_executions(
                     error = :error
                 WHERE tenant_id = :tenant_id
                   AND (
+                    CAST(:job_types AS text[]) IS NULL OR job_id IN (
+                        SELECT id FROM scheduled_jobs
+                        WHERE tenant_id = :tenant_id AND job_type = ANY(CAST(:job_types AS text[]))
+                    )
+                  )
+                  AND (
                     (status = 'running' AND started_at < :running_cutoff)
                     OR (status = 'queued' AND started_at < :queued_cutoff)
                   )
@@ -218,6 +239,7 @@ async def reap_stale_executions(
             ),
             {
                 "tenant_id": tenant_id,
+                "job_types": sorted(job_types) if job_types is not None else None,
                 "running_cutoff": running_cutoff,
                 "queued_cutoff": queued_cutoff,
                 "error": (
@@ -329,19 +351,26 @@ async def _warn_catalog_drift(tenant_id: str) -> None:
     )
 
 
-async def poll_tenant(tenant_id: str, *, funder_recovery: bool = False) -> None:
+async def poll_tenant(tenant_id: str, *, funder_recovery: bool = False, reporting_only: bool = False) -> None:
+    if funder_recovery and reporting_only:
+        raise ValueError("funder_recovery and reporting_only are mutually exclusive")
     async with tenant_context(tenant_id):
         await _warn_catalog_drift(tenant_id)
 
-        reaped = await reap_stale_executions(tenant_id)
+        reaped = (
+            await reap_stale_executions(tenant_id, job_types=REPORTING_JOB_TYPES)
+            if reporting_only
+            else await reap_stale_executions(tenant_id)
+        )
         if reaped:
             logger.warning(f"Reaped {reaped} stale scheduled job execution(s) for tenant {tenant_id}")
 
-        claimed_jobs = (
-            await _claim_due_jobs(tenant_id, limit=2, funder_recovery=True)
-            if funder_recovery
-            else await _claim_due_jobs(tenant_id, limit=CLAIM_LIMIT)
-        )
+        if reporting_only:
+            claimed_jobs = await _claim_due_jobs(tenant_id, limit=1, reporting_only=True)
+        elif funder_recovery:
+            claimed_jobs = await _claim_due_jobs(tenant_id, limit=2, funder_recovery=True)
+        else:
+            claimed_jobs = await _claim_due_jobs(tenant_id, limit=CLAIM_LIMIT)
         if not claimed_jobs:
             return
 

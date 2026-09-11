@@ -41,6 +41,7 @@ from app.endpoints.detached_stream import (
     _recover_duplicate_detached_stream,
     _start_detached_sse_response,
 )
+from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
 from app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
@@ -2324,6 +2325,7 @@ async def chat_with_agent(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> Any:
     """Execute an agent with the given message (tenant-scoped, user or machine auth)."""
+    current_user = await get_execution_principal(http_request, current_user)
     return await _chat_with_agent_impl(
         request=request,
         id=id,
@@ -2379,6 +2381,7 @@ async def _build_prewarm_request_context(
 
 @router.post("/{id}/prewarm", status_code=202)
 async def prewarm_agent_cache(
+    http_request: StarletteRequest = None,  # type: ignore[assignment]
     id: str = Path(..., description="The agent ID"),
     current_user: AuthenticatedPrincipal = Security(
         get_current_principal,
@@ -2409,6 +2412,7 @@ async def prewarm_agent_cache(
         required_scopes=(MACHINE_AGENT_CHAT_SCOPE,),
         detail="Machine token is missing required scope for agent chat execution.",
     )
+    current_user = await get_execution_principal(http_request, current_user)
     user_settings, agent = await _init_authenticated_request(
         current_user=current_user,
         credentials=credentials,

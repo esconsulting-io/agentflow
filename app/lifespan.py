@@ -331,7 +331,9 @@ async def lifespan(app: FastAPI):
             app.state.worker_tasks.append(
                 asyncio.create_task(run_funder_recovery_worker(REDIS_URL, _get_all_tenant_names))
             )
-            logger.info("Dedicated funder recovery scheduled lane started (no admission activation)")
+            logger.info(
+                "Dedicated funder recovery scheduled lane started; admission activation is configured separately"
+            )
 
         app.state.worker_tasks.append(asyncio.create_task(_run_outbox_worker()))
         logger.info("Persistence outbox worker started")
@@ -359,6 +361,9 @@ async def lifespan(app: FastAPI):
     logger.info(f"Application startup complete (WORKER_MODE={worker_mode})")
 
     try:
+        from framework.budget.funder_runtime import start_funder_runtime
+
+        await start_funder_runtime()
         yield
     finally:
         logger.info("Starting application shutdown cleanup...")
@@ -424,8 +429,10 @@ async def lifespan(app: FastAPI):
             )
 
         try:
+            from framework.budget.funder_runtime import close_funder_runtime
             from framework.llm.litellm_service import close_litellm_request_cache, close_llm_counter_redis
 
+            await close_funder_runtime()
             await close_litellm_request_cache()
             await close_llm_counter_redis()
         except Exception as redis_close_error:  # noqa: BLE001 — shutdown must not raise

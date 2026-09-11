@@ -690,6 +690,7 @@ def admitted_budget_context(monkeypatch):
             _admit_without_reservation,
             raising=False,
         )
+        monkeypatch.setattr(f"{module}.arm_provider_dispatch_accounting", _admit_without_reservation)
 
     with budget_context_scope(tenant_budget_context("test-tenant")):
         yield

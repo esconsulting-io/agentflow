@@ -2845,14 +2845,14 @@ def test_usage_agent_name_ignores_generic_event_metadata():
 
 
 @pytest.mark.asyncio
-async def test_budget_enforcement_blocks_requests_when_recorded_spend_hits_limit():
-    """Budget checks should reject requests before any provider call is attempted.
+async def test_legacy_budget_helper_blocks_when_recorded_spend_hits_limit():
+    """The retained legacy helper still rejects exhausted historical budgets.
 
     Raises the typed :class:`TenantBudgetExceeded` exception (not a bare
     ``RuntimeError``) — the FastAPI exception handler in ``app/asgi.py``
     maps that exact type to a structured HTTP 429.
     """
-    from framework.llm.litellm_service import TenantBudgetExceeded, check_and_reserve_tenant_capacity
+    from framework.llm.litellm_service import TenantBudgetExceeded, _reserve_tenant_and_user_budget
 
     async def _fake_cap(_tenant_id: str) -> float:
         return 100.0
@@ -2869,14 +2869,14 @@ async def test_budget_enforcement_blocks_requests_when_recorded_spend_hits_limit
         ),
         pytest.raises(TenantBudgetExceeded) as excinfo,
     ):
-        await check_and_reserve_tenant_capacity("tenant-123")
+        await _reserve_tenant_and_user_budget("tenant-123", None)
     assert excinfo.value.tenant_id == "tenant-123"
     assert excinfo.value.current_spend == 100.0
     assert excinfo.value.limit == 100.0
 
 
 @pytest.mark.asyncio
-async def test_successful_budget_preflight_keeps_reservation_held_for_accounting():
+async def test_capacity_preflight_does_not_create_a_legacy_budget_hold():
     from framework.llm.litellm_service import (
         _BudgetReservation,
         _BudgetReservationBundle,
@@ -2890,8 +2890,8 @@ async def test_successful_budget_preflight_keeps_reservation_held_for_accounting
         patch(
             "framework.llm.litellm_service._reserve_tenant_and_user_budget",
             new=AsyncMock(return_value=reservations),
-        ),
-        patch("framework.llm.litellm_service._check_llm_rate_limit_for_user", new=AsyncMock()),
+        ) as legacy_reserve,
+        patch("framework.llm.litellm_service._check_llm_rate_limit_for_user", new=AsyncMock()) as rate_limit,
         patch(
             "framework.llm.litellm_service._release_budget_reservation_bundle",
             new=AsyncMock(),
@@ -2899,7 +2899,10 @@ async def test_successful_budget_preflight_keeps_reservation_held_for_accounting
     ):
         result = await check_and_reserve_tenant_capacity("tenant-123")
 
-    assert result is reservations
+    assert result.tenant is None
+    assert result.user is None
+    legacy_reserve.assert_not_awaited()
+    rate_limit.assert_awaited_once()
     release.assert_not_awaited()
 
 

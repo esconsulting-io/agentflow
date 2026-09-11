@@ -1,0 +1,112 @@
+"""Real admin API policy edits and Redis headroom on isolated financial state."""
+
+from decimal import Decimal
+import importlib
+import uuid
+
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+import pytest
+import sqlalchemy as sa
+
+from app.endpoints import budget
+from config import settings as config
+from framework.budget import funder_runtime
+from framework.budget.policy import BudgetPolicyDocument
+from framework.budget.policy_store import ensure_budget_policy_in_session
+from framework.database.migration_models import BudgetPolicyActive, BudgetPolicyVersion
+from framework.llm import litellm_service as llm
+from framework.observability.usage_context import LLMUsageContext
+from tests.fixtures.principals import authenticated_principal_fixture
+from tests.integration.test_funder_recovery import recovery_stack
+from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+
+async def test_admin_cap_edit_changes_real_admission_and_never_resets_existing_holds(monkeypatch):
+    async with recovery_stack(monkeypatch) as (sessions, database, context, _, authority):
+        monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
+        async with database.begin() as conn:
+            for table in (BudgetPolicyVersion.__table__, BudgetPolicyActive.__table__):
+                await conn.run_sync(lambda sync, table=table: table.create(sync))
+            migration = importlib.import_module("migrations.versions.0214_budget_change_audit")
+
+            def upgrade(sync):
+                with Operations.context(MigrationContext.configure(sync)):
+                    migration.upgrade()
+
+            await conn.run_sync(upgrade)
+        async with sessions() as session:
+            await ensure_budget_policy_in_session(
+                session, policy_id="default", default_document=BudgetPolicyDocument(monthly_cap_usd=Decimal("1000"))
+            )
+            await session.commit()
+        monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
+        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        principal = authenticated_principal_fixture(
+            user_id="qa-admin",
+            tenant_name="es268-disposable",
+            token_scopes=["agentflow:admin"],
+            runtime_budget_context=context,
+        )
+        app = FastAPI()
+        app.include_router(budget.router)
+        app.dependency_overrides[budget._resolve_scoped_budget_principal] = lambda: principal
+
+        async def dispatch():
+            return await llm.arm_provider_dispatch_accounting(
+                tenant_id="es268-disposable",
+                model="openai/gpt-5.4-mini",
+                usage_event_key=uuid.uuid4().hex,
+                budget_reservations=None,
+                price_snapshot=_price_snapshot(),
+                request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": 125000},
+                context=LLMUsageContext(budget_context=context),
+            )
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://qa") as client:
+            lowered = await client.put("/admin/budget", json={"tenant_cap_usd": "0.30", "reason": "near limit QA"})
+            assert lowered.status_code == 200, lowered.text
+            assert lowered.json()["primary_budget"]["effective_cap_usd"] == 0.30
+            assert await dispatch() is not None
+            with pytest.raises(llm.BudgetLimitReached):
+                await dispatch()
+            read = await client.get("/admin/budget")
+            assert read.status_code == 200, read.text
+            assert read.json()["primary_budget"]["unsettled_reserved_usd"] == 0.25025
+            raised = await client.put("/admin/budget", json={"tenant_cap_usd": "0.60", "reason": "raise for QA"})
+            assert raised.status_code == 200, raised.text
+            assert raised.json()["primary_budget"]["unsettled_reserved_usd"] == 0.25025
+            assert await dispatch() is not None
+        async with sessions() as session:
+            assert await session.scalar(sa.text("SELECT count(*) FROM budget_change_audit")) == 2
+            assert (
+                await session.scalar(sa.text("SELECT count(*) FROM funder_policy_changes WHERE applied_at IS NOT NULL"))
+                == 2
+            )
+
+
+async def test_unprovisioned_policy_reports_unavailable_without_silent_initialization(monkeypatch):
+    async with recovery_stack(monkeypatch) as (_, database, context, _, authority):
+        async with database.begin() as conn:
+            for table in (BudgetPolicyVersion.__table__, BudgetPolicyActive.__table__):
+                await conn.run_sync(lambda sync, table=table: table.create(sync))
+        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        principal = authenticated_principal_fixture(
+            user_id="qa-admin",
+            tenant_name="es268-disposable",
+            token_scopes=["agentflow:admin"],
+            runtime_budget_context=context,
+        )
+        app = FastAPI()
+        app.include_router(budget.router)
+        app.dependency_overrides[budget._resolve_scoped_budget_principal] = lambda: principal
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://qa") as client:
+            response = await client.get("/admin/budget")
+        assert response.status_code == 503, response.text
+        assert response.headers["retry-after"] == "30"
+        async with database.connect() as conn:
+            assert await conn.scalar(sa.text("SELECT count(*) FROM budget_policy_active")) == 0

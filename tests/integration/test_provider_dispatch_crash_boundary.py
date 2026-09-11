@@ -382,6 +382,7 @@ async def test_uncertain_recovery_stays_non_charging_across_a_process_restart(
 @pytest.mark.asyncio
 async def test_the_provider_is_reached_only_after_the_intent_is_durable(
     processing_tenant: str,
+    funded_processing_tenant,
     tmp_path: Path,
 ) -> None:
     """Ordering, proven from inside the provider call itself.
@@ -394,7 +395,14 @@ async def test_the_provider_is_reached_only_after_the_intent_is_durable(
     """
     usage_event_key = f"usage_responses_dispatch_crash_{uuid4().hex}"
     payload_path = tmp_path / "responses-dispatch-crash.json"
-    payload_path.write_text(json.dumps({"usage_event_key": usage_event_key}))
+    payload_path.write_text(
+        json.dumps(
+            {
+                "usage_event_key": usage_event_key,
+                "budget_context": funded_processing_tenant[0].model_dump(mode="json", by_alias=True),
+            }
+        )
+    )
     try:
         output = await _run_provider_cost_process(
             "responses-dispatch-crash",

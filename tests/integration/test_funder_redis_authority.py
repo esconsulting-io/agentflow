@@ -73,6 +73,67 @@ async def authority():
         yield pair
 
 
+async def test_cap_change_preserves_holds_and_fences_old_admission(authority):
+    engine, old = authority
+    first = uuid.uuid4()
+    await engine.reserve(old, first, digest("first"), Decimal("10"))
+    with pytest.raises(ReservationDenied):
+        await engine.reserve(old, uuid.uuid4(), digest("denied"), Decimal("1"))
+
+    raised = replace(old, policy_digest=digest("raised"), cap_usd=Decimal("12"))
+    assert await engine.update_policy(old, raised, recovery_epoch=1) == "applied"
+    assert await engine.update_policy(old, raised, recovery_epoch=1) == "existing"
+    with pytest.raises(AuthorityUnavailable):
+        await engine.reserve(old, uuid.uuid4(), digest("old-policy"), Decimal("1"))
+
+    async def compete():
+        try:
+            return await engine.reserve(raised, uuid.uuid4(), digest("competing"), Decimal("1"))
+        except ReservationDenied:
+            return "denied"
+
+    results = await asyncio.gather(*(compete() for _ in range(8)))
+    assert results.count("applied") == 2
+    assert results.count("denied") == 6
+    state = await engine.read(raised)
+    assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (0, 12, 3)
+    # A retained attempt from before the policy change still settles exactly.
+    await engine.settle(raised, first, digest("first"), digest("receipt"), Decimal("3"))
+    lowered = replace(raised, policy_digest=digest("lowered"), cap_usd=Decimal("1"))
+    await engine.update_policy(raised, lowered, recovery_epoch=2)
+    state = await engine.read(lowered)
+    assert (state.settled_usd, state.reserved_usd, state.active_attempts, state.available_usd) == (3, 2, 2, 0)
+    with pytest.raises(AuthorityUnavailable):
+        await engine.update_policy(old, raised, recovery_epoch=1)
+    with pytest.raises(ReservationDenied):
+        await engine.reserve(lowered, uuid.uuid4(), digest("over-cap"), Decimal("1"))
+
+
+async def test_policy_update_never_initializes_missing_or_blocked_authority(authority):
+    engine, old = authority
+    target = replace(old, policy_digest=digest("raised"), cap_usd=Decimal("12"))
+    await engine.redis.hset(old.state_key, "blocked", "operator")
+    before = await engine.redis.hgetall(old.state_key)
+    with pytest.raises(AuthorityUnavailable):
+        await engine.update_policy(old, target, recovery_epoch=1)
+    assert await engine.redis.hgetall(old.state_key) == before
+    await engine.redis.delete(old.state_key)
+    with pytest.raises(AuthorityUnavailable):
+        await engine.update_policy(old, target, recovery_epoch=1)
+    assert await engine.redis.exists(old.state_key) == 0
+
+
+async def test_known_no_spend_before_reserve_reply_blocks_late_reservation(authority):
+    engine, fence = authority
+    attempt = uuid.uuid4()
+    assert await engine.release(fence, attempt, digest("prepared"), digest("rejected")) == "applied"
+    assert await engine.release(fence, attempt, digest("prepared"), digest("rejected")) == "existing"
+    with pytest.raises(AuthorityConflict):
+        await engine.reserve(fence, attempt, digest("prepared"), Decimal("1"))
+    state = await engine.read(fence)
+    assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (0, 0, 0)
+
+
 @pytest_asyncio.fixture(params=["noeviction", "volatile-lru"])
 async def pressure_authority(request):
     # Never CONFIG SET the configured/shared Redis. Pressure requires a new,

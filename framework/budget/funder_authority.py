@@ -121,7 +121,9 @@ end
 if not persistent_hash(KEYS[1]) then return {'unavailable', 'state_missing_or_expiring'} end
 if redis.call('HEXISTS', KEYS[1], 'blocked') == 1 then return {'unavailable', 'recovery_in_progress'} end
 local s = redis.call('HMGET', KEYS[1], 'schema', 'generation', 'policy', 'cap', 'settled', 'reserved', 'active')
-if s[1] ~= '1' or s[2] ~= ARGV[2] or s[3] ~= ARGV[3] or s[4] ~= ARGV[4] then
+local policy_replay = ARGV[1] == 'policy' and s[3] == ARGV[5] and s[4] == ARGV[6]
+if s[1] ~= '1' or s[2] ~= ARGV[2] or
+   (not policy_replay and (s[3] ~= ARGV[3] or s[4] ~= ARGV[4])) then
   return {'unavailable', 'fence_mismatch'}
 end
 local cap, settled, reserved, active = integer(s[4]), integer(s[5]), integer(s[6]), integer(s[7])
@@ -130,6 +132,20 @@ if not cap or not settled or not reserved or not active or settled > MAX - reser
 end
 local action = ARGV[1]
 if action == 'read' then return {'state', s[5], s[6], s[7]} end
+if action == 'policy' then
+  if not integer(ARGV[6]) then return {'unavailable', 'cap_invalid'} end
+  if policy_replay then return {'existing'} end
+  if not hash_or_absent(KEYS[2]) then return {'unavailable', 'recovery_guard_corrupt'} end
+  local epoch = integer(ARGV[8])
+  local prior = redis.call('HGET', KEYS[2], 'epoch')
+  if not epoch or epoch == 0 or (prior and (not integer(prior) or integer(prior) >= epoch)) then
+    return {'unavailable', 'recovery_epoch_mismatch'}
+  end
+  -- Fence delayed rebuild BEGIN/PUBLISH/OPEN commands before changing policy.
+  redis.call('HSET', KEYS[2], 'epoch', ARGV[8], 'token', ARGV[5], 'generation', ARGV[2], 'until', '0')
+  redis.call('HSET', KEYS[1], 'policy', ARGV[5], 'cap', ARGV[6])
+  return {'applied'}
+end
 if not hash_or_absent(KEYS[2]) then return {'unavailable', 'attempt_corrupt'} end
 local evidence, amount, outcome = ARGV[5], integer(ARGV[6]), ARGV[7]
 if not amount then return {'unavailable', 'amount_invalid'} end
@@ -149,7 +165,15 @@ if action == 'reserve' then
   redis.call('HSET', KEYS[2], 'evidence', evidence, 'ceiling', ARGV[6], 'phase', 'reserved')
   return {'applied'}
 end
-if not a[1] then return {'unavailable', 'reservation_missing'} end
+if not a[1] then
+  if action ~= 'release' or amount ~= 0 then return {'unavailable', 'reservation_missing'} end
+  if redis.call('EXISTS', KEYS[2]) == 1 then return {'unavailable', 'attempt_corrupt'} end
+  -- A durable pre-dispatch rejection may arrive before a delayed reserve.
+  -- Retain a terminal fence, without subtracting an unproven reservation.
+  redis.call('HSET', KEYS[2], 'evidence', evidence, 'ceiling', '0', 'phase', 'released',
+    'outcome', outcome, 'charge', '0', 'terminal_outcome', outcome, 'terminal_charge', '0')
+  return {'applied'}
+end
 local ceiling = integer(a[2])
 if not ceiling then return {'unavailable', 'attempt_corrupt'} end
 if action == 'correct' then
@@ -263,12 +287,15 @@ class FunderRedisAuthority:
         amount: Decimal = Decimal(0),
         outcome: str = "",
         event_id: uuid.UUID | None = None,
+        recovery_epoch: int | None = None,
     ) -> list[str]:
         keys = [fence.state_key]
         if attempt_id is not None:
             keys.append(fence.attempt_key(attempt_id))
         if event_id is not None:
             keys.append(fence.correction_key(event_id))
+        if recovery_epoch is not None:
+            keys.append(f"{fence.prefix}:recovery")
         args = [
             action,
             str(fence.generation),
@@ -277,6 +304,7 @@ class FunderRedisAuthority:
             evidence,
             str(usd_units(amount)),
             outcome,
+            str(recovery_epoch) if recovery_epoch is not None else "",
         ]
         try:
             async with asyncio.timeout(3):
@@ -298,6 +326,30 @@ class FunderRedisAuthority:
         if len(result) != 4 or result[0] != "state":
             raise AuthorityUnavailable("Invalid authority status response")
         return FunderState(fence, Decimal(result[1]) / SCALE, Decimal(result[2]) / SCALE, int(result[3]))
+
+    async def update_policy(self, previous: FunderFence, target: FunderFence, *, recovery_epoch: int) -> str:
+        """CAS a durably authorized policy without resetting spend or receipts.
+
+        The caller must first close old-policy enrollment in PostgreSQL and
+        persist this exact transition and a newer recovery epoch for replay. This is not initialization or
+        recovery: missing/blocked state still requires the explicit operator.
+        Lowering below exposure is allowed; it denies further reservations.
+        """
+        if (
+            previous.shard != target.shard
+            or previous.subject_key != target.subject_key
+            or previous.period_start != target.period_start
+            or previous.generation != target.generation
+            or previous.policy_digest == target.policy_digest
+        ):
+            raise ValueError("Policy update requires the same funder generation and a new policy digest")
+        if type(recovery_epoch) is not int or not 1 <= recovery_epoch <= MAX_UNITS:
+            raise ValueError("Policy update requires a positive exact recovery epoch")
+        return (
+            await self._execute(
+                previous, "policy", evidence=target.policy_digest, amount=target.cap_usd, recovery_epoch=recovery_epoch
+            )
+        )[0]
 
     async def reserve(
         self, fence: FunderFence, attempt_id: uuid.UUID, evidence_digest: str, ceiling_usd: Decimal

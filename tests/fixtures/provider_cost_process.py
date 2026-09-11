@@ -86,9 +86,13 @@ async def _run(action: str, tenant: str, payload_path: Path | None) -> None:
         elif action == "responses-dispatch-crash":
             if payload_path is None:
                 raise ValueError("responses-dispatch-crash requires --payload")
+            from framework.budget.context import BudgetContext
+            from framework.budget.funder_runtime import start_funder_runtime
             from framework.llm import litellm_service
 
             payload = json.loads(payload_path.read_text())
+            await start_funder_runtime()
+            budget_context = BudgetContext.model_validate(payload["budget_context"])
             usage_event_key = str(payload["usage_event_key"])
             reservations = litellm_service._BudgetReservationBundle(
                 tenant=litellm_service._BudgetReservation("tenant-budget", Decimal("0.25"))
@@ -103,6 +107,7 @@ async def _run(action: str, tenant: str, payload_path: Path | None) -> None:
 
             mock_litellm = MagicMock()
             mock_litellm.aresponses = AsyncMock(side_effect=_crash_from_provider)
+            mock_litellm.token_counter.return_value = 20
             with (
                 patch.object(litellm_service, "_litellm_any", mock_litellm),
                 patch.object(
@@ -133,6 +138,7 @@ async def _run(action: str, tenant: str, payload_path: Path | None) -> None:
                     temperature=0.7,
                     stream=False,
                     tenant_id=tenant,
+                    context=SimpleNamespace(budget_context=budget_context),
                     response_metadata={},
                     usage_event_key=usage_event_key,
                 )

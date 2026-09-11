@@ -164,6 +164,10 @@ def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI,
     monkeypatch.setattr(lifespan_module, "_enable_llmobs", lambda: None)
     monkeypatch.setattr(lifespan_module, "_check_customer_toolkit_sandbox", lambda _app: None)
     monkeypatch.setattr(lifespan_module, "_prewarm_llm_providers", no_async_work)
+    # Infrastructure connections are tested by test_funder_runtime_lifecycle;
+    # this fixture tests process-role scheduling and catalog initialization.
+    monkeypatch.setattr("framework.budget.funder_runtime.start_funder_runtime", no_async_work)
+    monkeypatch.setattr("framework.budget.funder_runtime.close_funder_runtime", no_async_work)
     monkeypatch.setattr(lifespan_module, "resolve_worker_mode", lambda: worker_mode)
     monkeypatch.setattr(lifespan_module, "_initialize_worker_tenant_names", initialize_worker_tenants)
     for name, worker_loop in zip(

@@ -90,7 +90,11 @@ async def _wait_for_blocked_migration_lock(
 ) -> None:
     engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
     try:
-        for _attempt in range(200):
+        # Alembic imports the application before reaching the DDL. A two-second
+        # startup allowance races heavily contended CI runners; the predicate,
+        # not elapsed sleep, remains the synchronization signal.
+        deadline = asyncio.get_running_loop().time() + 30
+        while asyncio.get_running_loop().time() < deadline:
             with engine.connect() as connection:
                 waiting = connection.execute(
                     sa.text(
@@ -108,7 +112,7 @@ async def _wait_for_blocked_migration_lock(
                 ).scalar_one()
             if waiting:
                 return
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0.05)
     finally:
         engine.dispose()
     raise AssertionError(f"migration did not wait for expected lock: {query_pattern}")

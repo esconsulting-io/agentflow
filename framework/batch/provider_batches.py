@@ -66,6 +66,13 @@ class ProviderBatchNotAcceptedError(ProviderBatchError):
     """Raised only when the provider authoritatively rejected the submission."""
 
 
+def _require_provider_batch_admission_support() -> None:
+    raise ProviderBatchError(
+        "Native provider batches do not yet support funder admission; no provider submission was made. "
+        "Use explicitly selected local execution for admission-controlled completions."
+    )
+
+
 @dataclass(frozen=True)
 class ProviderBatchWorkItem:
     index: int
@@ -208,6 +215,7 @@ def validate_provider_batch_model(model: str) -> str:
 
 async def validate_provider_batch_request(request: CompletionRequest, tenant_id: str | None) -> None:
     """Fail closed before a provider-batch job is persisted."""
+    _require_provider_batch_admission_support()
     model = await _resolved_batch_model(request, tenant_id)
     provider = validate_provider_batch_model(model)
     if request.reasoning is not None and request.reasoning.mode != "omitted":
@@ -250,6 +258,9 @@ async def submit_provider_batch(
     request: CompletionRequest,
     tenant_id: str | None,
 ) -> ProviderBatchSubmission:
+    # Recheck old queued jobs as well as newly submitted requests. Polling an
+    # already accepted batch remains available to retain its actual charges.
+    _require_provider_batch_admission_support()
     request = await resolved_provider_batch_request(request, tenant_id)
     model = request_model(request)
     provider = validate_provider_batch_model(model)

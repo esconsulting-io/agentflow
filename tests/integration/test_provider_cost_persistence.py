@@ -37,7 +37,6 @@ from framework.observability.usage_context import LLMUsageContext
 from framework.services import xai_tts_service
 from framework.services.outbox_handlers import (
     HANDLER_RECORD_LLM_USAGE,
-    HANDLER_RELEASE_LLM_BUDGET_RESERVATIONS,
     _record_llm_usage,
 )
 from framework.services.outbox_service import drain_outbox, enqueue_outbox
@@ -221,6 +220,7 @@ async def _assert_runtime_cost_persisted(
     expected_reasoning_tokens: int,
     expected_stream: bool,
     expected_source_reference: str,
+    funded_processing_tenant,
 ) -> None:
     await drain_background_tasks(timeout=5.0)
     database = await get_database()
@@ -262,22 +262,6 @@ async def _assert_runtime_cost_persisted(
             sa.text("SELECT count(*) FROM persistence_outbox WHERE usage_event_key = :usage_event_key"),
             {"usage_event_key": usage_event_key},
         )
-        release_payload = (
-            (
-                await session.execute(
-                    sa.text(
-                        "SELECT payload FROM persistence_outbox "
-                        "WHERE handler = :handler AND payload ->> 'usage_event_key' = :usage_event_key"
-                    ),
-                    {
-                        "handler": HANDLER_RELEASE_LLM_BUDGET_RESERVATIONS,
-                        "usage_event_key": usage_event_key,
-                    },
-                )
-            )
-            .mappings()
-            .one()
-        )["payload"]
 
     outbox_payload = outbox_row["payload"]
     assert outbox_row["usage_total_cost_usd"] == expected_cost
@@ -323,19 +307,19 @@ async def _assert_runtime_cost_persisted(
     assert conversation_total == expected_cost
     assert pending_count == 0
 
-    # Exact accounting is not complete until the separately durable release
-    # intent has run. Prove both the tenant and user reservations are released
-    # instead of leaving capacity stranded until their TTLs expire.
-    assert await drain_outbox(limit=1) == 1
-    import redis.asyncio as aioredis
+    # The retained exact receipt and bounded budget counter have distinct
+    # precision. Delivery must settle once and release the entire hold.
+    from framework.budget.funder_delivery import deliver_funder_events
+    from framework.budget.policy import exact_usd
+    from framework.database.connection import get_current_tenant
 
-    redis_client = aioredis.from_url(TEST_REDIS_URL, decode_responses=True)
-    try:
-        for reservation in release_payload["reservations"]:
-            assert await redis_client.get(reservation["key"]) is None
-            assert await redis_client.get(f"{reservation['key']}:lease:{reservation['reservation_id']}") == "released"
-    finally:
-        await redis_client.aclose()
+    _, fence, authority = funded_processing_tenant
+    await deliver_funder_events(database.async_session_factory, authority, tenant_id=get_current_tenant())
+    state = await authority.read(fence)
+    assert state.settled_usd == exact_usd(expected_cost)
+    assert state.reserved_usd == 0
+    assert state.active_attempts == 0
+    assert await deliver_funder_events(database.async_session_factory, authority, tenant_id=get_current_tenant()) == 0
 
 
 def _provider_cost_payload(*, tenant: str, conversation_id: str, usage_event_key: str) -> dict[str, object]:
@@ -900,6 +884,7 @@ async def test_direct_provider_rate_card_charge_flows_through_runtime_outbox_and
 @pytest.mark.asyncio
 async def test_non_stream_chat_completion_persists_exact_provider_receipt_end_to_end(
     processing_tenant: str,
+    funded_processing_tenant,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The standard non-stream path must carry the provider receipt through every durable layer."""
@@ -946,7 +931,9 @@ async def test_non_stream_chat_completion_persists_exact_provider_receipt_end_to
         agent_name="MainAgent",
     )
     principal_token = current_auth_principal.set(
-        authenticated_principal_fixture(user_id=user_id, tenant_name=processing_tenant)
+        authenticated_principal_fixture(
+            user_id=user_id, tenant_name=processing_tenant, runtime_budget_context=funded_processing_tenant[0]
+        )
     )
     try:
         result = await _runtime_service().create_chat_completion(
@@ -976,12 +963,14 @@ async def test_non_stream_chat_completion_persists_exact_provider_receipt_end_to
         expected_reasoning_tokens=4,
         expected_stream=False,
         expected_source_reference=f"generation-non-stream-{suffix}",
+        funded_processing_tenant=funded_processing_tenant,
     )
 
 
 @pytest.mark.asyncio
 async def test_streaming_chat_completion_persists_exact_provider_receipt_end_to_end(
     processing_tenant: str,
+    funded_processing_tenant,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The fully consumed standard stream must persist its terminal provider receipt exactly."""
@@ -1040,7 +1029,9 @@ async def test_streaming_chat_completion_persists_exact_provider_receipt_end_to_
         agent_name="MainAgent",
     )
     principal_token = current_auth_principal.set(
-        authenticated_principal_fixture(user_id=user_id, tenant_name=processing_tenant)
+        authenticated_principal_fixture(
+            user_id=user_id, tenant_name=processing_tenant, runtime_budget_context=funded_processing_tenant[0]
+        )
     )
     try:
         stream = await _runtime_service().create_chat_completion(
@@ -1072,12 +1063,14 @@ async def test_streaming_chat_completion_persists_exact_provider_receipt_end_to_
         expected_reasoning_tokens=6,
         expected_stream=True,
         expected_source_reference=f"generation-stream-{suffix}",
+        funded_processing_tenant=funded_processing_tenant,
     )
 
 
 @pytest.mark.asyncio
 async def test_closing_openrouter_stream_drains_terminal_receipt_before_persisting_charge(
     processing_tenant: str,
+    funded_processing_tenant,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A downstream close after visible output must still settle OpenRouter's final receipt."""
@@ -1140,7 +1133,9 @@ async def test_closing_openrouter_stream_drains_terminal_receipt_before_persisti
         agent_name="MainAgent",
     )
     principal_token = current_auth_principal.set(
-        authenticated_principal_fixture(user_id=user_id, tenant_name=processing_tenant)
+        authenticated_principal_fixture(
+            user_id=user_id, tenant_name=processing_tenant, runtime_budget_context=funded_processing_tenant[0]
+        )
     )
     try:
         stream = await _runtime_service().create_chat_completion(
@@ -1170,6 +1165,7 @@ async def test_closing_openrouter_stream_drains_terminal_receipt_before_persisti
         expected_reasoning_tokens=2,
         expected_stream=True,
         expected_source_reference=f"generation-cancel-{suffix}",
+        funded_processing_tenant=funded_processing_tenant,
     )
 
 

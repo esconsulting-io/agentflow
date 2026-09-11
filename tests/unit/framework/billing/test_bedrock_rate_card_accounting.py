@@ -138,7 +138,7 @@ async def test_bedrock_predispatch_requires_complete_route_and_eligible_cache_tt
     credentials = SimpleNamespace(
         billing_scope_id="billing-scope-test",
         credential_version_id="credential-version-test",
-        pricing_authorization="standard_list",
+        pricing_authorization="scope_bound",
     )
 
     plan = await litellm_service.capture_provider_charge_plan(

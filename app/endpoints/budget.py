@@ -18,7 +18,7 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 import json
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -31,7 +31,6 @@ from config import settings as config_settings
 from config.settings import LLM_BUDGET_PER_USER
 from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.effective_policy import resolve_effective_budget_policy
-from framework.budget.identity import BudgetPeriod
 from framework.budget.policy import BudgetCounterRule, BudgetPolicyDocument, registered_counter_rule_types
 from framework.budget.policy_store import (
     ActiveBudgetPolicy,
@@ -44,9 +43,6 @@ from framework.budget.policy_store import (
     registered_budget_policy_default,
 )
 from framework.budget.providers import tenant_budget_context
-from framework.budget.reporting import (
-    load_budget_counter_status_in_session,
-)
 from framework.database.connection import get_current_tenant, get_database
 from framework.extensions.budget_context import (
     BudgetReportingEntitlement,
@@ -357,11 +353,23 @@ class BudgetLineageRollupResponse(DecimalCompatibilityResponse):
     descendant_requests: int
 
 
+class ReportingBudgetWithoutEnforcement(DecimalCompatibilityResponse):
+    """Known accounting identity/spend; no claim about unavailable live capacity."""
+
+    model_config = ConfigDict(extra="forbid")
+    subject: BudgetSubjectResponse
+    recorded_monthly_cost_usd: LegacyDecimal
+    recorded_monthly_cost_usd_exact: ExactDecimal
+    enforcement_available: Literal[False] = False
+    authority_status: Literal["not_enrolled", "unavailable"]
+    enforcement_error: str
+
+
 class BudgetUsageSummaryResponse(BaseModel):
     since: str
     before: str
     reporting_only: bool = True
-    primary_budget: PrimaryBudgetResponse
+    primary_budget: PrimaryBudgetResponse | ReportingBudgetWithoutEnforcement
     rollups: list[BudgetUsageRollupResponse]
     lineage: list[BudgetLineageRollupResponse]
 
@@ -478,23 +486,41 @@ async def _current_budget_payload(current_user: AuthenticatedPrincipal) -> Budge
     budget_context = current_user.runtime_budget_context or tenant_budget_context(current_user.tenant_name)
     db = await get_database()
     async with db.async_session_factory() as session:
-        active = await _active_policy(session, budget_context.policy_template_id)
+        try:
+            active = await get_active_budget_policy_in_session(session, policy_id=budget_context.policy_template_id)
+        except BudgetPolicyNotProvisionedError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Budget policy is awaiting provisioning; admission is unavailable.",
+                headers={"Retry-After": "30"},
+            ) from exc
         effective = resolve_effective_budget_policy(
             budget_context=budget_context,
             active_template=active,
         )
-        statuses = await load_budget_counter_status_in_session(
-            session,
-            period_start=BudgetPeriod.from_instant(datetime.now(timezone.utc)).period_start,
-            budget_context=budget_context,
-        )
         await session.commit()
-    primary_status = next((item for item in statuses if item.counter_kind == "primary"), None)
     cap = effective.document.monthly_cap_usd
-    committed = primary_status.committed_cost_usd if primary_status else Decimal("0")
-    authorized = primary_status.authorized_cost_usd if primary_status else Decimal("0")
+    from framework.budget.funder_authority import AuthorityUnavailable
+    from framework.budget.funder_runtime import AuthorityNotEnrolled, load_runtime_fence, runtime_authority
+
+    try:
+        fence = await load_runtime_fence(
+            db.async_session_factory, context=budget_context, instant=datetime.now(timezone.utc)
+        )
+        if fence.cap_usd != cap:
+            raise AuthorityUnavailable("Saved budget policy is awaiting admission synchronization")
+        admission = await runtime_authority().read(fence)
+    except AuthorityNotEnrolled as exc:
+        raise HTTPException(
+            status_code=503, detail=str(exc), headers={"X-Budget-Authority-Status": "not_enrolled"}
+        ) from exc
+    except AuthorityUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "30"}) from exc
+    committed = admission.settled_usd
+    unsettled_reserved = admission.reserved_usd
+    authorized = committed + unsettled_reserved
     remaining = max(cap - authorized, Decimal("0"))
-    over_limit = authorized > cap or bool(primary_status and primary_status.over_limit)
+    over_limit = authorized > cap
     enabled_guardrails = _enabled_guardrails(current_user)
     reset_iso = next_month_reset_utc().isoformat().replace("+00:00", "Z")
     return BudgetResponse(
@@ -527,9 +553,9 @@ async def _current_budget_payload(current_user: AuthenticatedPrincipal) -> Budge
             recorded_monthly_cost_usd=committed,
             authorized_monthly_cost_usd=authorized,
             committed_cost_usd=committed,
-            unsettled_reserved_usd=primary_status.unsettled_reserved_usd if primary_status else Decimal("0"),
-            outstanding_granted_usd=primary_status.outstanding_granted_usd if primary_status else Decimal("0"),
-            retained_recovery_usd=primary_status.retained_recovery_usd if primary_status else Decimal("0"),
+            unsettled_reserved_usd=unsettled_reserved,
+            outstanding_granted_usd=Decimal("0"),
+            retained_recovery_usd=Decimal("0"),
             remaining_usd=remaining,
             percent_used=float(authorized / cap * 100) if cap > 0 else 100.0,
             over_limit=over_limit,
@@ -632,6 +658,18 @@ async def update_budget(
             except BudgetPolicyConflictError as exc:
                 await session.rollback()
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        from framework.budget.funder_authority import AuthorityUnavailable
+        from framework.budget.funder_policy_changes import finish_context_policy_change
+        from framework.budget.funder_runtime import runtime_authority
+
+        try:
+            await finish_context_policy_change(db.async_session_factory, runtime_authority(), budget_context)
+        except AuthorityUnavailable as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Budget policy saved; admission synchronization is pending automatic retry.",
+                headers={"Retry-After": "30"},
+            ) from exc
     return await _current_budget_payload(current_user)
 
 
@@ -773,15 +811,40 @@ async def get_budget_usage(
         # Preserve the immutable IDs when the external directory is unavailable.
         labeled_lineage_subjects = lineage_subjects
     display_names = {subject.identity_key: subject.display_name for subject in labeled_lineage_subjects}
-    budget = await _current_budget_payload(current_user)
-    # Recorded spend comes from accounting evidence, not retired enforcement
-    # balances. Reservation/authorization fields keep their distinct meaning.
-    budget.primary_budget.recorded_monthly_cost_usd = funded_cost
-    budget.primary_budget.recorded_monthly_cost_usd_exact = funded_cost
+    try:
+        budget = await _current_budget_payload(current_user)
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_503_SERVICE_UNAVAILABLE:
+            raise
+        # Entitlement and reporting coverage have already succeeded. A missing
+        # live authority must not erase those authorized accounting results.
+        # Do not invent a cap, remaining balance, or in-flight reservation state.
+        subject = budget_context.funder_subject
+        primary_budget = ReportingBudgetWithoutEnforcement(
+            subject=BudgetSubjectResponse(
+                provider=subject.provider,
+                subject_type=subject.subject_type,
+                subject_id=subject.subject_id,
+                display_name=subject.display_name,
+            ),
+            recorded_monthly_cost_usd=funded_cost,
+            recorded_monthly_cost_usd_exact=funded_cost,
+            enforcement_error=str(exc.detail),
+            authority_status=(
+                "not_enrolled"
+                if exc.headers is not None and exc.headers.get("X-Budget-Authority-Status") == "not_enrolled"
+                else "unavailable"
+            ),
+        )
+    else:
+        primary_budget = budget.primary_budget
+        # Recorded spend comes from accounting evidence, not enforcement balances.
+        primary_budget.recorded_monthly_cost_usd = funded_cost
+        primary_budget.recorded_monthly_cost_usd_exact = funded_cost
     return BudgetUsageSummaryResponse(
         since=since.isoformat(),
         before=before.isoformat(),
-        primary_budget=budget.primary_budget,
+        primary_budget=primary_budget,
         rollups=[
             BudgetUsageRollupResponse(
                 rollup_schema=row.rollup_schema,

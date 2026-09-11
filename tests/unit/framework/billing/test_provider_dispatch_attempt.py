@@ -135,6 +135,12 @@ async def test_dispatch_arm_delegates_live_reservation_without_releasing_it(
     release = AsyncMock()
     monkeypatch.setattr(litellm_service, "arm_provider_dispatch_attempt", arm)
     monkeypatch.setattr(litellm_service, "_adjust_budget_counter_with_retry_or_raise", release)
+    fence, authority = object(), object()
+    admit = AsyncMock()
+    monkeypatch.setattr("framework.budget.funder_runtime.runtime_authority", lambda: authority)
+    monkeypatch.setattr("framework.budget.funder_runtime.load_runtime_fence", AsyncMock(return_value=fence))
+    monkeypatch.setattr("framework.budget.funder_admission.admit_prepared_attempt", admit)
+    monkeypatch.setattr(litellm_service._litellm_any, "token_counter", lambda **_kwargs: 100)
 
     result = await litellm_service.arm_provider_dispatch_accounting(
         tenant_id="tenant-a",
@@ -149,6 +155,7 @@ async def test_dispatch_arm_delegates_live_reservation_without_releasing_it(
             "model": "openai/gpt-5.4-mini",
             "api_key": "sk-provider-secret",
             "messages": [{"role": "user", "content": "sensitive prompt"}],
+            "max_tokens": 100,
         },
         context=LLMUsageContext(
             budget_context=BudgetContext(
@@ -161,7 +168,9 @@ async def test_dispatch_arm_delegates_live_reservation_without_releasing_it(
 
     assert result is attempt
     release.assert_not_awaited()
-    assert arm.await_args.kwargs["dispatchable"] is True
+    assert arm.await_args.kwargs["dispatchable"] is False
+    admit.assert_awaited_once()
+    assert admit.await_args.args[1:] == (authority, attempt, fence)
     assert reservations.release_delegated is True
     assert arm.await_args.kwargs["budget_reservation_release"] == _release_payload()
     evidence = arm.await_args.kwargs["dispatch_evidence"]
@@ -173,9 +182,11 @@ async def test_dispatch_arm_delegates_live_reservation_without_releasing_it(
     assert evidence["requested_model_name"] == "openai/chat-latest"
     assert evidence["resolved_model_name"] == "openai/gpt-5.4-mini"
     assert evidence["provider_request_id"] == "provider-request-1"
-    # The Redis hold survives for release diagnostics; pricing uses the snapshot.
-    assert evidence["reservation_ceiling_usd"] == "0.25"
-    assert AttemptPriceSnapshot.from_payload(evidence["price_snapshot"]) == _price_snapshot()
+    # Legacy release evidence survives; the new hold is priced from this request.
+    assert Decimal(evidence["reservation_ceiling_usd"]) == Decimal("0.000225")
+    retained_price = AttemptPriceSnapshot.from_payload(evidence["price_snapshot"])
+    assert retained_price.rates == _price_snapshot().rates
+    assert retained_price.ceiling_usd == Decimal("0.000225")
     assert evidence["installation_id"]
     assert evidence["principal_type"] in {"human", "service", "system"}
     assert len(evidence["request_digest"]) == 64

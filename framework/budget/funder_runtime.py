@@ -1,0 +1,92 @@
+"""Process-owned admission pool and read-only resolution of enrolled authority."""
+
+from datetime import datetime
+from typing import Any
+
+import sqlalchemy as sa
+
+from config import settings as config
+from framework.budget.context import BudgetContext
+from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
+from framework.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row, require_tenant
+from framework.budget.identity import BudgetPeriod, TenantShardIdentity, canonical_budget_subject_key
+from framework.database.connection import get_current_tenant
+
+_authority: FunderRedisAuthority | None = None
+_pool_owner: Any = None
+
+
+class AuthorityNotEnrolled(AuthorityUnavailable):
+    """No durable authority exists for this subject and current period; dispatch stays blocked."""
+
+
+def runtime_authority() -> FunderRedisAuthority:
+    if _authority is None:
+        raise AuthorityUnavailable("Redis admission pool is not ready; provider dispatch is disabled")
+    return _authority
+
+
+async def start_funder_runtime() -> None:
+    global _authority, _pool_owner
+    if _authority is not None or _pool_owner is not None:
+        raise RuntimeError("Funder admission pool already has a lifecycle owner")
+    if not config.REDIS_URL:
+        raise AuthorityUnavailable("Redis admission requires REDIS_URL")
+    owner = FunderRedisAuthority.connect(
+        config.REDIS_URL, max_connections=config.AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS
+    )
+    _authority = await owner.__aenter__()
+    _pool_owner = owner
+
+
+async def close_funder_runtime() -> None:
+    global _authority, _pool_owner
+    owner = _pool_owner
+    _authority = None
+    _pool_owner = None
+    if owner is not None:
+        await owner.__aexit__(None, None, None)
+
+
+async def load_runtime_fence(sessions: SessionFactory, *, context: BudgetContext, instant: datetime) -> FunderFence:
+    tenant = get_current_tenant()
+    require_tenant(tenant)
+    if tenant is None:
+        raise AuthorityUnavailable("Budget admission requires a tenant database")
+    async with bounded_session(sessions) as session:
+        row = (
+            (
+                await session.execute(
+                    sa.text("""
+            SELECT tenant_name, environment, shard_key, subject_key, period_start,
+                generation, policy_digest, cap_usd, status, policy_template_id, has_cap_override
+            FROM funder_authorities WHERE tenant_name=:tenant AND subject_key=:subject AND period_start=:period
+        """),
+                    {
+                        "tenant": tenant,
+                        "subject": canonical_budget_subject_key(context),
+                        "period": BudgetPeriod.from_instant(instant).period_start,
+                    },
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+    if row is None:
+        raise AuthorityNotEnrolled(
+            "No budget authority is enrolled for the current month; activation is required before dispatch"
+        )
+    if row["status"] != "active":
+        raise AuthorityUnavailable("Budget authority is awaiting cutover or recovery; retry after it completes")
+    if row["policy_template_id"] != context.policy_template_id or row["has_cap_override"] != (
+        context.allowance_override_usd is not None
+    ):
+        raise AuthorityUnavailable("Budget context and enrolled policy source differ; refresh the scope")
+    if context.allowance_override_usd is not None and row["cap_usd"] != context.allowance_override_usd:
+        raise AuthorityUnavailable("Budget override changed; refresh the scope before dispatch")
+    fence = fence_from_row(row)
+    if fence.shard != TenantShardIdentity.from_tenant_database(
+        environment=config.settings.ENVIRONMENT, tenant_database=tenant
+    ):
+        raise AuthorityUnavailable("Budget authority belongs to a different runtime shard")
+    return fence

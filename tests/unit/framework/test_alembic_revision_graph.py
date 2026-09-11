@@ -48,12 +48,48 @@ def test_alembic_has_single_head() -> None:
     assert len(_script_directory().get_heads()) == 1
 
 
+@pytest.mark.parametrize(
+    ("current", "pending"),
+    [
+        ("0225_funder_ledger_cutover", {"0223_maintenance_workload_budget"}),
+        ("0223_maintenance_workload_budget", {"0224_funder_policy_changes", "0225_funder_ledger_cutover"}),
+        (("0225_funder_ledger_cutover", "0223_maintenance_workload_budget"), set()),
+    ],
+)
+def test_chat_release_joins_deployed_heads_without_replaying_applied_revisions(current, pending) -> None:
+    revisions = [step.revision.revision for step in _script_directory()._upgrade_revs("head", current)]
+    assert revisions[-1] == "0226_merge_chat_maintenance"
+    assert set(revisions[:-1]) == pending
+    assert len(revisions) == len(pending) + 1
+
+
 def test_deployed_recovery_reconciliation_revision_remains_in_current_history() -> None:
     script = _script_directory()
 
     assert _DEPLOYED_RECOVERY_RECONCILIATION_REVISION in {revision.revision for revision in script.walk_revisions()}, (
         "tenant databases are stamped at this revision; it must stay in the graph"
     )
+
+
+@pytest.mark.parametrize(
+    ("current", "pending"),
+    [
+        (
+            "0221_merge_recovery_maintenance",
+            [
+                "0222_maintenance_claim_reconciliation",
+                "0223_merge_recovery_reconciliation",
+                "0224_funder_policy_changes",
+            ],
+        ),
+        ("0222_maintenance_claim_reconciliation", ["0223_merge_recovery_reconciliation", "0224_funder_policy_changes"]),
+        ("0223_merge_recovery_reconciliation", ["0224_funder_policy_changes"]),
+    ],
+)
+def test_admission_upgrade_preserves_applied_recovery_revision_ids(current, pending) -> None:
+    assert [
+        step.revision.revision for step in _script_directory()._upgrade_revs("0225_funder_ledger_cutover", current)
+    ] == [*pending, "0225_funder_ledger_cutover"]
 
 
 @pytest.mark.parametrize(

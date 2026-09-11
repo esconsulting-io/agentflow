@@ -132,6 +132,12 @@ async def append_budget_policy_version_in_session(
         raise ValueError("policy_id must be a normalized non-empty string")
     if expected_lock_version <= 0:
         raise ValueError("expected_lock_version must be positive")
+    from framework.budget.policy import require_single_funder_policy
+
+    try:
+        require_single_funder_policy(document)
+    except ValueError as exc:
+        raise BudgetPolicyConflictError(str(exc)) from exc
     current = (
         (
             await session.execute(
@@ -209,6 +215,20 @@ async def append_budget_policy_version_in_session(
     )
     if next_lock is None:
         raise BudgetPolicyConflictError("Budget policy changed; reload before saving")
+    if locked.document.monthly_cap_usd != document.monthly_cap_usd:
+        from framework.budget.funder_authority import AuthorityUnavailable
+        from framework.budget.funder_policy_changes import prepare_template_cap_changes_in_session
+
+        try:
+            await prepare_template_cap_changes_in_session(
+                session,
+                policy_id=policy_id,
+                cap_usd=document.monthly_cap_usd,
+                actor=updated_by_user_id,
+                reason=reason,
+            )
+        except AuthorityUnavailable as exc:
+            raise BudgetPolicyConflictError(str(exc)) from exc
     await audit_budget_change(
         session,
         resource_type="policy_template",

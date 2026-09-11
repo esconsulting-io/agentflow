@@ -1,9 +1,9 @@
-"""Provider entitlement is part of the one dispatchability verdict.
+"""Provider entitlement gates selection independently of billing readiness.
 
 The provider already knows which models a credential can reach, and it used to
 answer that question on every ``/models`` listing -- so a model the
 provider excludes stayed in the picker and failed as a raw 404 after dispatch.
-Folding the probe into `resolve_model_dispatch_availability` and the resolve
+Folding the probe into `resolve_model_access_availability` and the resolve
 gate makes both surfaces agree, and makes the failure actionable before spend.
 
 The direction of that fold depends on the surface: broad configuration views
@@ -31,12 +31,11 @@ from framework.llm.provider_model_access import (
 from framework.services.agent_chat_error_classifier import _source_for_category, classify_agent_chat_error
 from framework.services.tenant_llm_service import (
     ResolvedLiteLLMCredentials,
-    ResolvedModelPricing,
     ResolvedTenantModel,
     TenantLLMService,
     TenantModelPolicy,
     TenantModelPolicyError,
-    resolve_model_dispatch_availability,
+    resolve_model_access_availability,
 )
 
 _MODEL = "openai/gpt-5.4-mini"
@@ -62,15 +61,9 @@ def _clear_provider_model_access_state() -> None:
     _provider_model_access_inflight.clear()
 
 
-def _priceable() -> ResolvedModelPricing:
-    return ResolvedModelPricing(priceable=True, rate_card_id="prc_openai_1")
-
-
 def test_definitive_provider_exclusion_hides_a_priceable_model() -> None:
-    availability = resolve_model_dispatch_availability(
+    availability = resolve_model_access_availability(
         _MODEL,
-        pricing=_priceable(),
-        credential_mode="byo",
         provider_access=ProviderModelAccess(accessible=False, reason=None),
     )
 
@@ -93,15 +86,11 @@ def test_definitive_provider_exclusion_hides_a_priceable_model() -> None:
 def test_an_unknown_probe_leaves_availability_exactly_as_it_was(
     provider_access: ProviderModelAccess | None,
 ) -> None:
-    baseline = resolve_model_dispatch_availability(
+    baseline = resolve_model_access_availability(
         _MODEL,
-        pricing=_priceable(),
-        credential_mode="byo",
     )
-    with_probe = resolve_model_dispatch_availability(
+    with_probe = resolve_model_access_availability(
         _MODEL,
-        pricing=_priceable(),
-        credential_mode="byo",
         provider_access=provider_access,
     )
 
@@ -110,10 +99,8 @@ def test_an_unknown_probe_leaves_availability_exactly_as_it_was(
 
 
 def test_execution_catalog_fails_closed_when_supported_provider_access_is_unknown() -> None:
-    availability = resolve_model_dispatch_availability(
+    availability = resolve_model_access_availability(
         _MODEL,
-        pricing=_priceable(),
-        credential_mode="byo",
         provider_access=ProviderModelAccess(accessible=None, reason="probe timed out"),
         require_provider_access=True,
     )
@@ -214,10 +201,8 @@ async def test_a_failed_probe_never_reports_a_model_as_excluded() -> None:
 
     assert access[_MODEL].accessible is None
     assert (
-        resolve_model_dispatch_availability(
+        resolve_model_access_availability(
             _MODEL,
-            pricing=_priceable(),
-            credential_mode="byo",
             provider_access=access[_MODEL],
         ).available
         is True

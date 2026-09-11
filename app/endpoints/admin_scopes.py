@@ -14,6 +14,7 @@ from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.scope_tenant_authorization import require_scope_tenant_mapping
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, AuthenticatedPrincipal, get_current_principal
 from config import settings as config_settings
+from framework.budget.funder_authority import AuthorityUnavailable
 from framework.plugins.contracts import (
     AuthPrincipal,
     PluginProviderUnavailableError,
@@ -1064,6 +1065,11 @@ async def list_scope_options(
     current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
 ) -> ScopeOptionListResponse:
     provider = _get_directory_provider(provider_id)
+    if any(value is not None and not value.strip() for value in (parent_level_id, parent_value)):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Parent scope fields must be non-empty when provided",
+        )
     if (parent_level_id is None) != (parent_value is None):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1256,6 +1262,8 @@ async def put_scoped_config_override(
             user_id=current_principal.user_id,
             **audit,
         )
+    except AuthorityUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "30"}) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return _override_response(override)
@@ -1291,6 +1299,8 @@ async def patch_scoped_budget_override(
             user_id=current_principal.user_id,
             **audit,
         )
+    except AuthorityUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "30"}) from exc
     except ScopedConfigConflictError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except ValueError as exc:
@@ -1328,6 +1338,8 @@ async def delete_scoped_config_override(
             user_id=current_principal.user_id,
             **audit,
         )
+    except AuthorityUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "30"}) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return DeleteResponse(deleted=deleted)
