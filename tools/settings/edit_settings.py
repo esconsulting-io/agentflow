@@ -18,7 +18,7 @@ from framework.agent_request_options import (
 )
 from framework.agents import shared_registry
 from framework.agents.identity import is_main_agent
-from framework.context.tool_context import get_is_tenant_admin, get_knowledge_bases
+from framework.context.tool_context import get_is_tenant_admin
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.llm.model_registry import (
@@ -683,12 +683,7 @@ async def _update_agent_settings(
             after_values["resources.toolIds"] = list(resolved_tool_ids or [])
         if "kb_ids" in validated_resources:
             visible_kb_ids = await runtime_visible_knowledge_base_scope(validated_resources["kb_ids"])
-            scoped_ids = get_knowledge_bases()
-            after_values["resources.knowledgeBaseIds"] = (
-                [kb_id for kb_id in visible_kb_ids if kb_id in scoped_ids]
-                if scoped_ids is not None
-                else runtime_visible_knowledge_base_ids(visible_kb_ids)
-            )
+            after_values["resources.knowledgeBaseIds"] = runtime_visible_knowledge_base_ids(visible_kb_ids)
         if "skill_ids" in validated_resources:
             after_values["resources.skillIds"] = validated_resources["skill_ids"]
         if "artifact_ids" in validated_resources:

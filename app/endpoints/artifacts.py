@@ -511,6 +511,12 @@ async def record_artifact_action(
     )
     summary_text = _serialize_action_summary(summary)
     triggers_follow_up = get_event_action_triggers_follow_up(artifact.artifact_type, body.action_name)
+    # Establish all context required by post-commit delivery before recording the
+    # idempotent action. A stale/temporarily unavailable selected scope must not
+    # leave a committed action whose deterministic replay can never enqueue its
+    # follow-up or goal progress.
+    await _set_request_tool_context(current_user=current_user, credentials=credentials)
+    await bind_knowledge_base_scope_authority(http_request, current_user)
     try:
         part_id, is_new_action = await write_artifact_action_part(
             conversation_id=artifact.conversation_id,
@@ -545,8 +551,6 @@ async def record_artifact_action(
 
     follow_up_part_id = None
     if triggers_follow_up:
-        await _set_request_tool_context(current_user=current_user, credentials=credentials)
-        await bind_knowledge_base_scope_authority(http_request, current_user)
         follow_up_part_id = await _queue_artifact_action_follow_up(
             conversation_id=artifact.conversation_id,
             user_id=current_user.user_id,
@@ -559,8 +563,6 @@ async def record_artifact_action(
             summary=summary,
         )
     else:
-        await _set_request_tool_context(current_user=current_user, credentials=credentials)
-        await bind_knowledge_base_scope_authority(http_request, current_user)
         knowledge_base_scope = get_knowledge_base_scope()
         progress_kwargs: dict[str, Any] = {}
         if knowledge_base_scope is not None:

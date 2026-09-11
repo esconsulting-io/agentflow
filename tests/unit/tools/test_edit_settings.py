@@ -424,6 +424,45 @@ async def test_resource_changes_have_bounded_validation_and_one_transaction(monk
     audit.assert_awaited_once()
 
 
+async def test_kb_edit_reports_retained_assignment_outside_run_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    retained_kb_id = "66666666-6666-4666-8666-666666666666"
+    database, _commit = _database(_agent())
+    database.get_knowledge_bases.return_value = [_KB_ID, retained_kb_id]
+    database.update_agent_configuration_in_session.return_value = _agent()
+    validate_kbs = AsyncMock(side_effect=[[retained_kb_id], [retained_kb_id]])
+    audit = AsyncMock()
+    monkeypatch.setattr(edit_settings_module, "get_is_tenant_admin", lambda: True)
+    monkeypatch.setattr(edit_settings_module, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(edit_settings_module, "validate_knowledge_base_ids", validate_kbs)
+    monkeypatch.setattr(edit_settings_module, "resolve_agent_tool_snapshot", AsyncMock(return_value=([], False)))
+    monkeypatch.setattr(
+        edit_settings_module,
+        "runtime_visible_knowledge_base_scope",
+        AsyncMock(side_effect=lambda kb_ids: kb_ids),
+    )
+    monkeypatch.setattr(edit_settings_module, "runtime_visible_knowledge_base_ids", lambda kb_ids: kb_ids)
+    monkeypatch.setattr(edit_settings_module, "_invalidate_agent_runtime", AsyncMock())
+    monkeypatch.setattr(edit_settings_module, "_record_agent_settings_audit", audit)
+
+    set_knowledge_bases([_KB_ID])
+    try:
+        result = await edit_settings_module.edit_settings(
+            scope="agent",
+            changes=[_change("resources.knowledgeBaseIds", [])],
+            runtime=_authenticated_runtime(agent_id=_AGENT_ID),
+        )
+    finally:
+        clear_context()
+
+    assert result.model_dump(mode="python")["values"] == [
+        {"path": "resources.knowledgeBaseIds", "value": [retained_kb_id]},
+    ]
+    assert audit.await_args.kwargs["before"] == {"resources.knowledgeBaseIds": [_KB_ID, retained_kb_id]}
+    assert audit.await_args.kwargs["after"] == {"resources.knowledgeBaseIds": [retained_kb_id]}
+
+
 async def test_single_resource_change_does_not_load_or_validate_unselected_resources(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

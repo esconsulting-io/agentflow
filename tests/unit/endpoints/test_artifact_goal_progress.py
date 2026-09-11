@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from starlette.requests import Request
 
 from app.endpoints import _artifact_action_helpers as action_helpers, artifacts
 from framework.artifacts import follow_up
@@ -200,3 +202,43 @@ async def test_artifact_action_follow_up_queue_uses_outbox(monkeypatch: pytest.M
             "knowledge_base_scope": projection.to_payload(),
         },
     )
+
+
+async def test_artifact_action_resolves_scope_before_committing_follow_up_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    artifact = SimpleNamespace(id="art_1", artifact_type="choice_card", conversation_id="conv_1")
+    current_user = SimpleNamespace(user_id="auth0|user_1")
+    write_action = AsyncMock(return_value=("ctx_action_art_1_choice_selected_evt_1", True))
+    queue_follow_up = AsyncMock(return_value="msg_art_art_1_choice_selected_evt_1")
+    bind_scope = AsyncMock(side_effect=[RuntimeError("scope provider unavailable"), None])
+    monkeypatch.setattr(artifacts, "_require_artifact", AsyncMock(return_value=artifact))
+    monkeypatch.setattr(artifacts.ArtifactService, "is_internal_artifact_type", lambda _artifact_type: False)
+    monkeypatch.setattr(artifacts, "require_conversation_access", AsyncMock())
+    monkeypatch.setattr(artifacts, "get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr(artifacts, "_lookup_artifact", AsyncMock(return_value=SimpleNamespace(label="Choice")))
+    monkeypatch.setattr(artifacts, "get_event_actions", lambda _artifact_type: frozenset({"choice_selected"}))
+    monkeypatch.setattr(artifacts, "get_event_action_triggers_follow_up", lambda *_args: True)
+    monkeypatch.setattr(artifacts, "_validate_action_summary", lambda **kwargs: kwargs["summary"])
+    monkeypatch.setattr(artifacts, "artifact_review_marker_projection", lambda _spec: None)
+    monkeypatch.setattr(artifacts, "_set_request_tool_context", AsyncMock())
+    monkeypatch.setattr(artifacts, "bind_knowledge_base_scope_authority", bind_scope)
+    monkeypatch.setattr(artifacts, "write_artifact_action_part", write_action)
+    monkeypatch.setattr(artifacts, "_queue_artifact_action_follow_up", queue_follow_up)
+    request = Request({"type": "http", "method": "POST", "path": "/", "headers": [], "state": {}})
+    body = artifacts.ArtifactActionRequest(
+        action_name="choice_selected",
+        event_id="evt_1",
+        summary={"choice": "A"},
+    )
+
+    with pytest.raises(RuntimeError, match="scope provider unavailable"):
+        await artifacts.record_artifact_action(request, "art_1", body, current_user, None)
+    write_action.assert_not_awaited()
+    queue_follow_up.assert_not_awaited()
+
+    response = await artifacts.record_artifact_action(request, "art_1", body, current_user, None)
+
+    assert response.follow_up_part_id == "msg_art_art_1_choice_selected_evt_1"
+    write_action.assert_awaited_once()
+    queue_follow_up.assert_awaited_once()
