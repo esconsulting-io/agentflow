@@ -53,6 +53,41 @@ async def test_agent_kb_scope_requires_caller_read_access(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_agent_kb_scope_does_not_disclose_foreign_retained_assignment(monkeypatch):
+    http_request = Request({"type": "http", "method": "POST", "path": "/", "headers": [], "state": {}})
+
+    async def hide_foreign_assignment(
+        request: Request | None,
+        _current_user: AuthenticatedPrincipal,
+        kb_ids: list[str],
+    ) -> list[str]:
+        assert request is http_request
+        assert kb_ids == ["private-kb"]
+        return []
+
+    monkeypatch.setattr(knowledge_base_scope, "visible_knowledge_base_ids", hide_foreign_assignment)
+    monkeypatch.setattr(knowledge_base_scope, "get_authorized_kb_from_database", pytest.fail)
+
+    errors: list[HTTPException] = []
+    for requested_kb_id in ("private-kb", "unassigned-kb"):
+        with pytest.raises(HTTPException) as exc_info:
+            await knowledge_base_scope.resolve_agent_knowledge_base_scope(
+                db=_FakeDb(),
+                agent_db_id="agent-db-id",
+                agent_name="MainAgent",
+                requested_kb_ids=[requested_kb_id],
+                current_user=_user("auth0|not-owner"),
+                http_request=http_request,
+            )
+        errors.append(exc_info.value)
+
+    assert [(error.status_code, error.detail.split(" Denied knowledge base IDs:")[0]) for error in errors] == [
+        (403, "No requested knowledge bases are assigned to this agent."),
+        (403, "No requested knowledge bases are assigned to this agent."),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_agent_kb_scope_returns_assigned_readable_ids(monkeypatch):
     async def allow_public_kb(
         _kb_id: str,

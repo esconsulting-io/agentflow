@@ -8,6 +8,7 @@ from fastapi import HTTPException, Request
 from app.endpoints.knowledge_bases.helpers import (
     get_authorized_kb_from_database,
     request_scope_kwargs,
+    visible_knowledge_base_ids,
 )
 from app.endpoints.knowledge_bases.scope_context import resolve_knowledge_base_scope_context
 from app.endpoints.shared import logger
@@ -86,7 +87,9 @@ async def resolve_agent_knowledge_base_scope(
             detail="No requested knowledge bases are assigned to this agent.",
         )
 
-    assigned_kb_ids = set(await db.get_knowledge_bases(agent_db_id))
+    assigned_kb_ids = await db.get_knowledge_bases(agent_db_id)
+    visible_assigned_kb_ids = set(await visible_knowledge_base_ids(http_request, current_user, assigned_kb_ids))
+    assigned_kb_ids = set(assigned_kb_ids).intersection(visible_assigned_kb_ids)
     denied_kb_ids = [kb_id for kb_id in requested if kb_id not in assigned_kb_ids]
     if denied_kb_ids:
         logger.warning(f"Run-scoped KB search denied {len(denied_kb_ids)} KB(s) not assigned to agent '{agent_name}'")
