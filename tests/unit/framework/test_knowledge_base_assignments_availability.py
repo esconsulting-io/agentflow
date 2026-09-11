@@ -362,6 +362,30 @@ async def test_replacement_preserves_scoped_off_existing_registration_when_omitt
     retained_query = str(session.statements[0])
     assert "agent_knowledge_bases.agent_id" in retained_query
     assert "agent_knowledge_bases.is_active IS true" in retained_query
+    assert "JOIN knowledge_bases" in retained_query
+    assert "knowledge_bases.is_active IS true" in retained_query
+
+
+@pytest.mark.asyncio
+async def test_inactive_hidden_registration_is_dropped_without_disclosing_its_id() -> None:
+    retired_id = uuid.uuid4()
+    session = _SequencedSession([[retired_id], []])
+    authorize = AsyncMock(
+        return_value=KnowledgeBaseAssignmentAuthorization(
+            readable_ids=frozenset(),
+            manageable_ids=frozenset(),
+        )
+    )
+
+    result = await validate_knowledge_base_ids(
+        _Database(session),
+        [],
+        agent_id="agent-1",
+        authorize_assignment=authorize,
+    )
+
+    assert result == []
+    authorize.assert_awaited_once_with([str(retired_id)], session)
 
 
 @pytest.mark.asyncio

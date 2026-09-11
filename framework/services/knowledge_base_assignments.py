@@ -77,6 +77,7 @@ async def validate_knowledge_base_ids(
 
     validated: list[str] = []
     seen: set[str] = set()
+    implicitly_retained: set[str] = set()
     uuid_ids: list[uuid.UUID] = []
     for raw_id in knowledge_bases:
         if not isinstance(raw_id, str):
@@ -108,9 +109,14 @@ async def validate_knowledge_base_ids(
     async def load_retained(active_session: Any) -> set[str]:
         if agent_id is None:
             return set()
-        query = sa.select(AgentKnowledgeBases.knowledge_base_id).where(
-            AgentKnowledgeBases.agent_id == agent_id,
-            AgentKnowledgeBases.is_active.is_(True),
+        query = (
+            sa.select(AgentKnowledgeBases.knowledge_base_id)
+            .join(KnowledgeBaseModel, KnowledgeBaseModel.id == AgentKnowledgeBases.knowledge_base_id)
+            .where(
+                AgentKnowledgeBases.agent_id == agent_id,
+                AgentKnowledgeBases.is_active.is_(True),
+                KnowledgeBaseModel.is_active.is_(True),
+            )
         )
         if lock_for_assignment:
             query = query.with_for_update(read=True)
@@ -206,6 +212,7 @@ async def validate_knowledge_base_ids(
             if kb_id in seen:
                 continue
             seen.add(kb_id)
+            implicitly_retained.add(kb_id)
             validated.append(kb_id)
             uuid_ids.append(uuid.UUID(kb_id))
         return await load_existing(active_session)
@@ -217,6 +224,13 @@ async def validate_knowledge_base_ids(
         existing = await validate_in_session(session)
 
     missing = [kb_id for kb_id in validated if kb_id not in existing]
+    stale_hidden = implicitly_retained.intersection(missing)
+    if stale_hidden:
+        # A KB can retire between the retained-assignment projection and the
+        # existence check when the compatibility preflight is not locked.
+        # Drop that stale implicit retention without disclosing its ID.
+        validated = [kb_id for kb_id in validated if kb_id not in stale_hidden]
+        missing = [kb_id for kb_id in missing if kb_id not in stale_hidden]
     if missing:
         raise ValueError(f"Knowledge base ids not found, inactive, or unavailable: {', '.join(missing)}")
 
