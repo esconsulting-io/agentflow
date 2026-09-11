@@ -809,6 +809,28 @@ async def consume_agent_chat_stream(
                 final_status = "failed"
             if not sink_failed:
                 try:
+                    # Typed SDKs interpret a plain root END as a successful
+                    # FinalResponse. Send the existing cancellation lifecycle
+                    # discriminator first; keep END for raw-stream consumers.
+                    if final_status == "cancelled" and (
+                        is_root_error_event(event, root_call_id)
+                        or root_end_cancelled_info(event, root_call_id) is not None
+                    ):
+                        await sink.publish(
+                            {
+                                "type": "run_cancelled",
+                                "call_id": root_call_id,
+                                "root_call_id": root_call_id,
+                                "parent_call_id": None,
+                                "content": {
+                                    "conversation_id": conversation_id,
+                                    "run_id": conversation_run_id,
+                                    "status": "cancelled",
+                                    "terminal": True,
+                                    "terminal_reason": "cancelled",
+                                },
+                            }
+                        )
                     await sink.publish(event)
                 except Exception as sink_exc:  # noqa: BLE001
                     sink_failed = True

@@ -388,7 +388,7 @@ async def test_llmobs_span_closes_once_after_the_last_content_event(monkeypatch)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("close_at", ["initial_trace", "finalize_turn_metrics", "close_llmobs_span"])
+@pytest.mark.parametrize("close_at", ["initial_trace", "content", "finalize_turn_metrics", "close_llmobs_span"])
 async def test_do_closes_native_span_when_generator_closes_during_finalization(monkeypatch, close_at):
     """Generator shutdown at every finalizer yield still closes the owned span."""
     agent = Agent(name="MetricsAgentEarlyClose")
@@ -424,7 +424,11 @@ async def test_do_closes_native_span_when_generator_closes_during_finalization(m
     while True:
         event = await anext(generator)
         phase_name = (event.metadata.additional_data or {}).get("phase_name") if event.metadata else None
-        is_target = close_at == "initial_trace" or phase_name == close_at
+        is_target = (
+            close_at == "initial_trace"
+            or phase_name == close_at
+            or (close_at == "content" and event.content == "answer")
+        )
         if is_target:
             await generator.aclose()
             break

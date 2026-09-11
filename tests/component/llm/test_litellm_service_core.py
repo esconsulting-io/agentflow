@@ -4408,43 +4408,39 @@ async def test_non_transient_errors_not_retried_and_typed(service, make_error, e
 
 
 @pytest.mark.asyncio
-async def test_stalled_terminal_drain_still_records_accounting(service):
-    """A drain that stalls is exactly when the provider is most likely already paid."""
-    from framework.llm.litellm_service import StreamIdleTimeout, _BudgetReservation
+@pytest.mark.parametrize("drain_failure", ["timeout", "shutdown"])
+async def test_interrupted_terminal_drain_still_records_accounting(service, drain_failure):
+    """Closing a visible stream must preserve the charge even if receipt cleanup fails."""
+    from framework.llm.litellm_service import StreamIdleTimeout, _BudgetReservation, _LLMSlotStream
+    from framework.utils.async_tasks import drain_background_tasks
 
-    class _StallingStream:
-        """Yields one chunk, ends the visible stream, then stalls the drain."""
+    draining = asyncio.Event()
+    release = asyncio.Event()
+    closed = asyncio.Event()
 
-        def __init__(self) -> None:
-            self._calls = 0
-            self.closed = False
-
-        def __aiter__(self):
-            return self
-
-        async def __anext__(self):
-            self._calls += 1
-            if self._calls == 1:
-                return SimpleNamespace(
-                    model="xai/grok-4",
-                    usage=SimpleNamespace(prompt_tokens=30, completion_tokens=9),
-                    choices=[SimpleNamespace(delta=SimpleNamespace(content="answer"))],
-                )
-            if self._calls == 2:
-                raise StopAsyncIteration
+    async def provider():
+        try:
+            yield SimpleNamespace(
+                model="xai/grok-4",
+                usage=SimpleNamespace(prompt_tokens=30, completion_tokens=9),
+                choices=[SimpleNamespace(delta=SimpleNamespace(content="answer"))],
+            )
+            draining.set()
+            await release.wait()
             raise StreamIdleTimeout("xai/grok-4", 0.01, "terminal_receipt")
+        finally:
+            closed.set()
 
-        async def aclose(self) -> None:
-            self.closed = True
-
-    stream = _StallingStream()
     reservations = _BudgetReservationBundle(
         tenant=_BudgetReservation(
             key="budget_reservation:tenant-123:2026-08", amount=Decimal("0.75"), reservation_id="lease-drain"
         )
     )
+    semaphore = asyncio.BoundedSemaphore(1)
+    await semaphore.acquire()
+    slot = _LLMSlotStream(provider(), semaphore)
     wrapped = service._wrap_stream_with_metrics(
-        stream_generator=stream,
+        stream_generator=slot,
         messages=[],
         model="xai/grok-4",
         context=None,
@@ -4453,24 +4449,33 @@ async def test_stalled_terminal_drain_still_records_accounting(service):
         usage_event_key="usage-drain-stall",
         budget_reservations=reservations,
         provider_dispatch_attempt=SimpleNamespace(attempt_id="dispatch-1", tenant_id="tenant-123"),
+        stream_cleanup=slot,
     )
 
     with (
         patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
-        chunks = [chunk async for chunk in wrapped]
+        await anext(wrapped)
+        closing = asyncio.create_task(wrapped.aclose())
+        try:
+            await asyncio.wait_for(draining.wait(), 1)
+            if drain_failure == "timeout":
+                release.set()
+            await drain_background_tasks(timeout=0.01 if drain_failure == "shutdown" else 1)
+            await asyncio.wait_for(closing, 1)
+        finally:
+            release.set()
+            await drain_background_tasks(timeout=1)
 
-    assert chunks
-    # The drain blew up, but the iterator was still closed and the charge
-    # still landed rather than the finally aborting mid-cleanup.
-    assert stream.closed is True
+    assert closed.is_set()
+    await _assert_semaphore_permits(semaphore, 1)
     usage_event.assert_awaited_once()
     recorded = usage_event.await_args.kwargs
-    charge = recorded["execution_charge"]
-    assert charge is not None
-    assert charge.source == "estimated_ceiling"
+    assert recorded["success"] is False
+    assert recorded["execution_charge"].source == "estimated_ceiling"
     assert recorded["total_cost_usd"] == Decimal("0.75")
+    assert recorded["provider_dispatch_attempt"].attempt_id == "dispatch-1"
 
 
 @pytest.mark.asyncio

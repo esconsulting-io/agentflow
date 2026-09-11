@@ -149,7 +149,7 @@ from framework.budget.attempts import (
 )
 from framework.budget.context import BudgetContext, get_current_budget_context
 from framework.budget.identity import TenantShardIdentity
-from framework.cancellation import OperationCancelled
+from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import (
     get_agent_id,
     get_agent_name,
@@ -1402,7 +1402,11 @@ class _LLMSlotStream:
 
 
 class _ManagedStream:
-    """Async iterator that can clean up an inner provider stream before first iteration."""
+    """Close an unstarted stream; after iteration, its metrics finalizer owns cleanup.
+
+    An unstarted-close callback, when supplied, owns provider cleanup too. This
+    lets receipt collection outlive cancellation of the user-facing iterator.
+    """
 
     def __init__(
         self,
@@ -1455,7 +1459,8 @@ class _ManagedStream:
             try:
                 await _close_async_resource(self._stream)
             finally:
-                await _close_async_resource(self._cleanup)
+                if not self._started and self._on_unstarted_close is None:
+                    await _close_async_resource(self._cleanup)
 
 
 class _StreamSlotHandle:
@@ -2843,38 +2848,6 @@ async def _await_stream_chunk(
             next_chunk.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await next_chunk
-
-
-async def _await_stream_chunk_without_cancelling_provider(
-    stream_iter: AsyncIterator[Any],
-    *,
-    model: str,
-    timeout: float,
-    stage: str,
-    responses_event_heartbeat: _ResponsesEventHeartbeat | None,
-) -> tuple[Any, bool]:
-    """Preserve an in-flight provider read when downstream is cancelled."""
-    task = asyncio.create_task(
-        _await_stream_chunk(
-            stream_iter,
-            model=model,
-            timeout=timeout,
-            stage=stage,
-            responses_event_heartbeat=responses_event_heartbeat,
-        )
-    )
-    cancelled = False
-    while True:
-        try:
-            return await asyncio.shield(task), cancelled
-        except StopAsyncIteration:
-            if cancelled:
-                raise asyncio.CancelledError from None
-            raise
-        except asyncio.CancelledError:
-            if task.cancelled():
-                raise
-            cancelled = True
 
 
 async def _scoped_budget_cap(
@@ -6660,6 +6633,7 @@ class LiteLLMService:
         provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
         charge_plan: ProviderChargePlan | None = None,
         requested_model: str | None = None,
+        stream_cleanup: _LLMSlotStream | None = None,
     ):
         """Wrap streaming response to calculate metrics after completion.
 
@@ -6793,27 +6767,287 @@ class LiteLLMService:
         stream_exhausted = False
         seen_first_chunk = False
         preserve_terminal_billing = provider_dispatch_attempt is not None
+        pending_read: asyncio.Task[Any] | None = None
+        cancellation_token = getattr(context, "cancellation_token", None)
+
+        async def finalize_stream() -> None:
+            nonlocal pending_read, stream_exhausted, provider_chunk_count, last_provider_chunk_perf
+            nonlocal provider_charge_final, stream_processing_span
+            # Normal exhaustion already consumed all available evidence and
+            # may have closed the slot-owned provider. Drain only early exits;
+            # reading an exhausted LiteLLM wrapper again can read a closed body.
+            if preserve_terminal_billing and not provider_charge_final and not stream_exhausted:
+
+                async def _drain_terminal_billing() -> None:
+                    nonlocal pending_read, provider_chunk_count, last_provider_chunk_perf, provider_charge_final
+                    while not provider_charge_final:
+                        try:
+                            if pending_read is not None:
+                                try:
+                                    chunk = await pending_read
+                                finally:
+                                    pending_read = None
+                            else:
+                                chunk = await _await_stream_chunk(
+                                    stream_iter,
+                                    model=model,
+                                    timeout=LLM_STREAM_IDLE_TIMEOUT,
+                                    stage="terminal_receipt",
+                                    responses_event_heartbeat=responses_event_heartbeat,
+                                )
+                        except StopAsyncIteration:
+                            if not requires_exact_provider_cost_receipt(model):
+                                provider_charge_final = True
+                            break
+                        provider_chunk_count += 1
+                        last_provider_chunk_perf = time.perf_counter()
+                        _capture_billing_evidence(chunk)
+
+                try:
+                    await _drain_terminal_billing()
+                except asyncio.CancelledError:
+                    # Shutdown may stop receipt collection. Close the provider
+                    # and record unresolved evidence so durable recovery retains
+                    # ownership of the charge instead of dropping accounting.
+                    logger.warning(
+                        f"Terminal billing drain interrupted for model '{model}'; recording available evidence",
+                        event="llm.stream.terminal_billing_drain_interrupted",
+                    )
+                except Exception as drain_error:  # noqa: BLE001 - accounting owns the rest of this finally.
+                    # A stalled or broken terminal drain is exactly when the
+                    # provider is most likely to have been paid already.
+                    # Aborting the finally here would skip closing the
+                    # iterator AND skip accounting entirely, so the turn would
+                    # end with the money spent and nothing recorded.
+                    logger.error(
+                        f"Terminal billing drain failed for model '{model}'; "
+                        f"accounting continues with the evidence collected so far: "
+                        f"{_redact_provider_diagnostic(drain_error)}",
+                        event="llm.stream.terminal_billing_drain_failed",
+                        data={
+                            "model": model,
+                            "operation": llmobs_operation,
+                            "error_type": type(drain_error).__name__,
+                            "provider_chunk_count": provider_chunk_count,
+                        },
+                    )
+            await _close_async_resource(stream_iter)
+            if stream_cleanup is not None:
+                await _close_async_resource(stream_cleanup)
+            if (
+                not provider_charge_final
+                and isinstance(response_metadata.get("_provider_cost_receipt"), ProviderCostReceipt)
+                and response_metadata.get("_responses_terminal") is not None
+            ):
+                # Responses adapters keep the provider's terminal receipt on
+                # the metadata side channel while yielding normalized chunks.
+                # A consumer can close immediately after that final chunk, or
+                # protocol validation can fail after the provider completed;
+                # either way the provider's terminal receipt remains billable.
+                provider_charge_final = True
+            if first_chunk_wait_span is not None:
+                _finish_diagnostic_span(
+                    first_chunk_wait_span,
+                    success=stream_exception is None,
+                    error=stream_exception,
+                    result={"chunk_received": False, "provider_chunk_count": provider_chunk_count},
+                )
+            if stream_processing_span is None:
+                stream_processing_span = _start_diagnostic_span(
+                    response_metadata,
+                    _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
+                    "stream_processing",
+                    "Process provider stream",
+                    input_data={"model": model, "operation": llmobs_operation},
+                    parent_span_id=None,
+                )
+            # Both recorded while ``provider_stream_span`` is still open so they
+            # land as its children, and both are backdated: neither boundary is
+            # recognisable until the stream ends.
+            #
+            # The split matters because the two halves have different owners. A
+            # real trace showed a model finish its visible answer in 127ms and
+            # the stream stay open 7.1s longer. That was not us being slow — the
+            # adapter was accumulating function-call argument deltas, which
+            # yield no adapted chunk (see _ResponsesEventHeartbeat), so the model
+            # was still working. Charging it to a drain would have blamed our
+            # teardown for the provider's generation.
+            if last_visible_content_at is not None:
+                # Last raw provider activity, which on the Responses path keeps
+                # ticking through argument accumulation and summary-less
+                # reasoning; on the chat path adapted chunks are provider chunks,
+                # so the last chunk is the last activity.
+                if responses_event_heartbeat is not None:
+                    last_activity_perf = responses_event_heartbeat.last_event_at
+                else:
+                    last_activity_perf = last_provider_chunk_perf or last_visible_content_perf
+                last_activity_perf = max(last_activity_perf or 0.0, last_visible_content_perf or 0.0)
+                last_activity_at = datetime.now(timezone.utc) - timedelta(
+                    seconds=max(0.0, time.perf_counter() - last_activity_perf)
+                )
+
+                # The model still producing after the visible answer: tool-call
+                # arguments, reasoning that carries no summary text.
+                _finish_diagnostic_span(
+                    _start_diagnostic_span(
+                        response_metadata,
+                        _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
+                        "post_answer_generation",
+                        "Post-answer generation",
+                        input_data={"model": model, "operation": llmobs_operation},
+                        started_at=last_visible_content_at,
+                        started_perf=last_visible_content_perf,
+                        parent_span_id=provider_stream_span.get("span_id") if provider_stream_span else None,
+                    ),
+                    success=completed,
+                    error=None if completed else stream_exception,
+                    result={"provider_chunk_count": provider_chunk_count},
+                )
+                # Everything after the provider went quiet: its final chunk, the
+                # post-loop flushes, and closing the iterator. This one is ours,
+                # and it should be near zero.
+                _finish_diagnostic_span(
+                    _start_diagnostic_span(
+                        response_metadata,
+                        _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
+                        "stream_drain",
+                        "Stream drain",
+                        input_data={"model": model, "operation": llmobs_operation},
+                        started_at=last_activity_at,
+                        started_perf=last_activity_perf,
+                        parent_span_id=provider_stream_span.get("span_id") if provider_stream_span else None,
+                    ),
+                    success=completed,
+                    error=None if completed else stream_exception,
+                    result={"provider_chunk_count": provider_chunk_count},
+                )
+            _finish_diagnostic_span(
+                provider_stream_span,
+                success=completed,
+                error=None if completed else stream_exception,
+                result={
+                    "provider_chunk_count": provider_chunk_count,
+                    "emitted_chunk_count": emitted_chunk_count,
+                },
+            )
+
+            try:
+                accounting = await await_cancellation_safe(
+                    self._record_stream_usage_accounting(
+                        response_metadata=response_metadata,
+                        last_chunk_usage=last_chunk_usage,
+                        messages=messages,
+                        collected_content=collected_content,
+                        collected_reasoning=collected_reasoning,
+                        tool_call_slots=tool_call_slots,
+                        model=model,
+                        observed_model=observed_model,
+                        requested_model=requested_model,
+                        context=context,
+                        reasoning_effort=reasoning_effort,
+                        requested_service_tier=service_tier,
+                        actual_service_tier=observed_service_tier,
+                        provider_reported_service_tier=provider_reported_service_tier,
+                        llmobs_operation=llmobs_operation,
+                        tenant_id=tenant_id,
+                        completed=completed,
+                        provider_charge_final=provider_charge_final,
+                        stream_error_type=stream_error_type,
+                        stream_start=stream_start,
+                        first_token_time=first_token_time,
+                        usage_event_key=usage_event_key,
+                        budget_reservations=budget_reservations,
+                        provider_budget_attempt=provider_budget_attempt,
+                        provider_dispatch_attempt=provider_dispatch_attempt,
+                        charge_plan=charge_plan,
+                        parent_span_id=stream_processing_span.get("span_id") if stream_processing_span else None,
+                    )
+                )
+            except (Exception, asyncio.CancelledError) as accounting_error:
+                _finish_diagnostic_span(
+                    stream_processing_span,
+                    success=False,
+                    error=stream_exception or accounting_error,
+                    result={"provider_chunk_count": provider_chunk_count},
+                )
+                stream_processing_span = None
+                if isinstance(accounting_error, asyncio.CancelledError):
+                    raise accounting_error
+                if stream_exception is not None:
+                    raise stream_exception from accounting_error
+                raise
+
+            observability_error: BaseException | None = None
+            try:
+                try:
+                    if span is not None:
+                        span.set_tag("llm.input_tokens", accounting.input_tokens)
+                        span.set_tag("llm.output_tokens", accounting.output_tokens)
+                        if accounting.total_cost is not None:
+                            span.set_tag("llm.cost", accounting.total_cost)
+                        if first_token_time is not None:
+                            span.set_tag("llm.ttft_seconds", first_token_time - stream_start)
+                    if span_cm is not None:
+                        span_cm.__exit__(None, None, None)
+                except (ConnectionError, TimeoutError, ValueError, RuntimeError):
+                    pass
+
+                self._finalize_stream_observability(
+                    response_metadata=response_metadata,
+                    completed=completed,
+                    llmobs_span=llmobs_span,
+                    llmobs_input_data=llmobs_input_data,
+                    llmobs_model_provider=llmobs_model_provider,
+                    llmobs_operation=llmobs_operation,
+                    llmobs_reasoning_summary=llmobs_reasoning_summary,
+                    collected_content=collected_content,
+                    collected_reasoning=collected_reasoning,
+                    tool_call_slots=tool_call_slots,
+                    model=model,
+                    stream=stream,
+                    first_token_time=first_token_time,
+                    stream_start=stream_start,
+                    accounting=accounting,
+                    provider_chunk_count=provider_chunk_count,
+                    emitted_chunk_count=emitted_chunk_count,
+                    adapter_processing_seconds=adapter_processing_seconds,
+                    stream_consumption_start=stream_iteration_start,
+                )
+            except asyncio.CancelledError as error:
+                observability_error = error
+                if stream_exception is not None:
+                    raise stream_exception from error
+                raise
+            finally:
+                _finish_diagnostic_span(
+                    stream_processing_span,
+                    success=completed and observability_error is None,
+                    error=stream_exception or observability_error,
+                    result={"provider_chunk_count": provider_chunk_count},
+                )
+
         try:
             while True:
                 chunk_timeout = LLM_STREAM_IDLE_TIMEOUT if seen_first_chunk else LLM_STREAM_FIRST_CHUNK_TIMEOUT
                 try:
+                    read = _await_stream_chunk(
+                        stream_iter,
+                        model=model,
+                        timeout=chunk_timeout,
+                        stage="inter_chunk" if seen_first_chunk else "first_chunk",
+                        responses_event_heartbeat=responses_event_heartbeat,
+                    )
                     if preserve_terminal_billing:
-                        chunk, downstream_cancelled = await _await_stream_chunk_without_cancelling_provider(
-                            stream_iter,
-                            model=model,
-                            timeout=chunk_timeout,
-                            stage="inter_chunk" if seen_first_chunk else "first_chunk",
-                            responses_event_heartbeat=responses_event_heartbeat,
-                        )
-                    else:
-                        chunk = await _await_stream_chunk(
-                            stream_iter,
-                            model=model,
-                            timeout=chunk_timeout,
-                            stage="inter_chunk" if seen_first_chunk else "first_chunk",
-                            responses_event_heartbeat=responses_event_heartbeat,
-                        )
-                        downstream_cancelled = False
+                        # The accounting finalizer takes ownership of this read on
+                        # cancellation; cancelling the shield must not close HTTP.
+                        pending_read = asyncio.create_task(read)
+                        read = asyncio.shield(pending_read)
+                    chunk = await await_with_cancellation(
+                        read,
+                        cancellation_token=cancellation_token,
+                        call_id=getattr(context, "call_id", "unknown"),
+                    )
+                    pending_read = None
                 except StopAsyncIteration:
                     stream_exhausted = True
                     break
@@ -6844,9 +7078,6 @@ class LiteLLMService:
                 last_stream_chunk_for_protocol_gate = chunk
 
                 _capture_billing_evidence(chunk)
-
-                if downstream_cancelled:
-                    raise asyncio.CancelledError
 
                 # Check cancellation on each chunk for responsive cancellation
                 if (
@@ -7043,7 +7274,7 @@ class LiteLLMService:
                 yield self._make_stream_chunk(reasoning_content=trailing_split.reasoning_text)
 
             completed = True
-        except OperationCancelled as exc:
+        except (OperationCancelled, asyncio.CancelledError) as exc:
             stream_error_type = type(exc).__name__
             stream_exception = exc
             raise
@@ -7061,244 +7292,25 @@ class LiteLLMService:
             logger.error(f"Streaming failed for model '{model}': {_redact_provider_diagnostic(stream_error)}")
             raise
         finally:
-            # Normal exhaustion already consumed all available evidence and
-            # may have closed the slot-owned provider. Drain only early exits;
-            # reading an exhausted LiteLLM wrapper again can read a closed body.
-            if preserve_terminal_billing and not provider_charge_final and not stream_exhausted:
-
-                async def _drain_terminal_billing() -> None:
-                    nonlocal provider_chunk_count, last_provider_chunk_perf, provider_charge_final
-                    while not provider_charge_final:
-                        try:
-                            chunk = await _await_stream_chunk(
-                                stream_iter,
-                                model=model,
-                                timeout=LLM_STREAM_IDLE_TIMEOUT,
-                                stage="terminal_receipt",
-                                responses_event_heartbeat=responses_event_heartbeat,
-                            )
-                        except StopAsyncIteration:
-                            if not requires_exact_provider_cost_receipt(model):
-                                provider_charge_final = True
-                            break
-                        provider_chunk_count += 1
-                        last_provider_chunk_perf = time.perf_counter()
-                        _capture_billing_evidence(chunk)
-
-                try:
-                    await await_cancellation_safe(_drain_terminal_billing())
-                except asyncio.CancelledError:
-                    raise
-                except Exception as drain_error:  # noqa: BLE001 - accounting owns the rest of this finally.
-                    # A stalled or broken terminal drain is exactly when the
-                    # provider is most likely to have been paid already.
-                    # Aborting the finally here would skip closing the
-                    # iterator AND skip accounting entirely, so the turn would
-                    # end with the money spent and nothing recorded.
-                    logger.error(
-                        f"Terminal billing drain failed for model '{model}'; "
-                        f"accounting continues with the evidence collected so far: "
-                        f"{_redact_provider_diagnostic(drain_error)}",
-                        event="llm.stream.terminal_billing_drain_failed",
-                        data={
-                            "model": model,
-                            "operation": llmobs_operation,
-                            "error_type": type(drain_error).__name__,
-                            "provider_chunk_count": provider_chunk_count,
-                        },
+            if preserve_terminal_billing:
+                # Only provider receipts, accounting and observability continue.
+                # No chunks can reach the agent after this ownership transfer.
+                finalization = fire_and_forget(finalize_stream(), description=f"LLM billing: {model}")
+                cancelled = isinstance(stream_exception, (OperationCancelled, asyncio.CancelledError)) or (
+                    cancellation_token is not None and cancellation_token.is_set()
+                )
+                if cancelled and completed and stream_exception is None:
+                    raise OperationCancelled(getattr(context, "call_id", "unknown"))
+                if not cancelled:
+                    # Stop can also arrive after provider exhaustion, while final
+                    # usage is being recorded. Keep that write off the Stop path.
+                    await await_with_cancellation(
+                        asyncio.shield(finalization),
+                        cancellation_token=cancellation_token,
+                        call_id=getattr(context, "call_id", "unknown"),
                     )
-            await _close_async_resource(stream_iter)
-            if (
-                not provider_charge_final
-                and isinstance(response_metadata.get("_provider_cost_receipt"), ProviderCostReceipt)
-                and response_metadata.get("_responses_terminal") is not None
-            ):
-                # Responses adapters keep the provider's terminal receipt on
-                # the metadata side channel while yielding normalized chunks.
-                # A consumer can close immediately after that final chunk, or
-                # protocol validation can fail after the provider completed;
-                # either way the provider's terminal receipt remains billable.
-                provider_charge_final = True
-            if first_chunk_wait_span is not None:
-                _finish_diagnostic_span(
-                    first_chunk_wait_span,
-                    success=stream_exception is None,
-                    error=stream_exception,
-                    result={"chunk_received": False, "provider_chunk_count": provider_chunk_count},
-                )
-            if stream_processing_span is None:
-                stream_processing_span = _start_diagnostic_span(
-                    response_metadata,
-                    _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
-                    "stream_processing",
-                    "Process provider stream",
-                    input_data={"model": model, "operation": llmobs_operation},
-                    parent_span_id=None,
-                )
-            # Both recorded while ``provider_stream_span`` is still open so they
-            # land as its children, and both are backdated: neither boundary is
-            # recognisable until the stream ends.
-            #
-            # The split matters because the two halves have different owners. A
-            # real trace showed a model finish its visible answer in 127ms and
-            # the stream stay open 7.1s longer. That was not us being slow — the
-            # adapter was accumulating function-call argument deltas, which
-            # yield no adapted chunk (see _ResponsesEventHeartbeat), so the model
-            # was still working. Charging it to a drain would have blamed our
-            # teardown for the provider's generation.
-            if last_visible_content_at is not None:
-                # Last raw provider activity, which on the Responses path keeps
-                # ticking through argument accumulation and summary-less
-                # reasoning; on the chat path adapted chunks are provider chunks,
-                # so the last chunk is the last activity.
-                if responses_event_heartbeat is not None:
-                    last_activity_perf = responses_event_heartbeat.last_event_at
-                else:
-                    last_activity_perf = last_provider_chunk_perf or last_visible_content_perf
-                last_activity_perf = max(last_activity_perf or 0.0, last_visible_content_perf or 0.0)
-                last_activity_at = datetime.now(timezone.utc) - timedelta(
-                    seconds=max(0.0, time.perf_counter() - last_activity_perf)
-                )
-
-                # The model still producing after the visible answer: tool-call
-                # arguments, reasoning that carries no summary text.
-                _finish_diagnostic_span(
-                    _start_diagnostic_span(
-                        response_metadata,
-                        _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
-                        "post_answer_generation",
-                        "Post-answer generation",
-                        input_data={"model": model, "operation": llmobs_operation},
-                        started_at=last_visible_content_at,
-                        started_perf=last_visible_content_perf,
-                        parent_span_id=provider_stream_span.get("span_id") if provider_stream_span else None,
-                    ),
-                    success=completed,
-                    error=None if completed else stream_exception,
-                    result={"provider_chunk_count": provider_chunk_count},
-                )
-                # Everything after the provider went quiet: its final chunk, the
-                # post-loop flushes, and closing the iterator. This one is ours,
-                # and it should be near zero.
-                _finish_diagnostic_span(
-                    _start_diagnostic_span(
-                        response_metadata,
-                        _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
-                        "stream_drain",
-                        "Stream drain",
-                        input_data={"model": model, "operation": llmobs_operation},
-                        started_at=last_activity_at,
-                        started_perf=last_activity_perf,
-                        parent_span_id=provider_stream_span.get("span_id") if provider_stream_span else None,
-                    ),
-                    success=completed,
-                    error=None if completed else stream_exception,
-                    result={"provider_chunk_count": provider_chunk_count},
-                )
-            _finish_diagnostic_span(
-                provider_stream_span,
-                success=completed,
-                error=None if completed else stream_exception,
-                result={
-                    "provider_chunk_count": provider_chunk_count,
-                    "emitted_chunk_count": emitted_chunk_count,
-                },
-            )
-
-            try:
-                accounting = await await_cancellation_safe(
-                    self._record_stream_usage_accounting(
-                        response_metadata=response_metadata,
-                        last_chunk_usage=last_chunk_usage,
-                        messages=messages,
-                        collected_content=collected_content,
-                        collected_reasoning=collected_reasoning,
-                        tool_call_slots=tool_call_slots,
-                        model=model,
-                        observed_model=observed_model,
-                        requested_model=requested_model,
-                        context=context,
-                        reasoning_effort=reasoning_effort,
-                        requested_service_tier=service_tier,
-                        actual_service_tier=observed_service_tier,
-                        provider_reported_service_tier=provider_reported_service_tier,
-                        llmobs_operation=llmobs_operation,
-                        tenant_id=tenant_id,
-                        completed=completed,
-                        provider_charge_final=provider_charge_final,
-                        stream_error_type=stream_error_type,
-                        stream_start=stream_start,
-                        first_token_time=first_token_time,
-                        usage_event_key=usage_event_key,
-                        budget_reservations=budget_reservations,
-                        provider_budget_attempt=provider_budget_attempt,
-                        provider_dispatch_attempt=provider_dispatch_attempt,
-                        charge_plan=charge_plan,
-                        parent_span_id=stream_processing_span.get("span_id") if stream_processing_span else None,
-                    )
-                )
-            except (Exception, asyncio.CancelledError) as accounting_error:
-                _finish_diagnostic_span(
-                    stream_processing_span,
-                    success=False,
-                    error=stream_exception or accounting_error,
-                    result={"provider_chunk_count": provider_chunk_count},
-                )
-                stream_processing_span = None
-                if isinstance(accounting_error, asyncio.CancelledError):
-                    raise accounting_error
-                if stream_exception is not None:
-                    raise stream_exception from accounting_error
-                raise
-
-            observability_error: BaseException | None = None
-            try:
-                try:
-                    if span is not None:
-                        span.set_tag("llm.input_tokens", accounting.input_tokens)
-                        span.set_tag("llm.output_tokens", accounting.output_tokens)
-                        if accounting.total_cost is not None:
-                            span.set_tag("llm.cost", accounting.total_cost)
-                        if first_token_time is not None:
-                            span.set_tag("llm.ttft_seconds", first_token_time - stream_start)
-                    if span_cm is not None:
-                        span_cm.__exit__(None, None, None)
-                except (ConnectionError, TimeoutError, ValueError, RuntimeError):
-                    pass
-
-                self._finalize_stream_observability(
-                    response_metadata=response_metadata,
-                    completed=completed,
-                    llmobs_span=llmobs_span,
-                    llmobs_input_data=llmobs_input_data,
-                    llmobs_model_provider=llmobs_model_provider,
-                    llmobs_operation=llmobs_operation,
-                    llmobs_reasoning_summary=llmobs_reasoning_summary,
-                    collected_content=collected_content,
-                    collected_reasoning=collected_reasoning,
-                    tool_call_slots=tool_call_slots,
-                    model=model,
-                    stream=stream,
-                    first_token_time=first_token_time,
-                    stream_start=stream_start,
-                    accounting=accounting,
-                    provider_chunk_count=provider_chunk_count,
-                    emitted_chunk_count=emitted_chunk_count,
-                    adapter_processing_seconds=adapter_processing_seconds,
-                    stream_consumption_start=stream_iteration_start,
-                )
-            except asyncio.CancelledError as error:
-                observability_error = error
-                if stream_exception is not None:
-                    raise stream_exception from error
-                raise
-            finally:
-                _finish_diagnostic_span(
-                    stream_processing_span,
-                    success=completed and observability_error is None,
-                    error=stream_exception or observability_error,
-                    result={"provider_chunk_count": provider_chunk_count},
-                )
+            else:
+                await finalize_stream()
 
     async def create_chat_completion(
         self,
@@ -8030,6 +8042,7 @@ class LiteLLMService:
                                 provider_dispatch_attempt=provider_dispatch_attempt,
                                 charge_plan=provider_charge_plan,
                                 requested_model=model,
+                                stream_cleanup=_slot.slot_stream,
                             )
 
                             async def _cleanup_unstarted_chat_stream() -> None:
@@ -8058,6 +8071,8 @@ class LiteLLMService:
                                         )
                                     )
                                 finally:
+                                    if provider_dispatch_attempt is None:
+                                        await _close_async_resource(_slot.slot_stream)
                                     with contextlib.suppress(Exception):
                                         _llm_span_cm.__exit__(None, None, None)
                                     if _cc_llmobs_span_handle is not None:
@@ -10576,6 +10591,7 @@ class LiteLLMService:
                             provider_dispatch_attempt=provider_dispatch_attempt,
                             charge_plan=provider_charge_plan,
                             requested_model=model,
+                            stream_cleanup=_slot.slot_stream,
                         )
 
                         async def _cleanup_unstarted_responses_stream() -> None:
@@ -10604,6 +10620,8 @@ class LiteLLMService:
                                     )
                                 )
                             finally:
+                                if provider_dispatch_attempt is None:
+                                    await _close_async_resource(_slot.slot_stream)
                                 with contextlib.suppress(Exception):
                                     _resp_span_cm.__exit__(None, None, None)
                                 if llmobs_span_handle is not None:

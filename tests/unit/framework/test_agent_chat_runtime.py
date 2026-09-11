@@ -887,9 +887,10 @@ async def test_consume_agent_chat_stream_finalizes_root_cancelled_without_error_
     )
     monkeypatch.setattr(agent_chat_runtime, "start_llmobs_span", lambda *_args, **_kwargs: llmobs_handle)
 
+    sink = CollectingSink()
     result = await agent_chat_runtime.consume_agent_chat_stream(
         event_generator=_events(cancelled_end),
-        sink=CollectingSink(),
+        sink=sink,
         conversation_id="conv_123",
         user_id="auth0|u",
         tenant_name="tenant-a",
@@ -904,6 +905,15 @@ async def test_consume_agent_chat_stream_finalizes_root_cancelled_without_error_
     )
 
     assert result.status == "cancelled"
+    assert sink.events[0]["type"] == "run_cancelled"
+    assert sink.events[0]["content"] == {
+        "conversation_id": "conv_123",
+        "run_id": "run_123",
+        "status": "cancelled",
+        "terminal": True,
+        "terminal_reason": "cancelled",
+    }
+    assert sink.events[1] is cancelled_end
     assert result.error_info is None
     assert finalized["status"] == "cancelled"
     assert finalized["error_info"] is None

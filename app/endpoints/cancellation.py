@@ -20,7 +20,14 @@ from pydantic import BaseModel, Field
 from app.endpoints.principal_guards import MACHINE_CANCELLATIONS_SCOPE, require_user_or_scoped_machine_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.batch.job_store import get_status, mark_cancelled, validate_async_job_access
-from framework.cancellation import ACTIVE_CALLS, cancel_all_calls, cancel_call, get_active_calls, is_call_active
+from framework.cancellation import (
+    cancel_all_calls,
+    cancel_call,
+    get_active_calls,
+    is_call_active,
+    queue_call_cancellation,
+    wait_for_call_inactive,
+)
 from framework.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
@@ -89,9 +96,8 @@ async def _record_user_cancellation_event(
     The sub is retained in ``extra_metadata.triggered_by_user_id`` for audit
     only — that field is not part of the LLM-visible content.
 
-    Idempotent via a deterministic ``part_id`` keyed on the cancelled execution
-    handle plus the current epoch millisecond — re-cancels within the same
-    millisecond UPSERT in place, later cancellations get their own row.
+    Run confirmations use a deterministic ``part_id`` so retries write the same
+    notice. Other cancellation scopes retain their per-request timestamp identity.
     Failures are swallowed so we never break the cancel response, and the
     write itself is bounded by ``_SYSTEM_EVENT_WRITE_TIMEOUT_SECONDS`` so a
     slow database does not block the response.
@@ -109,7 +115,7 @@ async def _record_user_cancellation_event(
             body += f" Cancelled call IDs: {', '.join(cancelled_call_ids)}."
         trigger_display = f"User cancelled {scope_label}"
         identity_key = root_call_id or run_id or (cancelled_call_ids[0] if cancelled_call_ids else conversation_id)
-        part_id = f"user_cancel_{identity_key}_{int(now.timestamp() * 1000)}"
+        part_id = f"user_cancel_run_{run_id}" if run_id else f"user_cancel_{identity_key}_{int(now.timestamp() * 1000)}"
         await asyncio.wait_for(
             write_system_event(
                 conversation_id=conversation_id,
@@ -191,20 +197,43 @@ async def _cancel_conversation_run(
     if run.user_id and run.user_id != current_user.user_id:
         raise HTTPException(status_code=403, detail="Not authorized to cancel this conversation run")
 
-    if run.status == "cancelled":
+    async def cancellation_response(fully_cancelled: bool) -> dict[str, Any]:
+        system_event_written = False
+        if fully_cancelled:
+            system_event_written = await _record_user_cancellation_event(
+                conversation_id=run.conversation_id,
+                cancelled_call_ids=[run.root_call_id] if run.root_call_id else [],
+                scope="run",
+                triggered_by_user_id=current_user.user_id,
+                root_call_id=run.root_call_id,
+                run_id=run_id,
+            )
         return {
             "success": True,
-            "message": f"Conversation run '{run_id}' is already cancelled",
+            "message": f"Conversation run '{run_id}' cancelled"
+            if fully_cancelled
+            else f"Cancellation requested for conversation run {run_id}",
             "run_id": run_id,
             "conversation_id": run.conversation_id,
             "message_id": run.message_id,
             "root_call_id": run.root_call_id,
-            "status": "cancelled",
-            "fully_cancelled": True,
-            # No new event is written for an already-cancelled run — the
-            # original cancel already wrote (or attempted) one.
-            "system_event_written": False,
+            "status": "cancelled" if fully_cancelled else "cancellation_requested",
+            "fully_cancelled": fully_cancelled,
+            "retryable": not fully_cancelled,
+            "system_event_written": system_event_written,
         }
+
+    if run.status == "cancelled":
+        children_fully_cancelled = (
+            True
+            if not run.root_call_id
+            else await _safe_mark_children_cancelled(
+                run.root_call_id,
+                tenant=current_user.tenant_name,
+                user_id=current_user.user_id,
+            )
+        )
+        return await cancellation_response(children_fully_cancelled)
     if run.status in {"completed", "failed"}:
         raise HTTPException(
             status_code=409,
@@ -225,66 +254,63 @@ async def _cancel_conversation_run(
         fresh_run = await ConversationService.get_run(run_id)
         fresh_status = fresh_run.status if fresh_run is not None else "unknown"
         if fresh_status == "cancelled":
-            return {
-                "success": True,
-                "message": f"Conversation run '{run_id}' is already cancelled",
-                "run_id": run_id,
-                "conversation_id": run.conversation_id,
-                "message_id": run.message_id,
-                "root_call_id": run.root_call_id,
-                "status": "cancelled",
-                "fully_cancelled": True,
-                # No new event is written when we race a concurrent cancel —
-                # the winner already attempted the durable write.
-                "system_event_written": False,
-            }
+            children_fully_cancelled = await _safe_mark_children_cancelled(
+                run.root_call_id,
+                tenant=current_user.tenant_name,
+                user_id=current_user.user_id,
+            )
+            return await cancellation_response(children_fully_cancelled)
         if fresh_status in {"completed", "failed"}:
             raise HTTPException(
                 status_code=409,
                 detail=f"Conversation run '{run_id}' is already {fresh_status} and cannot be cancelled",
             )
-        raise HTTPException(
-            status_code=409,
-            detail=f"Conversation run '{run_id}' is not active yet; retry shortly",
+        queued = await queue_call_cancellation(
+            run.root_call_id,
+            tenant=current_user.tenant_name,
+            user_id=current_user.user_id,
         )
+        if not queued:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Cancellation delivery for conversation run '{run_id}' is temporarily unavailable",
+            )
+        # The call may not have registered yet, or its registry entry may have
+        # disappeared just before durable finalization. The owner-scoped marker
+        # closes the former race; the run row remains the confirmation source.
+        return await cancellation_response(False)
 
-    await _safe_mark_children_cancelled(
+    children_fully_cancelled = await _safe_mark_children_cancelled(
         run.root_call_id,
         tenant=current_user.tenant_name,
         user_id=current_user.user_id,
     )
 
-    system_event_written = await _record_user_cancellation_event(
-        conversation_id=run.conversation_id,
-        cancelled_call_ids=[run.root_call_id],
-        scope="run",
-        triggered_by_user_id=current_user.user_id,
-        root_call_id=run.root_call_id,
-        run_id=run_id,
-    )
-
-    fully_cancelled = False
+    # The run row is the authority used by timeline, metadata and reconnect.
+    # Deregistration can precede finalization, so it cannot confirm Stop.
+    run_fully_cancelled = False
     for _ in range(4):
-        if not await is_call_active(run.root_call_id):
-            fully_cancelled = True
+        fresh_run = await ConversationService.get_run(run_id)
+        if fresh_run is not None and fresh_run.status == "cancelled":
+            run_fully_cancelled = True
             break
+        if fresh_run is not None and fresh_run.status in {"completed", "failed"}:
+            raise HTTPException(status_code=409, detail=f"Conversation run '{run_id}' finished as {fresh_run.status}")
         await asyncio.sleep(0.25)
+
+    if run_fully_cancelled and not children_fully_cancelled:
+        children_fully_cancelled = await _safe_mark_children_cancelled(
+            run.root_call_id,
+            tenant=current_user.tenant_name,
+            user_id=current_user.user_id,
+        )
+    fully_cancelled = run_fully_cancelled and children_fully_cancelled
 
     logger.info(
         f"Cancellation requested for conversation run {run_id} "
         f"(root_call_id={run.root_call_id}, fully_cancelled={fully_cancelled})"
     )
-    return {
-        "success": True,
-        "message": f"Cancellation requested for conversation run {run_id}",
-        "run_id": run_id,
-        "conversation_id": run.conversation_id,
-        "message_id": run.message_id,
-        "root_call_id": run.root_call_id,
-        "status": "cancellation_requested",
-        "fully_cancelled": fully_cancelled,
-        "system_event_written": system_event_written,
-    }
+    return await cancellation_response(fully_cancelled)
 
 
 async def _mark_active_execution_children_cancelled(
@@ -292,7 +318,7 @@ async def _mark_active_execution_children_cancelled(
     *,
     tenant: str | None = None,
     user_id: str | None = None,
-) -> int:
+) -> bool:
     """Mark active execution request parts under a cancelled root call as cancelled.
 
     ``cancel_call`` and ``mark_cancelled`` return ``False`` on the legitimate
@@ -303,14 +329,14 @@ async def _mark_active_execution_children_cancelled(
     db = await get_database()
     root_parts = await db.get_parts_by_call_id(root_call_id)
     if not root_parts:
-        return 0
+        return True
 
     conversation_id = root_parts[0].conversation_id
     # Cancellation cares about runtime execution state, not UI visibility:
     # rows whose turn was just cascade-replaced by a regenerate may still
     # be queued/running and need their cancel tokens flipped.
     all_parts = await db.get_conversation_parts(conversation_id, limit=None, include_replaced=True)
-    cancelled_count = 0
+    all_children_confirmed = True
 
     for part in all_parts:
         if part.root_call_id != root_call_id:
@@ -321,27 +347,30 @@ async def _mark_active_execution_children_cancelled(
             continue
         try:
             child_call_id = (getattr(part, "call_id", None) or part.id or "").strip()
+            cancellation_delivered = False
+            job_cancelled = False
             if child_call_id:
-                await cancel_call(child_call_id, tenant=tenant, user_id=user_id)
+                cancellation_delivered = await cancel_call(child_call_id, tenant=tenant, user_id=user_id)
                 job_prefix = "sub_agent" if part.part_type == "sub_agent_request" else "tool"
-                await mark_cancelled(
+                job_cancelled = await mark_cancelled(
                     f"{job_prefix}_{child_call_id}",
                     reason="Root execution was cancelled by user request",
                 )
-            updated = await db.update_conversation_part(
+            if not cancellation_delivered and not job_cancelled:
+                all_children_confirmed = False
+                continue
+            await db.update_conversation_part(
                 part.id,
                 {"status": "cancelled"},
                 bump_conversation_activity=True,
             )
         except Exception as exc:  # noqa: BLE001 — per-child best-effort; raising would strand sibling cancels
+            all_children_confirmed = False
             logger.warning(
                 f"Failed to cancel child execution part {part.id} under root {root_call_id}: {redact_value(str(exc))}"
             )
             continue
-        if updated is not None:
-            cancelled_count += 1
-
-    return cancelled_count
+    return all_children_confirmed
 
 
 async def _safe_mark_children_cancelled(
@@ -349,7 +378,7 @@ async def _safe_mark_children_cancelled(
     *,
     tenant: str | None = None,
     user_id: str | None = None,
-) -> None:
+) -> bool:
     """Best-effort wrapper around ``_mark_active_execution_children_cancelled``.
 
     The root ``cancel_call`` has already succeeded by the time we reach here;
@@ -357,9 +386,10 @@ async def _safe_mark_children_cancelled(
     a successful cancel into a 500.
     """
     try:
-        await _mark_active_execution_children_cancelled(root_call_id, tenant=tenant, user_id=user_id)
+        return await _mark_active_execution_children_cancelled(root_call_id, tenant=tenant, user_id=user_id)
     except Exception as exc:  # noqa: BLE001 — child cleanup is best-effort; root cancel already succeeded
         logger.warning(f"Failed to mark cancelled child execution parts for {root_call_id}: {redact_value(str(exc))}")
+        return False
 
 
 async def cancel_active_runs_for_conversation(
@@ -530,7 +560,7 @@ async def cancel_conversation_message(
     request: CancelConversationMessageRequest,
     current_user: AuthenticatedPrincipal = Depends(get_cancellation_principal),
 ):
-    """Cancel the newest open run for a conversation/message pair."""
+    """Cancel the newest run, retaining its identity for terminal retries."""
     await require_conversation_access(
         request.conversation_id,
         current_user.user_id,
@@ -540,18 +570,17 @@ async def cancel_conversation_message(
     # bury the target row past a pagination ceiling.
     matching_runs = await ConversationService.list_runs(
         request.conversation_id,
-        statuses=("queued", "running", "waiting_for_user"),
         message_id=request.message_id,
     )
     if not matching_runs:
         raise HTTPException(
             status_code=404,
             detail=(
-                "No active conversation run found for "
+                "No conversation run found for "
                 f"conversation_id='{request.conversation_id}' and message_id='{request.message_id}'"
             ),
         )
-    # ``list_runs`` orders by ``updated_at`` for the inbox view, but "newest open run"
+    # ``list_runs`` orders by ``updated_at`` for the inbox view, but "newest run"
     # for cancellation must be the most recently *started* one — sort explicitly.
     # `started_at` is NOT NULL on `conversation_runs` (migration 0040 sets a
     # `now()` server default), so queued rows still have a comparable value.
@@ -679,6 +708,17 @@ async def cancel_execution(
     Returns:
         Success message if cancellation was requested, error if call not found
     """
+    run_lookup_failed = False
+    try:
+        run = await ConversationService.get_run_by_root_call_id(call_id)
+    except Exception as exc:  # noqa: BLE001 — still signal the live registry during a DB outage
+        run_lookup_failed = True
+        run = None
+        logger.warning(f"Failed to resolve conversation run for call {call_id}: {redact_value(str(exc))}")
+    if run is not None:
+        response = await _cancel_conversation_run(run.id, current_user)
+        return {**response, "call_id": call_id}
+
     success = await cancel_call(
         call_id,
         tenant=current_user.tenant_name,
@@ -686,22 +726,34 @@ async def cancel_execution(
     )
 
     if not success:
+        if run_lookup_failed:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Cancellation delivery for call '{call_id}' is temporarily unavailable",
+            )
         logger.warning(f"Call not found for cancellation: {call_id}")
         raise HTTPException(status_code=404, detail=f"Active call with ID '{call_id}' not found")
 
-    await _safe_mark_children_cancelled(
+    if run_lookup_failed:
+        # Cancellation was delivered, but without the durable run lookup we
+        # cannot honestly claim lifecycle convergence or write its notice.
+        return {
+            "success": True,
+            "message": f"Cancellation requested for call {call_id}",
+            "call_id": call_id,
+            "status": "cancellation_requested",
+            "fully_cancelled": False,
+            "retryable": True,
+            "system_event_written": False,
+        }
+
+    children_fully_cancelled = await _safe_mark_children_cancelled(
         call_id,
         tenant=current_user.tenant_name,
         user_id=current_user.user_id,
     )
 
-    # Resolve owning conversation for the durable system_event write.
-    # Persisted parts are the common case once any ``agent_text`` row has
-    # landed; the conversation_runs fallback covers cancels issued before
-    # the first part is written. The ``ACTIVE_CALLS`` membership check
-    # short-circuits a DB roundtrip for fully orphan call_ids — the
-    # registry records (tenant, user_id) ownership but not conversation_id,
-    # so we still consult conversation_runs for the durable mapping.
+    # Non-chat executions can still own persisted conversation parts.
     db = await get_database()
     conversation_id: str | None = None
     try:
@@ -711,20 +763,6 @@ async def cancel_execution(
         parts = []
     if parts:
         conversation_id = parts[0].conversation_id
-    elif call_id in ACTIVE_CALLS:
-        try:
-            run = await ConversationService.get_run_by_root_call_id(call_id)
-        except Exception as exc:  # noqa: BLE001 — best-effort lookup; cancel succeeded regardless
-            logger.warning(f"Failed to look up conversation_run for cancelled call {call_id}: {redact_value(str(exc))}")
-            run = None
-        if run is not None:
-            conversation_id = run.conversation_id
-        else:
-            logger.debug(
-                f"No conversation_run found for cancelled call {call_id}; skipping user_cancellation event",
-                event="user_cancellation_conversation_unresolved",
-                data={"call_id": call_id},
-            )
     else:
         logger.debug(
             f"No conversation resolvable for cancelled call {call_id}; skipping user_cancellation event",
@@ -742,13 +780,14 @@ async def cancel_execution(
             root_call_id=call_id,
         )
 
-    # Quick poll to see if deregistration already happened (max 1s)
-    fully_cancelled = False
-    for _ in range(4):
-        if not await is_call_active(call_id):
-            fully_cancelled = True
-            break
-        await asyncio.sleep(0.25)
+    root_fully_cancelled = await wait_for_call_inactive(call_id, timeout=1.0, poll_interval=0.25)
+    if root_fully_cancelled and not children_fully_cancelled:
+        children_fully_cancelled = await _safe_mark_children_cancelled(
+            call_id,
+            tenant=current_user.tenant_name,
+            user_id=current_user.user_id,
+        )
+    fully_cancelled = root_fully_cancelled and children_fully_cancelled
 
     logger.info(f"Cancellation requested for call: {call_id} (fully_cancelled={fully_cancelled})")
     return {
@@ -756,5 +795,6 @@ async def cancel_execution(
         "message": f"Cancellation requested for call {call_id}",
         "call_id": call_id,
         "fully_cancelled": fully_cancelled,
+        "retryable": not fully_cancelled,
         "system_event_written": system_event_written,
     }
