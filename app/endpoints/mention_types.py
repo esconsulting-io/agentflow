@@ -671,6 +671,7 @@ class MentionResolveResponse(BaseModel):
 async def _resolve_one_mention(
     definitions_by_id_or_key: dict[str, MentionDefinition],
     ref: MentionResolveRef,
+    bulk_hydrated: dict[tuple[str, str], Any] | None = None,
 ) -> MentionResolveResult:
     unavailable = MentionResolveResult(type=ref.type, id=ref.id, status="unavailable")
     definition = definitions_by_id_or_key.get(ref.type)
@@ -678,7 +679,12 @@ async def _resolve_one_mention(
         return unavailable
     try:
         provider = get_provider(definition.provider_key)
-        hydrated = await provider.hydrate(definition, ref_id=ref.id)
+        key = (ref.type, ref.id)
+        hydrated = (
+            bulk_hydrated[key]
+            if bulk_hydrated is not None and key in bulk_hydrated
+            else await provider.hydrate(definition, ref_id=ref.id)
+        )
     except (MentionProviderError, NotImplementedError) as exc:
         logger.warning(
             "Mention resolve failed",
@@ -784,10 +790,39 @@ async def resolve_mentions(
         id_or_key: definition for definition in definitions for id_or_key in (definition.id, definition.key)
     }
     semaphore = asyncio.Semaphore(MENTION_RESOLVE_MAX_CONCURRENCY)
+    bulk_hydrated: dict[tuple[str, str], Any] = {}
+    bulk_groups: dict[tuple[str, int], tuple[MentionDefinition, Any, list[MentionResolveRef]]] = {}
+    for ref in deduped:
+        definition = definitions_by_id_or_key.get(ref.type)
+        if definition is None or not definition.is_enabled:
+            continue
+        try:
+            provider = get_provider(definition.provider_key)
+        except MentionProviderError:
+            continue
+        if not callable(getattr(type(provider), "hydrate_many", None)):
+            continue
+        group_key = (definition.id or definition.key, id(provider))
+        if group_key not in bulk_groups:
+            bulk_groups[group_key] = (definition, provider, [])
+        bulk_groups[group_key][2].append(ref)
+
+    for definition, provider, refs in bulk_groups.values():
+        try:
+            hydrated_by_id = await provider.hydrate_many(
+                definition,
+                ref_ids=[ref.id for ref in refs],
+            )
+        except (MentionProviderError, NotImplementedError):
+            # Preserve the existing per-reference error isolation when a bulk
+            # optimization is unavailable at runtime.
+            continue
+        for ref in refs:
+            bulk_hydrated[(ref.type, ref.id)] = hydrated_by_id.get(ref.id)
 
     async def _resolve_bounded(ref: MentionResolveRef) -> MentionResolveResult:
         async with semaphore:
-            return await _resolve_one_mention(definitions_by_id_or_key, ref)
+            return await _resolve_one_mention(definitions_by_id_or_key, ref, bulk_hydrated)
 
     results = await asyncio.gather(*(_resolve_bounded(ref) for ref in deduped))
     return MentionResolveResponse(results=list(results))

@@ -2026,6 +2026,46 @@ async def test_resolve_endpoint_loads_catalog_once_and_bounds_provider_concurren
 
 
 @pytest.mark.asyncio
+async def test_resolve_endpoint_uses_provider_bulk_hydration_once(monkeypatch):
+    from app.endpoints.mention_types import MentionResolveRef, MentionResolveRequest, resolve_mentions
+
+    class _Provider(MentionSearchProvider):
+        key = "knowledge_base"
+        label = "Knowledge bases"
+        description = ""
+
+        def __init__(self):
+            self.bulk_calls = 0
+
+        async def hydrate(self, definition, *, ref_id, ref=None):
+            raise AssertionError(f"per-reference hydration called for {ref_id}")
+
+        async def hydrate_many(self, definition, *, ref_ids):
+            _ = definition
+            self.bulk_calls += 1
+            return {
+                ref_id: MentionHydrationResult(id=ref_id, name=f"Knowledge base {ref_id}")
+                for ref_id in ref_ids
+            }
+
+    provider = _Provider()
+    monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: provider)
+    monkeypatch.setattr("app.endpoints.mention_types.get_database", _fake_get_database())
+    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
+    refs = [MentionResolveRef(type="knowledge_base", id=f"kb-{index}") for index in range(4)]
+
+    response = await resolve_mentions(
+        _http_request(),
+        MentionResolveRequest(refs=refs),
+        SimpleNamespace(user_id="u1", is_tenant_admin=True),
+        None,
+    )
+
+    assert provider.bulk_calls == 1
+    assert [result.id for result in response.results] == [ref.id for ref in refs]
+
+
+@pytest.mark.asyncio
 async def test_file_mention_hydrates_to_its_current_name(monkeypatch):
     """A file badge shows what the file is called now, resolved from its id."""
     from framework.mentions.core_providers import FileMentionProvider

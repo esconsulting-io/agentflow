@@ -313,11 +313,6 @@ async def create_kb_from_files(
 
     operations_enabled = creation_operations_enabled()
     selected_scope_path = await selected_knowledge_base_scope_path(request, current_user)
-    if selected_scope_path is not None and not operations_enabled:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Scoped knowledge-base creation requires durable creation operations.",
-        )
     if operations_enabled:
         idempotency_key = require_idempotency_key(idempotency_key)
 
@@ -552,6 +547,7 @@ async def create_kb_from_files(
             is_public=True,
             created_by_user_id=current_user.user_id,
             tenant=current_user.tenant_name,
+            owner_scope=selected_scope_path[-1] if selected_scope_path is not None else None,
         )
 
         # Persist and index the KB (S3 upload + chunking + enrichment + embedding + vector storage)

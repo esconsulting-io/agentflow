@@ -63,7 +63,19 @@ class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
         ref_id: str,
         ref: dict[str, Any] | None = None,
     ) -> MentionHydrationResult | None:
-        _ = (definition, ref)
+        _ = ref
+        return (await self.hydrate_many(definition, ref_ids=[ref_id])).get(ref_id)
+
+    async def hydrate_many(
+        self,
+        definition: MentionDefinition,
+        *,
+        ref_ids: list[str],
+    ) -> dict[str, MentionHydrationResult | None]:
+        """Resolve KB identities with one catalog read and one scope projection."""
+        _ = definition
+        unique_ref_ids = list(dict.fromkeys(ref_ids))
+        requested_ids = set(unique_ref_ids)
         db = await get_database()
         knowledge_bases = await list_knowledge_bases(
             db=db,
@@ -72,19 +84,26 @@ class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
             include_private=get_is_tenant_admin(),
             enforce_read_policy=True,
         )
-        match = next((kb for kb in knowledge_bases if kb.id == ref_id), None)
-        if match is None:
-            return None
-        visible_ids = set(await runtime_visible_knowledge_base_scope([ref_id]))
+        matches = {kb.id: kb for kb in knowledge_bases if kb.id in requested_ids}
+        visible_ids = set(await runtime_visible_knowledge_base_scope(list(matches)))
         principal = get_auth_principal()
-        if ref_id not in visible_ids or not runtime_resource_is_enabled(
-            principal,
-            resource_type="knowledge_base",
-            resource_name=match.name,
-            resource_id=match.id,
-        ):
-            return None
-        return MentionHydrationResult(id=ref_id, name=match.name)
+        results: dict[str, MentionHydrationResult | None] = {}
+        for ref_id in unique_ref_ids:
+            match = matches.get(ref_id)
+            if (
+                match is None
+                or ref_id not in visible_ids
+                or not runtime_resource_is_enabled(
+                    principal,
+                    resource_type="knowledge_base",
+                    resource_name=match.name,
+                    resource_id=match.id,
+                )
+            ):
+                results[ref_id] = None
+                continue
+            results[ref_id] = MentionHydrationResult(id=ref_id, name=match.name)
+        return results
 
     async def search(
         self,

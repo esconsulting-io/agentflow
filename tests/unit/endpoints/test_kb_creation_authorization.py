@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 from fastapi import BackgroundTasks, HTTPException
@@ -27,6 +28,19 @@ def _principal(*, is_admin: bool) -> AuthenticatedPrincipal:
         email="creator@example.com",
         tenant_name="test-tenant",
         token_scopes=("agentflow:admin",) if is_admin else (),
+    )
+
+
+def _runtime_principal(owner: ScopeRef) -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|runtime-kb-creator"),
+        email="runtime-creator@example.com",
+        tenant_name="test-tenant",
+        runtime_provider=owner.provider,
+        runtime_scope_path=(
+            {"provider": owner.provider, "scopeType": owner.scope_type, "scopeId": owner.scope_id},
+        ),
+        runtime_effective_config={},
     )
 
 
@@ -168,7 +182,7 @@ async def test_url_creation_authorizes_before_mode_selection_and_side_effects(
         ),
     ],
 )
-async def test_scoped_creation_fails_closed_without_durable_operations(
+async def test_scoped_legacy_creation_reaches_validation_without_durable_operations(
     monkeypatch: pytest.MonkeyPatch,
     path: str,
     module: object,
@@ -180,8 +194,71 @@ async def test_scoped_creation_fails_closed_without_durable_operations(
         "selected_knowledge_base_scope_path",
         AsyncMock(return_value=(ScopeRef(provider="xplor", scope_type="account", scope_id="location-1"),)),
     )
+    monkeypatch.setattr(
+        module,
+        "validate_kb_config",
+        AsyncMock(side_effect=HTTPException(status_code=400, detail=_POST_AUTH_VALIDATION_DETAIL)),
+    )
+    if module is create_from_url:
+        monkeypatch.setattr(module, "assert_url_fetch_allowed", AsyncMock(return_value="https://docs.example.test"))
 
     response = await _post_as(_principal(is_admin=True), path, **request_kwargs)
 
-    assert response.status_code == 503
-    assert response.json()["detail"] == "Scoped knowledge-base creation requires durable creation operations."
+    assert response.status_code == 400
+    assert response.json()["detail"] == _POST_AUTH_VALIDATION_DETAIL
+
+
+async def test_scoped_legacy_file_creation_persists_owner_intent(monkeypatch: pytest.MonkeyPatch) -> None:
+    owner = ScopeRef(provider="xplor", scope_type="account", scope_id="location-1")
+    kb = SimpleNamespace(id="kb-owned", name="owned-files", to_dict=lambda: {"id": "kb-owned"})
+    create = Mock(return_value=kb)
+    monkeypatch.setattr(creation, "creation_operations_enabled", lambda: False)
+    monkeypatch.setattr(create_from_files, "validate_kb_config", AsyncMock())
+    monkeypatch.setattr(create_from_files, "validate_kb_embedding_model", AsyncMock())
+    monkeypatch.setattr(create_from_files, "validate_uploaded_files", AsyncMock())
+    monkeypatch.setattr(create_from_files, "save_uploaded_files", AsyncMock(return_value=["/tmp/source.txt"]))
+    monkeypatch.setattr(create_from_files, "determine_source_type", lambda _paths: "file")
+    monkeypatch.setattr(create_from_files, "create_kb_instance", create)
+    monkeypatch.setattr(create_from_files, "process_and_index_kb", AsyncMock())
+    monkeypatch.setattr(create_from_files, "register_kb_in_registry", AsyncMock())
+    monkeypatch.setattr(create_from_files, "assign_kb_to_main_agent", AsyncMock())
+
+    response = await _post_as(
+        _runtime_principal(owner),
+        "/api/v1/knowledge-bases",
+        files={"files": ("source.txt", b"source content", "text/plain")},
+        data={"name": "owned-files", "description": "Owned"},
+    )
+
+    assert response.status_code == 201, response.text
+    assert create.call_args.kwargs["owner_scope"] == owner
+
+
+async def test_scoped_legacy_url_creation_persists_owner_intent(monkeypatch: pytest.MonkeyPatch) -> None:
+    owner = ScopeRef(provider="xplor", scope_type="account", scope_id="location-1")
+    kb = SimpleNamespace(
+        id="kb-owned",
+        name="owned-url",
+        source_config=None,
+        save_to_database=AsyncMock(),
+        to_dict=lambda: {"id": "kb-owned"},
+    )
+    create = Mock(return_value=kb)
+    schedule = Mock()
+    monkeypatch.setattr(creation, "creation_operations_enabled", lambda: False)
+    monkeypatch.setattr(create_from_url, "assert_url_fetch_allowed", AsyncMock(return_value="https://docs.example.test"))
+    monkeypatch.setattr(create_from_url, "validate_kb_config", AsyncMock())
+    monkeypatch.setattr(create_from_url, "validate_kb_embedding_model", AsyncMock())
+    monkeypatch.setattr(create_from_url, "create_kb_instance", create)
+    monkeypatch.setattr(BackgroundTasks, "add_task", schedule)
+
+    response = await _post_as(
+        _runtime_principal(owner),
+        "/api/v1/knowledge-bases/create-from-url",
+        data={"name": "owned-url", "description": "Owned", "website_url": "https://docs.example.test"},
+    )
+
+    assert response.status_code == 202, response.text
+    assert create.call_args.kwargs["owner_scope"] == owner
+    kb.save_to_database.assert_awaited_once_with(is_active=False)
+    schedule.assert_called_once()
