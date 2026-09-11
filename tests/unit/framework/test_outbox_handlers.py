@@ -120,6 +120,11 @@ async def test_background_follow_up_handler_delegates_to_batch_processor(monkeyp
     monkeypatch.setattr("framework.services.outbox_service._handlers", {})
     register_default_outbox_handlers()
     handler = get_registered_handlers()["trigger_background_follow_up"]
+    projection = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(
+            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+        )
+    )
     await handler(
         {
             "job_id": "job_1",
@@ -131,6 +136,7 @@ async def test_background_follow_up_handler_delegates_to_batch_processor(monkeyp
             "result": {"ok": True},
             "trigger_type": "background_tool",
             "trigger_display": "Background tool completed",
+            "knowledge_base_scope": projection.to_payload(),
         }
     )
 
@@ -144,6 +150,7 @@ async def test_background_follow_up_handler_delegates_to_batch_processor(monkeyp
         result={"ok": True},
         trigger_type="background_tool",
         trigger_display="Background tool completed",
+        knowledge_base_scope=projection,
     )
 
 
@@ -190,7 +197,13 @@ async def test_child_message_wake_handler_enqueues_long_running_wake_job(monkeyp
         "message": "Need a decision.",
         "wants_reply": True,
         "seq": 42,
+        "knowledge_base_scope": KnowledgeBaseScopeProjection(
+            authority=KnowledgeBaseScopeAuthority(
+                selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+            )
+        ).to_payload(),
     }
+    projection = KnowledgeBaseScopeProjection.from_payload(payload["knowledge_base_scope"])
 
     monkeypatch.setattr("framework.services.outbox_service._handlers", {})
     register_default_outbox_handlers()
@@ -208,6 +221,7 @@ async def test_child_message_wake_handler_enqueues_long_running_wake_job(monkeyp
         message="Need a decision.",
         wants_reply=True,
         seq=42,
+        knowledge_base_scope=projection,
     )
     process_async_job.assert_not_awaited()
 
@@ -230,6 +244,7 @@ async def test_child_message_wake_handler_enqueues_long_running_wake_job(monkeyp
             "message": "Need a decision.",
             "wants_reply": True,
             "seq": 42,
+            "knowledge_base_scope": projection.to_payload(),
         },
         tenant_id="tenant-1",
         user_id="user_1",

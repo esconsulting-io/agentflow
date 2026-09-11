@@ -6,6 +6,7 @@ import hashlib
 from typing import Any
 
 from framework.batch.job_store import JobMetadata, create_job_in_session
+from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 
 CHILD_MESSAGE_WAKE_OPERATION = "child_message_wake"
 
@@ -24,8 +25,9 @@ def child_message_wake_request_payload(
     message: str,
     wants_reply: bool,
     seq: int,
+    knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
 ) -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         "background_auth_mode": "internal_proxy",
         "operation": CHILD_MESSAGE_WAKE_OPERATION,
         "conversation_id": conversation_id,
@@ -36,6 +38,9 @@ def child_message_wake_request_payload(
         "wants_reply": wants_reply,
         "seq": seq,
     }
+    if knowledge_base_scope is not None:
+        payload[KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY] = knowledge_base_scope.to_payload()
+    return payload
 
 
 async def enqueue_child_message_wake_job(
@@ -50,6 +55,7 @@ async def enqueue_child_message_wake_job(
     message: str,
     wants_reply: bool,
     seq: int,
+    knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
 ) -> str:
     """Create the long-running parent wake in the outbox claim transaction."""
     job_id = child_message_wake_job_id(child_job_id=child_job_id, seq=seq)
@@ -72,6 +78,7 @@ async def enqueue_child_message_wake_job(
                     message=message,
                     wants_reply=wants_reply,
                     seq=seq,
+                    knowledge_base_scope=knowledge_base_scope,
                 ).items()
                 if key != "operation"
             },

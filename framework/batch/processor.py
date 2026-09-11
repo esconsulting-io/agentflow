@@ -101,7 +101,8 @@ from framework.database.connection import (
 )
 from framework.evals.context import optional_fixture_scope
 from framework.exceptions import ToolExecutionError
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.knowledge.sources.url_safety import (
     PublicNetworkResolver,
     UnsafeUrlError,
@@ -1751,6 +1752,17 @@ async def process_async_job(
             seq = request_payload.get("seq")
             if type(seq) is not int or seq < 0:
                 raise ValueError("seq must be a non-negative integer")
+            from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY
+
+            raw_knowledge_base_scope = request_payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
+            knowledge_base_scope = (
+                KnowledgeBaseScopeProjection.from_payload(raw_knowledge_base_scope)
+                if raw_knowledge_base_scope is not None
+                else None
+            )
+            wake_kwargs: dict[str, Any] = {}
+            if knowledge_base_scope is not None:
+                wake_kwargs["knowledge_base_scope"] = knowledge_base_scope
             await process_child_message_wake_job(
                 job_id=job_id,
                 child_job_id=require_non_empty_str(request_payload.get("child_job_id"), "child_job_id"),
@@ -1760,6 +1772,7 @@ async def process_async_job(
                 message=require_non_empty_str(request_payload.get("message"), "message"),
                 wants_reply=wants_reply,
                 seq=seq,
+                **wake_kwargs,
             )
             return
         if operation == "goal_continuation_follow_up":
@@ -2755,6 +2768,7 @@ async def _trigger_agent_background_follow_up(
     trigger_type: str = "background_follow_up",
     trigger_display: str = "Background task completed",
     follow_up_prompt: str | None = None,
+    knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
 ) -> None:
     """
     Trigger a root-level agent turn when a background task finishes.
@@ -2785,7 +2799,10 @@ async def _trigger_agent_background_follow_up(
     try:
         from framework.services.goal_follow_up_context import load_goal_follow_up_context
 
-        goal_context = await load_goal_follow_up_context(conversation_id=conversation_id)
+        goal_context_kwargs: dict[str, Any] = {}
+        if knowledge_base_scope is not None:
+            goal_context_kwargs["fallback_knowledge_base_scope"] = knowledge_base_scope
+        goal_context = await load_goal_follow_up_context(conversation_id=conversation_id, **goal_context_kwargs)
     except Exception as exc:  # noqa: BLE001 - background follow-up should still report the async result.
         logger.warning(
             "Failed to load active goal context for background follow-up",
@@ -2798,6 +2815,11 @@ async def _trigger_agent_background_follow_up(
     }
     if goal_context is not None:
         run_kwargs["request_context"] = goal_context.request_context
+    elif knowledge_base_scope is not None:
+        run_kwargs["request_context"] = RuntimeContext(
+            agent_invocation_mode=AgentInvocationMode.DIRECT,
+            knowledge_base_scope=knowledge_base_scope,
+        )
 
     follow_up = await trigger_agent_follow_up(
         conversation_id=conversation_id,
@@ -2890,6 +2912,7 @@ async def wake_parent_with_child_message(
     wants_reply: bool,
     seq: int,
     child_is_terminal: bool = False,
+    knowledge_base_scope: KnowledgeBaseScopeProjection | dict[str, Any] | None = None,
 ) -> None:
     """Wake the parent with an interim message a sub-agent sent it.
 
@@ -2905,6 +2928,8 @@ async def wake_parent_with_child_message(
     messages from the same child never collide with each other or with the
     completion seed (``msg_bg_{job_id}``).
     """
+    if isinstance(knowledge_base_scope, dict):
+        knowledge_base_scope = KnowledgeBaseScopeProjection.from_payload(knowledge_base_scope)
     if child_is_terminal:
         reply_instruction = (
             "This is a delayed notification from a sub-agent that has already finished. Take the message into "
@@ -2952,6 +2977,37 @@ async def wake_parent_with_child_message(
     # completion follow-ups never pass through here, so they stay bounded only by
     # the batch worker pool.
     async with interim_wake_slot():
+        goal_context = None
+        try:
+            from framework.services.goal_follow_up_context import load_goal_follow_up_context
+
+            goal_context_kwargs: dict[str, Any] = {}
+            if knowledge_base_scope is not None:
+                goal_context_kwargs["fallback_knowledge_base_scope"] = knowledge_base_scope
+            goal_context = await load_goal_follow_up_context(
+                conversation_id=conversation_id,
+                **goal_context_kwargs,
+            )
+        except Exception as exc:  # noqa: BLE001 - parent wake should still deliver the child message.
+            logger.warning(
+                "Failed to load active goal context for parent wake",
+                data={"job_id": job_id, "conversation_id": conversation_id, "error_type": type(exc).__name__},
+                exc_info=True,
+            )
+        request_context = None
+        if goal_context is not None:
+            request_context = goal_context.request_context
+        elif knowledge_base_scope is not None:
+            request_context = RuntimeContext(
+                agent_invocation_mode=AgentInvocationMode.DIRECT,
+                knowledge_base_scope=knowledge_base_scope,
+            )
+        # Give the woken parent its full toolset (selected_tools omitted ⇒ full
+        # set) so it can respond to or steer the child. Reflection stays off for
+        # a focused reply turn.
+        run_kwargs: dict[str, Any] = {"enable_reflection": False}
+        if request_context is not None:
+            run_kwargs["request_context"] = request_context
         follow_up = await trigger_agent_follow_up(
             conversation_id=conversation_id,
             prompt=follow_up_prompt,
@@ -2966,18 +3022,7 @@ async def wake_parent_with_child_message(
             extra_metadata={"child_call_id": child_call_id, "task_id": job_id, "fully_hidden": True},
             run_on_duplicate_seed=False,
             run_on_incomplete_duplicate_seed=True,
-            run_kwargs={
-                # Give the woken parent its full toolset (selected_tools omitted ⇒
-                # full set, see Agent._resolve_selected_tool_definitions) so it
-                # can actually respond — at minimum message_sub_agent /
-                # stop_sub_agent / get_sub_agent_progress to continue the
-                # dialogue, plus its own tools to answer substantive clarifying
-                # questions. Decoupling send_and_wait (the child polls without
-                # holding the conversation mutex) makes handing the parent
-                # message_sub_agent deadlock-safe. Reflection stays off
-                # for a focused reply turn.
-                "enable_reflection": False,
-            },
+            run_kwargs=run_kwargs,
         )
     if follow_up.failed:
         error_payload = follow_up.error or {}
@@ -3010,6 +3055,7 @@ async def process_child_message_wake_job(
     message: str,
     wants_reply: bool,
     seq: int,
+    knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
 ) -> None:
     """Run a persisted child-to-parent wake without holding an outbox lock."""
     try:
@@ -3029,6 +3075,9 @@ async def process_child_message_wake_job(
         child_status = await get_status(child_job_id)
         child_is_terminal = bool(child_status) and is_terminal_async_job_status(child_status.get("status"))
         effective_wants_reply = wants_reply and not child_is_terminal
+        wake_kwargs: dict[str, Any] = {}
+        if knowledge_base_scope is not None:
+            wake_kwargs["knowledge_base_scope"] = knowledge_base_scope
         await wake_parent_with_child_message(
             job_id=child_job_id,
             conversation_id=conversation_id,
@@ -3038,6 +3087,7 @@ async def process_child_message_wake_job(
             wants_reply=effective_wants_reply,
             seq=seq,
             child_is_terminal=child_is_terminal,
+            **wake_kwargs,
         )
         await save_results(ownership, _single_result(True, {"status": "completed"}))
         await mark_completed(ownership)
@@ -3555,6 +3605,7 @@ async def _finalize_background_job(
     success: bool,
     background_result: Any,
     terminal_status: str | None = None,
+    knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
 ) -> None:
     job_id = ownership.job_id
     output_data = background_result_output_data(background_result)
@@ -3642,6 +3693,7 @@ async def _finalize_background_job(
             success=success,
             result=background_result,
             trigger_display=f"{display_label} completed" if display_label else f"Background {role} completed",
+            knowledge_base_scope=knowledge_base_scope,
         )
 
     terminal_applied = False
@@ -3742,6 +3794,7 @@ async def _execute_background_job(
     root_call_id: str | None,
     cancellation_token: asyncio.Event,
     timeout_seconds: float,
+    knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
 ) -> None:
     """Shared lifecycle for background tool and sub-agent jobs.
 
@@ -3866,6 +3919,9 @@ async def _execute_background_job(
                 await heartbeat_task
         try:
             if not scheduler_cancelled:
+                finalize_kwargs: dict[str, Any] = {}
+                if knowledge_base_scope is not None:
+                    finalize_kwargs["knowledge_base_scope"] = knowledge_base_scope
                 await _finalize_background_job(
                     ownership=ownership,
                     tool_call_id=tool_call_id,
@@ -3875,6 +3931,7 @@ async def _execute_background_job(
                     success=success,
                     background_result=background_result,
                     terminal_status=background_terminal_status,
+                    **finalize_kwargs,
                 )
         finally:
             await deregister_call(tool_call_id)
@@ -3995,6 +4052,9 @@ async def process_sub_agent_job(
     except Exception:
         await deregister_call(tool_call_id)
         raise
+    execution_kwargs: dict[str, Any] = {}
+    if request_context is not None and request_context.knowledge_base_scope is not None:
+        execution_kwargs["knowledge_base_scope"] = request_context.knowledge_base_scope
     await _execute_background_job(
         job_id=job_id,
         runner=runner,
@@ -4005,6 +4065,7 @@ async def process_sub_agent_job(
         root_call_id=root_call_id,
         cancellation_token=cancellation_token,
         timeout_seconds=timeout_seconds,
+        **execution_kwargs,
     )
 
 
@@ -4067,6 +4128,9 @@ async def process_tool_job(
     except Exception:
         await deregister_call(tool_call_id)
         raise
+    execution_kwargs: dict[str, Any] = {}
+    if runtime_snapshot.resources.knowledge_base_scope is not None:
+        execution_kwargs["knowledge_base_scope"] = runtime_snapshot.resources.knowledge_base_scope
     await _execute_background_job(
         job_id=job_id,
         runner=runner,
@@ -4077,6 +4141,7 @@ async def process_tool_job(
         root_call_id=root_call_id,
         cancellation_token=cancellation_token,
         timeout_seconds=timeout_seconds,
+        **execution_kwargs,
     )
 
 

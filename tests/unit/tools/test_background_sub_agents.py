@@ -9,6 +9,9 @@ import pytest
 from framework.context.tool_context import clear_context
 from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE
 from framework.exceptions import ToolError
+from framework.execution.runtime_context import RuntimeContext
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from framework.plugins.contracts import ScopeRef
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult
 from framework.tools.runtime_context import (
     ToolConversationContext,
@@ -917,6 +920,41 @@ async def test_message_parent_child_caller_is_not_job_owner_agent(monkeypatch):
     }
     await asyncio.wait_for(woken.wait(), timeout=1.0)
     assert wakes[0]["child_call_id"] == "sub_call_1"
+
+
+@pytest.mark.asyncio
+async def test_message_parent_persists_child_kb_scope_in_wake_outbox(monkeypatch):
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
+    store = _InMemoryPartStore()
+    _bind_in_memory_db(monkeypatch, store)
+    projection = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(
+            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+        )
+    )
+    runtime = build_tool_runtime_context(
+        call_id=_MESSAGE_PARENT_TOOL_CALL_ID,
+        parent_call_id=_CHILD_EXEC_CALL_ID,
+        conversation_id="conv_1",
+        root_call_id="root_1",
+        request_context=RuntimeContext(knowledge_base_scope=projection),
+    )
+    monkeypatch.setattr(background_sub_agents, "get_status", AsyncMock(return_value=_sub_agent_job()))
+    monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", AsyncMock(return_value=1))
+    monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", AsyncMock())
+
+    try:
+        await background_sub_agents.message_parent(
+            "First source reviewed.",
+            mode="send_and_continue",
+            runtime=runtime,
+        )
+    finally:
+        clear_context()
+
+    assert store.outbox_payloads[0][1]["knowledge_base_scope"] == projection.to_payload()
 
 
 @pytest.mark.asyncio

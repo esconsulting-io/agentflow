@@ -582,11 +582,21 @@ async def _goal_progress_after_artifact_action(payload: dict[str, Any]) -> None:
 
 async def _trigger_background_follow_up(payload: dict[str, Any]) -> None:
     from framework.batch.processor import _trigger_agent_background_follow_up
+    from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 
     success = payload.get("success")
     if not isinstance(success, bool):
         raise ValueError("Background follow-up payload success must be a bool")
+    raw_knowledge_base_scope = payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
+    knowledge_base_scope = (
+        KnowledgeBaseScopeProjection.from_payload(raw_knowledge_base_scope)
+        if raw_knowledge_base_scope is not None
+        else None
+    )
 
+    follow_up_kwargs: dict[str, Any] = {}
+    if knowledge_base_scope is not None:
+        follow_up_kwargs["knowledge_base_scope"] = knowledge_base_scope
     await _trigger_agent_background_follow_up(
         job_id=require_non_empty_str(payload.get("job_id"), "job_id"),
         conversation_id=require_non_empty_str(payload.get("conversation_id"), "conversation_id"),
@@ -597,10 +607,12 @@ async def _trigger_background_follow_up(payload: dict[str, Any]) -> None:
         result=payload.get("result"),
         trigger_type=require_non_empty_str(payload.get("trigger_type"), "trigger_type"),
         trigger_display=require_non_empty_str(payload.get("trigger_display"), "trigger_display"),
+        **follow_up_kwargs,
     )
 
 
 async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) -> OutboxPostCommit:
+    from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
     from framework.services.child_message_wake_jobs import (
         child_message_wake_request_payload,
         enqueue_child_message_wake_job,
@@ -624,6 +636,15 @@ async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) 
     child_call_id = require_non_empty_str(payload.get("child_call_id"), "child_call_id")
     message = require_non_empty_str(payload.get("message"), "message")
     tenant_id = require_non_empty_str(get_current_tenant(), "tenant_id")
+    raw_knowledge_base_scope = payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
+    knowledge_base_scope = (
+        KnowledgeBaseScopeProjection.from_payload(raw_knowledge_base_scope)
+        if raw_knowledge_base_scope is not None
+        else None
+    )
+    scope_kwargs: dict[str, Any] = {}
+    if knowledge_base_scope is not None:
+        scope_kwargs["knowledge_base_scope"] = knowledge_base_scope
     wake_job_id = await enqueue_child_message_wake_job(
         session=session,
         tenant_id=tenant_id,
@@ -635,6 +656,7 @@ async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) 
         message=message,
         wants_reply=wants_reply,
         seq=seq,
+        **scope_kwargs,
     )
     request_payload = child_message_wake_request_payload(
         conversation_id=conversation_id,
@@ -644,6 +666,7 @@ async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) 
         message=message,
         wants_reply=wants_reply,
         seq=seq,
+        **scope_kwargs,
     )
 
     async def _dispatch() -> None:

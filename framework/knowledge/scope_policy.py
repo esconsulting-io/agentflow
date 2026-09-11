@@ -14,6 +14,7 @@ from typing import Any, Literal, cast
 from framework.plugins.contracts import ScopeRef
 
 KnowledgeBaseScopeRelation = Literal["unknown", "local", "inherited", "out_of_scope"]
+KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY = "knowledge_base_scope"
 
 
 class KnowledgeBaseOwnerError(ValueError):
@@ -217,6 +218,7 @@ def _optional_exact_id_set(value: object, field_name: str) -> frozenset[str] | N
 
 
 __all__ = [
+    "KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY",
     "KnowledgeBaseOwnerError",
     "KnowledgeBaseScopeAuthority",
     "KnowledgeBaseScopeProjection",

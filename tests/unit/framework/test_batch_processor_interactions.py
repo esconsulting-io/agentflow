@@ -737,6 +737,41 @@ async def test_child_message_wake_falls_back_to_notification_when_parent_lacks_t
     assert "message_sub_agent" not in prompt
 
 
+async def test_child_message_wake_restores_child_kb_scope_without_an_active_goal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services import goal_follow_up_context
+
+    projection = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(
+            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+        )
+    )
+    trigger = AsyncMock(return_value=SimpleNamespace(failed=False, skipped=False, root_call_id="root_1"))
+    load_goal_context = AsyncMock(return_value=None)
+    monkeypatch.setattr(processor, "trigger_agent_follow_up", trigger)
+    monkeypatch.setattr(processor, "_conversation_root_agent_has_tool", AsyncMock(return_value=True))
+    monkeypatch.setattr(goal_follow_up_context, "load_goal_follow_up_context", load_goal_context)
+
+    await processor.wake_parent_with_child_message(
+        job_id="child_job_1",
+        conversation_id="conv_1",
+        sub_agent_name="ResearchAgent",
+        child_call_id="child_call_1",
+        message="Need a decision.",
+        wants_reply=True,
+        seq=3,
+        knowledge_base_scope=projection,
+    )
+
+    load_goal_context.assert_awaited_once_with(
+        conversation_id="conv_1",
+        fallback_knowledge_base_scope=projection,
+    )
+    request_context = trigger.await_args.kwargs["run_kwargs"]["request_context"]
+    assert request_context.knowledge_base_scope == projection
+
+
 async def test_delayed_child_message_wake_does_not_claim_completed_child_is_blocked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

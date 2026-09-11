@@ -23,6 +23,7 @@ from framework.batch.background_follow_up import (
     background_result_extra_metadata,
     background_result_output_data,
     build_background_completion_follow_up_payload,
+    knowledge_base_scope_from_async_job_config,
 )
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
@@ -2798,6 +2799,7 @@ async def recover_stale_async_jobs(
                             success=status == "completed",
                             result=background_result,
                             trigger_display=trigger_display,
+                            knowledge_base_scope=knowledge_base_scope_from_async_job_config(candidate.config),
                         )
                         outbox_id = await enqueue_outbox_in_session(
                             session,

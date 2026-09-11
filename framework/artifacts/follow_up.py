@@ -16,7 +16,7 @@ from framework.batch.job_store import JobMetadata, create_job
 from framework.database.connection import get_current_tenant
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.goals.models import GoalCheckpoint, GoalSnapshot
-from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
+from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
@@ -36,7 +36,6 @@ _FAILURE_STATUS_MESSAGE = (
 ARTIFACT_ACTION_FOLLOW_UP_OPERATION = "artifact_action_follow_up"
 GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION = "goal_progress_after_artifact_action"
 ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY = "artifact_action_part_id"
-KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY = "knowledge_base_scope"
 
 
 @dataclass(frozen=True)
