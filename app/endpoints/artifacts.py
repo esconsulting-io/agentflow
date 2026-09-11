@@ -401,6 +401,12 @@ async def update_artifact_state(
             detail=f"Artifact state update cannot exceed {_MAX_ARTIFACT_STATE_UPDATE_BYTES} bytes",
         )
 
+    # Resolve every dependency needed by the post-commit goal wake before the
+    # atomic state/action-event write. Otherwise a transient scope-provider
+    # failure can strand a deterministic action event that a retry will not
+    # recreate.
+    await _set_request_tool_context(current_user=current_user, credentials=credentials)
+    await bind_knowledge_base_scope_authority(http_request, current_user)
     try:
         state_result = await ArtifactService.update_artifact_state_for_user_with_action_events(
             artifact_id=artifact_id,
@@ -434,7 +440,7 @@ async def update_artifact_state(
         current_user=current_user,
         credentials=credentials,
         source="state_patch",
-        http_request=http_request,
+        context_already_prepared=True,
     )
 
     return ArtifactStateUpdateResponse(

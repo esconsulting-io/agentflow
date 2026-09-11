@@ -131,26 +131,28 @@ async def queue_goal_progress_for_artifact_state_actions(
     credentials: HTTPAuthorizationCredentials | None,
     source: str,
     http_request: Request | None = None,
+    context_already_prepared: bool = False,
 ) -> None:
     """Queue goal continuation for every state-derived artifact action event."""
     if not action_events:
         return
 
     knowledge_base_scope = get_knowledge_base_scope()
-    try:
-        await set_request_tool_context(current_user=current_user, credentials=credentials)
-        if http_request is not None:
-            await bind_knowledge_base_scope_authority(http_request, current_user)
-            knowledge_base_scope = get_knowledge_base_scope()
-    except Exception:  # noqa: BLE001 - goal continuation is a post-commit side effect.
-        logger.warning(
-            "Failed to establish request context for artifact goal progress; artifact action already committed.",
-            event="artifact.goal_progress.context_failed",
-            data={"conversation_id": conversation_id, "source": source},
-            exc_info=True,
-        )
-        safe_increment("artifact.goal_progress.context_failed", tags=[f"source:{source}"])
-        return
+    if not context_already_prepared:
+        try:
+            await set_request_tool_context(current_user=current_user, credentials=credentials)
+            if http_request is not None:
+                await bind_knowledge_base_scope_authority(http_request, current_user)
+                knowledge_base_scope = get_knowledge_base_scope()
+        except Exception:  # noqa: BLE001 - goal continuation is a post-commit side effect.
+            logger.warning(
+                "Failed to establish request context for artifact goal progress; artifact action already committed.",
+                event="artifact.goal_progress.context_failed",
+                data={"conversation_id": conversation_id, "source": source},
+                exc_info=True,
+            )
+            safe_increment("artifact.goal_progress.context_failed", tags=[f"source:{source}"])
+            return
     for event in action_events:
         queue_kwargs: dict[str, Any] = {}
         if knowledge_base_scope is not None:

@@ -242,3 +242,65 @@ async def test_artifact_action_resolves_scope_before_committing_follow_up_event(
     assert response.follow_up_part_id == "msg_art_art_1_choice_selected_evt_1"
     write_action.assert_awaited_once()
     queue_follow_up.assert_awaited_once()
+
+
+async def test_artifact_state_resolves_scope_before_committing_action_events(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    current_user = SimpleNamespace(user_id="auth0|user_1")
+    update_state = AsyncMock()
+    queue_goal_progress = AsyncMock()
+    monkeypatch.setattr(artifacts, "_set_request_tool_context", AsyncMock())
+    monkeypatch.setattr(
+        artifacts,
+        "bind_knowledge_base_scope_authority",
+        AsyncMock(side_effect=RuntimeError("scope provider unavailable")),
+    )
+    monkeypatch.setattr(
+        artifacts.ArtifactService,
+        "update_artifact_state_for_user_with_action_events",
+        update_state,
+    )
+    monkeypatch.setattr(
+        artifacts,
+        "_queue_goal_progress_for_artifact_state_actions",
+        queue_goal_progress,
+    )
+    request = Request({"type": "http", "method": "PATCH", "path": "/", "headers": [], "state": {}})
+
+    with pytest.raises(RuntimeError, match="scope provider unavailable"):
+        await artifacts.update_artifact_state(
+            request,
+            "art_1",
+            artifacts.ArtifactStateUpdate(state={"sent": True}),
+            current_user,
+            None,
+        )
+
+    update_state.assert_not_awaited()
+    queue_goal_progress.assert_not_awaited()
+
+
+async def test_prepared_artifact_state_context_is_not_re_resolved_after_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queue_goal_progress = AsyncMock()
+    set_context = AsyncMock(side_effect=AssertionError("post-commit context resolution"))
+    monkeypatch.setattr(action_helpers, "set_request_tool_context", set_context)
+    monkeypatch.setattr(
+        action_helpers,
+        "try_queue_goal_progress_after_artifact_action",
+        queue_goal_progress,
+    )
+
+    await action_helpers.queue_goal_progress_for_artifact_state_actions(
+        conversation_id="conv_1",
+        action_events=({"part_id": "ctx_action_art_1_sent"},),
+        current_user=SimpleNamespace(user_id="auth0|user_1"),
+        credentials=None,
+        source="state_patch",
+        context_already_prepared=True,
+    )
+
+    set_context.assert_not_awaited()
+    queue_goal_progress.assert_awaited_once()
