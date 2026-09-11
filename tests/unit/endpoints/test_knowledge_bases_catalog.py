@@ -126,6 +126,12 @@ async def test_agent_kb_assignment_validates_before_assigning_and_provisions(mon
         "get_authorized_kb_from_database",
         AsyncMock(return_value=KnowledgeBase(id="kb-1", name="Knowledge", description=None)),
     )
+    authorize_kb_assignment = AsyncMock()
+    monkeypatch.setattr(
+        catalog,
+        "knowledge_base_assignment_authorizer",
+        AsyncMock(return_value=authorize_kb_assignment),
+    )
     transaction = AsyncMock()
     monkeypatch.setattr(shared_endpoint, "attach_agent_resource_with_required_tools_in_transaction", transaction)
     runtime_cache = AsyncMock()
@@ -141,6 +147,7 @@ async def test_agent_kb_assignment_validates_before_assigning_and_provisions(mon
         "agent-db-id",
         resource_type="knowledge_base",
         resource_id="kb-1",
+        authorize_kb_assignment=authorize_kb_assignment,
     )
     runtime_cache.assert_awaited_once_with(
         "agent-db-id",

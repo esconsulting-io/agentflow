@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request
 
 from app.endpoints.knowledge_bases.helpers import (
     get_authorized_kb_from_database,
+    knowledge_base_assignment_authorizer,
     request_scope_kwargs,
     resolve_history_for_rewrite,
     visible_knowledge_base_ids,
@@ -131,11 +132,13 @@ async def attach_knowledge_base_to_agent(
         **request_scope_kwargs(request),
     )
     _require_runtime_kb_access(kb, current_user)
+    authorize_kb_assignment = await knowledge_base_assignment_authorizer(request, current_user)
     await attach_agent_resource_with_required_tools(
         db,
         agent_db_id,
         resource_type="knowledge_base",
         resource_id=knowledge_base_id,
+        authorize_kb_assignment=authorize_kb_assignment,
         operation="knowledge base attachment",
     )
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
