@@ -5,7 +5,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import io
 import json
-import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -621,13 +620,7 @@ def _assert_error_detail(response, expected_detail: str) -> None:
     assert response.json()["detail"] == expected_detail
 
 
-def _assert_isolation_status_or_record_known_gap(response, *, operation: str, marker: str) -> None:
-    if response.status_code == 200 and os.getenv("AGENTFLOW_KB_ISOLATION_STRICT_TESTS") != "true":
-        assert marker in response.text
-        pytest.xfail(
-            f"Known hierarchical KB isolation gap: selected-scope {operation} returned "
-            f"{response.status_code} instead of the foreign-object 404 contract"
-        )
+def _assert_foreign_knowledge_base_hidden(response) -> None:
     assert response.status_code == 404, response.text
 
 
@@ -1258,11 +1251,7 @@ async def test_selected_account_direct_get_hides_sibling_knowledge_base(
 
         assert local_response.status_code == 200, local_response.text
         assert "ACCOUNT_DOWNTOWN_RED" in local_response.text
-        _assert_isolation_status_or_record_known_gap(
-            response,
-            operation="direct GET of a sibling KB",
-            marker="ACCOUNT_AIRPORT_YELLOW",
-        )
+        _assert_foreign_knowledge_base_hidden(response)
         assert scope_resolver.await_count == 2
         assert "ACCOUNT_AIRPORT_YELLOW" not in response.text
     finally:
@@ -1329,11 +1318,7 @@ async def test_selected_account_direct_search_hides_sibling_marker(
 
         assert local_response.status_code == 200, local_response.text
         assert "ACCOUNT_DOWNTOWN_RED" in local_response.text
-        _assert_isolation_status_or_record_known_gap(
-            response,
-            operation="direct search of a sibling KB",
-            marker="ACCOUNT_AIRPORT_YELLOW",
-        )
+        _assert_foreign_knowledge_base_hidden(response)
         assert scope_resolver.await_count == 2
         assert "ACCOUNT_AIRPORT_YELLOW" not in response.text
     finally:
@@ -1386,10 +1371,6 @@ async def test_selected_account_delete_hides_sibling_and_has_no_side_effect(
                 headers=_selected_scope_headers(scope_id="account-downtown"),
             )
 
-        if response.status_code == 200 and os.getenv("AGENTFLOW_KB_ISOLATION_STRICT_TESTS") != "true":
-            delete_resources.assert_awaited_once_with(airport_kb)
-            invalidate_caches.assert_awaited_once()
-            pytest.xfail("Known hierarchical KB isolation gap: sibling delete returned 200 and ran lifecycle cleanup")
         assert response.status_code == 404, response.text
         assert scope_resolver.await_count == 2
         delete_resources.assert_not_awaited()
