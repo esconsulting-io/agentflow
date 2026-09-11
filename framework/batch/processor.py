@@ -2640,6 +2640,9 @@ async def process_artifact_goal_follow_up_job(
                 if raw_knowledge_base_scope is not None
                 else None
             )
+            follow_up_kwargs: dict[str, Any] = {}
+            if knowledge_base_scope is not None:
+                follow_up_kwargs["knowledge_base_scope"] = knowledge_base_scope
             await trigger_artifact_action_follow_up(
                 conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
                 artifact_id=require_non_empty_str(request_payload.get("artifact_id"), "artifact_id"),
@@ -2652,7 +2655,7 @@ async def process_artifact_goal_follow_up_job(
                 ),
                 summary=summary,
                 seed_part_id=require_non_empty_str(request_payload.get("seed_part_id"), "seed_part_id"),
-                knowledge_base_scope=knowledge_base_scope,
+                **follow_up_kwargs,
             )
         elif operation == GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION:
             await trigger_goal_progress_after_artifact_action(
