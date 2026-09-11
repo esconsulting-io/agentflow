@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from framework.goals.knowledge_base_context import GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY
+
 GOAL_METADATA_ACTIVE_ID_KEY = "active_goal_id"
 GOAL_METADATA_ACTIVE_STATUS_KEY = "active_goal_status"
 GOAL_METADATA_ACTIVE_VERSION_KEY = "active_goal_snapshot_version"
@@ -25,6 +27,7 @@ GOAL_METADATA_RESERVED_KEYS = frozenset(
         GOAL_METADATA_LAST_STATUS_KEY,
         GOAL_METADATA_LAST_VERSION_KEY,
         GOAL_METADATA_LAST_EVENT_SEQUENCE_KEY,
+        GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY,
     }
 )
 
