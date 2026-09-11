@@ -16,6 +16,7 @@ from app.endpoints.knowledge_bases.helpers import (
 )
 from app.endpoints.knowledge_bases.scope_context import (
     KnowledgeBaseScopeContext,
+    knowledge_base_creation_scope_path,
     resolve_knowledge_base_scope_context,
     scope_context_allows_knowledge_base,
     selected_knowledge_base_scope_path,
@@ -82,6 +83,59 @@ async def test_selected_scope_uses_provider_authorization_for_non_admin_user(
         scope_id="downtown",
         current_principal=principal,
     )
+
+
+async def test_non_admin_selected_scope_cannot_become_creation_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolve = AsyncMock(return_value=_path())
+    require_admin = AsyncMock(side_effect=HTTPException(status_code=403, detail="admin required"))
+    monkeypatch.setattr(scope_context_module, "has_runtime_scope_context", lambda _principal: False)
+    monkeypatch.setattr(scope_context_module, "require_resolved_scope_leaf", resolve)
+    monkeypatch.setattr(scope_context_module, "require_tenant_admin_principal", require_admin)
+    principal = SimpleNamespace(principal_type="user", user_id="ordinary-user", token_scopes=())
+
+    with pytest.raises(HTTPException) as exc_info:
+        await knowledge_base_creation_scope_path(_selected_request(), principal)
+
+    assert exc_info.value.status_code == 403
+    require_admin.assert_awaited_once()
+    resolve.assert_not_awaited()
+
+
+async def test_admin_selected_scope_can_become_creation_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolve = AsyncMock(return_value=_path())
+    require_admin = AsyncMock()
+    monkeypatch.setattr(scope_context_module, "has_runtime_scope_context", lambda _principal: False)
+    monkeypatch.setattr(scope_context_module, "require_resolved_scope_leaf", resolve)
+    monkeypatch.setattr(scope_context_module, "require_tenant_admin_principal", require_admin)
+    principal = SimpleNamespace(principal_type="user", user_id="admin", token_scopes=("agentflow:admin",))
+
+    assert await knowledge_base_creation_scope_path(_selected_request(), principal) == _path()
+    require_admin.assert_awaited_once_with(
+        principal,
+        detail="Tenant admin permission required to create a scoped knowledge base.",
+    )
+    resolve.assert_awaited_once()
+
+
+async def test_runtime_scope_can_become_creation_owner_without_admin_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_admin = AsyncMock()
+    principal = SimpleNamespace(
+        runtime_scope_path=[
+            {"provider": ref.provider, "scopeType": ref.scope_type, "scopeId": ref.scope_id}
+            for ref in _path()
+        ],
+    )
+    monkeypatch.setattr(scope_context_module, "has_runtime_scope_context", lambda _principal: True)
+    monkeypatch.setattr(scope_context_module, "require_tenant_admin_principal", require_admin)
+
+    assert await knowledge_base_creation_scope_path(_request(), principal) == _path()
+    require_admin.assert_not_awaited()
 
 
 def _binding(resource_id: str, scope: ScopeRef | None = None) -> ScopedResourceBinding:

@@ -191,7 +191,7 @@ async def test_scoped_legacy_creation_reaches_validation_without_durable_operati
     monkeypatch.setattr(creation, "creation_operations_enabled", lambda: False)
     monkeypatch.setattr(
         module,
-        "selected_knowledge_base_scope_path",
+        "knowledge_base_creation_scope_path",
         AsyncMock(return_value=(ScopeRef(provider="xplor", scope_type="account", scope_id="location-1"),)),
     )
     monkeypatch.setattr(

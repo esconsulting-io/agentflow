@@ -11,6 +11,7 @@ import sqlalchemy as sa
 
 from app.endpoints.knowledge_bases.scope_context import (
     foreign_knowledge_base,
+    knowledge_base_creation_scope_path as knowledge_base_creation_scope_path,
     resolve_knowledge_base_scope_context,
     scope_context_allows_knowledge_base,
     selected_knowledge_base_scope_path as selected_knowledge_base_scope_path,

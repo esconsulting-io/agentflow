@@ -12,7 +12,7 @@ from typing import Any, TypeVar
 from fastapi import BackgroundTasks, Depends, Form, Header, HTTPException, Request, Response, status
 
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import knowledge_base_binding_target, selected_knowledge_base_scope_path
+from app.endpoints.knowledge_bases.helpers import knowledge_base_binding_target, knowledge_base_creation_scope_path
 from app.endpoints.knowledge_bases.idempotency import require_idempotency_key
 from app.endpoints.knowledge_bases.processors import (
     parse_field_alphas,
@@ -261,7 +261,7 @@ async def create_kb_from_url(
     from framework.knowledge.creation import creation_operations_enabled
 
     operations_enabled = creation_operations_enabled()
-    selected_scope_path = await selected_knowledge_base_scope_path(request, current_user)
+    selected_scope_path = await knowledge_base_creation_scope_path(request, current_user)
 
     # Validate URL format
     if not website_url or not website_url.strip():
