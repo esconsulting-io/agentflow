@@ -31,6 +31,22 @@ def _request() -> Request:
     return Request({"type": "http", "method": "GET", "path": "/", "headers": [], "state": {}})
 
 
+def _selected_request() -> Request:
+    return Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/",
+            "headers": [
+                (b"x-agentflow-scope-provider", b"xplor"),
+                (b"x-agentflow-scope-type", b"account"),
+                (b"x-agentflow-scope-id", b"downtown"),
+            ],
+            "state": {},
+        }
+    )
+
+
 def _path() -> tuple[ScopeRef, ...]:
     return (
         ScopeRef(provider="xplor", scope_type="product", scope_id="demo-bms"),
@@ -49,6 +65,23 @@ async def test_runtime_scope_path_is_creation_ownership_intent(monkeypatch: pyte
     monkeypatch.setattr(scope_context_module, "has_runtime_scope_context", lambda _principal: True)
 
     assert await selected_knowledge_base_scope_path(_request(), principal) == _path()
+
+
+async def test_selected_scope_uses_provider_authorization_for_non_admin_user(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolve = AsyncMock(return_value=_path())
+    monkeypatch.setattr(scope_context_module, "has_runtime_scope_context", lambda _principal: False)
+    monkeypatch.setattr(scope_context_module, "require_resolved_scope_leaf", resolve)
+    principal = SimpleNamespace(user_id="ordinary-user", token_scopes=())
+
+    assert await selected_knowledge_base_scope_path(_selected_request(), principal) == _path()
+    resolve.assert_awaited_once_with(
+        provider_id="xplor",
+        scope_type="account",
+        scope_id="downtown",
+        current_principal=principal,
+    )
 
 
 def _binding(resource_id: str, scope: ScopeRef | None = None) -> ScopedResourceBinding:

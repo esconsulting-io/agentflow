@@ -1,12 +1,16 @@
 import asyncio
+from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
 import pytest
 from starlette.requests import Request
 
 from app.endpoints import knowledge_base_scope
+from app.endpoints.knowledge_bases import scope_context as scope_context_module
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import clear_context, get_knowledge_base_scope
+from framework.plugins.contracts import ScopeRef
+from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
@@ -169,6 +173,40 @@ async def test_requested_agent_kb_scope_none_carries_authority_separately_from_a
     assert projection is not None
     assert projection.authority.selected_scope is not None
     assert projection.authority.selected_scope.scope_id == "account-downtown"
+
+
+@pytest.mark.asyncio
+async def test_non_admin_selected_headers_bind_execution_authority(monkeypatch: pytest.MonkeyPatch):
+    headers = [
+        (b"x-agentflow-scope-provider", b"xplor"),
+        (b"x-agentflow-scope-type", b"account"),
+        (b"x-agentflow-scope-id", b"account-downtown"),
+    ]
+    http_request = Request({"type": "http", "method": "POST", "path": "/", "headers": headers, "state": {}})
+    selected_path = (
+        ScopeRef(provider="xplor", scope_type="product", scope_id="demo-bms"),
+        ScopeRef(provider="xplor", scope_type="account", scope_id="account-downtown"),
+    )
+    monkeypatch.setattr(scope_context_module, "has_runtime_scope_context", lambda _principal: False)
+    monkeypatch.setattr(scope_context_module, "require_resolved_scope_leaf", AsyncMock(return_value=selected_path))
+    monkeypatch.setattr(ScopedResourceBindingService, "list_bindings_for_path", AsyncMock(return_value=[]))
+    clear_context()
+    try:
+        result = await knowledge_base_scope.resolve_requested_agent_knowledge_base_scope(
+            db=_FakeDb(),
+            agent_db_id="agent-db-id",
+            agent_name="MainAgent",
+            requested_kb_ids=None,
+            current_user=_user("auth0|ordinary-user"),
+            http_request=http_request,
+        )
+        projection = get_knowledge_base_scope()
+    finally:
+        clear_context()
+
+    assert result is None
+    assert projection is not None
+    assert projection.authority.selected_path == selected_path
 
 
 @pytest.mark.asyncio

@@ -9,7 +9,6 @@ from typing import Any
 from fastapi import HTTPException, Request
 
 from app.endpoints.admin_scopes import require_resolved_scope_leaf
-from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, selected_scope_from_headers
 from framework.execution.scoped_runtime import (
     has_runtime_scope_context,
@@ -65,10 +64,6 @@ async def selected_knowledge_base_scope_path(
     selected = selected_scope_from_headers(request)
     if selected is None:
         return None
-    await require_tenant_admin_principal(
-        current_user,
-        detail="Tenant admin permission required for scoped knowledge bases.",
-    )
     return await require_resolved_scope_leaf(
         provider_id=selected.provider,
         scope_type=selected.scope_type,
