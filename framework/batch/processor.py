@@ -2658,11 +2658,21 @@ async def process_artifact_goal_follow_up_job(
                 **follow_up_kwargs,
             )
         elif operation == GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION:
+            raw_knowledge_base_scope = request_payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
+            knowledge_base_scope = (
+                KnowledgeBaseScopeProjection.from_payload(raw_knowledge_base_scope)
+                if raw_knowledge_base_scope is not None
+                else None
+            )
+            progress_kwargs: dict[str, Any] = {}
+            if knowledge_base_scope is not None:
+                progress_kwargs["knowledge_base_scope"] = knowledge_base_scope
             await trigger_goal_progress_after_artifact_action(
                 conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
                 artifact_action_part_id=require_non_empty_str(
                     request_payload.get(ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY), ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
                 ),
+                **progress_kwargs,
             )
         else:
             raise ValueError(f"Unsupported artifact goal operation {operation!r}")

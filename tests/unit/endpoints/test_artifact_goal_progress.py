@@ -42,12 +42,18 @@ def _snapshot(status: str = "in_progress", *, extra_metadata: dict | None = None
 
 async def test_artifact_action_wakes_active_goal_progress(monkeypatch: pytest.MonkeyPatch) -> None:
     run_goal_progress = AsyncMock()
+    projection = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(
+            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+        )
+    )
     monkeypatch.setattr(follow_up.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
     monkeypatch.setattr(follow_up, "run_goal_progress_follow_up", run_goal_progress)
 
     await follow_up.trigger_goal_progress_after_artifact_action(
         conversation_id="conv_1",
         artifact_action_part_id="ctx_action_art_1_sent",
+        knowledge_base_scope=projection,
     )
 
     run_goal_progress.assert_awaited_once()
@@ -56,6 +62,7 @@ async def test_artifact_action_wakes_active_goal_progress(monkeypatch: pytest.Mo
     assert run_goal_progress.await_args.kwargs == {
         "reason_key": "artifact_action:ctx_action_art_1_sent",
         "allow_waiting_start": True,
+        "fallback_knowledge_base_scope": projection,
     }
 
 
@@ -130,11 +137,17 @@ async def test_artifact_action_does_not_wake_terminal_goal(monkeypatch: pytest.M
 async def test_artifact_action_goal_progress_queue_uses_outbox(monkeypatch: pytest.MonkeyPatch) -> None:
     enqueue_outbox = AsyncMock(return_value="outbox_1")
     monkeypatch.setattr(action_helpers, "enqueue_outbox", enqueue_outbox)
+    projection = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(
+            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+        )
+    )
 
     await action_helpers.queue_goal_progress_after_artifact_action(
         conversation_id="conv_1",
         user_id="auth0|user_1",
         artifact_action_part_id="ctx_action_art_1_sent",
+        knowledge_base_scope=projection,
     )
 
     enqueue_outbox.assert_awaited_once_with(
@@ -143,6 +156,7 @@ async def test_artifact_action_goal_progress_queue_uses_outbox(monkeypatch: pyte
             "conversation_id": "conv_1",
             "user_id": "auth0|user_1",
             "artifact_action_part_id": "ctx_action_art_1_sent",
+            "knowledge_base_scope": projection.to_payload(),
         },
     )
 

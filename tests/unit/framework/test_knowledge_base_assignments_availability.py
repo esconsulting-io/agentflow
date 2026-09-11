@@ -147,7 +147,7 @@ async def test_selected_scope_authorizes_every_new_assignment() -> None:
 
 
 @pytest.mark.asyncio
-async def test_selected_scope_preserves_retained_assignment_that_is_no_longer_authorized() -> None:
+async def test_selected_scope_rejects_explicit_retained_assignment_that_is_no_longer_authorized() -> None:
     knowledge_base_id = uuid.uuid4()
     session = _SequencedSession([[knowledge_base_id], [knowledge_base_id]])
     authorize = AsyncMock(
@@ -157,14 +157,14 @@ async def test_selected_scope_preserves_retained_assignment_that_is_no_longer_au
         )
     )
 
-    result = await validate_knowledge_base_ids(
-        _Database(session),
-        [str(knowledge_base_id)],
-        agent_id="agent-1",
-        authorize_assignment=authorize,
-    )
+    with pytest.raises(ValueError, match="unavailable in this selected scope"):
+        await validate_knowledge_base_ids(
+            _Database(session),
+            [str(knowledge_base_id)],
+            agent_id="agent-1",
+            authorize_assignment=authorize,
+        )
 
-    assert result == [str(knowledge_base_id)]
     authorize.assert_awaited_once_with([str(knowledge_base_id)], session)
 
 
@@ -304,7 +304,7 @@ async def test_runtime_assignment_rejects_kb_outside_signed_empty_projection() -
 
 
 @pytest.mark.asyncio
-async def test_runtime_scope_denial_retains_an_existing_active_registration() -> None:
+async def test_runtime_scope_denial_rejects_an_explicit_existing_active_registration() -> None:
     knowledge_base_id = uuid.uuid4()
     set_auth_principal(
         SimpleNamespace(
@@ -321,15 +321,14 @@ async def test_runtime_scope_denial_retains_an_existing_active_registration() ->
         )
     )
     try:
-        result = await validate_knowledge_base_ids(
-            _Database(_Session([knowledge_base_id])),
-            [str(knowledge_base_id)],
-            agent_id="agent-1",
-        )
+        with pytest.raises(ValueError, match="unavailable in this execution scope"):
+            await validate_knowledge_base_ids(
+                _Database(_Session([knowledge_base_id])),
+                [str(knowledge_base_id)],
+                agent_id="agent-1",
+            )
     finally:
         clear_context()
-
-    assert result == [str(knowledge_base_id)]
 
 
 @pytest.mark.asyncio

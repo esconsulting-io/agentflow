@@ -548,23 +548,35 @@ async def _artifact_action_follow_up(payload: dict[str, Any]) -> None:
 async def _goal_progress_after_artifact_action(payload: dict[str, Any]) -> None:
     from framework.artifacts.follow_up import (
         ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
+        KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY,
         enqueue_goal_progress_after_artifact_action_job,
     )
+    from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 
     user_id = require_non_empty_str(payload.get("user_id"), "user_id")
     conversation_id = require_non_empty_str(payload.get("conversation_id"), "conversation_id")
     artifact_action_part_id = require_non_empty_str(
         payload.get(ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY), ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
     )
+    raw_knowledge_base_scope = payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
+    knowledge_base_scope = (
+        KnowledgeBaseScopeProjection.from_payload(raw_knowledge_base_scope)
+        if raw_knowledge_base_scope is not None
+        else None
+    )
     await _validate_artifact_action_user(
         conversation_id=conversation_id,
         user_id=user_id,
         artifact_action_part_id=artifact_action_part_id,
     )
+    enqueue_kwargs: dict[str, Any] = {}
+    if knowledge_base_scope is not None:
+        enqueue_kwargs["knowledge_base_scope"] = knowledge_base_scope
     await enqueue_goal_progress_after_artifact_action_job(
         conversation_id=conversation_id,
         user_id=user_id,
         artifact_action_part_id=artifact_action_part_id,
+        **enqueue_kwargs,
     )
 
 

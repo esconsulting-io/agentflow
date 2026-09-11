@@ -147,6 +147,7 @@ async def enqueue_goal_progress_after_artifact_action_job(
     conversation_id: str,
     user_id: str,
     artifact_action_part_id: str,
+    knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
 ) -> str:
     """Durably enqueue goal progress after a persisted artifact action."""
     tenant_id = get_current_tenant()
@@ -156,16 +157,19 @@ async def enqueue_goal_progress_after_artifact_action_job(
         conversation_id=conversation_id,
         artifact_action_part_id=artifact_action_part_id,
     )
+    config: dict[str, Any] = {
+        "conversation_id": conversation_id,
+        ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
+    }
+    if knowledge_base_scope is not None:
+        config[KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY] = knowledge_base_scope.to_payload()
     await _create_artifact_goal_job(
         job_id=job_id,
         user_id=user_id,
         metadata=JobMetadata(
             operation=GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
             tenant_id=tenant_id,
-            config={
-                "conversation_id": conversation_id,
-                ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
-            },
+            config=config,
         ),
     )
     return job_id
@@ -231,14 +235,15 @@ async def trigger_artifact_action_follow_up(
         summary=summary,
     )
     goal_context = await _goal_follow_up_context(conversation_id)
-    request_context = (
-        goal_context.request_context
-        if goal_context is not None
-        else RuntimeContext(
+    if goal_context is not None:
+        request_context = goal_context.request_context
+        if request_context.knowledge_base_scope is None:
+            request_context.knowledge_base_scope = knowledge_base_scope
+    else:
+        request_context = RuntimeContext(
             agent_invocation_mode=AgentInvocationMode.DIRECT,
             knowledge_base_scope=knowledge_base_scope,
         )
-    )
     try:
         result = await trigger_agent_follow_up(
             conversation_id=conversation_id,
@@ -311,7 +316,12 @@ async def trigger_artifact_action_follow_up(
     )
 
 
-async def trigger_goal_progress_after_artifact_action(*, conversation_id: str, artifact_action_part_id: str) -> None:
+async def trigger_goal_progress_after_artifact_action(
+    *,
+    conversation_id: str,
+    artifact_action_part_id: str,
+    knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
+) -> None:
     """Resume active goal progress after a durable artifact action context row exists."""
     snapshot = await GoalService.get_active_goal(conversation_id)
     if snapshot is None or snapshot.goal.status not in {"in_progress", "waiting"}:
@@ -319,10 +329,14 @@ async def trigger_goal_progress_after_artifact_action(*, conversation_id: str, a
     if not _artifact_action_matches_waiting_goal(snapshot, artifact_action_part_id):
         return
     try:
+        progress_kwargs: dict[str, Any] = {}
+        if knowledge_base_scope is not None:
+            progress_kwargs["fallback_knowledge_base_scope"] = knowledge_base_scope
         updated_snapshot = await run_goal_progress_follow_up(
             snapshot,
             reason_key=f"artifact_action:{artifact_action_part_id}",
             allow_waiting_start=True,
+            **progress_kwargs,
         )
     except GoalBackgroundRunInFlightError:
         raise

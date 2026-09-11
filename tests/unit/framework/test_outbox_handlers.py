@@ -331,11 +331,17 @@ async def test_goal_progress_artifact_action_handler_enqueues_batch_job(monkeypa
     monkeypatch.setattr(follow_up, "enqueue_goal_progress_after_artifact_action_job", enqueue_goal_progress)
     monkeypatch.setattr("framework.services.outbox_handlers._validate_artifact_action_user", validate_action_user)
 
+    knowledge_base_scope = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(
+            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+        )
+    )
     await _goal_progress_after_artifact_action(
         {
             "conversation_id": "conv_1",
             "user_id": "auth0|user_1",
             "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
+            "knowledge_base_scope": knowledge_base_scope.to_payload(),
         }
     )
 
@@ -348,6 +354,7 @@ async def test_goal_progress_artifact_action_handler_enqueues_batch_job(monkeypa
         conversation_id="conv_1",
         user_id="auth0|user_1",
         artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
+        knowledge_base_scope=knowledge_base_scope,
     )
 
 

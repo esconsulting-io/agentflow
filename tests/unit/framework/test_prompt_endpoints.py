@@ -435,6 +435,45 @@ async def test_prospective_preview_rejects_kb_outside_signed_scope_before_render
 
 
 @pytest.mark.asyncio
+async def test_prospective_preview_rejects_kb_disabled_by_signed_runtime_decision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kb_id = str(uuid.uuid4())
+    monkeypatch.setattr(prompts_endpoint, "get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr(prompts_endpoint, "expand_required_tool_ids", AsyncMock(return_value=[]))
+    monkeypatch.setattr(prompts_endpoint.ToolService, "list_tools_by_ids", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        prompts_endpoint,
+        "list_knowledge_bases",
+        AsyncMock(return_value=[KnowledgeBase(id=kb_id, name="Runtime denied", description=None)]),
+    )
+    monkeypatch.setattr(prompts_endpoint, "visible_knowledge_base_ids", AsyncMock(return_value=[kb_id]))
+    monkeypatch.setattr(prompts_endpoint, "runtime_resource_is_enabled", lambda *_args, **_kwargs: False)
+    preview = AsyncMock(side_effect=AssertionError("runtime-denied KB must not reach prompt rendering or search"))
+    monkeypatch.setattr(prompts_endpoint, "_preview_system_prompt_for_agent", preview)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await prompts_endpoint.preview_prospective_system_prompt(
+            ProspectiveSystemPromptPreviewRequest(
+                name="Draft agent",
+                description="Draft",
+                voice="default",
+                style="default",
+                verbosity="medium",
+                kb_ids=[kb_id],
+                invocation_mode=AgentInvocationMode.DIRECT,
+                prompt_config={"block_ids": [], "block_mutations": []},
+            ),
+            http_request=Request({"type": "http", "method": "POST", "path": "/", "headers": []}),
+            current_user=_scoped_principal(),
+            credentials=None,
+        )
+
+    assert exc_info.value.status_code == 404
+    preview.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_subagent_full_preview_wrapper_uses_canonical_selected_subagent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

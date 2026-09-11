@@ -377,6 +377,7 @@ async def delete_artifact(
 
 @router.patch("/{artifact_id}/state", response_model=ArtifactStateUpdateResponse)
 async def update_artifact_state(
+    http_request: Request,
     artifact_id: str = Path(..., description="Artifact ID"),
     body: ArtifactStateUpdate = Body(...),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
@@ -433,6 +434,7 @@ async def update_artifact_state(
         current_user=current_user,
         credentials=credentials,
         source="state_patch",
+        http_request=http_request,
     )
 
     return ArtifactStateUpdateResponse(
@@ -558,11 +560,17 @@ async def record_artifact_action(
         )
     else:
         await _set_request_tool_context(current_user=current_user, credentials=credentials)
+        await bind_knowledge_base_scope_authority(http_request, current_user)
+        knowledge_base_scope = get_knowledge_base_scope()
+        progress_kwargs: dict[str, Any] = {}
+        if knowledge_base_scope is not None:
+            progress_kwargs["knowledge_base_scope"] = knowledge_base_scope
         await _try_queue_goal_progress_after_artifact_action(
             conversation_id=artifact.conversation_id,
             user_id=current_user.user_id,
             artifact_action_part_id=part_id,
             source="event_action",
+            **progress_kwargs,
         )
     return ArtifactActionResponse(
         ok=True,

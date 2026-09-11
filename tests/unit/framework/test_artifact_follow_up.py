@@ -170,6 +170,7 @@ async def test_enqueue_goal_progress_after_artifact_action_job_uses_batch_jobs()
             conversation_id="conv_123",
             user_id="auth0|user_1",
             artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            knowledge_base_scope=_kb_scope(),
         )
 
     create_job_mock.assert_awaited_once()
@@ -182,6 +183,7 @@ async def test_enqueue_goal_progress_after_artifact_action_job_uses_batch_jobs()
     assert metadata.config == {
         "conversation_id": "conv_123",
         "artifact_action_part_id": "ctx_action_art_123_choice_selected_evt_abc",
+        "knowledge_base_scope": _kb_scope().to_payload(),
     }
 
 
@@ -260,6 +262,7 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
             artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
             summary={"choice": "Plan A"},
             seed_part_id=seed_part_id,
+            knowledge_base_scope=_kb_scope(),
         )
 
     assert result.seed_part_id == seed_part_id
@@ -285,6 +288,7 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
         "artifact_action_part_id": "ctx_action_art_123_choice_selected_evt_abc",
     }
     assert "request_context" in runner_kwargs["run_kwargs"]
+    assert runner_kwargs["run_kwargs"]["request_context"].knowledge_base_scope == _kb_scope()
     assert '"choice": "Plan A"' in runner_kwargs["prompt"]
     review_mock.assert_awaited_once_with(
         snapshot,

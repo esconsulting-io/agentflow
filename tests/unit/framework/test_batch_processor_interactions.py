@@ -115,6 +115,38 @@ async def test_artifact_follow_up_job_restores_persisted_kb_authority(
     mark_completed.assert_awaited_once_with(make_batch_job_ownership("job_artifact_1"))
 
 
+async def test_artifact_progress_job_restores_persisted_kb_authority(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.artifacts import follow_up
+
+    projection = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(
+            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+        )
+    )
+    trigger = AsyncMock()
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
+    monkeypatch.setattr(processor, "mark_completed", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "mark_failed", AsyncMock())
+    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _hold_processing_lease)
+    monkeypatch.setattr(processor, "set_full_context", Mock())
+    monkeypatch.setattr(processor, "clear_context", Mock())
+    monkeypatch.setattr(follow_up, "trigger_goal_progress_after_artifact_action", trigger)
+
+    await processor.process_artifact_goal_follow_up_job(
+        "job_artifact_1",
+        request_payload={
+            **_artifact_progress_payload(),
+            "knowledge_base_scope": projection.to_payload(),
+        },
+        tenant_id="tenant_1",
+        user_id=canonical_test_user_id("auth0|user_1"),
+    )
+
+    assert trigger.await_args.kwargs["knowledge_base_scope"] == projection
+
+
 async def test_goal_continuation_job_requeues_when_conversation_run_is_in_flight(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

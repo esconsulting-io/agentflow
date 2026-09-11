@@ -158,7 +158,10 @@ async def validate_knowledge_base_ids(
             candidates = list(dict.fromkeys([*validated, *sorted(retained)]))
             authorization = await authorize_assignment(candidates, active_session)
             denied_by_owner_scope = [
-                kb_id for kb_id in validated if kb_id not in retained and kb_id not in authorization.manageable_ids
+                kb_id
+                for kb_id in validated
+                if kb_id not in authorization.manageable_ids
+                and (kb_id not in retained or kb_id not in authorization.readable_ids)
             ]
             if denied_by_owner_scope:
                 raise ValueError(
@@ -181,20 +184,23 @@ async def validate_knowledge_base_ids(
             # They were omitted from the projected response and must not be
             # detached by a full-form edit that could not include them.
             retained_denied.update(kb_id for kb_id in retained if kb_id not in authorization.readable_ids)
+        denied_by_selected_scope = [
+            kb_id for kb_id in validated if selected_kb_ids is not None and kb_id not in selected_kb_ids
+        ]
         denied_by_runtime_scope = [
             kb_id
             for kb_id in validated
-            if kb_id not in retained
-            and not runtime_resource_is_enabled(
+            if not runtime_resource_is_enabled(
                 principal,
                 resource_type="knowledge_base",
                 resource_name=kb_id,
                 resource_id=kb_id,
             )
         ]
-        if denied_by_runtime_scope:
+        denied_by_execution_scope = list(dict.fromkeys([*denied_by_selected_scope, *denied_by_runtime_scope]))
+        if denied_by_execution_scope:
             raise ValueError(
-                "Knowledge base ids are unavailable in this execution scope: " + ", ".join(denied_by_runtime_scope)
+                "Knowledge base ids are unavailable in this execution scope: " + ", ".join(denied_by_execution_scope)
             )
         for kb_id in sorted(retained_denied):
             if kb_id in seen:

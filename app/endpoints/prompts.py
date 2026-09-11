@@ -70,6 +70,7 @@ from framework.execution.request_preparation import (
     _load_user_settings,
 )
 from framework.execution.runtime_context import AgentInvocationMode
+from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.extensions import RequestUserProfile
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
@@ -714,6 +715,17 @@ async def preview_prospective_system_prompt(
         await visible_knowledge_base_ids(http_request, current_user, [kb.id for kb in knowledge_bases])
     )
     knowledge_bases = [kb for kb in knowledge_bases if kb.id in visible_kb_ids]
+    knowledge_bases = [
+        kb
+        for kb in knowledge_bases
+        if runtime_resource_is_enabled(
+            current_user,
+            resource_type="knowledge_base",
+            resource_name=kb.name,
+            resource_id=kb.id,
+        )
+    ]
+    visible_kb_ids = {kb.id for kb in knowledge_bases}
     missing_kb_ids = [kb_id for kb_id in request.kb_ids if kb_id not in visible_kb_ids]
     if missing_kb_ids:
         raise foreign_knowledge_base(missing_kb_ids[0])
@@ -824,7 +836,16 @@ async def _preview_system_prompt_for_agent(
 
         if prospective_agent is not None:
             await bind_knowledge_base_scope_authority(http_request, current_user)
-            allowed_kb_ids = list(prospective_agent.kb_ids)
+            allowed_kb_ids = [
+                kb_id
+                for kb_id in prospective_agent.kb_ids
+                if runtime_resource_is_enabled(
+                    current_user,
+                    resource_type="knowledge_base",
+                    resource_name=kb_id,
+                    resource_id=kb_id,
+                )
+            ]
             set_skills(prospective_agent.skill_ids)
             set_artifacts(prospective_agent.artifact_ids)
             set_knowledge_bases(allowed_kb_ids)

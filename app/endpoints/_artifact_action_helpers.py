@@ -6,14 +6,17 @@ from collections.abc import Awaitable, Callable
 import json
 from typing import Any
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials
 
+from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
 from app.endpoints.request_context import set_request_tool_context
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.artifacts.context_writer import build_artifact_action_event_payload
-from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
+from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY, KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY
+from framework.context.tool_context import get_knowledge_base_scope
 from framework.database.base import ArtifactData
+from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.services.artifact_service import ArtifactService
@@ -71,15 +74,19 @@ async def queue_goal_progress_after_artifact_action(
     conversation_id: str,
     user_id: str,
     artifact_action_part_id: str,
+    knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
 ) -> None:
     """Durably queue goal continuation for one persisted artifact action event."""
+    payload: dict[str, Any] = {
+        "conversation_id": conversation_id,
+        "user_id": user_id,
+        ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
+    }
+    if knowledge_base_scope is not None:
+        payload[KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY] = knowledge_base_scope.to_payload()
     await enqueue_outbox(
         HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
-        {
-            "conversation_id": conversation_id,
-            "user_id": user_id,
-            ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
-        },
+        payload,
     )
 
 
@@ -89,13 +96,18 @@ async def try_queue_goal_progress_after_artifact_action(
     user_id: str,
     artifact_action_part_id: str,
     source: str,
+    knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
 ) -> None:
     """Keep a committed artifact action successful when its follow-up enqueue fails."""
     try:
+        queue_kwargs: dict[str, Any] = {}
+        if knowledge_base_scope is not None:
+            queue_kwargs["knowledge_base_scope"] = knowledge_base_scope
         await queue_goal_progress_after_artifact_action(
             conversation_id=conversation_id,
             user_id=user_id,
             artifact_action_part_id=artifact_action_part_id,
+            **queue_kwargs,
         )
     except Exception:  # noqa: BLE001 - the primary artifact transition is already committed.
         logger.warning(
@@ -118,13 +130,18 @@ async def queue_goal_progress_for_artifact_state_actions(
     current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
     source: str,
+    http_request: Request | None = None,
 ) -> None:
     """Queue goal continuation for every state-derived artifact action event."""
     if not action_events:
         return
 
+    knowledge_base_scope = get_knowledge_base_scope()
     try:
         await set_request_tool_context(current_user=current_user, credentials=credentials)
+        if http_request is not None:
+            await bind_knowledge_base_scope_authority(http_request, current_user)
+            knowledge_base_scope = get_knowledge_base_scope()
     except Exception:  # noqa: BLE001 - goal continuation is a post-commit side effect.
         logger.warning(
             "Failed to establish request context for artifact goal progress; artifact action already committed.",
@@ -135,11 +152,15 @@ async def queue_goal_progress_for_artifact_state_actions(
         safe_increment("artifact.goal_progress.context_failed", tags=[f"source:{source}"])
         return
     for event in action_events:
+        queue_kwargs: dict[str, Any] = {}
+        if knowledge_base_scope is not None:
+            queue_kwargs["knowledge_base_scope"] = knowledge_base_scope
         await try_queue_goal_progress_after_artifact_action(
             conversation_id=conversation_id,
             user_id=current_user.user_id,
             artifact_action_part_id=str(event["part_id"]),
             source=source,
+            **queue_kwargs,
         )
 
 
