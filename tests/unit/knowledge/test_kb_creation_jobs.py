@@ -83,9 +83,11 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
     kb = _KB()
     stages: list[str] = []
     tenant_contexts: list[str] = []
+    tool_tenant_contexts: list[str] = []
     rebuild_budget_contexts = []
 
     monkeypatch.setattr(creation, "set_current_tenant", tenant_contexts.append)
+    monkeypatch.setattr("framework.context.tool_context.set_tenant_context", tool_tenant_contexts.append)
     ownership = make_batch_job_ownership("job-1")
     monkeypatch.setattr(job_store, "mark_processing", AsyncMock(return_value=ownership))
     monkeypatch.setattr(job_store, "mark_completed", AsyncMock(return_value=True))
@@ -124,6 +126,7 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
 
     assert kb.id == str(target_kb_id)
     assert tenant_contexts == ["tenant-1"]
+    assert tool_tenant_contexts == ["tenant-1"]
     assert kb.saved_is_active is False
     assert create_kwargs["owner_scope"] == ScopeRef(
         provider="xplor",

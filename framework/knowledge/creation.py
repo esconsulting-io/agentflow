@@ -1594,8 +1594,10 @@ async def _mark_provisional_present(operation_id: uuid.UUID, target_kb_id: uuid.
 async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: str) -> None:
     """Run one source-neutral creation attempt from durable manifests."""
     from framework.batch.job_store import mark_completed, mark_failed, mark_processing
+    from framework.context.tool_context import set_tenant_context
 
     set_current_tenant(tenant_id)
+    set_tenant_context(tenant_id)
     ownership = await mark_processing(job_id)
     if ownership is None:
         return
