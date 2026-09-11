@@ -57,10 +57,20 @@ def test_alembic_has_single_head() -> None:
     ],
 )
 def test_chat_release_joins_deployed_heads_without_replaying_applied_revisions(current, pending) -> None:
-    revisions = [step.revision.revision for step in _script_directory()._upgrade_revs("head", current)]
+    revisions = [
+        step.revision.revision for step in _script_directory()._upgrade_revs("0226_merge_chat_maintenance", current)
+    ]
     assert revisions[-1] == "0226_merge_chat_maintenance"
     assert set(revisions[:-1]) == pending
     assert len(revisions) == len(pending) + 1
+
+
+def test_recovery_role_upgrade_does_not_replay_deployed_migrations() -> None:
+    revisions = [
+        step.revision.revision
+        for step in _script_directory()._upgrade_revs("0227_funder_recovery_role", "0226_merge_chat_maintenance")
+    ]
+    assert revisions == ["0227_funder_recovery_role"]
 
 
 def test_deployed_recovery_reconciliation_revision_remains_in_current_history() -> None:

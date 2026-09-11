@@ -7,6 +7,7 @@ from typing import Any
 
 from framework.budget.funder_authority import FunderRedisAuthority
 from framework.budget.funder_delivery import deliver_funder_events, recover_funder_reservations
+from framework.budget.funder_enrollment import reconcile_missing_tenant_budget
 from framework.budget.funder_policy_changes import deliver_due_policy_changes
 from framework.budget.funder_reconciliation import reconcile_due_funders
 from framework.budget.funder_rollover import roll_over_due_funders
@@ -31,8 +32,20 @@ async def _deliver(tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _reconcile(_tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
+    try:
+        async with asyncio.timeout(10):
+            enrollment = await reconcile_missing_tenant_budget(get_async_session, _authority.get())
+    except Exception:
+        # Unresolved legacy accounting or unavailable configuration must not
+        # prevent recovery of already-enrolled HQ/location budgets.
+        logger.error("Initial budget reconciliation unavailable", data={"tenant": _tenant_id}, exc_info=True)
+        enrollment = "unavailable"
     rollover = await roll_over_due_funders(get_async_session, _authority.get())
-    return {"rollover": rollover, "reconciliation": await reconcile_due_funders(get_async_session, _authority.get())}
+    return {
+        "enrollment": enrollment,
+        "rollover": rollover,
+        "reconciliation": await reconcile_due_funders(get_async_session, _authority.get()),
+    }
 
 
 def register_funder_handlers() -> None:
@@ -43,9 +56,10 @@ def register_funder_handlers() -> None:
 
 
 async def run_funder_recovery_worker(redis_url: str, tenant_names: Callable[[], Collection[str]]) -> None:
-    """No provider calls or automatic enrollment of new funder identities.
+    """Reconcile missing primary funding and existing authorities without provider calls.
 
-    Explicitly enrolled funders receive hourly evidence reconciliation and
+    Saved primary budgets are enrolled with their historical charges. Existing
+    funders receive hourly evidence reconciliation and
     bounded generation recovery. Reporting and the generic outbox stay out
     of this lane, including during a recovery retry.
     Enabled compositions also advance previously cut-over funders into the

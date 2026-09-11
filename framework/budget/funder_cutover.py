@@ -80,12 +80,15 @@ async def cutover_funder(
     policy_template_id: str = "default",
     has_cap_override: bool = False,
     cap_scope: ScopeRef | None = None,
+    reconcile_missing: bool = False,
+    max_pages: int = 100,
 ) -> FunderFence:
     """Provision one reviewed funder/month without discarding accounting.
 
     The operator must stop old application writers and verify their pending
     accounting before invoking this command, unless explicitly accepting live
-    legacy-writer risk in development. A bounded table lock closes the
+    legacy-writer risk in development. The financial reconciliation lane may
+    enroll missing state behind admission's closed gate instead. A bounded table lock closes the
     registry-insertion race; normal requests never acquire it. No outbox is
     drained and no Redis key or historical record is deleted.
     """
@@ -93,8 +96,12 @@ async def cutover_funder(
 
     if allow_live_legacy_writers and fence.shard.environment not in {"dev", "development", "local", "test"}:
         raise AuthorityUnavailable("Live legacy-writer cutover is restricted to development environments")
-    if writers_quiesced is not True and allow_live_legacy_writers is not True:
+    if writers_quiesced is not True and allow_live_legacy_writers is not True and not reconcile_missing:
         raise AuthorityUnavailable("Cutover requires explicit confirmation that legacy paid writers are quiesced")
+    # Reconciliation runs behind admission's missing-authority denial. The same
+    # table locks, unresolved-accounting checks and legacy-write fencing below
+    # close enrollment races; it does not assert that deployment stopped writers.
+    # Recovery-role authorization still applies, including to this entry point.
     _operator_text(actor)
     _operator_text(reason)
     _operator_text(policy_template_id)
@@ -245,4 +252,6 @@ async def cutover_funder(
             },
         )
         await session.commit()
-    return await rebuild_funder(sessions, authority, fence, actor=actor, reason=reason, initial=True)
+    return await rebuild_funder(
+        sessions, authority, fence, actor=actor, reason=reason, initial=True, max_pages=max_pages
+    )

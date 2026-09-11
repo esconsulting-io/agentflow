@@ -549,14 +549,20 @@ jobs:
         run: |
           uv run alembic upgrade head
           uv run python scripts/sync_system_catalog.py
-          # Test-only recovery login membership, never a production migration grant.
+          # Normal migrations must provision recovery; do not mask a missing grant
+          # with test-only setup or create the migrated role a second time.
           uv run python - <<'PY'
           import os
           import psycopg
           url = os.environ["DATABASE_URL"].replace("postgresql+asyncpg://", "postgresql://", 1)
           with psycopg.connect(url) as connection:
-              connection.execute("CREATE ROLE agentflow_budget_recovery NOLOGIN")
-              connection.execute("GRANT agentflow_budget_recovery TO agentflow")
+              row = connection.execute(
+                  "SELECT EXISTS(SELECT 1 FROM pg_roles "
+                  "WHERE rolname='agentflow_budget_recovery' "
+                  "AND pg_has_role(session_user, oid, 'MEMBER'))"
+              ).fetchone()
+              if row != (True,):
+                  raise RuntimeError("Normal migrations did not provision financial recovery membership")
           PY
 
       - name: Check application import

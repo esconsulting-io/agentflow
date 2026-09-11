@@ -1,0 +1,109 @@
+"""The normal worker must recover saved spend without pre-enrolling a budget."""
+
+import asyncio
+from dataclasses import replace
+from datetime import datetime, timezone
+from decimal import Decimal
+import importlib
+
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+import pytest
+import sqlalchemy as sa
+
+from config import settings as config
+from framework.budget.funder_delivery import fence_from_row
+from framework.budget.funder_runtime import load_runtime_fence
+from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
+from framework.budget.providers import tenant_budget_context
+from framework.workers import funder_recovery_worker as worker
+from tests.integration.test_funder_cutover import cutover_stack, historical_event
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+async def test_worker_initializes_existing_spend_then_recovers_without_reset(monkeypatch, interrupted):
+    from framework.budget import funder_rebuild
+
+    monkeypatch.setattr(config.settings, "ENVIRONMENT", "dev-next")
+    async with cutover_stack(monkeypatch) as (sessions, database, _, fence, authority):
+        fence = replace(
+            fence,
+            shard=TenantShardIdentity.from_tenant_database(environment="dev-next", tenant_database="es268-disposable"),
+            subject_key=canonical_budget_subject_key(tenant_budget_context("es268-disposable")),
+        )
+        await historical_event(sessions, fence, "0.630000001")
+        # Normal migration, not a separate activation/provisioning script.
+        async with database.begin() as conn:
+
+            def upgrade(sync):
+                with Operations.context(MigrationContext.configure(sync)):
+                    importlib.import_module("migrations.versions.0227_reconciliation_recovery_role").upgrade()
+
+            await conn.run_sync(upgrade)
+            await conn.run_sync(upgrade)
+        async with sessions() as session:
+            await session.execute(sa.text("UPDATE llm_usage_events SET budget_subject_key=NULL"))
+            await session.commit()
+            before = await session.scalar(sa.text("SELECT to_jsonb(u) FROM llm_usage_events u"))
+            assert await session.scalar(sa.text("SELECT count(*) FROM funder_authorities")) == 0
+        monkeypatch.setattr(worker, "get_async_session", sessions)
+        token = worker._authority.set(authority)
+        real_rebuild = funder_rebuild.rebuild_funder
+        if interrupted:
+
+            async def unavailable(*args, **kwargs):
+                raise ConnectionError("Redis unavailable after durable enrollment")
+
+            monkeypatch.setattr(funder_rebuild, "rebuild_funder", unavailable)
+        try:
+            first = await worker._reconcile("es268-disposable", {})
+            if interrupted:
+                assert first["enrollment"] == "unavailable"
+                monkeypatch.setattr(funder_rebuild, "rebuild_funder", real_rebuild)
+                await worker._reconcile("es268-disposable", {})
+            else:
+                assert first["enrollment"] == "initialized"
+            async with sessions() as session:
+                row = (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().one()
+            current = fence_from_row(row)
+            assert (
+                await load_runtime_fence(
+                    sessions, context=tenant_budget_context("es268-disposable"), instant=datetime.now(timezone.utc)
+                )
+                == current
+            )
+            live = await authority.read(current)
+            assert (live.settled_usd, live.reserved_usd, live.active_attempts) == (Decimal("0.63000001"), 0, 0)
+            assert current.cap_usd == Decimal("100")
+            results = await asyncio.gather(
+                worker._reconcile("es268-disposable", {}), worker._reconcile("es268-disposable", {})
+            )
+            assert [result["enrollment"] for result in results] == ["existing", "existing"]
+            async with sessions() as session:
+                after = (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().one()
+                assert fence_from_row(after) == current
+                assert await session.scalar(sa.text("SELECT to_jsonb(u) FROM llm_usage_events u")) == before
+            assert database.pool.checkedout() == 0
+        finally:
+            worker._authority.reset(token)
+            keys = [key async for key in authority.redis.scan_iter(match=f"{fence.prefix}:*")]
+            if keys:
+                await authority.redis.delete(*keys)
+
+
+async def test_initial_reconciliation_keeps_unresolved_accounting_blocked(monkeypatch):
+    from framework.budget.funder_authority import AuthorityUnavailable
+    from framework.budget.funder_enrollment import reconcile_missing_tenant_budget
+    from tests.integration.test_durable_attempt_evidence import arm
+
+    monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
+    async with cutover_stack(monkeypatch) as (sessions, _, _, fence, authority):
+        context = tenant_budget_context("es268-disposable")
+        # Retained dispatchable legacy attempt has no terminal charge yet.
+        await arm(context)
+        with pytest.raises(AuthorityUnavailable, match="unresolved"):
+            await reconcile_missing_tenant_budget(sessions, authority)
+        async with sessions() as session:
+            assert await session.scalar(sa.text("SELECT count(*) FROM funder_authorities")) == 0

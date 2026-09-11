@@ -331,9 +331,7 @@ async def lifespan(app: FastAPI):
             app.state.worker_tasks.append(
                 asyncio.create_task(run_funder_recovery_worker(REDIS_URL, _get_all_tenant_names))
             )
-            logger.info(
-                "Dedicated funder recovery scheduled lane started; admission activation is configured separately"
-            )
+            logger.info("Dedicated funder reconciliation lane started; saved primary budgets initialize automatically")
 
         app.state.worker_tasks.append(asyncio.create_task(_run_outbox_worker()))
         logger.info("Persistence outbox worker started")
