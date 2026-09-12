@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+import json
 from typing import Any
 
 from fastapi import HTTPException, Request
 
 from app.endpoints.admin_scopes import require_resolved_scope_leaf
-from app.endpoints.principal_guards import require_tenant_admin_principal
+from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, selected_scope_from_headers
 from framework.execution.scoped_runtime import (
     has_runtime_scope_context,
@@ -27,6 +28,7 @@ from framework.services.scoped_resource_binding_service import ScopedResourceBin
 
 _REQUEST_STATE_KEY = "_knowledge_base_scope_context"
 _REQUEST_STATE_LOCK_KEY = "_knowledge_base_scope_context_lock"
+_SCOPE_PATH_HEADER = "x-agentflow-scope-path"
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +54,42 @@ class KnowledgeBaseScopeContext:
         )
 
 
+def _selected_scope_path_from_headers(
+    request: Request,
+    *,
+    selected: ScopeRef,
+) -> tuple[ScopeRef, ...] | None:
+    """Parse an asserted admin path without treating it as authority."""
+    raw = request.headers.get(_SCOPE_PATH_HEADER)
+    if not raw or not raw.strip():
+        return None
+    try:
+        decoded = json.loads(raw)
+        if not isinstance(decoded, list) or not decoded:
+            raise ValueError("scope path must be a non-empty array")
+        path: list[ScopeRef] = []
+        for segment in decoded:
+            if not isinstance(segment, dict):
+                raise ValueError("scope path segments must be objects")
+            provider = segment.get("provider")
+            scope_type = segment.get("scopeType")
+            scope_id = segment.get("scopeId")
+            if not all(isinstance(value, str) and value.strip() for value in (provider, scope_type, scope_id)):
+                raise ValueError("scope path fields must be non-empty strings")
+            path.append(
+                ScopeRef(
+                    provider=provider.strip(),
+                    scope_type=scope_type.strip(),
+                    scope_id=scope_id.strip(),
+                )
+            )
+    except (RecursionError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=403, detail="Selected scope path header is invalid.") from exc
+    if any(ref.provider != selected.provider for ref in path) or path[-1] != selected:
+        raise HTTPException(status_code=403, detail="Selected scope path header is invalid.")
+    return tuple(path)
+
+
 async def selected_knowledge_base_scope_path(
     request: Request,
     current_user: AuthenticatedPrincipal,
@@ -65,11 +103,17 @@ async def selected_knowledge_base_scope_path(
     selected = selected_scope_from_headers(request)
     if selected is None:
         return None
+    asserted_path = None
+    if await is_tenant_admin_principal(
+        current_user, detail="Tenant admin permission required for asserted scope paths."
+    ):
+        asserted_path = _selected_scope_path_from_headers(request, selected=selected)
     return await require_resolved_scope_leaf(
         provider_id=selected.provider,
         scope_type=selected.scope_type,
         scope_id=selected.scope_id,
         current_principal=current_user,
+        asserted_path=list(asserted_path) if asserted_path is not None else None,
     )
 
 
@@ -87,11 +131,13 @@ async def knowledge_base_creation_scope_path(
         current_user,
         detail="Tenant admin permission required to create a scoped knowledge base.",
     )
+    asserted_path = _selected_scope_path_from_headers(request, selected=selected)
     return await require_resolved_scope_leaf(
         provider_id=selected.provider,
         scope_type=selected.scope_type,
         scope_id=selected.scope_id,
         current_principal=current_user,
+        asserted_path=list(asserted_path) if asserted_path is not None else None,
     )
 
 

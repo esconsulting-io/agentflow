@@ -1,4 +1,5 @@
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import uuid
@@ -56,11 +57,47 @@ def _path() -> tuple[ScopeRef, ...]:
     )
 
 
+def _selected_request_with_path(
+    path: tuple[ScopeRef, ...] | None = None,
+    *,
+    encoded_path: bytes | None = None,
+    selected: ScopeRef | None = None,
+) -> Request:
+    asserted_path = path or _path()
+    selected_scope = selected or asserted_path[-1]
+    return Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/",
+            "headers": [
+                (b"x-agentflow-scope-provider", b"xplor"),
+                (b"x-agentflow-scope-type", selected_scope.scope_type.encode()),
+                (b"x-agentflow-scope-id", selected_scope.scope_id.encode()),
+                (
+                    b"x-agentflow-scope-path",
+                    encoded_path
+                    or json.dumps(
+                        [
+                            {
+                                "provider": ref.provider,
+                                "scopeType": ref.scope_type,
+                                "scopeId": ref.scope_id,
+                            }
+                            for ref in asserted_path
+                        ]
+                    ).encode(),
+                ),
+            ],
+            "state": {},
+        }
+    )
+
+
 async def test_runtime_scope_path_is_creation_ownership_intent(monkeypatch: pytest.MonkeyPatch) -> None:
     principal = SimpleNamespace(
         runtime_scope_path=[
-            {"provider": ref.provider, "scopeType": ref.scope_type, "scopeId": ref.scope_id}
-            for ref in _path()
+            {"provider": ref.provider, "scopeType": ref.scope_type, "scopeId": ref.scope_id} for ref in _path()
         ],
     )
     monkeypatch.setattr(scope_context_module, "has_runtime_scope_context", lambda _principal: True)
@@ -73,6 +110,7 @@ async def test_selected_scope_uses_provider_authorization_for_non_admin_user(
 ) -> None:
     resolve = AsyncMock(return_value=_path())
     monkeypatch.setattr(scope_context_module, "has_runtime_scope_context", lambda _principal: False)
+    monkeypatch.setattr(scope_context_module, "is_tenant_admin_principal", AsyncMock(return_value=False))
     monkeypatch.setattr(scope_context_module, "require_resolved_scope_leaf", resolve)
     principal = SimpleNamespace(user_id="ordinary-user", token_scopes=())
 
@@ -82,6 +120,91 @@ async def test_selected_scope_uses_provider_authorization_for_non_admin_user(
         scope_type="account",
         scope_id="downtown",
         current_principal=principal,
+        asserted_path=None,
+    )
+
+
+async def test_selected_scope_forwards_browser_asserted_path_for_provider_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolve = AsyncMock(return_value=_path())
+    monkeypatch.setattr(scope_context_module, "has_runtime_scope_context", lambda _principal: False)
+    monkeypatch.setattr(scope_context_module, "is_tenant_admin_principal", AsyncMock(return_value=True))
+    monkeypatch.setattr(scope_context_module, "require_resolved_scope_leaf", resolve)
+    principal = SimpleNamespace(user_id="admin", token_scopes=("agentflow:admin",))
+
+    assert await selected_knowledge_base_scope_path(_selected_request_with_path(), principal) == _path()
+    resolve.assert_awaited_once_with(
+        provider_id="xplor",
+        scope_type="account",
+        scope_id="downtown",
+        current_principal=principal,
+        asserted_path=list(_path()),
+    )
+
+
+async def test_selected_scope_rejects_asserted_path_with_a_different_leaf(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolve = AsyncMock()
+    monkeypatch.setattr(scope_context_module, "has_runtime_scope_context", lambda _principal: False)
+    monkeypatch.setattr(scope_context_module, "is_tenant_admin_principal", AsyncMock(return_value=True))
+    monkeypatch.setattr(scope_context_module, "require_resolved_scope_leaf", resolve)
+    request = _selected_request_with_path(selected=ScopeRef(provider="xplor", scope_type="account", scope_id="airport"))
+
+    with pytest.raises(HTTPException) as exc_info:
+        await selected_knowledge_base_scope_path(request, SimpleNamespace())
+
+    assert exc_info.value.status_code == 403
+    resolve.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "encoded_path",
+    [
+        b"not-json",
+        b"[]",
+        b'[{"provider":"xplor","scopeType":"account","scopeId":42}]',
+        b'[{"provider_id":"xplor","scopeType":"account","scopeId":"downtown"}]',
+        b'[{"provider":"other","scopeType":"account","scopeId":"downtown"}]',
+        b'["downtown"]',
+        b"[" * 1100 + b"]" * 1100,
+    ],
+)
+async def test_selected_scope_rejects_malformed_asserted_paths(
+    monkeypatch: pytest.MonkeyPatch,
+    encoded_path: bytes,
+) -> None:
+    request = _selected_request_with_path(encoded_path=encoded_path)
+    monkeypatch.setattr(scope_context_module, "has_runtime_scope_context", lambda _principal: False)
+    monkeypatch.setattr(scope_context_module, "is_tenant_admin_principal", AsyncMock(return_value=True))
+    resolve = AsyncMock()
+    monkeypatch.setattr(scope_context_module, "require_resolved_scope_leaf", resolve)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await selected_knowledge_base_scope_path(request, SimpleNamespace())
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == "Selected scope path header is invalid."
+    resolve.assert_not_awaited()
+
+
+async def test_non_admin_asserted_path_uses_principal_aware_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolve = AsyncMock(return_value=_path())
+    monkeypatch.setattr(scope_context_module, "has_runtime_scope_context", lambda _principal: False)
+    monkeypatch.setattr(scope_context_module, "is_tenant_admin_principal", AsyncMock(return_value=False))
+    monkeypatch.setattr(scope_context_module, "require_resolved_scope_leaf", resolve)
+    principal = SimpleNamespace(user_id="ordinary-user", token_scopes=())
+
+    assert await selected_knowledge_base_scope_path(_selected_request_with_path(), principal) == _path()
+    resolve.assert_awaited_once_with(
+        provider_id="xplor",
+        scope_type="account",
+        scope_id="downtown",
+        current_principal=principal,
+        asserted_path=None,
     )
 
 
@@ -113,12 +236,18 @@ async def test_admin_selected_scope_can_become_creation_owner(
     monkeypatch.setattr(scope_context_module, "require_tenant_admin_principal", require_admin)
     principal = SimpleNamespace(principal_type="user", user_id="admin", token_scopes=("agentflow:admin",))
 
-    assert await knowledge_base_creation_scope_path(_selected_request(), principal) == _path()
+    assert await knowledge_base_creation_scope_path(_selected_request_with_path(), principal) == _path()
     require_admin.assert_awaited_once_with(
         principal,
         detail="Tenant admin permission required to create a scoped knowledge base.",
     )
-    resolve.assert_awaited_once()
+    resolve.assert_awaited_once_with(
+        provider_id="xplor",
+        scope_type="account",
+        scope_id="downtown",
+        current_principal=principal,
+        asserted_path=list(_path()),
+    )
 
 
 async def test_runtime_scope_can_become_creation_owner_without_admin_check(
@@ -127,8 +256,7 @@ async def test_runtime_scope_can_become_creation_owner_without_admin_check(
     require_admin = AsyncMock()
     principal = SimpleNamespace(
         runtime_scope_path=[
-            {"provider": ref.provider, "scopeType": ref.scope_type, "scopeId": ref.scope_id}
-            for ref in _path()
+            {"provider": ref.provider, "scopeType": ref.scope_type, "scopeId": ref.scope_id} for ref in _path()
         ],
     )
     monkeypatch.setattr(scope_context_module, "has_runtime_scope_context", lambda _principal: True)
