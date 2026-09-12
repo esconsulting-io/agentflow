@@ -2043,10 +2043,7 @@ async def test_resolve_endpoint_uses_provider_bulk_hydration_once(monkeypatch):
         async def hydrate_many(self, definition, *, ref_ids):
             _ = definition
             self.bulk_calls += 1
-            return {
-                ref_id: MentionHydrationResult(id=ref_id, name=f"Knowledge base {ref_id}")
-                for ref_id in ref_ids
-            }
+            return {ref_id: MentionHydrationResult(id=ref_id, name=f"Knowledge base {ref_id}") for ref_id in ref_ids}
 
     provider = _Provider()
     monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: provider)

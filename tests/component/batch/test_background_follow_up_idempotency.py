@@ -112,9 +112,7 @@ def test_background_completion_payload_and_stale_recovery_preserve_kb_scope():
         == _kb_scope()
     )
     assert (
-        knowledge_base_scope_from_async_job_config(
-            {"tool_runtime": {"knowledge_base_scope": _kb_scope().to_payload()}}
-        )
+        knowledge_base_scope_from_async_job_config({"tool_runtime": {"knowledge_base_scope": _kb_scope().to_payload()}})
         == _kb_scope()
     )
 

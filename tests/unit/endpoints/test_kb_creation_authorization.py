@@ -37,9 +37,7 @@ def _runtime_principal(owner: ScopeRef) -> AuthenticatedPrincipal:
         email="runtime-creator@example.com",
         tenant_name="test-tenant",
         runtime_provider=owner.provider,
-        runtime_scope_path=(
-            {"provider": owner.provider, "scopeType": owner.scope_type, "scopeId": owner.scope_id},
-        ),
+        runtime_scope_path=({"provider": owner.provider, "scopeType": owner.scope_type, "scopeId": owner.scope_id},),
         runtime_effective_config={},
     )
 
@@ -246,7 +244,9 @@ async def test_scoped_legacy_url_creation_persists_owner_intent(monkeypatch: pyt
     create = Mock(return_value=kb)
     schedule = Mock()
     monkeypatch.setattr(creation, "creation_operations_enabled", lambda: False)
-    monkeypatch.setattr(create_from_url, "assert_url_fetch_allowed", AsyncMock(return_value="https://docs.example.test"))
+    monkeypatch.setattr(
+        create_from_url, "assert_url_fetch_allowed", AsyncMock(return_value="https://docs.example.test")
+    )
     monkeypatch.setattr(create_from_url, "validate_kb_config", AsyncMock())
     monkeypatch.setattr(create_from_url, "validate_kb_embedding_model", AsyncMock())
     monkeypatch.setattr(create_from_url, "create_kb_instance", create)

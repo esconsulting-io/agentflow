@@ -1740,8 +1740,7 @@ async def test_prospective_full_preview_rejects_kb_outside_owner_scope(prompt_ap
     response = await _request(
         "POST",
         "/api/v1/agent/prompts/prospective-full-preview",
-        json=_prospective_payload(["available_knowledge_bases"])
-        | {"kb_ids": [kb_id], "message": "parking policy"},
+        json=_prospective_payload(["available_knowledge_bases"]) | {"kb_ids": [kb_id], "message": "parking policy"},
     )
 
     assert response.status_code == 404

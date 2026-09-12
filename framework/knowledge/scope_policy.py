@@ -139,9 +139,7 @@ class KnowledgeBaseScopeProjection:
 
     def allows(self, *, kb_id: str, owner_scope: ScopeRef | None, manage: bool) -> bool:
         owner_allowed = (
-            self.authority.can_manage_owner(owner_scope)
-            if manage
-            else self.authority.can_read_owner(owner_scope)
+            self.authority.can_manage_owner(owner_scope) if manage else self.authority.can_read_owner(owner_scope)
         )
         if not owner_allowed:
             return False

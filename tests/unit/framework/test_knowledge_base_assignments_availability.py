@@ -178,9 +178,7 @@ async def test_locked_recheck_rederives_hidden_retention_from_original_request()
             manageable_ids=frozenset({str(requested_id)}),
         )
     )
-    first_session = _SequencedSession(
-        [[foreign_retained_id], [requested_id, foreign_retained_id]]
-    )
+    first_session = _SequencedSession([[foreign_retained_id], [requested_id, foreign_retained_id]])
     first_pass = await validate_knowledge_base_ids(
         _Database(first_session),
         [str(requested_id)],

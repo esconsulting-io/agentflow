@@ -264,9 +264,7 @@ async def test_kb_attachment_hides_retained_assignment_from_the_validation_propo
             manageable_ids=frozenset({visible_kb_id, new_kb_id}),
         )
     )
-    validate_kbs = AsyncMock(
-        return_value=[visible_kb_id, new_kb_id, runtime_hidden_kb_id, owner_hidden_kb_id]
-    )
+    validate_kbs = AsyncMock(return_value=[visible_kb_id, new_kb_id, runtime_hidden_kb_id, owner_hidden_kb_id])
     monkeypatch.setattr(requirements, "_current_resource_ids_in_session", _current)
     monkeypatch.setattr(
         requirements,

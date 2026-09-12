@@ -45,9 +45,7 @@ def _row(kb_id: str, owner: ScopeRef | None):
 
 @pytest.mark.asyncio
 async def test_delegated_agent_assignments_use_shared_authority_not_root_agent_selection() -> None:
-    projection = KnowledgeBaseScopeProjection(
-        authority=KnowledgeBaseScopeAuthority((PRODUCT, HQ, ACCOUNT))
-    )
+    projection = KnowledgeBaseScopeProjection(authority=KnowledgeBaseScopeAuthority((PRODUCT, HQ, ACCOUNT)))
     set_knowledge_base_scope(projection)
     try:
         authorizer = await runtime_knowledge_base_assignment_authorizer()
