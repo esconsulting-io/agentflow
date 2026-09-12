@@ -19,7 +19,7 @@ from framework.llm.model_registry import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.maintenance_progress import maintenance_usage_context
-from framework.observability.usage_context import maintenance_usage_attribution
+from framework.observability.usage_context import main_agent_usage_attribution
 from framework.services.system_events import OpenWikiPageSystemEventAction, SystemEventKind, write_system_event
 from framework.wiki.wiki_service import (
     MAX_WIKI_PAGE_CHARS,
@@ -229,7 +229,7 @@ async def _call_json_llm(
         if on_provider_dispatch is not None:
             on_provider_dispatch()
 
-    with maintenance_usage_attribution():
+    with main_agent_usage_attribution():
         response = await llm_service.create_chat_completion(
             messages=[{"role": "user", "content": prompt}],
             model=DEFAULT_TOOL_LLM_MODEL,

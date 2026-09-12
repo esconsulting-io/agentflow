@@ -79,6 +79,15 @@ live billing proof.
 
 ## Resume conservatively
 
+Before deploying a build that removes maintenance admission control, set both
+`AGENTFLOW_SLEEP_TIME_ENABLED=false` and
+`AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED=false`, then drain or restart every
+replica so no capped and uncapped workers overlap. Record the pending
+`conversation_maintenance_progress` backlog before rollout. During rollout,
+monitor `sleep_time_provider_dispatch` by tenant and operation; the historical
+`Maintenance` usage bar is not a valid post-rollback dispatch signal because
+new work is attributed to MainAgent or the reviewed agent.
+
 1. Keep recovery disabled while repairing and validating the effective card.
 2. For an approved small environment/cohort, restart repaired processes with
    `AGENTFLOW_SLEEP_TIME_ENABLED=true` and
@@ -98,33 +107,11 @@ Do not clear Redis checkpoints, broadly reactivate old conversations, or treat
 the reserved recovery flag as a repair mechanism. This change contains missing
 pricing and permits an operational pause. Generic failure retry is now bounded
 per conversation operation by the ES-293 no-progress streak and backoff, but
-the workload budget below is a separate control.
+neither change enforces the workload budgets planned in ES-294.
 
-## Attribution and the workload budget
-
-ES-294 gives sleep-time memory review and Wiki curation their own reserved
-attribution name, `Maintenance`, keeping recurring background spend separate
-from user-facing agent bars. The agent catalog refuses `System` and
-`Maintenance` on create and rename. Tenant bootstrap reports pre-existing
-collisions as `usage_attribution.reserved_name_collision`; it does not rename
-customer data.
-
-Spend is bounded per tenant per UTC calendar month. The deployment default is:
-
-```dotenv
-AGENTFLOW_MAINTENANCE_MONTHLY_CAP_USD=25.00
-```
-
-`tenant_config.maintenance_monthly_budget_usd` is a database-level operator
-override (there is not yet an admin API); `NULL` inherits the deployment value
-and `0` stops maintenance spend. At the cap, a claim is
-released without being consumed, leaving the work pending. If the cap or spend
-basis cannot be read, maintenance fails closed. Interactive chat never calls
-this dedicated gate and cannot be denied by it. The generic administrator budget
-policy API does not expose a partly-supported `workload` counter kind.
-
-The basis includes the review calls and memory lookup/write embeddings recorded
-under the `Maintenance` attribution. Already in-flight work can cause a small
-overshoot bounded by worker concurrency. Tenant overrides take effect after the
-tenant-config cache refresh; changing the environment default requires a process
-restart.
+The reverted maintenance-budget rollout reached AgentFlow dev before rollback.
+Its immutable `0223_maintenance_workload_budget` revision remains in Alembic
+history, while `0228_drop_maintenance_workload_budget` removes its unused
+tenant-config column, constraint, and partial usage index. `Maintenance` remains
+a reserved attribution name so historical usage rows cannot be absorbed by a
+new tenant agent.

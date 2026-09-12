@@ -520,9 +520,9 @@ async def test_wiki_curation_propagates_failure_before_provider_dispatch(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_wiki_curation_attributes_spend_to_the_maintenance_workload(monkeypatch) -> None:
+async def test_wiki_curation_attributes_spend_to_main_agent(monkeypatch) -> None:
+    from config.settings import MAIN_AGENT_NAME
     from framework.context.tool_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
-    from framework.observability.usage_context import MAINTENANCE_USAGE_AGENT_NAME
 
     observed: list[tuple[str | None, str | None]] = []
     responses = [
@@ -552,5 +552,5 @@ async def test_wiki_curation_attributes_spend_to_the_maintenance_workload(monkey
             outcome=lambda *_args, **_kwargs: None,
         )
 
-    assert observed == [(MAINTENANCE_USAGE_AGENT_NAME, None), (MAINTENANCE_USAGE_AGENT_NAME, None)]
+    assert observed == [(MAIN_AGENT_NAME, None), (MAIN_AGENT_NAME, None)]
     assert (get_agent_name(), get_agent_id()) == ("LeakedAgent", "leaked-id")

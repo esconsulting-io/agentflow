@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 import pytest
@@ -16,7 +18,10 @@ _DEPLOYED_TIP_REVISION = "0210_snapshot_capture_reason"
 _EXACT_COST_REVISION = "0211_exact_provider_cost_precision"
 _EXECUTION_CHARGE_REVISION = "0212_execution_charges"
 _BYO_PRICING_AUTHORIZATION_REVISION = "0213_byo_pricing_authorization"
-_DEPLOYED_RECOVERY_RECONCILIATION_REVISION = "0223_merge_recovery_reconciliation"
+_DEPLOYED_REVISION_IDS = (
+    "0223_merge_recovery_reconciliation",
+    "0223_maintenance_workload_budget",
+)
 
 
 def _script_directory() -> ScriptDirectory:
@@ -76,9 +81,44 @@ def test_recovery_role_upgrade_does_not_replay_deployed_migrations() -> None:
 def test_deployed_recovery_reconciliation_revision_remains_in_current_history() -> None:
     script = _script_directory()
 
-    assert _DEPLOYED_RECOVERY_RECONCILIATION_REVISION in {revision.revision for revision in script.walk_revisions()}, (
+    assert "0223_merge_recovery_reconciliation" in {revision.revision for revision in script.walk_revisions()}, (
         "tenant databases are stamped at this revision; it must stay in the graph"
     )
+
+
+@pytest.mark.parametrize("revision_id", _DEPLOYED_REVISION_IDS)
+def test_deployed_revision_remains_in_current_history(revision_id: str) -> None:
+    script = _script_directory()
+
+    assert revision_id in {revision.revision for revision in script.walk_revisions()}, (
+        f"tenant databases are stamped at {revision_id}; it must stay in the graph"
+    )
+
+
+def test_deployed_maintenance_revision_remains_immutable() -> None:
+    """The forward cleanup must not rewrite the revision already run by dev."""
+    script = _script_directory().get_revision("0223_maintenance_workload_budget")
+    source = Path(script.path).read_text(encoding="utf-8")
+
+    assert script.down_revision == "0223_merge_recovery_reconciliation"
+    assert "ADD COLUMN IF NOT EXISTS maintenance_monthly_budget_usd NUMERIC(10, 2)" in source
+    assert "tenant_config_maintenance_budget_check" in source
+    assert '_WORKLOAD_INDEX = "llm_usage_events_named_workload_month_idx"' in source
+    assert "CREATE INDEX CONCURRENTLY {_WORKLOAD_INDEX}" in source
+    assert "ON llm_usage_events (tenant_name, agent_name, created_at DESC)" in source
+    assert '_WORKLOAD_INDEX_PREDICATE = "agent_name IS NOT NULL AND agent_id IS NULL"' in source
+    assert "WHERE {_WORKLOAD_INDEX_PREDICATE}" in source
+
+
+def test_maintenance_schema_is_removed_by_a_forward_revision() -> None:
+    cleanup = _script_directory().get_revision("0228_drop_maintenance_workload_budget")
+
+    assert cleanup.down_revision == "0224_scoped_knowledge_base_ownership"
+
+    from framework.database.migration_models import LLMUsageEvent, TenantConfigModel
+
+    assert "maintenance_monthly_budget_usd" not in TenantConfigModel.__table__.c
+    assert "llm_usage_events_named_workload_month_idx" not in {index.name for index in LLMUsageEvent.__table__.indexes}
 
 
 @pytest.mark.parametrize(

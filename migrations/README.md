@@ -75,6 +75,13 @@ the `0223` revision ID. It must remain in the graph as the linear successor to
 this way should resolve a tenant already at `0223` without applying schema
 operations and should report the repository's current single Alembic head.
 
+The later `0223_maintenance_workload_budget` revision reached AgentFlow dev
+databases before its application feature was reverted. Its migration file and
+revision ID remain immutable, and the forward
+`0228_drop_maintenance_workload_budget` revision removes the obsolete column,
+constraint, and partial index. Never delete `0223`, run its downgrade as an
+application rollback, or edit an `alembic_version` row by hand.
+
 Before recovering either compatibility case, verify that `alembic_version`
 contains exactly one row. Multiple rows can be valid residue from an interrupted
 historical multi-head migration, but must be investigated against the graph that
