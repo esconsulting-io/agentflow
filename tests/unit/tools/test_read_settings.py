@@ -269,8 +269,10 @@ async def test_resource_section_loads_each_assignment_source_once(monkeypatch: p
     database.get_artifacts.assert_awaited_once_with(_AGENT_ID)
 
 
+@pytest.mark.parametrize("request_projection", [None, ["kb-1"]])
 async def test_resource_settings_hide_durable_kb_assignments_outside_signed_scope(
     monkeypatch: pytest.MonkeyPatch,
+    request_projection: list[str] | None,
 ) -> None:
     database = _database(_agent())
     monkeypatch.setattr(read_settings_module, "get_database", AsyncMock(return_value=database))
@@ -290,6 +292,8 @@ async def test_resource_settings_hide_durable_kb_assignments_outside_signed_scop
             },
         )
     )
+    if request_projection is not None:
+        set_knowledge_bases(request_projection)
     try:
         result = await read_settings_module.read_settings(
             scope="agent",
