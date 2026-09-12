@@ -269,6 +269,21 @@ def parse_json_field(field_value: str | None, field_name: str) -> Any:
         raise HTTPException(status_code=400, detail=f"Invalid JSON in {field_name}: {e.msg}") from e
 
 
+def parse_kb_metadata_field(field_value: str | None) -> dict[str, Any] | None:
+    """Parse tenant metadata while reserving ownership receipts for trusted code."""
+    parsed = parse_json_field(field_value, "kb_metadata")
+    if parsed is None:
+        return None
+    if not isinstance(parsed, dict):
+        raise HTTPException(status_code=400, detail="kb_metadata must be a JSON object")
+    reserved = sorted(
+        key for key in parsed if isinstance(key, str) and (key == "managed_by" or key.startswith("ownership_"))
+    )
+    if reserved:
+        raise HTTPException(status_code=400, detail="kb_metadata contains reserved ownership keys")
+    return parsed
+
+
 def parse_multi_vector_fields(multi_vector_fields: str | None) -> list[str] | None:
     """
     Parse and validate multi_vector_fields JSON array.
@@ -349,6 +364,7 @@ __all__ = [
     "validate_chunking_parameters",
     "validate_chunking_strategy",
     "parse_json_field",
+    "parse_kb_metadata_field",
     "parse_multi_vector_fields",
     "parse_field_alphas",
     "resolve_overlap_percentage",

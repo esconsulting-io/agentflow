@@ -1596,6 +1596,11 @@ class KnowledgeBaseModel(Base):
     available = Column(Boolean, default=True, nullable=False, server_default=sa.text("true"))
     is_active = Column(Boolean, default=True, nullable=False)
     extra_metadata = Column(postgresql.JSONB)
+    owner_provider = Column(String(64), nullable=True)
+    owner_scope_type = Column(String(64), nullable=True)
+    owner_scope_id = Column(String(255), nullable=True)
+    owner_classification_receipt = Column(postgresql.JSONB, nullable=True)
+    owner_quarantine_receipt = Column(postgresql.JSONB, nullable=True)
 
     # Relationships
     documents = orm_relationship("KBDocumentModel", back_populates="knowledge_base", cascade="all, delete-orphan")
@@ -1607,6 +1612,20 @@ class KnowledgeBaseModel(Base):
         Index("idx_knowledge_bases_created_at", "created_at"),
         Index("idx_knowledge_bases_public", "is_public"),
         Index("idx_knowledge_bases_created_by", "created_by_user_id"),
+        Index(
+            "idx_knowledge_bases_owner_scope",
+            "owner_provider",
+            "owner_scope_type",
+            "owner_scope_id",
+            "is_active",
+        ),
+        CheckConstraint(
+            "(owner_provider IS NULL AND owner_scope_type IS NULL AND owner_scope_id IS NULL) OR "
+            "(owner_provider IS NOT NULL AND btrim(owner_provider) <> '' "
+            "AND owner_scope_type IS NOT NULL AND btrim(owner_scope_type) <> '' "
+            "AND owner_scope_id IS NOT NULL AND btrim(owner_scope_id) <> '')",
+            name="ck_knowledge_bases_owner_scope_complete",
+        ),
     )
 
 
@@ -1628,6 +1647,10 @@ class KBCreationOperationModel(Base):
     terminal_intent = Column(String(16), nullable=True)
     settings = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     runtime_context = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    owner_protocol_version = Column(Integer, nullable=True)
+    owner_provider = Column(String(64), nullable=True)
+    owner_scope_type = Column(String(64), nullable=True)
+    owner_scope_id = Column(String(255), nullable=True)
     retention_expires_at = Column(DateTime(timezone=True), nullable=True)
     dismissed_at = Column(DateTime(timezone=True), nullable=True)
     version = Column(Integer, nullable=False, server_default="1")
@@ -1647,7 +1670,25 @@ class KBCreationOperationModel(Base):
             "terminal_intent IS NULL OR terminal_intent IN ('failed','cancelled')",
             name="ck_kb_creation_operations_terminal_intent",
         ),
+        CheckConstraint(
+            "(owner_protocol_version IS NULL AND owner_provider IS NULL "
+            "AND owner_scope_type IS NULL AND owner_scope_id IS NULL) OR "
+            "(owner_protocol_version IS NOT NULL AND owner_protocol_version >= 1 "
+            "AND owner_provider IS NOT NULL AND btrim(owner_provider) <> '' "
+            "AND owner_scope_type IS NOT NULL AND btrim(owner_scope_type) <> '' "
+            "AND owner_scope_id IS NOT NULL AND btrim(owner_scope_id) <> '')",
+            name="ck_kb_creation_operations_owner_intent_complete",
+        ),
         Index("idx_kb_creation_operations_feed", "tenant_id", "dismissed_at", "updated_at"),
+        Index(
+            "idx_kb_creation_operations_owner_scope_feed",
+            "tenant_id",
+            "owner_provider",
+            "owner_scope_type",
+            "owner_scope_id",
+            "dismissed_at",
+            "updated_at",
+        ),
         Index(
             "uq_kb_creation_operations_active_name",
             "tenant_id",

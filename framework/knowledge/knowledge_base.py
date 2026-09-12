@@ -69,12 +69,14 @@ from framework.knowledge.kb_persistence import (
     build_kb_cache_fingerprint,
     build_kb_config_dict,
     mark_enrichment_completed,
+    source_kb_metadata,
 )
 from framework.knowledge.kb_source_objects import validate_kb_source_object_key
 from framework.knowledge.mixins.result_fusion import apply_maximal_marginal_relevance
 from framework.knowledge.processors import ContextualConfig, ContxtProcessor
 from framework.knowledge.query_rewriters import LLMQueryRewriter
 import framework.knowledge.rerankers.litellm_reranker as litellm_reranker
+from framework.knowledge.scope_policy import owner_scope_from_columns
 from framework.knowledge.search_config import get_performance_constant
 from framework.knowledge.search_models import SearchParams, SearchType
 from framework.knowledge.search_orchestrator import SearchOrchestrator
@@ -95,6 +97,7 @@ from framework.observability.llmobs import (
 )
 from framework.observability.metrics import MetricsClient
 from framework.observability.tracing import start_span
+from framework.plugins.contracts import ScopeRef
 from framework.services import ServiceRegistry
 from framework.services.s3_service import get_s3_service, get_tenant_s3_bucket_name
 
@@ -144,6 +147,7 @@ class KnowledgeBase:
         is_public: bool = False,
         created_by_user_id: str | None = None,
         tenant: str | None = None,
+        owner_scope: ScopeRef | None = None,
         # Basic configuration
         tags: list[str] | None = None,
         group: str = "Knowledge Bases",
@@ -235,6 +239,7 @@ class KnowledgeBase:
 
         self._config = cfg
         self._init_from_config(cfg)
+        self.owner_scope = owner_scope
 
     def _init_from_config(self, cfg: KBConfig) -> None:
         """Initialize KB properties from a KBConfig object."""
@@ -367,7 +372,7 @@ class KnowledgeBase:
         """
         return {
             "enrichment_schema": self.enrichment_schema,
-            "kb_metadata": self.kb_metadata,
+            "kb_metadata": source_kb_metadata(self.kb_metadata),
         }
 
     def _storage_tenant(self) -> str:
@@ -2008,6 +2013,13 @@ class KnowledgeBase:
             existing = result.scalar_one_or_none()
 
             if existing:
+                persisted_owner_scope = owner_scope_from_columns(
+                    getattr(existing, "owner_provider", None),
+                    getattr(existing, "owner_scope_type", None),
+                    getattr(existing, "owner_scope_id", None),
+                )
+                if persisted_owner_scope != self.owner_scope:
+                    raise ValueError("Knowledge-base owner scope is immutable")
                 existing.name = self.name
                 existing.is_public = self.is_public
                 existing.created_by_user_id = self.created_by_user_id or existing.created_by_user_id
@@ -2036,6 +2048,9 @@ class KnowledgeBase:
                     extra_metadata=self.kb_metadata,
                     enrichment_completed_at=self.enrichment_completed_at,
                     is_active=True if is_active is None else is_active,
+                    owner_provider=self.owner_scope.provider if self.owner_scope is not None else None,
+                    owner_scope_type=self.owner_scope.scope_type if self.owner_scope is not None else None,
+                    owner_scope_id=self.owner_scope.scope_id if self.owner_scope is not None else None,
                 )
                 session.add(kb_record)
 
@@ -2087,6 +2102,11 @@ class KnowledgeBase:
                 is_public=record.is_public,
                 created_by_user_id=record.created_by_user_id,
                 tenant=config.get("tenant"),
+                owner_scope=owner_scope_from_columns(
+                    getattr(record, "owner_provider", None),
+                    getattr(record, "owner_scope_type", None),
+                    getattr(record, "owner_scope_id", None),
+                ),
                 # Configuration fields
                 tags=config["tags"],
                 group=config["group"],

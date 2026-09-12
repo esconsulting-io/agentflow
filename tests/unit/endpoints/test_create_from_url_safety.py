@@ -68,6 +68,45 @@ def test_create_from_url_rejects_private_network_targets_before_database(client:
     assert "non-public" in response.text
 
 
+def test_all_kb_metadata_request_boundaries_reject_reserved_ownership_keys(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def allow_url(url: str) -> str:
+        return url
+
+    monkeypatch.setattr(create_from_url_module, "assert_url_fetch_allowed", allow_url)
+    monkeypatch.setattr(preview_module, "assert_url_fetch_allowed", allow_url)
+    forged = '{"ownership_quarantine":{"manifest_digest":"forged"}}'
+    requests = (
+        (
+            "/api/v1/knowledge-bases",
+            {"name": "forged-file", "kb_metadata": forged},
+            {"files": ("test.txt", b"content", "text/plain")},
+        ),
+        (
+            "/api/v1/knowledge-bases/create-from-url",
+            {"name": "forged-url", "website_url": "https://example.com", "kb_metadata": forged},
+            None,
+        ),
+        (
+            "/api/v1/knowledge-bases/preview",
+            {"kb_metadata": forged},
+            {"files": ("test.txt", b"content", "text/plain")},
+        ),
+        (
+            "/api/v1/knowledge-bases/website-preview",
+            {"website_url": "https://example.com", "kb_metadata": forged},
+            None,
+        ),
+    )
+
+    for path, data, files in requests:
+        response = client.post(path, data=data, files=files)
+        assert response.status_code == 400, (path, response.text)
+        assert "reserved ownership" in response.text
+
+
 @pytest.mark.asyncio
 async def test_background_url_safety_failure_cleans_up_queued_kb(
     monkeypatch: pytest.MonkeyPatch,
