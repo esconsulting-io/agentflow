@@ -149,3 +149,71 @@ async def test_begin_operation_replay_dedupes_and_conflicts_on_real_rows() -> No
             )
     finally:
         await _delete_operation(operation_id)
+
+
+async def test_scoped_binding_intent_survives_persistence_and_idempotent_replay() -> None:
+    """A queued/replayed upload must retain the exact selected owner intent.
+
+    This test fails when the durable operation drops, rewrites, or excludes the
+    selected scope from its real PostgreSQL idempotency contract.
+    """
+    marker = uuid.uuid4().hex[:10]
+    binding = {
+        "provider": "xplor",
+        "scope_type": "account",
+        "scope_id": "account-downtown",
+    }
+    common = {
+        "tenant_id": TENANT,
+        "actor_id": "downtown-admin-a",
+        "idempotency_key": f"scoped-seam-{marker}",
+        "name": f"downtown-parking-policy-{marker}",
+        "source_type": "files",
+        "settings": {"chunk_size": None},
+        "runtime_context": {"knowledge_base_binding": binding},
+    }
+    first = await begin_operation(
+        manifests=[_manifest(object_key=f"temp/op/{marker}/sources/0000-first_notes.txt")],
+        **common,
+    )
+    operation_id = uuid.UUID(first["id"])
+    try:
+        async with get_async_session() as session:
+            persisted_context = (
+                await session.execute(
+                    sa.text("SELECT runtime_context FROM kb_creation_operations WHERE id = :id"),
+                    {"id": str(operation_id)},
+                )
+            ).scalar_one()
+
+        assert persisted_context == {"version": 1, "knowledge_base_binding": binding}
+
+        replay = await begin_operation(
+            manifests=[_manifest(object_key=f"temp/op/{marker}/sources/0000-retry_notes.txt")],
+            **common,
+        )
+        assert replay["id"] == first["id"]
+        async with get_async_session() as session:
+            replayed_context = (
+                await session.execute(
+                    sa.text("SELECT runtime_context FROM kb_creation_operations WHERE id = :id"),
+                    {"id": str(operation_id)},
+                )
+            ).scalar_one()
+        assert replayed_context == persisted_context
+
+        with pytest.raises(CreationConflictError):
+            await begin_operation(
+                manifests=[_manifest(object_key=f"temp/op/{marker}/sources/0000-foreign_notes.txt")],
+                **{
+                    **common,
+                    "runtime_context": {
+                        "knowledge_base_binding": {
+                            **binding,
+                            "scope_id": "account-airport",
+                        }
+                    },
+                },
+            )
+    finally:
+        await _delete_operation(operation_id)
