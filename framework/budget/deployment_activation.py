@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import uuid
 
 import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.budget.context import BudgetContext
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
@@ -19,6 +20,56 @@ from framework.budget.policy import require_single_funder_policy
 from framework.budget.policy_store import get_active_budget_policy_in_session
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_current_tenant
+from framework.logging.enhanced_logger import get_logger
+
+
+async def pending_usage_diagnostics(
+    session: AsyncSession, *, subject: str, include_unscoped: bool
+) -> dict[str, int | bool]:
+    """Count shapes in an unordered bounded sample, never return payloads or IDs.
+
+    Uses the enrollment guard's exact scope predicate. Counts overlap and are
+    diagnostic only, not evidence that a record is safe to discard.
+    """
+    rows = (
+        (
+            await session.execute(
+                sa.text("""
+        SELECT jsonb_typeof(payload) = 'object' AS is_object,
+            (NOT (payload ? 'accounting_contract_version')
+                OR payload->'accounting_contract_version' = '0'::jsonb) AS legacy,
+            payload->'accounting_contract_version' = '1'::jsonb AS current_contract,
+            payload ? 'provider_attempt_id' AS attempt_id_field,
+            payload ?| ARRAY['charge_digest', 'billable_line_items', 'charge_source',
+                'charge_currency', 'charge_source_reference'] AS charge_evidence_field,
+            attempts > 0 AS retrying,
+            next_retry_at = 'infinity'::timestamptz AS parked
+        FROM persistence_outbox WHERE handler='record_llm_usage'
+            AND (usage_budget_subject_key=:subject
+                OR (:unscoped AND usage_budget_subject_key IS NULL))
+        LIMIT 51
+    """),
+                {"subject": subject, "unscoped": include_unscoped},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    sample = rows[:50]
+    return {
+        "sampled_records": len(sample),
+        "has_more": len(rows) > 50,
+        "legacy_contract_records": sum(bool(r["is_object"] and r["legacy"]) for r in sample),
+        "current_contract_records": sum(bool(r["is_object"] and r["current_contract"]) for r in sample),
+        "other_contract_records": sum(
+            bool(r["is_object"] and not r["legacy"] and not r["current_contract"]) for r in sample
+        ),
+        "non_object_records": sum(not r["is_object"] for r in sample),
+        "attempt_id_field_records": sum(bool(r["is_object"] and r["attempt_id_field"]) for r in sample),
+        "charge_evidence_field_records": sum(bool(r["is_object"] and r["charge_evidence_field"]) for r in sample),
+        "retrying_records": sum(bool(r["retrying"]) for r in sample),
+        "parked_records": sum(bool(r["parked"]) for r in sample),
+    }
 
 
 async def provision_deployment_recovery_role(sessions: SessionFactory) -> None:
@@ -108,12 +159,12 @@ async def inspect_tenant_activation(
                     "Deployment cannot replace an existing tenant budget policy or retired authority"
                 )
             return fence, {"status": row["status"], "epoch": row["epoch"], "lease_token": row["lease_token"]}
-        pending = await session.scalar(
-            sa.text("""SELECT EXISTS(SELECT 1 FROM persistence_outbox WHERE handler='record_llm_usage'
-                AND (usage_budget_subject_key=:subject OR (:unscoped AND usage_budget_subject_key IS NULL)))"""),
-            {"subject": subject, "unscoped": include_unscoped},
-        )
-        if pending:
+        pending = await pending_usage_diagnostics(session, subject=subject, include_unscoped=include_unscoped)
+        if pending["sampled_records"]:
+            get_logger().warning(
+                "Pending usage records block budget enrollment",
+                data={"event": "budget.enrollment.pending_usage", "tenant": tenant, **pending},
+            )
             raise AuthorityUnavailable("Pending tenant accounting blocks activation; no outbox was drained")
         snapshot = await legacy_snapshot_in_session(
             session, tenant=tenant, subject=subject, period=period, include_unscoped=include_unscoped

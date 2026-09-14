@@ -13,6 +13,7 @@ from framework.budget.funder_reconciliation import reconcile_due_funders
 from framework.budget.funder_rollover import roll_over_due_funders
 from framework.database.connection import get_async_session
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.metrics import safe_increment
 from framework.workers.scheduled_job_worker import poll_tenant, register_job_handler
 
 logger = get_logger()
@@ -40,6 +41,7 @@ async def _reconcile(_tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]
         # prevent recovery of already-enrolled HQ/location budgets.
         logger.error("Initial budget reconciliation unavailable", data={"tenant": _tenant_id}, exc_info=True)
         enrollment = "unavailable"
+    safe_increment("budget.enrollment", tags=[f"tenant:{_tenant_id}", f"outcome:{enrollment}"])
     rollover = await roll_over_due_funders(get_async_session, _authority.get())
     return {
         "enrollment": enrollment,
