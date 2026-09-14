@@ -60,29 +60,16 @@ PrincipalType = Literal["human", "service", "system"]
 # ``agents`` row is named "System", so the by-agent usage rollup groups these
 # rows into their own "System" bar instead of "Unattributed".
 SYSTEM_USAGE_AGENT_NAME = "System"
-
-# Reserved attribution name for sleep-time conversation maintenance: the memory
-# maintainer and the Wiki curator that review a transcript after it settles.
-# This spend is recurring background work the tenant never asked for turn by
-# turn, so it gets its own bar rather than merging into the bar of whichever
-# agent the reviewed conversation belongs to. ES-289 could run unnoticed
-# precisely because this workload was indistinguishable from agent chat spend.
-MAINTENANCE_USAGE_AGENT_NAME = "Maintenance"
-
-# Attribution names the platform owns. A tenant ``agents`` row carrying one of
-# these would silently absorb platform spend into a tenant-visible agent bar
-# (and, for maintenance, into the workload budget's own spend basis), so the
-# agent catalog refuses them on create and rename.
-RESERVED_USAGE_AGENT_NAMES = frozenset({SYSTEM_USAGE_AGENT_NAME, MAINTENANCE_USAGE_AGENT_NAME})
+# Historical rows emitted by the reverted maintenance workload still use this
+# name. Keep it reserved until those rows can no longer appear in reporting.
+LEGACY_MAINTENANCE_USAGE_AGENT_NAME = "Maintenance"
+RESERVED_USAGE_AGENT_NAMES = frozenset({SYSTEM_USAGE_AGENT_NAME, LEGACY_MAINTENANCE_USAGE_AGENT_NAME})
 
 
 def is_reserved_usage_agent_name(name: str) -> bool:
-    """Return whether ``name`` collides with a platform-owned attribution bar.
-
-    Case-insensitive to match ``uq_agents_name_ci``, which is the uniqueness
-    rule the by-agent rollup joins under.
-    """
-    return name.strip().lower() in {reserved.lower() for reserved in RESERVED_USAGE_AGENT_NAMES}
+    """Return whether ``name`` collides with a current or historical platform bar."""
+    lookup = name.lower()
+    return any(lookup == reserved.lower() for reserved in RESERVED_USAGE_AGENT_NAMES)
 
 
 def _trusted_runtime_budget_context() -> BudgetContext | None:
@@ -155,27 +142,26 @@ def _agent_attribution(*, agent_name: str) -> Iterator[None]:
 def main_agent_usage_attribution() -> Iterator[None]:
     """Attribute LLM usage in the block to ``MainAgent``.
 
-    For off-turn entry points that do MainAgent's own work, so their rows merge
-    into the MainAgent bar. It has no in-repo callers: sleep-time memory review
-    and Wiki curation were the last two and moved to
-    :func:`maintenance_usage_attribution` in ES-294, because recurring
-    background maintenance is not MainAgent's work and hid there. Do not reach
-    for this to silence an "Unattributed" row — a row that is not a specific
-    agent's work belongs in the System or Maintenance bucket.
-
-    Precedence: the by-agent rollup resolves the usage row's own ``agent_id``
-    first, then the agent whose name matches the row's ``agent_name``
-    case-insensitively, then groups by that raw name. The reviewed
-    conversation's agent is consulted only by the legacy ledger read in
-    ``app/endpoints/usage.py``, and only for a row carrying neither an id nor a
-    name; the canonical reporting projection in
-    ``framework/billing/usage_summary.py`` drops ``conversation_id`` from its
-    source entirely. So this binding wins over the conversation's agent, and it
-    wins whether or not the inner call carries a ``conversation_id`` — the only
-    thing that overrides it is an explicit ``agent_id`` on the call's context.
+    Used by Wiki curation and user-scope sleep-time memory so their rows merge
+    into the MainAgent bar. An explicit ``context.agent_id`` takes precedence;
+    otherwise usage recording falls back to this contextvar-bound name.
     """
     with _agent_attribution(agent_name=MAIN_AGENT_NAME):
         yield
+
+
+@contextmanager
+def agent_usage_attribution(*, agent_id: str) -> Iterator[None]:
+    """Bind off-turn work to the agent whose resources it is maintaining."""
+    prev_agent_id = get_agent_id()
+    prev_agent_name = get_agent_name()
+    set_agent_id(agent_id)
+    set_agent_name(None)
+    try:
+        yield
+    finally:
+        set_agent_id(prev_agent_id)
+        set_agent_name(prev_agent_name)
 
 
 @contextmanager
@@ -192,44 +178,23 @@ def system_usage_attribution() -> Iterator[None]:
     ``context=`` (e.g. the contextual-processor per-chunk gather), where the
     contextvar binding is the only attribution channel. Do not add a third path.
 
-    See :func:`main_agent_usage_attribution` for the rollup precedence this
-    binding relies on. An explicit ``agent_id`` on the inner call's context is
-    the only thing that overrides it.
+    An explicit ``context.agent_id`` takes precedence; otherwise usage
+    recording falls back to this contextvar-bound name.
     """
     with _agent_attribution(agent_name=SYSTEM_USAGE_AGENT_NAME):
         yield
 
 
-@contextmanager
-def maintenance_usage_attribution() -> Iterator[None]:
-    """Attribute LLM usage in the block to the reserved ``Maintenance`` bucket.
-
-    For sleep-time conversation maintenance — the memory maintainer and the
-    Wiki curator — so their recurring background spend forms its own bar in the
-    by-agent rollup instead of merging into ``MainAgent`` or into the bar of the
-    agent that owns the reviewed conversation.
-
-    Callers must not also pass an ``agent_id`` on the LLM call's usage context:
-    an explicit id outranks this binding and would put the row back on that
-    agent's bar. The conversation ID and claim token stay on the usage context
-    for reconciliation; they do not affect which bar the row lands on.
-
-    See :func:`main_agent_usage_attribution` for the rollup precedence.
-    """
-    with _agent_attribution(agent_name=MAINTENANCE_USAGE_AGENT_NAME):
-        yield
-
-
 __all__ = [
     "LLMUsageContext",
-    "MAINTENANCE_USAGE_AGENT_NAME",
+    "LEGACY_MAINTENANCE_USAGE_AGENT_NAME",
     "PrincipalType",
     "RESERVED_USAGE_AGENT_NAMES",
     "SYSTEM_USAGE_AGENT_NAME",
+    "agent_usage_attribution",
+    "main_agent_usage_attribution",
     "get_usage_principal_id",
     "get_usage_principal_type",
     "is_reserved_usage_agent_name",
-    "main_agent_usage_attribution",
-    "maintenance_usage_attribution",
     "system_usage_attribution",
 ]

@@ -26,7 +26,6 @@ the cache stays coherent.
 
 from __future__ import annotations
 
-from decimal import Decimal
 import json
 from typing import Any, cast
 
@@ -74,9 +73,6 @@ _CACHE_TTL_SECONDS = 60.0
 _CACHE_MAX_ENTRIES = 1024
 
 _cache: TtlLruCache[str, float | None] = TtlLruCache(max_entries=_CACHE_MAX_ENTRIES, ttl_seconds=_CACHE_TTL_SECONDS)
-_maintenance_cap_cache: TtlLruCache[str, Decimal | None] = TtlLruCache(
-    max_entries=_CACHE_MAX_ENTRIES, ttl_seconds=_CACHE_TTL_SECONDS
-)
 _service_tier_cache: TtlLruCache[str, ServiceTier | None] = TtlLruCache(
     max_entries=_CACHE_MAX_ENTRIES, ttl_seconds=_CACHE_TTL_SECONDS
 )
@@ -273,50 +269,7 @@ def invalidate_tenant_cache(tenant: str | None = None) -> None:
         tenant = get_current_tenant()
     if tenant:
         _cache.delete(tenant)
-        _maintenance_cap_cache.delete(tenant)
         _service_tier_cache.delete(tenant)
-
-
-async def get_maintenance_monthly_cap() -> Decimal:
-    """Return the resolved monthly cap for sleep-time maintenance spend.
-
-    The per-tenant ``tenant_config.maintenance_monthly_budget_usd`` override
-    when set, else :data:`config.settings.AGENTFLOW_MAINTENANCE_MONTHLY_CAP_USD`.
-    ``0`` is a real configured value meaning "stop maintenance spend", so the
-    override is distinguished from "unset" by ``None``, never by falsiness.
-
-    ``Decimal`` end to end: this is compared against ledger money, and the
-    column is ``NUMERIC(10, 2)``.
-    """
-    from config.settings import AGENTFLOW_MAINTENANCE_MONTHLY_CAP_USD
-
-    override = await get_maintenance_monthly_budget()
-    return override if override is not None else AGENTFLOW_MAINTENANCE_MONTHLY_CAP_USD
-
-
-async def get_maintenance_monthly_budget() -> Decimal | None:
-    """Return the per-tenant maintenance cap override, or ``None`` when unset.
-
-    Short-TTL cached like the tenant cap: sleep-time maintenance reads it once
-    per admitted operation. There is currently no admin API for this override;
-    operators may set it directly in the tenant database and wait for the cache
-    TTL, or use the deployment-wide environment default.
-    """
-    tenant = _cache_key()
-    cached = _maintenance_cap_cache.get(tenant)
-    if cached is not MISSING:
-        return cached
-
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        row = await session.execute(
-            sa_text("SELECT maintenance_monthly_budget_usd FROM tenant_config WHERE id = CAST(:id AS UUID)"),
-            {"id": _SINGLETON_ID},
-        )
-        result = row.first()
-    value = Decimal(str(result[0])) if result is not None and result[0] is not None else None
-    _maintenance_cap_cache.set(tenant, value)
-    return value
 
 
 async def get_tenant_monthly_cap() -> float:

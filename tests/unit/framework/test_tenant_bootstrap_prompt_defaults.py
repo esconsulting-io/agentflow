@@ -1134,16 +1134,7 @@ async def test_sync_resource_catalog_skips_name_collisions_without_granting_defa
 
 @pytest.mark.asyncio
 async def test_bootstrap_tenant_survives_a_failing_reserved_name_check():
-    """A failed reserved-attribution-name probe degrades to a warning.
-
-    The probe reports a pre-existing cosmetic condition — a tenant agent whose
-    name collides with a reserved platform attribution bucket. Fails if that
-    detection can take a tenant down: refusing to finish bootstrap because the
-    platform could not *look* for a merged reporting bar would turn an
-    observability nicety into an outage, so every failure mode of the probe,
-    including ones no other step tolerates, must land in ``warnings`` and leave
-    bootstrap successful.
-    """
+    """A reporting-only collision probe must never block tenant bootstrap."""
 
     class _FakeDb:
         pass
@@ -1159,6 +1150,7 @@ async def test_bootstrap_tenant_survives_a_failing_reserved_name_check():
 
     with (
         patch("framework.bootstrap.tenant_bootstrap.AgentFactory.ensure_implementations_registered", lambda: None),
+        patch("framework.bootstrap.tenant_bootstrap._assert_tenant_scoped_database", lambda _db: None),
         patch("framework.bootstrap.tenant_bootstrap._upsert_system_agents", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._delete_orphaned_system_agents", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._report_reserved_attribution_name_collisions", _probe_boom),

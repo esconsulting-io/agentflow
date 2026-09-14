@@ -49,13 +49,7 @@ class _AgentCatalogMixin:
         name: str,
         exclude_agent_id: str | None = None,
     ) -> None:
-        """Enforce unique, non-reserved agent names (case-insensitive) within a tenant DB.
-
-        Every create and rename path funnels through here, so the reserved
-        platform attribution names are refused in one place. A tenant agent
-        carrying one would absorb platform spend into its bar in the by-agent
-        rollup, which joins usage rows to agents on ``lower(agents.name)``.
-        """
+        """Enforce reserved and unique agent names within a tenant DB."""
         agent_name = _validate_agent_name(name)
         if is_reserved_usage_agent_name(agent_name):
             raise ValueError(f"Agent name '{agent_name}' is reserved")

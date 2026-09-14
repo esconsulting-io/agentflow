@@ -243,11 +243,8 @@ def test_budget_orm_contract_matches_partition_and_tenant_local_keys() -> None:
         constraint.name == "llm_usage_events_budget_operation_fkey"
         for constraint in LLMUsageEvent.__table__.foreign_key_constraints
     )
-    # The maintenance workload gate is the one intentional tenant-leading
-    # exception: it reads a tenant + reserved attribution + month range and is
-    # unrelated to the retired provider-extensible budget partition keys.
     tenant_leading = {name for name, columns in usage_indexes.items() if columns and columns[0] == "tenant_name"}
-    assert tenant_leading == {"llm_usage_events_named_workload_month_idx"}
+    assert tenant_leading == set()
 
     outbox_indexes = {
         index.name: tuple(column.name for column in index.columns) for index in PersistenceOutbox.__table__.indexes

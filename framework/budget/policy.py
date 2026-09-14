@@ -22,6 +22,7 @@ CounterKind = Literal[
     "service_tier",
     "agent",
 ]
+
 _COUNTER_DIMENSION: dict[str, str] = {
     "team": "team_id",
     "requested_model": "requested_model",

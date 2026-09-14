@@ -616,16 +616,10 @@ MUTATIONS: tuple[Mutation, ...] = (
         "M50-maintenance-freeze-precedes-spend",
         "framework/memory/sleep_time.py",
         "                claim = await prepare_maintenance(claim, reviewed_parts=review_parts)\n"
-        "                # Cover the whole operation, including archival lookup and\n"
-        "                # memory-write embeddings, not only the review chat call.\n"
-        "                with maintenance_usage_attribution():\n"
-        '                    if operation == "memory":\n',
+        '                if operation == "memory":\n',
         "                await _select_archival_candidates(user_id, conversation_text, agent_id=None)\n"
         "                claim = await prepare_maintenance(claim, reviewed_parts=review_parts)\n"
-        "                # Cover the whole operation, including archival lookup and\n"
-        "                # memory-write embeddings, not only the review chat call.\n"
-        "                with maintenance_usage_attribution():\n"
-        '                    if operation == "memory":\n',
+        '                if operation == "memory":\n',
         "A paid embedding dispatches before the review digest is frozen, so a NULL digest under a live claim "
         "no longer proves nothing was billed and reconciliation releases claims that already spent.",
         (

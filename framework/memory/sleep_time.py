@@ -3,6 +3,7 @@
 import asyncio
 from collections import OrderedDict
 from collections.abc import Callable
+import contextlib
 from datetime import datetime
 import json
 import logging
@@ -12,10 +13,6 @@ import redis.exceptions
 
 from config import settings
 from config.settings import DEFAULT_TOOL_LLM_MODEL
-from framework.budget.maintenance_workload import (
-    MaintenanceWorkloadNotAdmitted,
-    admit_maintenance_workload_spend,
-)
 from framework.context.tool_context import get_tenant_id
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
@@ -42,7 +39,7 @@ from framework.memory.maintenance_progress import (
 )
 from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation, Scope
 from framework.observability.metrics import safe_increment
-from framework.observability.usage_context import maintenance_usage_attribution
+from framework.observability.usage_context import agent_usage_attribution, main_agent_usage_attribution
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none
 
@@ -531,8 +528,13 @@ def schedule_memory_creation(
                 observed_outcome = name
                 emit(name, **fields)
 
-            def mark_provider_dispatch_started() -> None:
+            def mark_provider_dispatch_started(*, operation: str = operation) -> None:
                 nonlocal provider_dispatch_started
+                if not provider_dispatch_started:
+                    tags = [f"operation:{operation}"]
+                    if tenant_id:
+                        tags.append(f"tenant:{tenant_id}")
+                    safe_increment("sleep_time_provider_dispatch", tags=tags)
                 provider_dispatch_started = True
 
             try:
@@ -566,15 +568,17 @@ def schedule_memory_creation(
                     await finish_maintenance(claim, completed_seq=None, outcome="paused")
                     return
                 await validate_memory_embedding_pricing(tenant_id)
-                await admit_maintenance_workload_spend(tenant_id)
                 if not sleep_time_enabled(tenant_id):
                     await finish_maintenance(claim, completed_seq=None, outcome="paused")
                     return
                 claim = await prepare_maintenance(claim, reviewed_parts=review_parts)
-                # Cover the whole operation, including archival lookup and
-                # memory-write embeddings, not only the review chat call.
-                with maintenance_usage_attribution():
-                    if operation == "memory":
+                if operation == "memory":
+                    attribution = (
+                        agent_usage_attribution(agent_id=agent_id) if agent_id else main_agent_usage_attribution()
+                    )
+                    # Cover archival-query and memory-write embeddings as well as
+                    # the review chat call; all are part of the same off-turn job.
+                    with attribution:
                         if not await _memory_enabled(user_id):
                             record("skipped_disabled")
                         elif await _consume_memory_suppression(conversation_id):
@@ -601,15 +605,15 @@ def schedule_memory_creation(
                                 on_provider_dispatch=mark_provider_dispatch_started,
                                 maintenance_claim=claim,
                             )
-                    else:
-                        await _run_wiki_curation(
-                            conversation_id=conversation_id,
-                            user_id=user_id,
-                            conversation_text=conversation_text,
-                            outcome=record,
-                            on_provider_dispatch=mark_provider_dispatch_started,
-                            maintenance_claim=claim,
-                        )
+                else:
+                    await _run_wiki_curation(
+                        conversation_id=conversation_id,
+                        user_id=user_id,
+                        conversation_text=conversation_text,
+                        outcome=record,
+                        on_provider_dispatch=mark_provider_dispatch_started,
+                        maintenance_claim=claim,
+                    )
                 if observed_outcome in {
                     "updated",
                     "unchanged",
@@ -653,12 +657,6 @@ def schedule_memory_creation(
                 # The runtime can raise this after starting the memory stage;
                 # preserve the claim because earlier effects may have committed.
                 return
-            except MaintenanceWorkloadNotAdmitted as error:
-                # Admission occurs before the review is frozen or dispatched, so
-                # release this claim unconsumed and leave the work pending.
-                await abandon_maintenance_safely(claim, outcome=error.maintenance_outcome)
-                emit(error.maintenance_outcome, level=logging.WARNING)
-                return
             except asyncio.CancelledError:
                 if not provider_dispatch_started:
                     await abandon_maintenance_safely(claim, outcome="cancelled_before_dispatch")
@@ -701,8 +699,12 @@ async def _run_sleep_time_creation(
     from framework.services.service_registry import ServiceRegistry
 
     llm_service = ServiceRegistry.get("llm_service")
-    # The reviewed agent still scopes memory writes, but this recurring review
-    # spend belongs to the maintenance workload rather than a user-facing agent.
+    # The agent-scope path passes a real ``active_agent_id``; the user-scope path
+    # passes ``None`` because ``_create`` has already cleared the agent
+    # contextvars, so ``LLMUsageContext(agent_id=None)`` would record the row as
+    # "Unattributed". User-scope memory creation is MainAgent's work, so bind it
+    # to the MainAgent bar; the agent-scope path keeps its id-based attribution.
+    attribution = main_agent_usage_attribution() if active_agent_id is None else contextlib.nullcontext()
     dispatch_reported = False
 
     def report_provider_dispatch() -> None:
@@ -713,7 +715,7 @@ async def _run_sleep_time_creation(
         if on_provider_dispatch is not None:
             on_provider_dispatch()
 
-    with maintenance_usage_attribution():
+    with attribution:
         response = await llm_service.create_chat_completion(
             messages=[{"role": "user", "content": prompt}],
             model=DEFAULT_TOOL_LLM_MODEL,
@@ -726,7 +728,7 @@ async def _run_sleep_time_creation(
             max_tokens=3000,
             response_format=schema,
             tenant_id=get_tenant_id(),
-            context=maintenance_usage_context(),
+            context=maintenance_usage_context(agent_id=active_agent_id),
             _on_provider_dispatch=report_provider_dispatch,
         )
         report_provider_dispatch()
