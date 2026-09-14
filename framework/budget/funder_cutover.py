@@ -28,13 +28,15 @@ async def legacy_snapshot_in_session(
     unresolved = await session.scalar(
         sa.text("""
         SELECT EXISTS(SELECT 1 FROM provider_attempt_evidence p
+            LEFT JOIN funder_attempt_bindings b ON b.attempt_id=p.attempt_id
+            LEFT JOIN llm_usage_events u ON u.provider_attempt_id=p.attempt_id
             WHERE p.tenant_name=:tenant
                 AND (p.budget_subject_key=:subject OR (:unscoped AND p.budget_subject_key IS NULL))
                 AND coalesce(p.budget_period_start,date_trunc('month',p.created_at AT TIME ZONE 'UTC')::date)=:period
-                AND NOT EXISTS(SELECT 1 FROM funder_attempt_bindings b WHERE b.attempt_id=p.attempt_id)
+                AND b.attempt_id IS NULL
                 AND NOT EXISTS(SELECT 1 FROM legacy_attempt_cutoff c WHERE c.attempt_id=p.attempt_id)
-                AND (p.phase IN ('dispatchable','unknown') OR (p.phase='settled' AND NOT EXISTS(
-                    SELECT 1 FROM llm_usage_events u WHERE u.provider_attempt_id=p.attempt_id))))
+                AND (p.phase IN ('dispatchable','unknown') OR
+                     (p.phase='settled' AND u.provider_attempt_id IS NULL)))
     """),
         params,
     )

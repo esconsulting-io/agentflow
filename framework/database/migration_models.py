@@ -3755,6 +3755,26 @@ class LLMUsageEvent(Base):
     price_snapshot_digest = Column(Text, nullable=True)
 
     __table_args__ = (
+        Index(
+            "llm_usage_events_attempt_idx",
+            "provider_attempt_id",
+            postgresql_where=sa.text("provider_attempt_id IS NOT NULL"),
+        ),
+        Index(
+            "llm_usage_events_legacy_month_idx",
+            "tenant_name",
+            sa.text("(coalesce(budget_period_start, date_trunc('month', created_at AT TIME ZONE 'UTC')::date))"),
+            "budget_subject_key",
+            postgresql_include=[
+                "id",
+                "total_cost_usd",
+                "provider_attempt_id",
+                "budget_period_start",
+                "created_at",
+                "user_id",
+                "principal_type",
+            ],
+        ),
         ForeignKeyConstraint(
             ["budget_period_start", "budget_operation_id"],
             ["budget_operations.period_start", "budget_operations.operation_id"],

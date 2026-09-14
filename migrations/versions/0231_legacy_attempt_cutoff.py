@@ -8,6 +8,9 @@ flag, repeated sweep, or age heuristic can exempt a subsequently created call.
 """
 
 from alembic import op
+import sqlalchemy as sa
+
+from migrations.budget_lookup_indexes import ensure_budget_lookup_indexes
 
 revision = "0231_legacy_attempt_cutoff"
 down_revision = "0230_archive_legacy_usage"
@@ -16,6 +19,11 @@ depends_on = None
 
 
 def upgrade() -> None:
+    ensure_budget_lookup_indexes()
+    # downgrade() deliberately retains the immutable cohort. A re-upgrade
+    # must not re-accept newer attempts or fail because that table still exists.
+    if op.get_bind().scalar(sa.text("SELECT to_regclass('legacy_attempt_cutoff')")) is not None:
+        return
     op.execute("SET LOCAL lock_timeout = '5s'")
     op.execute("SET LOCAL statement_timeout = '30s'")
     op.execute("""
@@ -33,10 +41,11 @@ def upgrade() -> None:
         INSERT INTO legacy_attempt_cutoff (attempt_id, source_row)
         SELECT p.attempt_id, to_jsonb(p)
         FROM provider_attempt_evidence p
-        WHERE NOT EXISTS (SELECT 1 FROM funder_attempt_bindings b WHERE b.attempt_id=p.attempt_id)
+        LEFT JOIN funder_attempt_bindings b ON b.attempt_id=p.attempt_id
+        LEFT JOIN llm_usage_events u ON u.provider_attempt_id=p.attempt_id AND p.phase='settled'
+        WHERE b.attempt_id IS NULL
           AND (p.phase IN ('dispatchable','unknown') OR
-               (p.phase='settled' AND NOT EXISTS (
-                   SELECT 1 FROM llm_usage_events u WHERE u.provider_attempt_id=p.attempt_id)))
+               (p.phase='settled' AND u.provider_attempt_id IS NULL))
     """)
     # No later caller can expand this cohort, remove an exemption, or enroll
     # the same attempt into the new lifecycle and count its receipt twice.
