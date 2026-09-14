@@ -4014,6 +4014,16 @@ class TenantMonthSpend(Base):
     )
 
 
+class LegacyUsageOutboxArchive(Base):
+    """Historical receipts excluded from accounting by migration 0230, not replayable jobs."""
+
+    __tablename__ = "legacy_usage_outbox_archive"
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
+    archived_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    source_row = Column(JSONB, nullable=False)
+
+
 class PersistenceOutbox(Base):
     """Durable retry intent for asynchronous persistence handlers."""
 
