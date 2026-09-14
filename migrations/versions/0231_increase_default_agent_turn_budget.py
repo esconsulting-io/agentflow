@@ -6,8 +6,8 @@ Other configured limits, including the explicit no-model budget zero, stay intac
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0230_increase_default_agent_turn_budget"
-down_revision = "0229_user_admission_policy"
+revision = "0231_increase_default_agent_turn_budget"
+down_revision = "0230_archive_legacy_usage"
 branch_labels = None
 depends_on = None
 

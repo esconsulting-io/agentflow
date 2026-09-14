@@ -6,7 +6,7 @@ A child that exhausts its turn budget has unfinished work even if its forced wra
 
 Continuation preserves the validated handoff arguments actually approved for execution. Follow-up text is a persisted parent-message injection consumed at the first turn boundary, including the caller's `continue_after_reply` choice. This supports custom schemas without adding a `message` field they may reject. Each new continuation resolves current agent approval settings with the initiating caller's explicit approval policy; the original queued job retains its dispatch-time approval snapshot.
 
-Turn budgets belong to each execution. The default is 30; workflow `maxTurns` accepts 1–100. Migration 0230 changes existing 10-turn settings and the SQL default to 30, preserving other settings. Downgrade restores the SQL default without rewriting stored choices. Message-count quotas are removed; execution timeouts, concurrency, cancellation, and configured spending controls remain.
+Turn budgets belong to each execution. The default is 30; workflow `maxTurns` accepts 1–100. Migration 0231 changes existing 10-turn settings and the SQL default to 30, preserving other settings. Downgrade restores the SQL default without rewriting stored choices. Message-count quotas are removed; execution timeouts, concurrency, cancellation, and configured spending controls remain.
 
 ## Authoritative regressions
 
