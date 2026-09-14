@@ -4,7 +4,7 @@ A child that exhausts its turn budget has unfinished work even if its forced wra
 
 `message_sub_agent` can continue completed or incomplete attempts. It preserves the original result and queues one successor with saved scoped history, a fresh turn budget, and a new task ID. Subsequent messages use that ID. Cancelled attempts and ordinary failures are not restarted. Sending to a running attempt acknowledges persistence for its next turn boundary, not that the model has already read the message.
 
-Continuation preserves the original validated handoff arguments. Follow-up text is a persisted parent-message injection consumed at the first turn boundary, including the caller's `continue_after_reply` choice. This supports custom schemas without adding a `message` field they may reject. Each new continuation resolves current agent approval settings with the initiating caller's explicit approval policy; the original queued job retains its dispatch-time approval snapshot.
+Continuation preserves the validated handoff arguments actually approved for execution. Follow-up text is a persisted parent-message injection consumed at the first turn boundary, including the caller's `continue_after_reply` choice. This supports custom schemas without adding a `message` field they may reject. Each new continuation resolves current agent approval settings with the initiating caller's explicit approval policy; the original queued job retains its dispatch-time approval snapshot.
 
 Turn budgets belong to each execution. The default is 30; workflow `maxTurns` accepts 1–100. Migration 0230 changes existing 10-turn settings and the SQL default to 30, preserving other settings. Downgrade restores the SQL default without rewriting stored choices. Message-count quotas are removed; execution timeouts, concurrency, cancellation, and configured spending controls remain.
 
@@ -28,9 +28,18 @@ The first three mutations were executed locally and failed for the intended reas
 
 The additional mutations from the second audit (custom arguments, stale approval, reasoning visibility, and terminal-state rejection) were also executed and failed for the intended reasons. Existing parent-message turn-loop tests remain authoritative for consuming pending injections; the PostgreSQL test proves that continuation writes the discoverable message atomically, without duplicating those loop tests.
 
+The third audit strengthens existing flows for three additional failures:
+
+- Reply waiting must not miss a reply committed concurrently with job completion. The scoped round-trip test finishes the child during the status read; moving that read after the transcript read makes it report no reply.
+- Approved argument edits must survive continuation. The PostgreSQL test responds through the approval manager, checks the persisted handoff before child execution, and verifies that the successor uses the approved arguments. Removing the request update restores the rejected input and fails the test. The worker also reapplies explicit saved model controls when no approval is required; retaining stale queued options fails the background dispatch test.
+- Progress reads must expose persisted incomplete metadata and continuation guidance, while ordinary failures remain failures. The same PostgreSQL test exercises the public progress tool. Dropping the metadata from that tool loses the recovery signal and fails the test.
+
+All four third-audit negative controls (reply race, approved-input persistence, saved execution controls, and progress metadata) were executed and failed for the intended reasons; the unmodified focused suites pass.
+
 ## Test and implementation cleanup
 
 - Deleted the obsolete quota-counter test module and quota-rejection cases. The long exchange tests delivery instead of validating retired counter internals.
+- Deleted the isolated reply-matcher test; the persisted round-trip test already proves that interim child messages are skipped.
 - Retained distinct cancellation, concurrent-wake, authorization, and reply-delivery tests; these protect different production failures.
 - Removed the production runner fallback for test doubles. Test doubles now implement the actual sub-agent adapter contract.
 - Continuation reuses the persisted request's arguments instead of reparsing a second copy in job metadata.

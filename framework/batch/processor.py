@@ -3278,13 +3278,13 @@ def _validate_sub_agent_approval_arguments(
         ) from exc
 
 
-def _apply_approved_sub_agent_controls(
+def _apply_sub_agent_controls(
     *,
     sub_agent: Any,
     tool_args: dict[str, Any],
     runner_kwargs: dict[str, Any],
 ) -> None:
-    """Replace pre-approval controls with the approved explicit values."""
+    """Apply explicit handoff controls over queued execution options."""
 
     active_fields = getattr(sub_agent, "control_field_names", frozenset())
     overrides = resolve_sub_agent_tool_overrides(tool_args, active_fields)
@@ -3368,11 +3368,18 @@ async def _approved_sub_agent_runner(
 
     if "blocking" in getattr(sub_agent, "control_field_names", frozenset()):
         tool_args["blocking"] = False
-    _apply_approved_sub_agent_controls(
+    _apply_sub_agent_controls(
         sub_agent=sub_agent,
         tool_args=tool_args,
         runner_kwargs=runner_kwargs,
     )
+    # The request is the replay source for explicit continuations. Save the
+    # approved handoff before running so a successor cannot restore rejected input.
+    if conversation_id is not None:
+        db = await get_database()
+        updated = await db.update_conversation_part(tool_call_id, {"input_data": tool_args})
+        if updated is None:
+            raise RuntimeError(f"Sub-agent execution request {tool_call_id!r} is missing")
     approved_raw_args = json.dumps(tool_args, ensure_ascii=False)
     child_id = getattr(sub_agent, "_db_agent_id", None) or getattr(sub_agent, "id", None)
     if parent_agent_id is not None and child_id is None:
@@ -3951,6 +3958,11 @@ async def process_sub_agent_job(
         }
         if "blocking" in getattr(sub_agent, "control_field_names", frozenset()):
             runner_kwargs["blocking"] = False
+        _apply_sub_agent_controls(
+            sub_agent=sub_agent,
+            tool_args=parse_tool_input_to_args(tool_name=tool_name, raw_input=raw_args),
+            runner_kwargs=runner_kwargs,
+        )
         if approval_config and approval_config.enabled:
             runner = _approved_sub_agent_runner(
                 sub_agent=sub_agent,

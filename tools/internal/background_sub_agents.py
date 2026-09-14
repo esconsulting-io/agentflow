@@ -22,6 +22,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework import ToolRuntimeContext, tool
+from framework.batch.background_follow_up import background_result_extra_metadata
 from framework.batch.job_store import (
     get_status,
     is_running_async_job_status,
@@ -40,6 +41,7 @@ from framework.llm.model_registry import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.security.redaction import redact_text, redact_value
+from framework.services.execution_contract import build_execution_response_part_id
 
 logger = get_logger()
 
@@ -362,6 +364,9 @@ async def _wait_for_scoped_reply(
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_seconds
     while True:
+        # Read status first so a concurrent completion cannot hide a final reply
+        # committed after our transcript read but before the terminal status read.
+        job = await get_status(task_id)
         parts = await ConversationService.get_conversation_parts(
             conversation_id,
             parent_call_id=scope_call_id,
@@ -376,7 +381,6 @@ async def _wait_for_scoped_reply(
                     "completed_at": part.completed_at.isoformat() if part.completed_at else None,
                 }
 
-        job = await get_status(task_id)
         raw_status = str((job or {}).get("status") or "unknown")
         if is_terminal_async_job_status(raw_status):
             return None
@@ -484,6 +488,19 @@ async def get_sub_agent_progress(
         elif raw_status == "failed":
             response["error"] = _redacted_job_error(job)
             response["summary"] = "The background sub-agent task failed before a live progress answer was available."
+            from framework.database.connection import get_database
+
+            db = await get_database()
+            execution_response = await db.get_conversation_part(
+                build_execution_response_part_id(config["tool_call_id"])
+            )
+            if execution_response is not None:
+                response.update(background_result_extra_metadata(execution_response.extra_metadata) or {})
+                if response.get("terminal_outcome") == "incomplete":
+                    response["summary"] = (
+                        "The background sub-agent exhausted its execution budget. Use message_sub_agent with this "
+                        "task_id to continue from saved history with a fresh turn budget."
+                    )
         else:
             response["error"] = _redacted_job_error(job)
             response["summary"] = "The background sub-agent task was cancelled."

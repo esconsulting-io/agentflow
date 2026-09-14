@@ -21,10 +21,13 @@ from framework.batch.job_store import (
     mark_processing,
     sub_agent_async_job_id,
 )
-from framework.batch.processor import _validate_sub_agent_approval_arguments
+from framework.batch.processor import _approved_sub_agent_runner, _validate_sub_agent_approval_arguments
 from framework.context.tool_context import clear_context, set_tool_approval_policies
 from framework.database.connection import get_current_tenant, get_database
 from framework.exceptions import ToolError
+from framework.models.approval_models import ApprovalConfig, ApprovalStatus
+from framework.models.executable import Event, EventType
+from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.sub_agent_continuation import continue_sub_agent
@@ -35,7 +38,7 @@ from framework.tools.runtime_context import (
     ToolRuntimeContext,
 )
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
-from tools.internal.background_sub_agents import message_sub_agent
+from tools.internal.background_sub_agents import get_sub_agent_progress, message_sub_agent
 
 
 class _Handoff(BaseModel):
@@ -53,7 +56,7 @@ class _HandoffChild(SubAgent):
     [("completed", None), ("failed", "incomplete"), ("failed", None), ("cancelled", None)],
 )
 async def test_competing_continuations_keep_one_successor_and_own_history(
-    requires_database, terminal_status, terminal_outcome
+    requires_database, monkeypatch, terminal_status, terminal_outcome
 ):
     tenant = get_current_tenant()
     user_id = canonical_test_user_id("continuation-owner")
@@ -103,11 +106,43 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
             root_call_id="parent",
             seq=seq + 2,
         )
+        if terminal_status == "completed":
+            child = _HandoffChild(name="Counter", llm_service=SimpleNamespace())
+
+            async def execute_approved(*, message, **kwargs):
+                assert json.loads(message)["ticket_id"] == "approved-ticket"
+                persisted = await db.get_conversation_part(call_id)
+                assert persisted.input_data["ticket_id"] == "approved-ticket"
+                yield Event.end(call_id=call_id, result="Reached 5 of 6")
+
+            monkeypatch.setattr(child, "execute_as_tool", execute_approved)
+            async for event in _approved_sub_agent_runner(
+                sub_agent=child,
+                approval_config=ApprovalConfig(timeout_seconds=30),
+                raw_args=config["raw_args"],
+                tool_call_id=call_id,
+                tool_name="Counter",
+                conversation_id=conv.id,
+                message_id=None,
+                parent_call_id="parent",
+                root_call_id="parent",
+                cancellation_token=asyncio.Event(),
+                runner_kwargs={},
+            ):
+                if event.type == EventType.APPROVAL_REQUIRED:
+                    await get_approval_manager().respond_to_approval(
+                        event.content["id"],
+                        ApprovalStatus.APPROVED,
+                        user_id,
+                        modified_arguments={"ticket_id": "approved-ticket", "blocking": False},
+                    )
         await ExecutionService.complete_execution_part(
             call_id,
             output_data={"result": "Reached 5 of 6"},
             status=terminal_status,
-            extra_metadata={"terminal_outcome": terminal_outcome} if terminal_outcome else {},
+            extra_metadata={"terminal_outcome": terminal_outcome, "stop_reason": "max_turns", "truncated": True}
+            if terminal_outcome
+            else {},
         )
         ownership = await mark_processing(job_id)
         assert ownership is not None
@@ -119,6 +154,15 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
             await mark_failed(ownership, "incomplete")
         job = await get_status(job_id)
         assert job is not None
+
+        progress = await get_sub_agent_progress(job_id, runtime=runtime)
+        assert progress["status"] == terminal_status
+        if terminal_outcome == "incomplete":
+            assert progress["terminal_outcome"] == "incomplete"
+            assert progress["stop_reason"] == "max_turns" and progress["truncated"] is True
+            assert "message_sub_agent" in progress["summary"]
+        else:
+            assert "terminal_outcome" not in progress
 
         if terminal_status == "cancelled" or (terminal_status == "failed" and terminal_outcome is None):
             with pytest.raises(ToolError, match=f"task is already {terminal_status}"):
@@ -148,7 +192,10 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
         resumed_args = json.loads(resumed["raw_args"])
         child = _HandoffChild(name="Counter", llm_service=SimpleNamespace())
         _validate_sub_agent_approval_arguments(child, tool_name="Counter", arguments=resumed_args)
-        assert resumed_args == {"ticket_id": "ticket-6", "blocking": False}
+        assert resumed_args == {
+            "ticket_id": "approved-ticket" if terminal_status == "completed" else "ticket-6",
+            "blocking": False,
+        }
         part = await db.get_conversation_part(accepted[0]["call_id"])
         assert part is not None and part.status == "queued"
         assert part.extra_metadata["continued_from_task_id"] == job_id

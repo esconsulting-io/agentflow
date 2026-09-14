@@ -1399,25 +1399,9 @@ async def test_message_parent_remains_deliverable_after_many_rounds(monkeypatch)
     assert len(await store.get_conversation_parts("conv_1", parent_call_id="sub_call_1")) == 101
 
 
-def test_matches_reply_part_skips_child_agent_message():
-    """REGRESSION (M1): a parent doing message_sub_agent(send_and_wait) waits on the
-    sub-agent's next turn reply (agent_text). The sub-agent's OWN message_parent
-    interim message is also persisted as agent_text in the same scope, tagged
-    ``message_kind == 'child_agent_message'`` — it must NOT be matched as the reply,
-    or the parent picks up the child's proactive message instead of its answer."""
-    child_message = _part(
-        AGENT_TEXT_PART_TYPE,
-        "Heads up: the account is churning.",
-        extra_metadata={"message_kind": "child_agent_message", "message_direction": "to_parent"},
-    )
-    genuine_reply = _part(AGENT_TEXT_PART_TYPE, "Done — here is the summary.")
-
-    assert background_sub_agents._matches_reply_part(child_message) is False
-    assert background_sub_agents._matches_reply_part(genuine_reply) is True
-
-
 @pytest.mark.asyncio
-async def test_message_sub_agent_send_and_wait_ignores_child_interim_message(monkeypatch):
+@pytest.mark.parametrize("complete_during_status_read", [False, True])
+async def test_message_sub_agent_send_and_wait_ignores_child_interim_message(monkeypatch, complete_during_status_read):
     """REGRESSION (M1, end-to-end): the parent's send_and_wait poller skips a
     child_agent_message part in the scope and only returns a genuine sub-agent
     agent_text reply. Both are persisted in the same scope through the real
@@ -1428,8 +1412,16 @@ async def test_message_sub_agent_send_and_wait_ignores_child_interim_message(mon
     store = _InMemoryPartStore()
     _bind_in_memory_db(monkeypatch, store)
 
+    status_reads = 0
+
     async def _get_status(_task_id):
-        return _sub_agent_job()
+        nonlocal status_reads
+        status_reads += 1
+        job = _sub_agent_job()
+        if complete_during_status_read and status_reads > 1:
+            await _seed_reply()
+            job["status"] = "completed"
+        return job
 
     monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
 
@@ -1443,7 +1435,7 @@ async def test_message_sub_agent_send_and_wait_ignores_child_interim_message(mon
     real_get_parts = store.get_conversation_parts
     seeded = False
 
-    async def _get_parts_with_seed(*args, **kwargs):
+    async def _seed_reply():
         nonlocal seeded
         if not seeded:
             seeded = True
@@ -1467,6 +1459,10 @@ async def test_message_sub_agent_send_and_wait_ignores_child_interim_message(mon
                 seq=reply_seq,
                 status="completed",
             )
+
+    async def _get_parts_with_seed(*args, **kwargs):
+        if not complete_during_status_read:
+            await _seed_reply()
         return await real_get_parts(*args, **kwargs)
 
     monkeypatch.setattr(
