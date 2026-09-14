@@ -44,6 +44,7 @@ async def isolated_attempts(monkeypatch, *, link=True, pool_size=3):
     )
     async with engine.begin() as conn:
         await conn.execute(sa.text(f'CREATE SCHEMA "{schema}"'))
+        await conn.execute(sa.text("CREATE TABLE tenant_config(id UUID PRIMARY KEY, monthly_budget_usd NUMERIC(10,2))"))
         await conn.execute(
             sa.text(
                 "CREATE TABLE budget_operations(period_start DATE, operation_id UUID, "

@@ -6,7 +6,7 @@ A child that exhausts its turn budget has unfinished work even if its forced wra
 
 Continuation preserves the original validated handoff arguments. Follow-up text is a persisted parent-message injection consumed at the first turn boundary, including the caller's `continue_after_reply` choice. This supports custom schemas without adding a `message` field they may reject. Each new continuation resolves current agent approval settings with the initiating caller's explicit approval policy; the original queued job retains its dispatch-time approval snapshot.
 
-Turn budgets belong to each execution. The default is 30; workflow `maxTurns` accepts 1–100. Migration 0229 changes existing 10-turn settings and the SQL default to 30, preserving other settings. Downgrade restores the SQL default without rewriting stored choices. Message-count quotas are removed; execution timeouts, concurrency, cancellation, and configured spending controls remain.
+Turn budgets belong to each execution. The default is 30; workflow `maxTurns` accepts 1–100. Migration 0230 changes existing 10-turn settings and the SQL default to 30, preserving other settings. Downgrade restores the SQL default without rewriting stored choices. Message-count quotas are removed; execution timeouts, concurrency, cancellation, and configured spending controls remain.
 
 ## Authoritative regressions
 
@@ -22,10 +22,11 @@ Turn budgets belong to each execution. The default is 30; workflow `maxTurns` ac
 | Custom handoff schemas remain valid and follow-up text is deliverable independently | Same PostgreSQL continuation test, strict custom schema and real pending-message query | Rewrite the original arguments with `message`; approval validation rejects the successor |
 | Continuations use current approval settings while preserving explicit caller overrides | `test_async_job_dispatch.py`: original job versus continuation, default/always/never policy | Reuse the old approval snapshot for continuations; three continuation cases fail |
 | Background execution preserves explicit reasoning visibility | Same persisted dispatch test | Drop `include_reasoning=False` at worker dispatch; outgoing execution options differ |
+| Ordinary failures and cancelled attempts cannot restart | Same PostgreSQL continuation test, empty terminal metadata and cancelled job | Remove the terminal-state guard; rejection cases enqueue forbidden successors |
 
 The first three mutations were executed locally and failed for the intended reasons. The remaining mutations describe the failure each assertion protects; they are not claimed as executed mutation tests.
 
-The three additional mutations from the second audit (custom arguments, stale approval, and reasoning visibility) were also executed and failed for the intended reasons. Existing parent-message turn-loop tests remain authoritative for consuming pending injections; the PostgreSQL test proves that continuation writes the discoverable message atomically, without duplicating those loop tests.
+The additional mutations from the second audit (custom arguments, stale approval, reasoning visibility, and terminal-state rejection) were also executed and failed for the intended reasons. Existing parent-message turn-loop tests remain authoritative for consuming pending injections; the PostgreSQL test proves that continuation writes the discoverable message atomically, without duplicating those loop tests.
 
 ## Test and implementation cleanup
 

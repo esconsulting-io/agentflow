@@ -1,6 +1,7 @@
 """Real PostgreSQL proof: continuation is atomic, isolated, and idempotent."""
 
 import asyncio
+from hashlib import sha256
 import json
 from types import SimpleNamespace
 from uuid import uuid4
@@ -14,6 +15,7 @@ from framework.batch.job_store import (
     create_job,
     delete_job,
     get_status,
+    mark_cancelled,
     mark_completed,
     mark_failed,
     mark_processing,
@@ -46,8 +48,13 @@ class _HandoffChild(SubAgent):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("terminal_status", ["completed", "failed"])
-async def test_competing_continuations_keep_one_successor_and_own_history(requires_database, terminal_status):
+@pytest.mark.parametrize(
+    ("terminal_status", "terminal_outcome"),
+    [("completed", None), ("failed", "incomplete"), ("failed", None), ("cancelled", None)],
+)
+async def test_competing_continuations_keep_one_successor_and_own_history(
+    requires_database, terminal_status, terminal_outcome
+):
     tenant = get_current_tenant()
     user_id = canonical_test_user_id("continuation-owner")
     set_full_context_fixture(bearer_token=None, tenant_id=tenant, user_id=user_id, agent_id="parent-agent")
@@ -71,7 +78,7 @@ async def test_competing_continuations_keep_one_successor_and_own_history(requir
         "raw_args": json.dumps({"ticket_id": "ticket-6", "blocking": False}),
         "scoped_history": [{"role": "user", "content": "Earlier round: 4"}],
     }
-    successor_id = None
+    successor_id = sub_agent_async_job_id(f"continue_{sha256(job_id.encode()).hexdigest()[:32]}")
     second_successor_id = None
     try:
         await create_job(job_id, user_id, [], JobMetadata(operation="sub_agent_async", config=config, tenant_id=tenant))
@@ -100,16 +107,25 @@ async def test_competing_continuations_keep_one_successor_and_own_history(requir
             call_id,
             output_data={"result": "Reached 5 of 6"},
             status=terminal_status,
-            extra_metadata={"terminal_outcome": "incomplete"} if terminal_status == "failed" else {},
+            extra_metadata={"terminal_outcome": terminal_outcome} if terminal_outcome else {},
         )
         ownership = await mark_processing(job_id)
         assert ownership is not None
         if terminal_status == "completed":
             await mark_completed(ownership)
+        elif terminal_status == "cancelled":
+            await mark_cancelled(job_id)
         else:
             await mark_failed(ownership, "incomplete")
         job = await get_status(job_id)
         assert job is not None
+
+        if terminal_status == "cancelled" or (terminal_status == "failed" and terminal_outcome is None):
+            with pytest.raises(ToolError, match=f"task is already {terminal_status}"):
+                await message_sub_agent(job_id, "Continue", runtime=runtime)
+            assert await get_status(successor_id) is None
+            assert (await get_status(job_id))["status"] == terminal_status
+            return
 
         attempts = await asyncio.gather(
             *(
@@ -121,7 +137,7 @@ async def test_competing_continuations_keep_one_successor_and_own_history(requir
         accepted = [result for result in attempts if isinstance(result, dict)]
         rejected = [result for result in attempts if isinstance(result, ToolError)]
         assert len(accepted) == len(rejected) == 1, attempts
-        successor_id = accepted[0]["task_id"]
+        assert accepted[0]["task_id"] == successor_id
         successor = await get_status(successor_id)
         assert successor is not None and successor["status"] == "queued"
         resumed = successor["metadata"]["config"]
@@ -170,8 +186,6 @@ async def test_competing_continuations_keep_one_successor_and_own_history(requir
 
 @pytest.mark.asyncio
 async def test_continuation_rolls_back_job_and_request_when_query_persistence_fails(requires_database, monkeypatch):
-    from hashlib import sha256
-
     conv = await ConversationService.create_conversation(title="Continuation rollback regression")
     db = await get_database()
     call_id = f"child_{uuid4().hex}"

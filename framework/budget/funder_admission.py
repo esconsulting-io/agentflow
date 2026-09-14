@@ -6,6 +6,7 @@ import uuid
 import sqlalchemy as sa
 
 from framework.billing.attempt_evidence import transition_attempt_in_session
+from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority, ReservationDenied
@@ -15,6 +16,7 @@ from framework.budget.funder_delivery import (
     enroll_funder_attempt_in_session,
     require_tenant,
 )
+from framework.budget.user_admission import lock_user_policy_in_session, require_user_admission_in_session
 from framework.utils.async_tasks import await_cancellation_safe
 
 
@@ -110,12 +112,29 @@ async def admit_prepared_attempt(
             )
             if expected.digest != snapshot.digest:
                 raise AuthorityUnavailable("Captured reservation does not match the request estimate")
+        funding = AttemptFundingEvidence.model_validate(row["evidence"]["dispatch_evidence"]["funding"])
+        if funding.tenant_id != attempt.tenant_id:
+            raise AuthorityUnavailable("Captured user admission tenant differs from the attempt")
+        await lock_user_policy_in_session(session, funding=funding)
         digest = await enroll_funder_attempt_in_session(
             session,
             tenant_id=attempt.tenant_id,
             attempt_id=attempt_id,
             fence=fence,
         )
+        try:
+            await require_user_admission_in_session(session, funding=funding, period_start=fence.period_start)
+        except (ReservationDenied, AuthorityUnavailable):
+            await transition_attempt_in_session(
+                session,
+                attempt_id=attempt.attempt_id,
+                tenant_id=attempt.tenant_id,
+                usage_event_key=attempt.usage_event_key,
+                phase="rejected",
+                payload={"reason": "user_admission_did_not_authorize_dispatch"},
+            )
+            await session.commit()
+            raise
         await session.commit()
     try:
         reserved = await authority.reserve(fence, attempt_id, digest, snapshot.ceiling_usd)
@@ -130,6 +149,7 @@ async def admit_prepared_attempt(
         raise AuthorityUnavailable("Existing reservation does not grant another provider dispatch")
     try:
         async with bounded_session(sessions) as session:
+            await lock_user_policy_in_session(session, funding=funding)
             # Same attempt -> authority lock order as enrollment and recovery.
             # Recheck after Redis: a policy/rebuild may have fenced the caller.
             await enroll_funder_attempt_in_session(
@@ -138,6 +158,7 @@ async def admit_prepared_attempt(
                 attempt_id=attempt_id,
                 fence=fence,
             )
+            await require_user_admission_in_session(session, funding=funding, period_start=fence.period_start)
             changed = await transition_attempt_in_session(
                 session,
                 attempt_id=attempt.attempt_id,

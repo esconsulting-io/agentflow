@@ -43,6 +43,7 @@ jobs:
           max_cost_usd: "0.25"
 
       - name: Preserve review findings
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: code-review-findings

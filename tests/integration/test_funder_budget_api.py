@@ -31,7 +31,7 @@ async def test_admin_cap_edit_changes_real_admission_and_never_resets_existing_h
         monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
         async with database.begin() as conn:
             for table in (BudgetPolicyVersion.__table__, BudgetPolicyActive.__table__):
-                await conn.run_sync(lambda sync, table=table: table.create(sync))
+                await conn.run_sync(lambda sync, table=table: table.create(sync, checkfirst=True))
             migration = importlib.import_module("migrations.versions.0214_budget_change_audit")
 
             def upgrade(sync):
@@ -93,7 +93,9 @@ async def test_unprovisioned_policy_reports_unavailable_without_silent_initializ
     async with recovery_stack(monkeypatch) as (_, database, context, _, authority):
         async with database.begin() as conn:
             for table in (BudgetPolicyVersion.__table__, BudgetPolicyActive.__table__):
-                await conn.run_sync(lambda sync, table=table: table.create(sync))
+                await conn.run_sync(lambda sync, table=table: table.create(sync, checkfirst=True))
+            await conn.execute(sa.text("DELETE FROM budget_policy_active"))
+            await conn.execute(sa.text("DELETE FROM budget_policy_versions"))
         monkeypatch.setattr(funder_runtime, "_authority", authority)
         principal = authenticated_principal_fixture(
             user_id="qa-admin",

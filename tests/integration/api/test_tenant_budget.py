@@ -95,6 +95,8 @@ async def _isolated_budget_database(monkeypatch, clean_test_environment, _tenant
 
     async with isolated_attempts(monkeypatch) as (sessions, engine):
         async with engine.begin() as conn:
+            # Replace the helper's minimal cap table with the full API model.
+            await conn.run_sync(TenantConfigModel.__table__.drop)
             for table in (
                 BudgetPolicyVersion.__table__,
                 BudgetPolicyActive.__table__,

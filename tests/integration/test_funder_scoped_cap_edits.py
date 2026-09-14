@@ -38,7 +38,7 @@ async def test_scoped_create_raise_and_remove_cap_preserve_an_existing_reservati
                     BudgetPolicyActive.__table__,
                     ScopedConfigOverrideModel.__table__,
                 ):
-                    await conn.run_sync(lambda sync, table=table: table.create(sync))
+                    await conn.run_sync(lambda sync, table=table: table.create(sync, checkfirst=True))
                 migration = importlib.import_module("migrations.versions.0214_budget_change_audit")
 
                 def upgrade(sync):

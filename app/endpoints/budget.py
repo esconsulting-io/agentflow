@@ -569,8 +569,11 @@ async def _user_budget_payload(
     user_override_usd: float | None,
     *,
     tenant_cap_usd: float,
+    user_default_usd: Decimal | None,
 ) -> UserBudgetResponse:
-    user_cap = user_override_usd if user_override_usd is not None else LLM_BUDGET_PER_USER
+    user_cap = user_override_usd if user_override_usd is not None else user_default_usd
+    if user_cap is None:
+        user_cap = LLM_BUDGET_PER_USER  # Display-only default while user budgets are disabled.
     reset_iso = next_month_reset_utc().isoformat().replace("+00:00", "Z")
     return UserBudgetResponse(
         user_id=user_id,
@@ -929,6 +932,7 @@ async def _list_user_budgets_payload(
                 resolved_user_id,
                 monthly_budget,
                 tenant_cap_usd=tenant_cap,
+                user_default_usd=effective.document.user_monthly_cap_usd,
             )
         )
     return UserBudgetListResponse(users=users)
@@ -965,4 +969,5 @@ async def update_user_budget(
         user_id,
         monthly_budget,
         tenant_cap_usd=float(effective.document.monthly_cap_usd),
+        user_default_usd=effective.document.user_monthly_cap_usd,
     )
