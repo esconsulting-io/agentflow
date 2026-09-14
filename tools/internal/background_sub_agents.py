@@ -24,7 +24,6 @@ from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework import ToolRuntimeContext, tool
 from framework.batch.job_store import (
     get_status,
-    increment_child_message_wake_count,
     is_running_async_job_status,
     is_terminal_async_job_status,
     list_runnable_sub_agent_jobs,
@@ -32,10 +31,6 @@ from framework.batch.job_store import (
     public_async_job_status,
     sub_agent_async_job_id,
     validate_async_job_access,
-)
-from framework.batch.wake_throttle import (
-    conversation_wake_budget,
-    increment_conversation_wake_count,
 )
 from framework.cancellation import cancel_call
 from framework.context.tool_context import get_agent_id, get_tenant_id, get_user_id
@@ -73,12 +68,6 @@ _PROGRESS_QUESTION_MAX_CHARS = 1000
 _MESSAGE_SUB_AGENT_AVAILABLE_TASK_LIMIT = 5
 _TASK_STATUS_NEXT_CHECK_SECONDS = 5
 _TASK_STALE_AFTER_SECONDS = 900
-# Per-delegation cap on how many times a running child may wake its parent.
-# Free-form child↔parent exchange can otherwise ping-pong forever (child wakes
-# parent -> parent messages child -> child wakes parent -> ...). When the cap is
-# hit the message is still persisted in the child's scope, but the parent is not
-# woken again and the truncation is logged (no silent drop).
-_CHILD_MESSAGE_WAKE_BUDGET = 12
 
 MessageMode = Literal["send", "send_and_wait"]
 ParentMessageMode = Literal["send_and_continue", "send_and_wait"]
@@ -576,9 +565,10 @@ async def get_sub_agent_progress(
     group="Agent Capabilities",
     icon="chat_bubble_left_right",
     description=(
-        "Send a parent message to a running background sub-agent. The message is persisted as a new user turn "
-        "in the sub-agent's conversation scope. Use mode='send' to return after the message is saved, or "
-        "mode='send_and_wait' to wait for the next sub-agent reply."
+        "Send a parent message to a background sub-agent. Running attempts receive it at their next turn boundary. "
+        "Completed or incomplete attempts continue with saved history and a fresh turn budget; use the returned "
+        "task_id for subsequent messages. Use mode='send' to return after saving, or mode='send_and_wait' "
+        "to wait for the next sub-agent reply."
     ),
 )
 async def message_sub_agent(
@@ -597,7 +587,8 @@ async def message_sub_agent(
     The sub-agent picks it up on its next turn boundary; this does not interrupt
     an in-flight LLM call or tool call. By default, if the sub-agent answers the
     injected message, the framework gives it another turn to continue its
-    original delegated task.
+    original delegated task. Completed or budget-exhausted attempts start a new
+    background attempt with saved history; use its returned task_id for further messages.
 
     Args:
         task_id: The task_id returned by the delegation tool result.
@@ -685,8 +676,6 @@ async def message_sub_agent(
         raise ToolError(str(exc)) from exc
 
     raw_status = str(job.get("status") or "unknown")
-    if raw_status not in {"queued", "processing"}:
-        raise ToolError(f"Cannot message sub-agent: task is already {public_async_job_status(raw_status)}.")
 
     conversation_id = config.get("conversation_id")
     if not isinstance(conversation_id, str) or not conversation_id or conversation_id != conversation_id.strip():
@@ -701,6 +690,23 @@ async def message_sub_agent(
         root_call_id = None
     elif root_call_id is not None and (not isinstance(root_call_id, str) or root_call_id != root_call_id.strip()):
         raise ToolError("Cannot message sub-agent: task has invalid root execution context.")
+
+    if raw_status not in {"queued", "processing"}:
+        from framework.services.sub_agent_continuation import continue_sub_agent
+
+        response = await continue_sub_agent(job=job, config=config, message=message, runtime=runtime)
+        response["mode"] = mode
+        if mode == "send_and_wait":
+            reply = await _wait_for_scoped_reply(
+                task_id=response["task_id"],
+                conversation_id=conversation_id,
+                scope_call_id=response["call_id"],
+                after_seq=response["queued_seq"],
+                timeout_seconds=wait_timeout or _MESSAGE_WAIT_DEFAULT_SECONDS,
+                matches=_matches_reply_part,
+            )
+            response.update(reply_ready=reply is not None, reply=reply)
+        return response
 
     from framework.database.connection import get_database
     from framework.services.conversation_service import ConversationService
@@ -850,66 +856,6 @@ async def message_parent(
         raise ToolError(str(exc)) from exc
 
     sub_agent_name = config.get("tool_name") if isinstance(config.get("tool_name"), str) else None
-
-    # Aggregate per-conversation budget. The per-child budget below bounds one
-    # child, but a woken parent can dispatch more children that each wake again,
-    # so total interim fan-out per conversation is unbounded without this cap.
-    # Checked FIRST so a rejection here never burns a slot off the per-child
-    # counter (which would otherwise permanently shrink that child's budget for
-    # a message it never sent). Over budget, nothing is written and the parent is
-    # not woken.
-    conversation_wake_count = await increment_conversation_wake_count(
-        tenant_id=get_tenant_id(),
-        conversation_id=conversation_id,
-    )
-    aggregate_budget = conversation_wake_budget()
-    if conversation_wake_count > aggregate_budget:
-        logger.warning(
-            "Conversation parent-message wake budget exhausted; message dropped and parent not woken",
-            data={
-                "task_id": job_id,
-                "conversation_id": conversation_id,
-                "child_call_id": child_call_id,
-                "conversation_wake_count": conversation_wake_count,
-                "budget": aggregate_budget,
-            },
-        )
-        return {
-            "sent": False,
-            "task_id": job_id,
-            "mode": mode,
-            "parent_wake_enqueued": False,
-            "note": (
-                "Message not sent: this conversation has reached its aggregate parent-message budget across all "
-                "sub-agents. Stop messaging the parent, finish your work, and let it complete."
-            ),
-        }
-
-    # Per-delegation wake budget. Incremented only after the aggregate gate
-    # passes and immediately before persistence, so a looping child past the cap
-    # cannot keep appending parts and burning seq blocks; over budget we persist
-    # nothing further and return the "wrap up" note.
-    wake_count = await increment_child_message_wake_count(job_id)
-    if wake_count > _CHILD_MESSAGE_WAKE_BUDGET:
-        logger.warning(
-            "Child→parent wake budget exhausted; message dropped and parent not woken",
-            data={
-                "task_id": job_id,
-                "child_call_id": child_call_id,
-                "wake_count": wake_count,
-                "budget": _CHILD_MESSAGE_WAKE_BUDGET,
-            },
-        )
-        return {
-            "sent": False,
-            "task_id": job_id,
-            "mode": mode,
-            "parent_wake_enqueued": False,
-            "note": (
-                "Message not sent: this task has reached its parent-message budget. Stop messaging the parent, "
-                "finish your work, and let it complete."
-            ),
-        }
 
     from framework.database.connection import get_database
     from framework.services.conversation_service import ConversationService

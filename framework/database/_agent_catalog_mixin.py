@@ -9,7 +9,7 @@ from sqlalchemy import desc, event, func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS
+from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_MAX_TURNS
 from framework.database._postgresql_helpers import _validate_agent_name
 from framework.database.migration_models import Agent
 from framework.guardrails.plan_cache import current_guardrail_cache_tenant, invalidate_agent_guardrail_cache
@@ -512,7 +512,7 @@ class _AgentCatalogMixin:
                         sub_agent_count=agent_data.get("sub_agent_count", 0),
                         llm_config=agent_data.get("llm_config", DEFAULT_AGENT_LLM_CONFIG.copy()),
                         additional_context=agent_data.get("additional_context"),
-                        max_turns=agent_data.get("max_turns", 10),
+                        max_turns=agent_data.get("max_turns", DEFAULT_MAX_TURNS),
                         voice=agent_data.get("voice", "default"),
                         style=agent_data.get("style", "default"),
                         verbosity=agent_data.get("verbosity", "medium"),

@@ -6,7 +6,7 @@ from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_value
-from framework.services.execution_contract import TERMINAL_OUTCOMES
+from framework.services.execution_contract import TERMINAL_DETAIL_KEYS, TERMINAL_OUTCOMES
 from framework.utils.validation import require_non_empty_str
 
 logger = get_logger()
@@ -49,7 +49,10 @@ def background_result_extra_metadata(result: Any) -> dict[str, Any] | None:
             data={"terminal_outcome": redact_value(raw_terminal_outcome)},
         )
         return None
-    return {"terminal_outcome": raw_terminal_outcome}
+    return {
+        "terminal_outcome": raw_terminal_outcome,
+        **{key: result[key] for key in TERMINAL_DETAIL_KEYS if key in result},
+    }
 
 
 def build_background_completion_follow_up_payload(

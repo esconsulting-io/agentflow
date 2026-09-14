@@ -985,39 +985,6 @@ async def refresh_processing_lease(ownership: BatchJobOwnership) -> BatchJobOwne
         return replace(ownership, lease_expires_at=lease_expires_at) if lease_expires_at is not None else None
 
 
-async def increment_child_message_wake_count(job_id: str) -> int:
-    """Atomically bump the child→parent wake counter and return the new total.
-
-    Used as the per-delegation loop budget so a child cannot wake its parent an
-    unbounded number of times (free-form child↔parent exchange can otherwise
-    ping-pong forever). Returns ``0`` when the job row is missing so a vanished
-    job reads as "no budget consumed" rather than crashing the child.
-    """
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa.text(
-                """
-                UPDATE batch_jobs
-                SET metadata = jsonb_set(
-                    COALESCE(metadata, '{}'::jsonb),
-                    '{child_message_wakes}',
-                    to_jsonb(COALESCE((metadata->>'child_message_wakes')::int, 0) + 1),
-                    true
-                )
-                WHERE id = :job_id
-                RETURNING (metadata->>'child_message_wakes')::int AS wakes
-                """
-            ),
-            {"job_id": job_id},
-        )
-        row = result.first()
-        await session.commit()
-        if row is None:
-            return 0
-        return int(row._mapping["wakes"])
-
-
 async def mark_completed(ownership: BatchJobOwnership) -> bool:
     """Mark job as completed when still processing."""
     db = await get_database()
@@ -2891,7 +2858,6 @@ __all__ = [
     "get_failed_items",
     "get_pending_items",
     "claim_submitted_provider_jobs",
-    "increment_child_message_wake_count",
     "mark_async_job_terminal_in_session",
     "mark_processing",
     "fail_queued_job_if_generation",

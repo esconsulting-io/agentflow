@@ -7,7 +7,7 @@ import sqlalchemy as sa
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS
+from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_MAX_TURNS
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.identity import is_main_agent
 from framework.database.agent_mapping import agent_model_to_config
@@ -487,7 +487,7 @@ class SubAgentService:
             llm_config=build_llm_config(llm_config or {}, defaults=DEFAULT_AGENT_LLM_CONFIG),
             memory_policy=memory_policy if memory_policy is not None else MemoryPolicy(),
             additional_context=None,
-            max_turns=10,
+            max_turns=DEFAULT_MAX_TURNS,
             voice=voice,
             style=style,
             verbosity=verbosity,

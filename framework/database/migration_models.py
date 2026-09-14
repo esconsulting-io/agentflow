@@ -31,7 +31,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import declarative_base, deferred, relationship as orm_relationship
 from sqlalchemy.sql import func
 
-from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS
+from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_MAX_TURNS
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     VISIBILITY_SUPPRESSING_FLAGS,
@@ -247,7 +247,9 @@ class Agent(Base):
         ),
     )
     additional_context = Column(JSON)
-    max_turns = Column(Integer, default=10, nullable=False)
+    max_turns = Column(
+        Integer, default=DEFAULT_MAX_TURNS, server_default=sa.text(str(DEFAULT_MAX_TURNS)), nullable=False
+    )
     voice = Column(String(50), default="default", nullable=False)
     style = Column(String(50), default="default", nullable=False)
     verbosity = Column(String(50), default="medium", nullable=False)

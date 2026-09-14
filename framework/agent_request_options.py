@@ -205,7 +205,7 @@ class AgentRequestOptions(BaseModel):
     top_p: float | None = Field(default=None, ge=0, le=1, alias="topP")
     frequency_penalty: float | None = Field(default=None, ge=-2, le=2, alias="frequencyPenalty")
     presence_penalty: float | None = Field(default=None, ge=-2, le=2, alias="presencePenalty")
-    max_turns: int | None = Field(default=None, ge=1, le=25, alias="maxTurns")
+    max_turns: int | None = Field(default=None, ge=1, le=100, alias="maxTurns")
     enable_reflection: StrictBool | None = Field(default=None, alias="enableReflection")
     reasoning: ReasoningConfig | None = None
     reasoning_effort: ReasoningEffortValue | None = Field(default=None, alias="reasoningEffort")

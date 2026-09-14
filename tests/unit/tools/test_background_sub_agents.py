@@ -25,16 +25,6 @@ from tools.internal.background_sub_agents import (
 )
 
 
-@pytest.fixture(autouse=True)
-def _isolate_conversation_wake_budget(monkeypatch):
-    """Keep unit tests off the process-external conversation wake counter."""
-    monkeypatch.setattr(
-        background_sub_agents,
-        "increment_conversation_wake_count",
-        AsyncMock(return_value=1),
-    )
-
-
 def _runtime() -> ToolRuntimeContext:
     return build_tool_runtime_context(call_id="tool_call_1", conversation_id="conv_1")
 
@@ -876,15 +866,11 @@ async def test_message_parent_child_caller_is_not_job_owner_agent(monkeypatch):
     async def _get_status(_task_id):
         return _sub_agent_job(agent_id=_PARENT_AGENT_ID)
 
-    async def _incr(_job_id):
-        return 1
-
     async def _wake(**kwargs):
         wakes.append(kwargs)
         woken.set()
 
     monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
-    monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr)
     monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", _wake)
 
     try:
@@ -953,15 +939,11 @@ async def test_message_parent_resolves_scope_from_parent_call_id_not_call_id(mon
             return _sub_agent_job(tool_call_id=_CHILD_EXEC_CALL_ID, agent_id=_PARENT_AGENT_ID)
         return None
 
-    async def _incr(_job_id):
-        return 1
-
     async def _wake(**kwargs):
         wakes.append(kwargs)
         woken.set()
 
     monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
-    monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr)
     monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", _wake)
 
     tool = tool_registry.get_tool("message_parent")
@@ -1043,15 +1025,11 @@ async def test_message_parent_send_and_continue_round_trips_real_persistence(mon
     async def _get_status(_task_id):
         return _sub_agent_job()
 
-    async def _incr(_job_id):
-        return 1
-
     async def _wake(**kwargs):
         wakes.append(kwargs)
         woken.set()
 
     monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
-    monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr)
     monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", _wake)
 
     try:
@@ -1099,11 +1077,7 @@ async def test_message_parent_remains_successful_when_inline_wake_scheduling_fai
     async def _get_status(_task_id):
         return _sub_agent_job()
 
-    async def _incr(_job_id):
-        return 1
-
     monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
-    monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr)
 
     def _fail_schedule(*_args, **_kwargs):
         raise RuntimeError("scheduler unavailable")
@@ -1153,9 +1127,6 @@ async def test_message_parent_send_and_wait_decoupled_round_trip_no_deadlock(mon
     async def _get_status(_task_id):
         return _sub_agent_job()
 
-    async def _incr(_job_id):
-        return 1
-
     async def _wake(**kwargs):
         set_full_context_fixture(
             bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_PARENT_AGENT_ID
@@ -1171,7 +1142,6 @@ async def test_message_parent_send_and_wait_decoupled_round_trip_no_deadlock(mon
         await asyncio.Event().wait()
 
     monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
-    monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr)
     monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", _wake)
 
     set_full_context_fixture(
@@ -1217,9 +1187,6 @@ async def test_message_parent_send_and_wait_reply_delivered_exactly_once(monkeyp
     async def _get_status(_task_id):
         return _sub_agent_job()
 
-    async def _incr(_job_id):
-        return 1
-
     async def _wake(**kwargs):
         set_full_context_fixture(
             bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_PARENT_AGENT_ID
@@ -1232,7 +1199,6 @@ async def test_message_parent_send_and_wait_reply_delivered_exactly_once(monkeyp
         )
 
     monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
-    monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr)
     monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", _wake)
 
     set_full_context_fixture(
@@ -1277,55 +1243,6 @@ async def test_message_parent_send_and_wait_reply_delivered_exactly_once(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_message_parent_aggregate_reject_does_not_burn_per_child_counter(monkeypatch):
-    """REGRESSION (counter burn): the per-child wake counter must NOT be
-    incremented when the conversation-aggregate gate rejects the message. The
-    aggregate gate is checked first, so a child whose message is dropped for
-    aggregate-budget reasons keeps its full per-child budget intact."""
-    set_full_context_fixture(
-        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
-    )
-    store = _InMemoryPartStore()
-    _bind_in_memory_db(monkeypatch, store)
-    per_child_increments = 0
-
-    async def _get_status(_task_id):
-        return _sub_agent_job()
-
-    async def _incr_child(_job_id):
-        nonlocal per_child_increments
-        per_child_increments += 1
-        return per_child_increments
-
-    async def _incr_conversation(*, tenant_id, conversation_id):
-        # Already over the aggregate budget.
-        return background_sub_agents.conversation_wake_budget() + 1
-
-    async def _wake(**_kwargs):
-        raise AssertionError("parent must not be woken once the aggregate budget is exhausted")
-
-    monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
-    monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr_child)
-    monkeypatch.setattr(background_sub_agents, "increment_conversation_wake_count", _incr_conversation)
-    monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", _wake)
-
-    try:
-        result = await background_sub_agents.message_parent(
-            "Another update.",
-            mode="send_and_continue",
-            **_message_parent_runtime_kwargs(),
-        )
-    finally:
-        clear_context()
-
-    assert result["sent"] is False
-    assert "aggregate" in result["note"]
-    # The per-child counter was never touched — its budget is preserved.
-    assert per_child_increments == 0
-    assert await store.get_conversation_parts("conv_1", parent_call_id="sub_call_1") == []
-
-
-@pytest.mark.asyncio
 async def test_woken_parent_calls_message_sub_agent_no_hang(monkeypatch):
     """REGRESSION (finding C deadlock variant): a woken parent that calls
     message_sub_agent while the child waits must NOT hang. With the wake
@@ -1338,9 +1255,6 @@ async def test_woken_parent_calls_message_sub_agent_no_hang(monkeypatch):
     store = _InMemoryPartStore()
     _bind_in_memory_db(monkeypatch, store)
     parent_called = asyncio.Event()
-
-    async def _incr(_job_id):
-        return 1
 
     async def _wake(**kwargs):
         set_full_context_fixture(
@@ -1358,7 +1272,6 @@ async def test_woken_parent_calls_message_sub_agent_no_hang(monkeypatch):
         return _sub_agent_job()
 
     monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
-    monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr)
     monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", _wake)
 
     set_full_context_fixture(
@@ -1455,12 +1368,8 @@ async def test_wake_parent_surfaces_a_failed_follow_up_for_durable_retry(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_message_parent_over_budget_persists_nothing(monkeypatch):
-    """REGRESSION (finding E): past the wake budget the message must NOT be
-    persisted. The old code persisted before checking the budget, so a looping
-    child kept appending parts and burning seq blocks unbounded. The budget is
-    now checked BEFORE persistence: over budget, nothing new is written and the
-    parent is not woken."""
+async def test_message_parent_remains_deliverable_after_many_rounds(monkeypatch):
+    """Dialogue length must not permanently disable an otherwise valid parent wake."""
     set_full_context_fixture(
         bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
     )
@@ -1469,68 +1378,25 @@ async def test_message_parent_over_budget_persists_nothing(monkeypatch):
 
     async def _get_status(_task_id):
         return _sub_agent_job()
-
-    async def _incr(_job_id):
-        return background_sub_agents._CHILD_MESSAGE_WAKE_BUDGET + 1
-
-    async def _wake(**_kwargs):
-        raise AssertionError("parent must not be woken past the budget")
-
-    monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
-    monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr)
-    monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", _wake)
-
-    try:
-        result = await background_sub_agents.message_parent(
-            "Another update.",
-            mode="send_and_continue",
-            **_message_parent_runtime_kwargs(),
-        )
-    finally:
-        clear_context()
-
-    assert result["sent"] is False
-    assert result["parent_wake_enqueued"] is False
-    assert "budget" in result["note"]
-    # Nothing persisted in any scope (the over-budget message is dropped, not appended).
-    assert await store.get_conversation_parts("conv_1", parent_call_id="sub_call_1") == []
-    assert await store.get_conversation_parts("conv_1", parent_call_id=None) == []
-
-
-@pytest.mark.asyncio
-async def test_message_parent_within_budget_persists(monkeypatch):
-    """A within-budget message IS persisted (no silent drop) — complements the
-    over-budget drop test so finding E's fix doesn't drop legitimate messages."""
-    set_full_context_fixture(
-        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
-    )
-    store = _InMemoryPartStore()
-    _bind_in_memory_db(monkeypatch, store)
-
-    async def _get_status(_task_id):
-        return _sub_agent_job()
-
-    async def _incr(_job_id):
-        return background_sub_agents._CHILD_MESSAGE_WAKE_BUDGET  # exactly at the cap, still allowed
 
     async def _wake(**_kwargs):
         return None
 
     monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
-    monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr)
     monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", _wake)
 
     try:
-        result = await background_sub_agents.message_parent(
-            "Within budget.",
-            mode="send_and_continue",
-            **_message_parent_runtime_kwargs(),
-        )
+        for round_number in range(101):
+            result = await background_sub_agents.message_parent(
+                f"Round {round_number}", mode="send_and_continue", **_message_parent_runtime_kwargs()
+            )
+            assert result["sent"] is True
+            assert result["parent_wake_enqueued"] is True
     finally:
         clear_context()
 
     assert result["sent"] is True
-    assert len(await store.get_conversation_parts("conv_1", parent_call_id="sub_call_1")) == 1
+    assert len(await store.get_conversation_parts("conv_1", parent_call_id="sub_call_1")) == 101
 
 
 def test_matches_reply_part_skips_child_agent_message():
@@ -2113,74 +1979,6 @@ async def test_finalize_ignores_non_contract_terminal_outcome_in_result_body(mon
     assert complete_kwargs["extra_metadata"] is None
 
 
-@pytest.mark.asyncio
-async def test_message_parent_aggregate_budget_blocks_distinct_children(monkeypatch):
-    """AGGREGATE BUDGET: once the per-conversation aggregate cap is hit, further
-    interim wakes don't fire and nothing is persisted — even though each call is a
-    DISTINCT child within its own per-child budget. The per-child budget alone
-    cannot bound this (every child reads wake_count==1)."""
-    monkeypatch.setenv("CONVERSATION_WAKE_BUDGET", "2")
-    set_full_context_fixture(
-        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
-    )
-    store = _InMemoryPartStore()
-    _bind_in_memory_db(monkeypatch, store)
-    wakes: list[dict] = []
-
-    async def _get_status(_task_id):
-        return _sub_agent_job()
-
-    async def _incr(_job_id):
-        # Each call is a fresh child: its OWN per-child counter is always 1.
-        return 1
-
-    # Stub the aggregate counter so the test owns the sequence (1, 2, 3, ...)
-    # rather than reading a real Redis-backed counter. _reset_for_testing only
-    # clears the process-local fallback dict; under CI's Redis the shared key
-    # (and 960s TTL) would otherwise carry over increments from sibling
-    # message_parent tests on the same conv_1, pushing the first call already
-    # over the budget of 2. Driving the count here makes the budget assertion
-    # deterministic and Redis-independent.
-    aggregate_count = 0
-
-    async def _incr_conversation(*, tenant_id, conversation_id):
-        nonlocal aggregate_count
-        aggregate_count += 1
-        return aggregate_count
-
-    async def _wake(**kwargs):
-        wakes.append(kwargs)
-
-    monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
-    monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr)
-    monkeypatch.setattr(background_sub_agents, "increment_conversation_wake_count", _incr_conversation)
-    monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", _wake)
-
-    try:
-        first = await background_sub_agents.message_parent(
-            "msg 1", mode="send_and_continue", **_message_parent_runtime_kwargs()
-        )
-        second = await background_sub_agents.message_parent(
-            "msg 2", mode="send_and_continue", **_message_parent_runtime_kwargs()
-        )
-        third = await background_sub_agents.message_parent(
-            "msg 3", mode="send_and_continue", **_message_parent_runtime_kwargs()
-        )
-    finally:
-        clear_context()
-
-    assert first["sent"] is True
-    assert second["sent"] is True
-    # Third is over the aggregate cap of 2: not sent, parent not woken.
-    assert third["sent"] is False
-    assert third["parent_wake_enqueued"] is False
-    assert "aggregate" in third["note"]
-    # Only the two within-budget messages persisted in the child scope.
-    child_parts = await store.get_conversation_parts("conv_1", parent_call_id="sub_call_1")
-    assert len(child_parts) == 2
-
-
-@pytest.mark.asyncio
 async def test_wake_parent_prompt_directs_reply_when_wants_reply(monkeypatch):
     """A reply request names the delivery tool without assuming stale child status."""
     seed_calls: dict = {}
@@ -2231,9 +2029,6 @@ async def test_message_parent_send_and_wait_signals_parent_ran_no_reply(monkeypa
         # persist its seed before the no-reply branch checks for it.
         return _sub_agent_job(status="processing")
 
-    async def _incr(_job_id):
-        return 1
-
     async def _wake(**kwargs):
         # Model the parent turn running: persist the deterministic wake seed part
         # in root scope (what trigger_agent_follow_up does) but post NO reply.
@@ -2248,7 +2043,6 @@ async def test_message_parent_send_and_wait_signals_parent_ran_no_reply(monkeypa
         )
 
     monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
-    monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr)
     monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", _wake)
 
     try:
@@ -2281,15 +2075,11 @@ async def test_message_parent_send_and_wait_signals_wake_not_observed(monkeypatc
     async def _get_status(_task_id):
         return _sub_agent_job(status="completed")
 
-    async def _incr(_job_id):
-        return 1
-
     async def _wake(**_kwargs):
         # Wake never persists a seed (models a wake that has not run yet).
         return None
 
     monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
-    monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr)
     monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", _wake)
 
     try:

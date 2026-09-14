@@ -138,6 +138,7 @@ from framework.services.executable_approval import (
     handle_executable_approval_workflow,
 )
 from framework.services.execution_contract import (
+    TERMINAL_DETAIL_KEYS,
     TERMINAL_OUTCOME_BLOCKED,
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
     TERMINAL_OUTCOME_USER_STOPPED,
@@ -2745,6 +2746,9 @@ async def _trigger_agent_background_follow_up(
     """
     if follow_up_prompt is None:
         status = "cancelled" if _is_cancelled_result(result) else ("completed" if success else "failed")
+        incomplete = isinstance(result, dict) and result.get("terminal_outcome") == "incomplete"
+        if incomplete:
+            status = "incomplete"
         follow_up_prompt = (
             f"A non-blocking {role} call you initiated has finished.\n"
             f"- name: {tool_name}\n"
@@ -2758,6 +2762,13 @@ async def _trigger_agent_background_follow_up(
             "Do not re-run work that already succeeded. "
             "Do not dump raw JSON."
         )
+
+        if incomplete and role == "sub-agent":
+            follow_up_prompt += (
+                " This attempt exhausted its execution budget; the task is NOT complete. "
+                "Use message_sub_agent with this task_id and instructions to continue from its saved history. "
+                "Use the returned task_id for subsequent messages. Verify the actual result before claiming completion."
+            )
 
     goal_context = None
     try:
@@ -3216,28 +3227,25 @@ async def _consume_background_runner_events(
                 )
         if event.call_id not in {tool_call_id, root_call_id}:
             continue
-        if event.type == EventType.END and isinstance(event.content, dict):
-            background_result = event.content.get("result")
-            _, metadata_status = terminal_outcome_from_metadata(
-                event.metadata.additional_data if event.metadata else None
-            )
+        if event.type == EventType.ERROR or (event.type == EventType.END and isinstance(event.content, dict)):
+            background_result = event.content if event.type == EventType.ERROR else event.content.get("result")
+            terminal_metadata = event.metadata.additional_data if event.metadata else {}
+            terminal_outcome, metadata_status = terminal_outcome_from_metadata(terminal_metadata)
+            if terminal_outcome is not None:
+                if role == "sub-agent":
+                    background_result = sub_agent_result_for_parent(background_result)
+                background_result = {
+                    **(background_result if isinstance(background_result, dict) else {"result": background_result}),
+                    "terminal_outcome": terminal_outcome,
+                    **{key: terminal_metadata[key] for key in TERMINAL_DETAIL_KEYS if key in terminal_metadata},
+                }
             status = metadata_status or (
                 "failed"
-                if isinstance(background_result, dict) and background_result.get("success") is False
+                if event.type == EventType.ERROR
+                or (isinstance(background_result, dict) and background_result.get("success") is False)
                 else "completed"
             )
-        elif event.type == EventType.ERROR:
-            background_result = event.content
-            status = "failed"
     return background_result, status
-
-
-def _sub_agent_runner(sub_agent: Any, *, message: str, **kwargs: Any) -> Any:
-    """Use the SubAgent tool adapter when present; fall back for protocol fakes in tests."""
-    execute_as_tool = getattr(sub_agent, "execute_as_tool", None)
-    if callable(execute_as_tool):
-        return execute_as_tool(message=message, **kwargs)
-    return sub_agent.run(input=message, **kwargs)
 
 
 def _validate_sub_agent_approval_arguments(
@@ -3368,11 +3376,11 @@ async def _approved_sub_agent_runner(
         else None
     )
     if execution_guard_context is None:
-        async for event in _sub_agent_runner(sub_agent, message=approved_raw_args, **runner_kwargs):
+        async for event in sub_agent.execute_as_tool(message=approved_raw_args, **runner_kwargs):
             yield event
         return
     async with execution_guard_context:
-        async for event in _sub_agent_runner(sub_agent, message=approved_raw_args, **runner_kwargs):
+        async for event in sub_agent.execute_as_tool(message=approved_raw_args, **runner_kwargs):
             yield event
 
 
@@ -3949,8 +3957,7 @@ async def process_sub_agent_job(
                 expected_relationship_fingerprints=expected_relationship_fingerprints,
             )
         else:
-            runner = _sub_agent_runner(
-                sub_agent,
+            runner = sub_agent.execute_as_tool(
                 message=raw_args,
                 **runner_kwargs,
             )

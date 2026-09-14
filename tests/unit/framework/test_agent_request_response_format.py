@@ -141,3 +141,14 @@ def test_runtime_overrides_reject_structured_output_for_unsupported_model(monkey
             model="openai/gpt-5.4",
             response_format=_response_format(),
         )
+
+
+@pytest.mark.parametrize("turns", [30, 100])
+def test_workflow_turn_budget_accepts_and_forwards_raised_limits(turns: int) -> None:
+    assert AgentRequestOptions(maxTurns=turns).to_workflow_api_payload()["maxTurns"] == turns
+
+
+@pytest.mark.parametrize("turns", [0, 101, "30", True])
+def test_workflow_turn_budget_rejects_out_of_bounds_or_non_integer_values(turns) -> None:
+    with pytest.raises(ValidationError):
+        AgentRequestOptions(maxTurns=turns)
