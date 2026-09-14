@@ -26,14 +26,14 @@ def test_monitor_family_separates_background_failure_modes_and_scopes_them_to_th
     ]
     assert len({monitor.managed_id for monitor in monitors}) == 5
     assert monitors[0].query == (
-        'logs("deployment:customer-a service:agentflow-worker env:production status:error")'
-        '.index("*").rollup("count").last("10m") >= 100'
+        'logs("service:agentflow-worker env:production status:error").index("*").rollup("count").last("10m") >= 100'
     )
+    assert "deployment:" not in monitors[0].query
     assert all(
         "deployment:customer-a" in monitor.query
         and "env:production" in monitor.query
         and "service:agentflow-worker" in monitor.query
-        for monitor in monitors
+        for monitor in monitors[1:]
     )
     assert all("deployment:customer-a" in monitor.tags and MANAGED_TAG in monitor.tags for monitor in monitors)
 

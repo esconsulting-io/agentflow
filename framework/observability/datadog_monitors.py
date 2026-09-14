@@ -160,8 +160,10 @@ def background_maintenance_monitors(target: MonitorTarget, *, alert_route: str) 
             identifier="agentflow-background-worker-error-storm",
             name=f"[P1] [{label}] AgentFlow background workers have an error storm",
             monitor_type="log alert",
+            # Application-submitted JSON logs carry service and env, but deployment is
+            # infrastructure metadata and is not reliably attached to each log event.
             query=(
-                f'logs("deployment:{target.deployment} service:{target.service} env:{target.environment} status:error")'
+                f'logs("service:{target.service} env:{target.environment} status:error")'
                 '.index("*")'
                 '.rollup("count").last("10m") >= 100'
             ),
