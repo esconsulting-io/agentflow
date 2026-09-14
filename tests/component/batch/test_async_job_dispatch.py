@@ -947,7 +947,23 @@ async def test_background_runner_treats_success_false_end_payload_as_failure():
 
 
 @pytest.mark.asyncio
-async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload():
+@pytest.mark.parametrize(
+    ("continuation", "policy", "current_approval", "expected_approval"),
+    [
+        (
+            False,
+            None,
+            ApprovalConfig(timeout_seconds=120),
+            ApprovalConfig(timeout_seconds=60, escalate_on_timeout=True),
+        ),
+        (True, None, ApprovalConfig(timeout_seconds=120), ApprovalConfig(timeout_seconds=120)),
+        (True, "always", None, ApprovalConfig()),
+        (True, "never", ApprovalConfig(timeout_seconds=120), None),
+    ],
+)
+async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload(
+    continuation, policy, current_approval, expected_approval
+):
     sub_agent = _sub_agent_entry()
     agent = _FakeAgent(name="MainAgent", tools={}, sub_agents={"MeetingsAgent": sub_agent})
     scoped_history = [{"role": "user", "content": "previous"}]
@@ -965,6 +981,7 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         "scoped_history": scoped_history,
         "depth": 2,
         "initial_seq": 77,
+        "include_reasoning": False,
         "max_tokens": 321,
         "top_p": 0.55,
         "frequency_penalty": -0.25,
@@ -982,8 +999,17 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
             "escalate_on_timeout": True,
         },
     }
+    if continuation:
+        payload["continued_from_task_id"] = "sub_agent_previous"
+        payload["continuation_approval_policy"] = policy
 
     with (
+        patch.object(
+            agent.tool_manager,
+            "get_effective_approval_config",
+            return_value=current_approval,
+            create=True,
+        ),
         patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
         patch(
             "framework.agents.agent_factory.AgentFactory.create_from_db",
@@ -1030,6 +1056,7 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         scoped_history=scoped_history,
         depth=2,
         initial_seq=77,
+        include_reasoning=False,
         model=None,
         temperature=None,
         max_tokens=321,
@@ -1050,7 +1077,7 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
             user_timezone="UTC",
             agent_invocation_mode=AgentInvocationMode.DELEGATED,
         ),
-        approval_config=ApprovalConfig(timeout_seconds=60, escalate_on_timeout=True),
+        approval_config=expected_approval,
         timeout_seconds=BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
     )
     clear_context_mock.assert_called_once()

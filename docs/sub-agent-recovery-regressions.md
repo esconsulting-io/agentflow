@@ -4,6 +4,8 @@ A child that exhausts its turn budget has unfinished work even if its forced wra
 
 `message_sub_agent` can continue completed or incomplete attempts. It preserves the original result and queues one successor with saved scoped history, a fresh turn budget, and a new task ID. Subsequent messages use that ID. Cancelled attempts and ordinary failures are not restarted. Sending to a running attempt acknowledges persistence for its next turn boundary, not that the model has already read the message.
 
+Continuation preserves the original validated handoff arguments. Follow-up text is a persisted parent-message injection consumed at the first turn boundary, including the caller's `continue_after_reply` choice. This supports custom schemas without adding a `message` field they may reject. Each new continuation resolves current agent approval settings with the initiating caller's explicit approval policy; the original queued job retains its dispatch-time approval snapshot.
+
 Turn budgets belong to each execution. The default is 30; workflow `maxTurns` accepts 1–100. Migration 0229 changes existing 10-turn settings and the SQL default to 30, preserving other settings. Downgrade restores the SQL default without rewriting stored choices. Message-count quotas are removed; execution timeouts, concurrency, cancellation, and configured spending controls remain.
 
 ## Authoritative regressions
@@ -17,8 +19,13 @@ Turn budgets belong to each execution. The default is 30; workflow `maxTurns` ac
 | Request, delegated query, and job commit together | PostgreSQL write-failure test | Commit the job separately before the delegated-query write fails |
 | Continuation reserves a disjoint sequence block and preserves display identity | Same PostgreSQL continuation test | Reserve only the request/query slots or omit request display metadata |
 | Raised workflow limit reaches the outgoing request | `test_agent_request_response_format.py` | Restore the old 25-turn ceiling |
+| Custom handoff schemas remain valid and follow-up text is deliverable independently | Same PostgreSQL continuation test, strict custom schema and real pending-message query | Rewrite the original arguments with `message`; approval validation rejects the successor |
+| Continuations use current approval settings while preserving explicit caller overrides | `test_async_job_dispatch.py`: original job versus continuation, default/always/never policy | Reuse the old approval snapshot for continuations; three continuation cases fail |
+| Background execution preserves explicit reasoning visibility | Same persisted dispatch test | Drop `include_reasoning=False` at worker dispatch; outgoing execution options differ |
 
 The first three mutations were executed locally and failed for the intended reasons. The remaining mutations describe the failure each assertion protects; they are not claimed as executed mutation tests.
+
+The three additional mutations from the second audit (custom arguments, stale approval, and reasoning visibility) were also executed and failed for the intended reasons. Existing parent-message turn-loop tests remain authoritative for consuming pending injections; the PostgreSQL test proves that continuation writes the discoverable message atomically, without duplicating those loop tests.
 
 ## Test and implementation cleanup
 

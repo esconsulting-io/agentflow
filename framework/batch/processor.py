@@ -85,6 +85,7 @@ from framework.billing.provider_receipts import (
 )
 from framework.cancellation import OperationCancelled, deregister_call, register_call
 from framework.context.tool_context import (
+    apply_tool_approval_policy,
     build_internal_proxy_principal,
     clear_context,
     current_auth_principal,
@@ -1871,6 +1872,11 @@ async def process_async_job(
             if entry is None or entry.role != ExecutionType.SUB_AGENT:
                 raise ValueError(f"Sub-agent '{tool_name}' not found on parent agent '{parent_agent.name}'")
             sub_agent = entry
+            if "continued_from_task_id" in request_payload:
+                approval_config = apply_tool_approval_policy(
+                    request_payload["continuation_approval_policy"],
+                    parent_agent.tool_manager.get_effective_approval_config(tool_name),
+                )
             scoped_history = request_payload.get("scoped_history")
             if scoped_history is None:
                 scoped_history = []
@@ -1908,6 +1914,11 @@ async def process_async_job(
                 frequency_penalty=request_payload.get("frequency_penalty"),
                 presence_penalty=request_payload.get("presence_penalty"),
                 reasoning=request_payload.get("reasoning"),
+                include_reasoning=(
+                    _optional_bool_from_payload(request_payload["include_reasoning"], "include_reasoning")
+                    if request_payload.get("include_reasoning") is not None
+                    else None
+                ),
                 voice=request_payload.get("voice"),
                 style=request_payload.get("style"),
                 verbosity=request_payload.get("verbosity"),

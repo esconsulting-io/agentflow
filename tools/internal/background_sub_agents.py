@@ -694,7 +694,9 @@ async def message_sub_agent(
     if raw_status not in {"queued", "processing"}:
         from framework.services.sub_agent_continuation import continue_sub_agent
 
-        response = await continue_sub_agent(job=job, config=config, message=message, runtime=runtime)
+        response = await continue_sub_agent(
+            job=job, config=config, message=message, runtime=runtime, continue_after_reply=continue_after_reply
+        )
         response["mode"] = mode
         if mode == "send_and_wait":
             reply = await _wait_for_scoped_reply(

@@ -1,6 +1,6 @@
 """Raise the former ten-turn agent budget to thirty.
 
-Other configured limits, including the explicit unlimited value zero, stay intact.
+Other configured limits, including the explicit no-model budget zero, stay intact.
 """
 
 from alembic import op

@@ -30,6 +30,7 @@ from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import (
     apply_tool_approval_policy,
     get_tenant_id,
+    get_tool_approval_policy,
     is_interactive_client,
 )
 from framework.database.connection import get_current_tenant
@@ -1737,7 +1738,7 @@ class Tool(Executable):
         effective_config: ApprovalConfig | None = (
             self.approval_config if isinstance(approval_config_override, _Sentinel) else approval_config_override
         )
-        return apply_tool_approval_policy(self.name, effective_config)
+        return apply_tool_approval_policy(get_tool_approval_policy(self.name), effective_config)
 
     async def _handle_approval_workflow(
         self,

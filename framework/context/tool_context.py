@@ -520,9 +520,10 @@ def get_tool_approval_policy(tool_name: str) -> str | None:
     return None
 
 
-def apply_tool_approval_policy(tool_name: str, approval_config: ApprovalConfig | None) -> ApprovalConfig | None:
+def apply_tool_approval_policy(policy: str | None, approval_config: ApprovalConfig | None) -> ApprovalConfig | None:
     """Apply request-scoped approval policy to a tool's default/agent config."""
-    policy = get_tool_approval_policy(tool_name)
+    if policy not in {None, "always", "never"}:
+        raise ValueError("Tool approval policy must be 'always', 'never', or None")
     if policy == "never":
         return None
     if policy == "always":

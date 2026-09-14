@@ -6,6 +6,7 @@ from typing import Any
 
 from framework.agents.history_rebuilder import rebuild
 from framework.batch.job_store import JobMetadata, create_job_in_session, sub_agent_async_job_id
+from framework.context.tool_context import get_tool_approval_policy
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
@@ -16,7 +17,12 @@ from framework.utils.datetime_utils import as_utc_naive, utc_now_aware
 
 
 async def continue_sub_agent(
-    *, job: dict[str, Any], config: dict[str, Any], message: str, runtime: ToolRuntimeContext
+    *,
+    job: dict[str, Any],
+    config: dict[str, Any],
+    message: str,
+    runtime: ToolRuntimeContext,
+    continue_after_reply: bool,
 ) -> dict[str, Any]:
     """Preserve the prior terminal attempt; atomically enqueue a fresh, bounded run.
 
@@ -52,9 +58,9 @@ async def continue_sub_agent(
     if previous_request is None or not isinstance(previous_request.input_data, dict):
         raise ToolError("Cannot continue sub-agent: saved execution request arguments are missing.")
     tool_args = dict(previous_request.input_data)
+    # Keep the handoff schema intact. The follow-up uses the same first-turn
+    # injection path as messages sent while the child is already running.
     started_at = utc_now_aware()
-    tool_args["message"] = message
-    tool_args["blocking"] = False
     resumed_config = {
         **config,
         "tool_call_id": call_id,
@@ -64,6 +70,7 @@ async def continue_sub_agent(
         "raw_args": json.dumps(tool_args),
         "scoped_history": history,
         "continued_from_task_id": previous_task_id,
+        "continuation_approval_policy": get_tool_approval_policy(config["tool_name"]),
         "skip_initial_pending_injection_check": False,
         "user_turn_started_at": started_at.isoformat(),
     }
@@ -112,6 +119,11 @@ async def continue_sub_agent(
                 root_call_id=runtime.execution.root_call_id,
                 part_type="user",
                 content=message,
+                extra_metadata={
+                    "injected": True,
+                    "message_kind": "parent_agent_message",
+                    "continue_after_reply": continue_after_reply,
+                },
                 seq=seq + 1,
                 started_at=as_utc_naive(started_at),
             ),
