@@ -41,3 +41,11 @@ jobs:
           # Strategy, models, retries, and timeouts intentionally inherit the
           # action's defaults so measured improvements flow through upgrades.
           max_cost_usd: "0.25"
+
+      - name: Preserve review findings
+        uses: actions/upload-artifact@v4
+        with:
+          name: code-review-findings
+          path: .review/findings.json
+          include-hidden-files: true
+          if-no-files-found: error
