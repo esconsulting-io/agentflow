@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
 import importlib
+import uuid
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
@@ -16,6 +17,7 @@ from framework.budget.funder_delivery import fence_from_row
 from framework.budget.funder_runtime import load_runtime_fence
 from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
 from framework.budget.providers import tenant_budget_context
+from framework.database.migration_models import PersistenceOutbox
 from framework.workers import funder_recovery_worker as worker
 from tests.integration.test_funder_cutover import cutover_stack, historical_event
 
@@ -34,12 +36,27 @@ async def test_worker_initializes_existing_spend_then_recovers_without_reset(mon
             subject_key=canonical_budget_subject_key(tenant_budget_context("es268-disposable")),
         )
         await historical_event(sessions, fence, "0.630000001")
+        # Terminal pre-contract receipts used to block activation forever. Their
+        # untrusted amounts must not become spend or reset recorded history.
+        async with sessions() as session:
+            await session.execute(
+                sa.insert(PersistenceOutbox).values(
+                    handler="record_llm_usage",
+                    payload={"usage_event_key": uuid.uuid4().hex, "total_cost_usd": "999"},
+                    attempts=376,
+                    last_error="terminal: Legacy LLM usage requires operator reconciliation",
+                    next_retry_at=sa.text("'infinity'::timestamptz"),
+                )
+            )
+            await session.commit()
+            original = await session.scalar(sa.text("SELECT to_jsonb(o) FROM persistence_outbox o"))
         # Normal migration, not a separate activation/provisioning script.
         async with database.begin() as conn:
 
             def upgrade(sync):
                 with Operations.context(MigrationContext.configure(sync)):
                     importlib.import_module("migrations.versions.0227_reconciliation_recovery_role").upgrade()
+                    importlib.import_module("migrations.versions.0230_archive_legacy_usage").upgrade()
 
             await conn.run_sync(upgrade)
             await conn.run_sync(upgrade)
@@ -48,6 +65,8 @@ async def test_worker_initializes_existing_spend_then_recovers_without_reset(mon
             await session.commit()
             before = await session.scalar(sa.text("SELECT to_jsonb(u) FROM llm_usage_events u"))
             assert await session.scalar(sa.text("SELECT count(*) FROM funder_authorities")) == 0
+            assert await session.scalar(sa.text("SELECT count(*) FROM persistence_outbox")) == 0
+            assert await session.scalar(sa.text("SELECT source_row FROM legacy_usage_outbox_archive")) == original
         monkeypatch.setattr(worker, "get_async_session", sessions)
         token = worker._authority.set(authority)
         real_rebuild = funder_rebuild.rebuild_funder
