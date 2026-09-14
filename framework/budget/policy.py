@@ -125,12 +125,16 @@ class BudgetPolicyDocument(BaseModel):
 
 
 def require_single_funder_policy(document: BudgetPolicyDocument) -> None:
-    """Never silently discard guardrails during single-funder activation."""
+    """User limits constrain the actor; they do not introduce another funder.
 
-    if document.user_budget_enabled or document.counter_rules:
+    Admission verifies user exposure against the durable attempt journal before
+    granting provider permission. Additional dimension rules remain unsupported.
+    """
+
+    if document.counter_rules:
         raise ValueError(
             "Redis chat admission currently supports one primary funder only; "
-            "policies with enabled user budgets or additional counter rules cannot be activated"
+            "policies with additional counter rules cannot be activated"
         )
 
 

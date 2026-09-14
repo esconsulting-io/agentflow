@@ -85,6 +85,14 @@ async def ensure_budget_policy_in_session(
 ) -> ActiveBudgetPolicy:
     """Provision a registered template once during bootstrap or admin access."""
 
+    if policy_id == "default":
+        saved_cap = await session.scalar(
+            sa.text("SELECT monthly_budget_usd FROM tenant_config WHERE id='00000000-0000-0000-0000-000000000001'")
+        )
+        if saved_cap is not None:
+            default_document = BudgetPolicyDocument.model_validate(
+                {**default_document.model_dump(), "monthly_cap_usd": saved_cap}
+            )
     serialized = _serialize_budget_policy(default_document)
     digest = hashlib.sha256(serialized.encode()).hexdigest()
     await session.execute(

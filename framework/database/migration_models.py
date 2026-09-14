@@ -90,6 +90,13 @@ provider_attempt_evidence = sa.Table(
         "budget_period_start",
         "attempt_id",
     ),
+    Index(
+        "provider_attempt_human_budget_idx",
+        "tenant_name",
+        "budget_period_start",
+        sa.text("(evidence #>> '{dispatch_evidence,funding,user_id}')"),
+        postgresql_where=sa.text("evidence #>> '{dispatch_evidence,funding,principal_type}'='human'"),
+    ),
 )
 provider_attempt_transitions = sa.Table(
     "provider_attempt_transitions",

@@ -17,7 +17,7 @@ from tests.integration.test_funder_recovery import recovery_stack
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
-async def prepared(context, *, ceiling=Decimal("1"), conservative=True):
+async def prepared(context, *, ceiling=Decimal("1"), conservative=True, dispatchable=False):
     now = datetime.now(timezone.utc)
     snapshot = AttemptPriceSnapshot(
         provider="openai",
@@ -46,7 +46,7 @@ async def prepared(context, *, ceiling=Decimal("1"), conservative=True):
         tenant_id="es268-disposable",
         usage_event_key=uuid.uuid4().hex,
         budget_reservation_release=None,
-        dispatchable=False,
+        dispatchable=dispatchable,
         dispatch_evidence={
             "funding": AttemptFundingEvidence(
                 tenant_id="es268-disposable", captured_at=now, context=context, user_id="qa", principal_type="human"
