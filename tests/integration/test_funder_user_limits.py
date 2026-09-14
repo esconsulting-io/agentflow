@@ -2,7 +2,11 @@
 
 import asyncio
 from decimal import Decimal
+import importlib
+import uuid
 
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
@@ -16,6 +20,134 @@ from tests.integration.test_funder_cutover import cutover_stack, historical_even
 from tests.integration.test_funder_recovery import recovery_stack
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+
+async def test_cutoff_never_exempts_already_enrolled_unresolved_calls(monkeypatch):
+    from framework.budget.funder_delivery import enroll_funder_attempt_in_session
+
+    async with recovery_stack(monkeypatch, user_cap=Decimal("1"), legacy_cutoff=False) as (
+        sessions,
+        database,
+        context,
+        fence,
+        authority,
+    ):
+        bound = await prepared(context, dispatchable=True)
+        async with sessions() as session:
+            digest = await enroll_funder_attempt_in_session(
+                session, tenant_id=bound.tenant_id, attempt_id=uuid.UUID(bound.attempt_id), fence=fence
+            )
+            await session.commit()
+        await authority.reserve(fence, uuid.UUID(bound.attempt_id), digest, Decimal("1"))
+        await prepared(context, dispatchable=True)
+        async with database.begin() as connection:
+
+            def upgrade(sync):
+                with Operations.context(MigrationContext.configure(sync)):
+                    importlib.import_module("migrations.versions.0231_legacy_attempt_cutoff").upgrade()
+
+            await connection.run_sync(upgrade)
+        async with sessions() as session:
+            assert await session.scalar(sa.text("SELECT count(*) FROM legacy_attempt_cutoff")) == 1
+            assert (
+                await session.scalar(
+                    sa.text("SELECT count(*) FROM legacy_attempt_cutoff WHERE attempt_id=:id"), {"id": bound.attempt_id}
+                )
+                == 0
+            )
+        denied = await prepared(context)
+        with pytest.raises(ReservationDenied, match="user_capacity"):
+            await admit_prepared_attempt(sessions, authority, denied, fence)
+        assert (await authority.read(fence)).reserved_usd == Decimal("1")
+
+
+async def test_legacy_cutoff_allows_chat_but_preserves_user_cap_and_settlement(monkeypatch):
+    from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
+    from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
+    from framework.budget.funder_delivery import fence_from_row
+    from framework.budget.funder_reconciliation import reconcile_due_funders
+    from tests.integration.test_durable_attempt_evidence import record
+
+    async with cutover_stack(monkeypatch, user_cap=Decimal("1"), legacy_cutoff=False) as (
+        sessions,
+        database,
+        context,
+        fence,
+        authority,
+    ):
+        await historical_event(sessions, fence, "0.50", user_id="qa")
+        old = await prepared(context, dispatchable=True)
+        async with database.begin() as connection:
+            await connection.run_sync(UserBudgetConfig.__table__.create)
+
+            def upgrade(sync):
+                with Operations.context(MigrationContext.configure(sync)):
+                    importlib.import_module("migrations.versions.0231_legacy_attempt_cutoff").upgrade()
+
+            await connection.run_sync(upgrade)
+        target = await cutover_funder(
+            sessions, authority, fence, actor="qa", reason="legacy exposure accepted", writers_quiesced=True
+        )
+        first = await prepared(context, ceiling=Decimal("0.50"))
+        await admit_prepared_attempt(sessions, authority, first, target)
+        assert (await authority.read(target)).reserved_usd == Decimal("0.50")
+        await record(first)
+        await deliver_funder_events(sessions, authority, tenant_id="es268-disposable")
+        assert (await authority.read(target)).settled_usd == Decimal("0.75")
+        denied = await prepared(context, ceiling=Decimal("0.26"))
+        with pytest.raises(ReservationDenied, match="user_capacity"):
+            await admit_prepared_attempt(sessions, authority, denied, target)
+        await deliver_funder_events(sessions, authority, tenant_id="es268-disposable")
+        await reconcile_due_funders(sessions, authority)
+        state = await authority.read(target)
+        assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (Decimal("0.75"), 0, 0)
+        async with sessions() as session:
+            assert await session.scalar(sa.text("SELECT count(*) FROM legacy_attempt_cutoff")) == 1
+            assert (
+                await session.scalar(
+                    sa.text("SELECT phase FROM provider_attempt_evidence WHERE attempt_id=:id"), {"id": old.attempt_id}
+                )
+                == "dispatchable"
+            )
+            for statement in (
+                "DELETE FROM legacy_attempt_cutoff",
+                "INSERT INTO legacy_attempt_cutoff SELECT * FROM legacy_attempt_cutoff",
+                "UPDATE legacy_attempt_cutoff SET accepted_at=now()",
+            ):
+                with pytest.raises(sa.exc.DBAPIError, match="append-only"):
+                    await session.execute(sa.text(statement))
+                await session.rollback()
+            with pytest.raises(sa.exc.DBAPIError, match="cannot enter new funder accounting"):
+                await session.execute(
+                    sa.text("""
+                    INSERT INTO funder_attempt_bindings
+                        (attempt_id,subject_key,period_start,generation,evidence_digest,ceiling_usd)
+                    SELECT :old,subject_key,period_start,generation,evidence_digest,ceiling_usd
+                    FROM funder_attempt_bindings WHERE attempt_id=:new
+                """),
+                    {"old": old.attempt_id, "new": first.attempt_id},
+                )
+            await session.rollback()
+        # A late real receipt is still counted once, not discarded or counted
+        # both as a legacy charge and an enrolled settlement.
+        await record(old)
+        async with sessions() as session:
+            payloads = (await session.execute(sa.text("SELECT payload FROM persistence_outbox"))).scalars().all()
+            for payload in payloads:
+                event = LlmUsageOutboxPayload.decode(payload)
+                assert await insert_llm_usage_event_in_session(session, event)
+                assert not await insert_llm_usage_event_in_session(session, event)
+            await session.execute(sa.text("DELETE FROM persistence_outbox"))
+            await session.commit()
+        assert await reconcile_due_funders(sessions, authority) == {"checkpointed": 1}
+        assert await reconcile_due_funders(sessions, authority) == {"recovered": 1}
+        async with sessions() as session:
+            row = (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().one()
+        recovered = fence_from_row(row)
+        assert (await authority.read(recovered)).settled_usd == Decimal("1.00")
+        assert await record(old)
+        await reconcile_due_funders(sessions, authority)
+        assert (await authority.read(recovered)).settled_usd == Decimal("1.00")
 
 
 async def test_workspace_cap_still_denies_when_user_has_headroom(monkeypatch):

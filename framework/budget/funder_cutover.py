@@ -20,8 +20,9 @@ async def legacy_snapshot_in_session(
     """Called under the authority row lock; mutation triggers serialize with it.
 
     Only unenrolled history is included. New enrolled attempts remain entirely
-    in the existing delivery/rebuild protocol. An unresolved historical call has
-    no trustworthy terminal charge and cannot be silently turned into headroom.
+    in the existing delivery/rebuild protocol. Migration 0231 records the fixed
+    cohort whose historical unknown exposure was explicitly accepted. All other
+    unresolved calls still fail closed. Recorded charges are never excluded.
     """
     params = {"tenant": tenant, "subject": subject, "period": period, "unscoped": include_unscoped}
     unresolved = await session.scalar(
@@ -31,6 +32,7 @@ async def legacy_snapshot_in_session(
                 AND (p.budget_subject_key=:subject OR (:unscoped AND p.budget_subject_key IS NULL))
                 AND coalesce(p.budget_period_start,date_trunc('month',p.created_at AT TIME ZONE 'UTC')::date)=:period
                 AND NOT EXISTS(SELECT 1 FROM funder_attempt_bindings b WHERE b.attempt_id=p.attempt_id)
+                AND NOT EXISTS(SELECT 1 FROM legacy_attempt_cutoff c WHERE c.attempt_id=p.attempt_id)
                 AND (p.phase IN ('dispatchable','unknown') OR (p.phase='settled' AND NOT EXISTS(
                     SELECT 1 FROM llm_usage_events u WHERE u.provider_attempt_id=p.attempt_id))))
     """),

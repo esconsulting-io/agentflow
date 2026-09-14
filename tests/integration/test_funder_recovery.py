@@ -192,8 +192,8 @@ async def test_committed_outcome_reaches_redis_once_and_rebuild_preserves_unknow
 
 
 @asynccontextmanager
-async def recovery_stack(monkeypatch, *, user_cap=None):
-    async with isolated_attempts(monkeypatch, pool_size=2) as (sessions, database):
+async def recovery_stack(monkeypatch, *, user_cap=None, legacy_cutoff=True):
+    async with isolated_attempts(monkeypatch, pool_size=2, legacy_cutoff=legacy_cutoff) as (sessions, database):
         from framework.budget.policy import BudgetPolicyDocument
         from framework.budget.policy_store import ensure_budget_policy_in_session
         from framework.database.migration_models import BudgetPolicyActive, BudgetPolicyVersion, UserBudgetConfig

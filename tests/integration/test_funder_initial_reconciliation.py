@@ -19,23 +19,42 @@ from framework.budget.identity import TenantShardIdentity, canonical_budget_subj
 from framework.budget.providers import tenant_budget_context
 from framework.database.migration_models import PersistenceOutbox
 from framework.workers import funder_recovery_worker as worker
+from tests.integration.test_funder_admission import prepared
 from tests.integration.test_funder_cutover import cutover_stack, historical_event
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 @pytest.mark.parametrize("interrupted", [False, True])
-async def test_worker_initializes_existing_spend_then_recovers_without_reset(monkeypatch, interrupted):
+@pytest.mark.parametrize("legacy_phase", ["dispatchable", "unknown", "settled"])
+async def test_worker_initializes_existing_spend_then_recovers_without_reset(monkeypatch, interrupted, legacy_phase):
+    from framework.billing.provider_dispatch_attempt import record_provider_dispatch_unknown
     from framework.budget import funder_rebuild
+    from tests.integration.test_durable_attempt_evidence import record
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "dev-next")
-    async with cutover_stack(monkeypatch) as (sessions, database, _, fence, authority):
+    monkeypatch.setattr(config, "AGENTFLOW_INSTALLATION_ID", "local-development")
+    async with cutover_stack(monkeypatch, legacy_cutoff=False) as (sessions, database, _, fence, authority):
         fence = replace(
             fence,
             shard=TenantShardIdentity.from_tenant_database(environment="dev-next", tenant_database="es268-disposable"),
             subject_key=canonical_budget_subject_key(tenant_budget_context("es268-disposable")),
         )
         await historical_event(sessions, fence, "0.630000001")
+        # Populated deployments also have retained calls with no final usage.
+        # Daily/hourly reporting works despite these; enrollment used to fail.
+        historical_attempt = await prepared(tenant_budget_context("es268-disposable"), dispatchable=True)
+        if legacy_phase == "unknown":
+            await record_provider_dispatch_unknown(historical_attempt, reason="historical timeout")
+        elif legacy_phase == "settled":
+            await record(historical_attempt)
+            # Reproduce terminal evidence whose usage receipt never persisted.
+            async with sessions() as session:
+                await session.execute(
+                    sa.text("DELETE FROM persistence_outbox WHERE usage_event_key=:key"),
+                    {"key": historical_attempt.usage_event_key},
+                )
+                await session.commit()
         # Terminal pre-contract receipts used to block activation forever. Their
         # untrusted amounts must not become spend or reset recorded history.
         async with sessions() as session:
@@ -60,6 +79,12 @@ async def test_worker_initializes_existing_spend_then_recovers_without_reset(mon
 
             await conn.run_sync(upgrade)
             await conn.run_sync(upgrade)
+
+            def cutoff(sync):
+                with Operations.context(MigrationContext.configure(sync)):
+                    importlib.import_module("migrations.versions.0231_legacy_attempt_cutoff").upgrade()
+
+            await conn.run_sync(cutoff)
         async with sessions() as session:
             await session.execute(sa.text("UPDATE llm_usage_events SET budget_subject_key=NULL"))
             await session.commit()
@@ -67,6 +92,9 @@ async def test_worker_initializes_existing_spend_then_recovers_without_reset(mon
             assert await session.scalar(sa.text("SELECT count(*) FROM funder_authorities")) == 0
             assert await session.scalar(sa.text("SELECT count(*) FROM persistence_outbox")) == 0
             assert await session.scalar(sa.text("SELECT source_row FROM legacy_usage_outbox_archive")) == original
+            assert await session.scalar(sa.text("SELECT attempt_id FROM legacy_attempt_cutoff")) == uuid.UUID(
+                str(historical_attempt.attempt_id)
+            )
         monkeypatch.setattr(worker, "get_async_session", sessions)
         token = worker._authority.set(authority)
         real_rebuild = funder_rebuild.rebuild_funder

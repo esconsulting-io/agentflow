@@ -71,6 +71,7 @@ async def require_user_admission_in_session(
                     AND p.evidence #>> '{dispatch_evidence,funding,user_id}'=:user
                     AND p.evidence #>> '{dispatch_evidence,funding,principal_type}'='human'
                     AND NOT EXISTS (SELECT 1 FROM funder_attempt_bindings b WHERE b.attempt_id=p.attempt_id)
+                    AND NOT EXISTS (SELECT 1 FROM legacy_attempt_cutoff c WHERE c.attempt_id=p.attempt_id)
                     AND (p.phase IN ('dispatchable','unknown') OR (p.phase='settled' AND NOT EXISTS (
                         SELECT 1 FROM llm_usage_events u WHERE u.provider_attempt_id=p.attempt_id)))
             ) THEN NULL ELSE coalesce(sum(amount), 0) END FROM (

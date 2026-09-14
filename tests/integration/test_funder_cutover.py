@@ -21,8 +21,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 @asynccontextmanager
-async def cutover_stack(monkeypatch, *, user_cap=None):
-    async with isolated_attempts(monkeypatch) as (sessions, database):
+async def cutover_stack(monkeypatch, *, user_cap=None, legacy_cutoff=True):
+    async with isolated_attempts(monkeypatch, legacy_cutoff=legacy_cutoff) as (sessions, database):
         from framework.budget.policy import BudgetPolicyDocument
         from framework.budget.policy_store import ensure_budget_policy_in_session
 
