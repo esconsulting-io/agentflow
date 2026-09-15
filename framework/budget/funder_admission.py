@@ -166,7 +166,8 @@ async def admit_prepared_attempt(
     fence: FunderFence,
     *,
     enforce: bool = True,
-) -> None:
+) -> bool:
+    """Return whether Redis admission succeeded, not whether settlement is complete."""
     try:
         await _admit_prepared_attempt(sessions, authority, attempt, fence, enforce=enforce)
     except AuthorityConflict:
@@ -176,6 +177,7 @@ async def admit_prepared_attempt(
             raise
         log_unenforced_budget(tenant_id=attempt.tenant_id, attempt_id=attempt.attempt_id, reason=str(exc))
         await claim_unenforced_attempt(sessions, attempt)
+        return False
     else:
         if not enforce:
             logger.info(
@@ -188,6 +190,7 @@ async def admit_prepared_attempt(
                     "enforced": False,
                 },
             )
+        return True
 
 
 async def _admit_prepared_attempt(

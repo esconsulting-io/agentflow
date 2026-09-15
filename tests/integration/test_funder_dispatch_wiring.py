@@ -70,6 +70,7 @@ async def test_chat_service_checks_real_admission_before_provider_sdk(
     class ProviderBoundaryReached(Exception):
         pass
 
+    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
         monkeypatch.setattr(funder_runtime, "_authority", authority)
@@ -213,8 +214,28 @@ async def test_chat_service_checks_real_admission_before_provider_sdk(
             use_default_image_token_count=True,
         )
 
+        # Both SDK surfaces must keep dispatching and reserving above the cap
+        # when the rollout switch is disabled, including streamed continuations.
+        async with sessions() as session:
+            change = await prepare_funder_policy_change_in_session(
+                session, previous=fence, cap_usd=Decimal("0"), actor="qa", reason="unenforced over-cap dispatch"
+            )
+            await session.commit()
+        fence = await deliver_funder_policy_change(sessions, authority, change_id=change)
+        monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", False)
+        with pytest.raises(ProviderBoundaryReached):
+            await chat()
+        assert provider.await_count == 2
+        assert (await authority.read(fence)).reserved_usd == state.reserved_usd * 2
+        async with sessions() as session:
+            assert (
+                await session.scalar(sa.text("SELECT count(*) FROM provider_attempt_evidence WHERE phase='rejected'"))
+                == 1
+            )
+
 
 async def test_enabled_dispatch_requires_tenant_before_any_accounting_or_provider_call(monkeypatch):
+    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     with pytest.raises(llm.BudgetEnforcementUnavailable, match="requires a tenant"):
         await llm.arm_provider_dispatch_accounting(
             tenant_id=None,
@@ -228,6 +249,7 @@ async def test_enabled_dispatch_requires_tenant_before_any_accounting_or_provide
 async def test_failed_input_estimate_never_creates_attempt_or_hold(monkeypatch, token_result):
     from framework.budget import funder_runtime
 
+    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
         monkeypatch.setattr(funder_runtime, "_authority", authority)
@@ -256,6 +278,7 @@ async def test_failed_input_estimate_never_creates_attempt_or_hold(monkeypatch, 
 async def test_dispatch_gate_denies_then_allows_after_cap_increase_without_resetting_hold(monkeypatch):
     from framework.budget import funder_runtime
 
+    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
@@ -304,6 +327,7 @@ async def test_dispatch_gate_denies_then_allows_after_cap_increase_without_reset
 async def test_enabled_dispatch_does_not_fall_back_when_runtime_authority_is_missing(monkeypatch):
     from framework.budget import funder_runtime
 
+    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     async with recovery_stack(monkeypatch) as (sessions, _, context, _, _):
         monkeypatch.setattr(funder_runtime, "_authority", None)
         with pytest.raises(llm.BudgetEnforcementUnavailable):
@@ -325,6 +349,7 @@ async def test_concurrent_pooled_chats_share_one_cap_without_blocking_independen
     from framework.budget.funder_rebuild import initialize_funder
     from framework.budget.identity import canonical_budget_subject_key
 
+    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     async with recovery_stack(monkeypatch) as (sessions, _, independent, independent_fence, authority):
         monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
         hq = BudgetSubject(provider="xplor", subjectType="hq_pool", subjectId=uuid.uuid4().hex)

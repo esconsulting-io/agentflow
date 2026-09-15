@@ -483,8 +483,18 @@ jobs:
 
   test-serial:
     needs: lockfiles
-    name: test / database-security
+    name: test / database-security ${{ matrix.shard_number }}
     runs-on: ubicloud-standard-2
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard_index: 0
+            shard_number: 1
+          - shard_index: 1
+            shard_number: 2
+          - shard_index: 2
+            shard_number: 3
     permissions:
       contents: read
     env:
@@ -613,15 +623,17 @@ jobs:
           DEV_AUTH_BYPASS: "true"
           CI_TEST_SHARD: serial
           CI_UNIT_SHARD_TOTAL: 2
-          CI_REPORT_DIR: test-reports/serial
+          CI_SERIAL_SHARD_INDEX: ${{ matrix.shard_index }}
+          CI_SERIAL_SHARD_TOTAL: 3
+          CI_REPORT_DIR: test-reports/serial-${{ matrix.shard_number }}
         run: uv run bash scripts/run_ci_tests.sh
 
       - name: Upload serial shard reports
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ci-test-reports-serial
-          path: test-reports/serial
+          name: ci-test-reports-serial-${{ matrix.shard_number }}
+          path: test-reports/serial-${{ matrix.shard_number }}
           if-no-files-found: warn
           include-hidden-files: true
           retention-days: 14
@@ -708,8 +720,8 @@ jobs:
           set -euo pipefail
 
           mapfile -t junit_reports < <(find test-reports/shards -name pytest-junit.xml -type f | sort)
-          if (( ${#junit_reports[@]} != 3 )); then
-            echo "::error::Expected 3 JUnit reports, found ${#junit_reports[@]}."
+          if (( ${#junit_reports[@]} != 5 )); then
+            echo "::error::Expected 5 JUnit reports (2 unit, 3 database/security), found ${#junit_reports[@]}."
             exit 1
           fi
 
