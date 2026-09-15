@@ -4044,6 +4044,17 @@ class LegacyUsageOutboxArchive(Base):
     source_row = Column(JSONB, nullable=False)
 
 
+class LegacyEstimateConflictArchive(Base):
+    """Fixed historical synthetic-estimate conflicts; evidence only, never replayed."""
+
+    __tablename__ = "legacy_estimate_conflict_archive"
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
+    archived_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    source_row = Column(JSONB, nullable=False)
+    durable_row = Column(JSONB, nullable=False)
+
+
 class PersistenceOutbox(Base):
     """Durable retry intent for asynchronous persistence handlers."""
 
