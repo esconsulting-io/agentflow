@@ -348,11 +348,24 @@ async def deliver_funder_events(
             else:
                 await authority.release(fence, row["attempt_id"], row["evidence_digest"], row["outcome_digest"])
             succeeded.append(row["event_id"])
+            logger.info(
+                "Funder outcome applied to Redis; durable delivery acknowledgement follows",
+                event="funder_redis_outcome_applied",
+                data={
+                    "tenant_id": tenant_id,
+                    "attempt_id": str(row["attempt_id"]),
+                    "event_id": str(row["event_id"]),
+                    "generation": str(fence.generation),
+                    "kind": row["kind"],
+                    "budget_charge_usd": str(row["budget_charge_usd"]),
+                },
+            )
         except AuthorityUnavailable as exc:
             # Preserve the immutable event and its reservation on any outage or
             # conflict. Operators see the retained backlog; never invent zero.
             logger.warning(
                 "Funder delivery retained for retry",
+                event="funder_redis_outcome_unavailable",
                 data={"tenant": tenant_id, "event_id": str(row["event_id"]), "reason": str(exc)},
             )
     async with bounded_session(sessions) as session:
