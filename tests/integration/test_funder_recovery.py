@@ -226,9 +226,22 @@ async def recovery_stack(monkeypatch, *, user_cap=None, legacy_cutoff=True):
         async with FunderRedisAuthority.connect(os.environ["BUDGET_TEST_REDIS_URL"], max_connections=2) as authority:
             try:
                 await initialize_funder(sessions, authority, fence, actor="qa", reason="disposable fixture")
+                from framework.budget.user_reconciliation import reconcile_users
+
+                await reconcile_users(
+                    sessions,
+                    authority,
+                    tenant_id="es268-disposable",
+                    shard=fence.shard,
+                    period_start=fence.period_start,
+                )
                 yield sessions, database, context, fence, authority
             finally:
                 keys = [key async for key in authority.redis.scan_iter(match=f"{fence.prefix}:*")]
+                from framework.budget.user_redis import UserCounter
+
+                prefix = UserCounter(fence.shard, fence.period_start, "baseline").prefix
+                keys += [key async for key in authority.redis.scan_iter(match=prefix + ":*")]
                 if keys:
                     await authority.redis.delete(*keys)
 
@@ -241,6 +254,16 @@ async def enroll(sessions, authority, fence, context):
         )
         await session.commit()
     await authority.reserve(fence, uuid.UUID(attempt.attempt_id), digest, Decimal("1"))
+    from framework.budget.user_redis import UserCounter, UserRedisCounter
+
+    await UserRedisCounter(authority.redis).reserve(
+        UserCounter(fence.shard, fence.period_start, "qa"),
+        uuid.UUID(attempt.attempt_id),
+        digest,
+        Decimal("1"),
+        Decimal("1000"),
+        enforce=False,
+    )
     return attempt
 
 

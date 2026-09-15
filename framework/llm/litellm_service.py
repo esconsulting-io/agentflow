@@ -2663,6 +2663,11 @@ async def _record_failed_provider_attempt(
     resolved_model_name: str | None = None,
     served_model_name: str | None = None,
 ) -> bool:
+    if not provider_started and provider_dispatch_attempt is None:
+        # Preparation/admission failed before the caller obtained an attempt.
+        # There is no provider receipt to persist. Admission owns any prepared
+        # attempt's rejection; a synthetic usage row would conflict with it.
+        return False
     metadata = {
         "operation": operation,
         "stream": stream,

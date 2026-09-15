@@ -5,7 +5,7 @@ from collections.abc import Callable, Collection
 from contextvars import ContextVar
 from typing import Any
 
-from framework.budget.funder_authority import FunderRedisAuthority
+from framework.budget.funder_authority import AuthorityUnavailable, FunderRedisAuthority
 from framework.budget.funder_delivery import deliver_funder_events, recover_funder_reservations
 from framework.budget.funder_enrollment import reconcile_missing_tenant_budget
 from framework.budget.funder_policy_changes import deliver_due_policy_changes
@@ -28,11 +28,79 @@ async def _recover(tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _deliver(tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
+    await _users(tenant_id, only_missing=True)
     count = await deliver_funder_events(get_async_session, _authority.get(), tenant_id=tenant_id)
     return {"delivered": count}
 
 
+async def _users(tenant_id: str, *, only_missing: bool = False) -> bool:
+    from datetime import datetime, timezone
+
+    import sqlalchemy as sa
+
+    from config import settings as config
+    from framework.budget.funder_delivery import bounded_session
+    from framework.budget.identity import TenantShardIdentity
+    from framework.budget.user_reconciliation import reconcile_users
+    from framework.budget.user_redis import UserCounter, UserRedisCounter
+
+    shard = TenantShardIdentity.from_tenant_database(
+        environment=config.settings.ENVIRONMENT,
+        tenant_database=tenant_id,
+    )
+    period = datetime.now(timezone.utc).date().replace(day=1)
+    try:
+        async with bounded_session(get_async_session) as session:
+            pending_periods = (
+                (
+                    await session.execute(
+                        sa.text("""
+                SELECT DISTINCT b.period_start FROM funder_delivery_events e
+                JOIN funder_attempt_bindings b USING(attempt_id)
+                JOIN funder_authorities a USING(subject_key,period_start)
+                WHERE a.tenant_name=:tenant AND a.status='active'
+                    AND e.delivered_generation IS NULL AND e.sequence>a.replay_cutoff
+                ORDER BY b.period_start DESC LIMIT 12
+            """),
+                        {"tenant": tenant_id},
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        recovered = True
+        for target in sorted(set(pending_periods) | {period}):
+            counter = UserCounter(shard, target, "baseline")
+            if only_missing:
+                try:
+                    await UserRedisCounter(_authority.get().redis).read(counter)
+                    if not await _authority.get().redis.hget(counter.prefix + ":recovery", "requested"):
+                        continue
+                except AuthorityUnavailable:
+                    pass
+            recovered = (
+                await reconcile_users(
+                    get_async_session,
+                    _authority.get(),
+                    tenant_id=tenant_id,
+                    shard=shard,
+                    period_start=target,
+                )
+                and recovered
+            )
+        return recovered
+    except Exception:
+        logger.error(
+            "User Redis recovery unavailable; funder recovery continues",
+            event="user_budget_redis_reconciliation_unavailable",
+            data={"tenant_id": tenant_id},
+            exc_info=True,
+        )
+        return False
+
+
 async def _reconcile(_tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
+    users = await _users(_tenant_id)
     try:
         async with asyncio.timeout(10):
             enrollment = await reconcile_missing_tenant_budget(get_async_session, _authority.get())
@@ -45,6 +113,7 @@ async def _reconcile(_tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]
     rollover = await roll_over_due_funders(get_async_session, _authority.get())
     return {
         "enrollment": enrollment,
+        "users": users,
         "rollover": rollover,
         "reconciliation": await reconcile_due_funders(get_async_session, _authority.get()),
     }

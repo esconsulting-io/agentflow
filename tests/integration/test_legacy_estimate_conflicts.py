@@ -20,6 +20,8 @@ from framework.budget.funder_authority import AuthorityUnavailable
 from framework.budget.funder_delivery import deliver_funder_events, fence_from_row
 from framework.budget.funder_enrollment import reconcile_missing_tenant_budget
 from framework.budget.providers import tenant_budget_context
+from framework.budget.user_reconciliation import reconcile_users
+from framework.budget.user_redis import UserCounter
 from framework.database.migration_models import LLMUsageEvent, PersistenceOutbox
 from tests.integration.test_durable_attempt_evidence import arm, isolated_attempts, record, scope
 from tests.integration.test_funder_admission import prepared
@@ -134,6 +136,13 @@ async def test_parked_estimate_no_longer_blocks_enrollment_and_saved_outcome_is_
         assert current == "initialized"
         assert await reconcile_missing_tenant_budget(sessions, authority) == "existing"
         assert (await authority.read(fence)).settled_usd == 0
+        assert await reconcile_users(
+            sessions,
+            authority,
+            tenant_id="es268-disposable",
+            shard=fence.shard,
+            period_start=fence.period_start,
+        )
         # A subsequent paid call uses the normal hold and exactly-once settlement.
         attempt = await prepared(tenant_budget_context("es268-disposable"))
         await admit_prepared_attempt(sessions, authority, attempt, fence)
@@ -146,6 +155,10 @@ async def test_parked_estimate_no_longer_blocks_enrollment_and_saved_outcome_is_
         keys = [key async for key in authority.redis.scan_iter(match=f"{fence.prefix}:*")]
         if keys:
             await authority.redis.delete(*keys)
+        user_prefix = UserCounter(fence.shard, fence.period_start, "baseline").prefix
+        user_keys = [key async for key in authority.redis.scan_iter(match=user_prefix + ":*")]
+        if user_keys:
+            await authority.redis.delete(*user_keys)
 
 
 @pytest.mark.parametrize(

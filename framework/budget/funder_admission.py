@@ -1,6 +1,7 @@
 """One provider permission per prepared attempt, with no SQL lease during Redis I/O."""
 
 import asyncio
+from decimal import Decimal
 import uuid
 
 import sqlalchemy as sa
@@ -22,7 +23,8 @@ from framework.budget.funder_delivery import (
     enroll_funder_attempt_in_session,
     require_tenant,
 )
-from framework.budget.user_admission import lock_user_policy_in_session, require_user_admission_in_session
+from framework.budget.user_admission import lock_user_policy_in_session, user_cap_in_session
+from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import await_cancellation_safe
 
@@ -172,6 +174,12 @@ async def admit_prepared_attempt(
         await _admit_prepared_attempt(sessions, authority, attempt, fence, enforce=enforce)
     except AuthorityConflict:
         raise
+    except sa.exc.DBAPIError:
+        # The failed admission transaction has rolled back. This invocation
+        # never returned dispatch permission; retain a no-spend outcome rather
+        # than leaving its prepared attempt stranded after a lock timeout.
+        await await_cancellation_safe(_reject_before_dispatch(sessions, attempt))
+        raise
     except (ReservationDenied, AuthorityUnavailable) as exc:
         if enforce:
             raise
@@ -255,11 +263,12 @@ async def _admit_prepared_attempt(
             fence=fence,
         )
         try:
-            await require_user_admission_in_session(session, funding=funding, period_start=fence.period_start)
+            user_cap = await user_cap_in_session(session, funding=funding)
         except AuthorityConflict:
             raise
         except (ReservationDenied, AuthorityUnavailable) as exc:
             if not enforce:
+                user_cap = None
                 log_unenforced_budget(
                     tenant_id=attempt.tenant_id,
                     attempt_id=attempt.attempt_id,
@@ -279,6 +288,36 @@ async def _admit_prepared_attempt(
                 raise
         await session.commit()
     try:
+        if funding.principal_type == "human" and funding.user_id is not None:
+            # Track users even when their cap is disabled. Financial charging
+            # remains solely on the funder; this is an additional limit.
+            user_result = await UserRedisCounter(authority.redis).reserve(
+                UserCounter(fence.shard, fence.period_start, funding.user_id),
+                attempt_id,
+                digest,
+                snapshot.ceiling_usd,
+                user_cap if user_cap is not None else Decimal("90071992.54740991"),
+                enforce=enforce and user_cap is not None,
+            )
+            if user_result == "applied_over_cap" and not enforce:
+                log_unenforced_budget(
+                    tenant_id=attempt.tenant_id,
+                    attempt_id=attempt.attempt_id,
+                    reason="user_capacity",
+                    accounting_available=True,
+                )
+            logger.info(
+                "User budget reservation recorded in Redis",
+                event="user_budget_redis_reservation_recorded",
+                data={
+                    "tenant_id": attempt.tenant_id,
+                    "attempt_id": attempt.attempt_id,
+                    "period": str(fence.period_start),
+                    "result": user_result,
+                    "chat_budget_enforcement_enabled": enforce,
+                    "user_cap_enabled": user_cap is not None,
+                },
+            )
         if enforce:
             reserved = await authority.reserve(fence, attempt_id, digest, snapshot.ceiling_usd)
         else:
@@ -310,7 +349,8 @@ async def _admit_prepared_attempt(
                 fence=fence,
             )
             try:
-                await require_user_admission_in_session(session, funding=funding, period_start=fence.period_start)
+                if await user_cap_in_session(session, funding=funding) != user_cap:
+                    raise AuthorityUnavailable("User cap changed during admission; retry with current policy")
             except AuthorityConflict:
                 raise
             except (ReservationDenied, AuthorityUnavailable) as exc:

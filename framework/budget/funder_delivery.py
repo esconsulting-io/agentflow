@@ -280,7 +280,7 @@ async def append_funder_adjustment_in_session(session: Any, adjustment: Any) -> 
 async def deliver_funder_events(
     sessions: SessionFactory, authority: FunderRedisAuthority, *, tenant_id: str, limit: int = MAX_BATCH
 ) -> int:
-    """At most 100 Redis calls, two short DB transactions, one connection each.
+    """At most 100 outcomes (funder and user), two short DB transactions.
 
     Claims expire after 30 seconds; lost replies retry with the same event identity.
     Only one predecessor per attempt is claimed, preventing correction reordering.
@@ -311,9 +311,13 @@ async def deliver_funder_events(
                 FROM due WHERE e.event_id=due.event_id RETURNING e.*
             )
             SELECT e.event_id, e.attempt_id, e.kind, e.outcome_digest, e.previous_digest, e.budget_charge_usd,
-                   b.evidence_digest, a.environment, a.shard_key, a.subject_key, a.period_start,
+                   b.evidence_digest, e.sequence,
+                   p.evidence #>> '{dispatch_evidence,funding,user_id}' AS user_id,
+                   p.evidence #>> '{dispatch_evidence,funding,principal_type}' AS principal_type,
+                   a.environment, a.shard_key, a.subject_key, a.period_start,
                    a.generation, a.policy_digest, a.cap_usd
             FROM claimed e JOIN funder_attempt_bindings b USING(attempt_id)
+            JOIN provider_attempt_evidence p USING(attempt_id)
             JOIN funder_authorities a USING(subject_key, period_start) ORDER BY e.sequence
         """),
                     {"tenant": tenant_id, "limit": limit, "token": token},
@@ -347,6 +351,18 @@ async def deliver_funder_events(
                 )
             else:
                 await authority.release(fence, row["attempt_id"], row["evidence_digest"], row["outcome_digest"])
+            if row["principal_type"] == "human":
+                from framework.budget.user_redis import UserCounter, UserRedisCounter
+
+                if not row["user_id"]:
+                    raise AuthorityUnavailable("Human outcome lacks a verified user identity")
+                await UserRedisCounter(authority.redis).outcome(
+                    UserCounter(fence.shard, fence.period_start, row["user_id"]),
+                    row["attempt_id"],
+                    row["evidence_digest"],
+                    row["sequence"],
+                    row["budget_charge_usd"],
+                )
             succeeded.append(row["event_id"])
             logger.info(
                 "Funder outcome applied to Redis; durable delivery acknowledgement follows",
@@ -358,6 +374,7 @@ async def deliver_funder_events(
                     "generation": str(fence.generation),
                     "kind": row["kind"],
                     "budget_charge_usd": str(row["budget_charge_usd"]),
+                    "user_accounted": row["principal_type"] == "human",
                 },
             )
         except AuthorityUnavailable as exc:
