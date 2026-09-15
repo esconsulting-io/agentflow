@@ -1618,7 +1618,7 @@ async def test_auth_service_user_exchange_preserves_authenticated_actor_user_id(
 
 
 @pytest.mark.asyncio
-async def test_signed_user_exchange_actor_reaches_per_user_budget_reservation(monkeypatch, _reset_usage_context):
+async def test_signed_user_exchange_actor_reaches_usage_and_legacy_budget_helper(monkeypatch, _reset_usage_context):
     from framework.llm import litellm_service
     from framework.observability.usage_context import get_usage_principal_id
 
@@ -1686,6 +1686,7 @@ async def test_signed_user_exchange_actor_reaches_per_user_budget_reservation(mo
         SecurityScopes(scopes=["agentflow:conversations"]),
     )
     await litellm_service.check_and_reserve_tenant_capacity("tenant-good")
+    await litellm_service._reserve_tenant_and_user_budget("tenant-good", get_usage_principal_id())
     execution_charge = ExecutionCharge(
         source="provider_receipt",
         source_reference="auth0-attribution-test-receipt",

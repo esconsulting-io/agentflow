@@ -4,11 +4,13 @@ from fastapi import Depends, HTTPException, Path
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.endpoints.knowledge_bases import router
+from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import invalidate_tenant_runtime_caches
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_database
 from framework.knowledge import kb_registry
+from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 
 
@@ -28,9 +30,20 @@ async def update_knowledge_base_availability(
         current_user,
         detail="Tenant admin permission required to change knowledge base availability.",
     )
-    db = await get_database()
     knowledge_base_id = str(id)
-    row = await db.set_db_knowledge_base_available(knowledge_base_id, request.available)
+    await get_authorized_kb_from_database(
+        knowledge_base_id,
+        current_user,
+        write=True,
+    )
+    db = await get_database()
+    try:
+        row = await db.set_db_knowledge_base_available(knowledge_base_id, request.available)
+    except KnowledgeBaseQuarantinedError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="Knowledge base is quarantined and requires reviewed ownership recovery before enablement.",
+        ) from exc
     if not row:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{knowledge_base_id}' not found")
 

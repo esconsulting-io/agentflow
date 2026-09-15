@@ -98,6 +98,11 @@ def test_captured_openrouter_catalog_survives_persistence_and_matches_both_model
     app.dependency_overrides[meta.get_current_user] = _admin_principal
     tenant_service = MagicMock()
     tenant_service.get_tenant_bedrock_discovered_model_ids = AsyncMock(return_value=frozenset())
+    tenant_service.get_bedrock_accessible_model_ids = AsyncMock(
+        side_effect=lambda _tenant_id, **_kwargs: frozenset(
+            model_id for model_id in expected_invocable_ids if model_id.startswith("bedrock/")
+        )
+    )
     tenant_service.resolve_model_pricing_availability = AsyncMock(
         side_effect=lambda _tenant_id, model_ids, **_kwargs: dict.fromkeys(model_ids, True)
     )
@@ -105,6 +110,15 @@ def test_captured_openrouter_catalog_survives_persistence_and_matches_both_model
         side_effect=lambda _tenant_id, model_ids, **_kwargs: {
             model_id: ResolvedModelPricing(priceable=True) for model_id in model_ids
         }
+    )
+    monkeypatch.setattr(
+        llm,
+        "resolve_provider_model_access",
+        AsyncMock(
+            side_effect=lambda **kwargs: {
+                model_id: llm.ProviderModelAccess(accessible=True) for model_id in kwargs["model_ids"]
+            }
+        ),
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
 

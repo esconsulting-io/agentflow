@@ -7,20 +7,22 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 
-def _resolved_credentials():
+def _resolved_credentials(*, pricing_authorization="scope_bound"):
     return SimpleNamespace(
         params={},
         billing_scope_id="billing-scope-test",
         credential_version_id="credential-version-test",
         billing_scope_kind="platform",
-        pricing_authorization="standard_list",
+        pricing_authorization=pricing_authorization,
     )
 
 
 @pytest.fixture(autouse=True)
-def isolate_provider_dispatch_intent():
+def isolate_provider_dispatch_intent(monkeypatch):
     from framework.llm.litellm_service import _BudgetReservationBundle
 
+    # Existing tests below exercise explicitly configured scope-bound pricing.
+    monkeypatch.setenv("AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS", "")
     with (
         patch(
             "framework.llm.litellm_service.arm_provider_dispatch_accounting",
@@ -36,6 +38,98 @@ def isolate_provider_dispatch_intent():
         ),
     ):
         yield
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "openai/gpt-5.4",
+        "openai/gpt-5.4-mini",
+        "gemini/gemini-2.5-flash",
+        "bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
+    ],
+)
+async def test_standard_list_chat_captures_code_prices_without_rate_card_store(monkeypatch, model):
+    from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
+    from framework.billing.provider_rate_cards import price_provider_rate_card
+    from framework.llm import litellm_service
+    from framework.llm.model_registry import get_code_catalog_digest, get_code_model_spec
+
+    monkeypatch.setattr(litellm_service.config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql://unused")
+    monkeypatch.setattr(litellm_service, "_agentflow_execution_installation_id", lambda: "installation-test")
+    store = AsyncMock(side_effect=AssertionError("Standard-list chat must not read persisted rate cards"))
+    monkeypatch.setattr(litellm_service, "get_effective_rate_card", store)
+    plan = await litellm_service.capture_provider_charge_plan(
+        model=model,
+        operation="chat_completion",
+        credentials=_resolved_credentials(pricing_authorization="standard_list"),
+        effective_at=datetime.now(timezone.utc),
+    )
+    assert plan.rate_card is not None
+    assert plan.rate_card.source == "code_model_catalog"
+    assert plan.rate_card.source_version == get_code_catalog_digest()
+    snapshot = snapshot_provider_rate_card(
+        rate_card=plan.rate_card,
+        model_name=model,
+        operation="chat_completion",
+        request_dimensions=plan.request_dimensions,
+        ceiling_usd=Decimal("1"),
+        conservative=False,
+    )
+    assert snapshot.source_version == get_code_catalog_digest()
+    assert snapshot.model_name == model
+    input_price = get_code_model_spec(model).cost_per_1k_tokens["input"]
+    assert any(rate.meter == "input_tokens" and rate.unit_price == input_price for rate in snapshot.rates)
+    # Settlement must not consult today's catalog after capture.
+    monkeypatch.setattr(litellm_service, "get_code_model_spec", lambda _model: pytest.fail("Repriced after capture"))
+    from framework.billing.bedrock_billing_dimensions import bedrock_pricing_model_id
+
+    charge = price_provider_rate_card(
+        rate_card=plan.rate_card,
+        model=bedrock_pricing_model_id(model) if model.startswith("bedrock/") else model,
+        operation="chat_completion",
+        request_dimensions={**plan.request_dimensions, "long_context_tier": "standard"},
+        meter_quantities={"input_tokens": Decimal("1000")},
+    )
+    assert charge.total_cost_usd == input_price
+    store.assert_not_awaited()
+
+
+@pytest.mark.parametrize("scope_kind,explicit_policy", [("platform", False), ("platform", True), ("byo", False)])
+async def test_implicit_platform_pricing_uses_catalog_without_rewriting_billing_identity(
+    monkeypatch, scope_kind, explicit_policy
+):
+    from framework.llm import litellm_service
+
+    monkeypatch.setattr(litellm_service.config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql://unused")
+    monkeypatch.setattr(litellm_service, "_agentflow_execution_installation_id", lambda: "installation-test")
+    if not explicit_policy:
+        monkeypatch.delenv("AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS", raising=False)
+    credentials = _resolved_credentials(pricing_authorization="scope_bound")
+    credentials.billing_scope_kind = scope_kind
+    store = AsyncMock(return_value=None)
+    monkeypatch.setattr(litellm_service, "get_effective_rate_card", store)
+
+    async def capture():
+        return await litellm_service.capture_provider_charge_plan(
+            model="openai/gpt-5.4",
+            operation="chat_completion",
+            credentials=credentials,
+            effective_at=datetime.now(timezone.utc),
+        )
+
+    if scope_kind == "platform" and not explicit_policy:
+        plan = await capture()
+        assert plan.rate_card is not None
+        assert plan.rate_card.source == "code_model_catalog"
+        assert plan.billing_scope_id == credentials.billing_scope_id
+        assert plan.credential_version_id == credentials.credential_version_id
+        assert credentials.pricing_authorization == "scope_bound"
+        store.assert_not_awaited()
+    else:
+        with pytest.raises(litellm_service.ModelPricingMissingError):
+            await capture()
+        store.assert_awaited_once()
 
 
 @pytest.mark.parametrize("model", ["openai/gpt-5.4", "openrouter/openai/gpt-5.4-nano"])
@@ -378,6 +472,19 @@ def test_provider_request_rate_dimensions_include_reasoning_effort():
         service_tier="default",
     ) == {
         "reasoning_effort": "high",
+        "service_tier": "default",
+    }
+
+
+def test_provider_request_rate_dimensions_make_omitted_tier_default_explicit():
+    from framework.llm.litellm_service import _provider_request_rate_dimensions
+
+    assert _provider_request_rate_dimensions(
+        model="anthropic/claude-opus-4-6",
+        params={"reasoning_effort": "low"},
+        service_tier=None,
+    ) == {
+        "reasoning_effort": "low",
         "service_tier": "default",
     }
 

@@ -1,10 +1,13 @@
 """Exact parser and token-counting contracts for file attachments."""
 
+from pathlib import Path
+from types import SimpleNamespace
+
 from PIL import Image
 import pytest
 
 from framework.attachments.ingestion import count_attachment_tokens
-from framework.attachments.parsers import CSVParser, ImageParser, JSONParser, TextParser, get_parser
+from framework.attachments.parsers import MAX_IMAGE_SIZE, CSVParser, ImageParser, JSONParser, TextParser, get_parser
 
 pytestmark = [pytest.mark.core]
 
@@ -50,7 +53,7 @@ async def test_csv_parser_preserves_schema_counts_and_preview_values(tmp_path):
         "row_count": 2,
         "column_count": 3,
     }
-    assert result["summary"] == "CSV with 2 rows, 3 columns"
+    assert result["summary"] == "CSV preview with up to 2 rows, 3 columns"
     assert all(value in result["text"] for value in ("John", "25", "NYC", "Jane", "30", "SF"))
 
 
@@ -86,6 +89,24 @@ async def test_image_parser_preserves_metadata_without_vision_analysis(tmp_path,
         "structured": {"width": 100, "height": 100, "format": "PNG"},
         "summary": summary,
     }
+
+
+@pytest.mark.asyncio
+async def test_image_parser_skips_vision_for_images_over_provider_limit(tmp_path, monkeypatch):
+    file_path = tmp_path / "large.png"
+    Image.new("RGB", (100, 100), color="red").save(file_path)
+    parser = ImageParser()
+
+    monkeypatch.setattr(Path, "stat", lambda _path: SimpleNamespace(st_size=MAX_IMAGE_SIZE + 1))
+
+    async def _unexpected_analysis(_file_path, *, prompt):  # noqa: ARG001
+        raise AssertionError("oversized images must not be sent to vision")
+
+    monkeypatch.setattr(parser.vision_analyzer, "analyze_image_from_path", _unexpected_analysis)
+
+    result = await parser.parse(str(file_path))
+
+    assert result["summary"].startswith("Image: large.png")
 
 
 def test_get_parser_rejects_unsupported_file_type():

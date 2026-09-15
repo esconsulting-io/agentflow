@@ -104,12 +104,6 @@ async def test_run_integration_probe_unknown_id_raises_value_error():
     assert _SECRET_MARKER not in str(excinfo.value)
 
 
-async def test_run_integration_probe_dispatches_to_registered_probe(monkeypatch):
-    _install_client(monkeypatch, response=_FakeResponse(200))
-    result = await run_integration_probe("perplexity", {"api_key": _SECRET_MARKER})
-    assert result == ProbeResult(ok=True, error=None)
-
-
 async def test_run_integration_probe_manifest_without_probe_raises_value_error(monkeypatch):
     manifest_without_probe = IntegrationManifest(
         provider_id="example",

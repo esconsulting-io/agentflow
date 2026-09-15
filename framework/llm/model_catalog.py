@@ -80,6 +80,7 @@ from framework.llm.model_registry import (
     get_model_id_aliases,
     get_model_spec,
     get_published_batch_rates,
+    get_supported_embedding_model_ids,
     get_supported_model_ids,
     is_provider_qualified_catalog_model_id,
     normalize_rate_table,
@@ -131,7 +132,14 @@ _XAI_PRICE_DIVISOR = 10_000_000
 # models.dev costs are USD per 1M tokens; $/1k = value / 1000.
 _MODELS_DEV_PRICE_DIVISOR = 1000
 _DISCOVERY_REJECTION_LIMIT = 100
+# Schema 7 remains the only write format in the reader-first rollout. Schema 8
+# reserves the additive reasoning-default and Top P constraint fields introduced
+# by PR #1393. Readers accept both before any replica is allowed to publish 8.
 _PERSISTED_SNAPSHOT_SCHEMA_VERSION = 7
+_PERSISTED_SNAPSHOT_EXTENDED_CAPABILITIES_SCHEMA_VERSION = 8
+_PERSISTED_SNAPSHOT_READABLE_SCHEMA_VERSIONS = frozenset(
+    {_PERSISTED_SNAPSHOT_SCHEMA_VERSION, _PERSISTED_SNAPSHOT_EXTENDED_CAPABILITIES_SCHEMA_VERSION}
+)
 _PERSISTED_SNAPSHOT_MAX_BYTES = 10 * 1024 * 1024
 _RATE_BUCKET_KEYS = frozenset({"input", "output", "cached", "cache_write"})
 _RATE_CARD_METERS = {
@@ -154,6 +162,13 @@ _REVIEWED_RATE_CARD_SOURCE_BY_PROVIDER = {
     "openai": OPENAI_MODEL_PRICING_URL,
     "anthropic": ANTHROPIC_PRICING_URL,
     "google": GOOGLE_PRICING_URL,
+}
+# Adding embedding meters changes OpenAI's immutable card, not historical
+# execution prices or other providers' cards. Publish a new effective revision.
+_REVIEWED_RATE_CARD_VERSION_BY_PROVIDER = {
+    "openai": "2026-09-08-1",
+    "anthropic": PRICING_VERSION,
+    "google": PRICING_VERSION,
 }
 # Providers with no cache-creation operation AgentFlow can bill: Google, because
 # AgentFlow never creates explicit cached-content resources, and xAI, which
@@ -188,6 +203,14 @@ _OVERLAY_FIELDS = (
 # says a provider has no billable cache-creation operation at all.
 _ANTHROPIC_BILLED_PROVIDERS = frozenset({"anthropic", "bedrock"})
 _DIRECT_INVENTORY_PREFIX = {"openai": "openai", "anthropic": "anthropic", "google": "gemini"}
+_PLATFORM_INVENTORY_SOURCE_BY_MODEL_PROVIDER = {
+    "openai": "openai_inventory",
+    "anthropic": "anthropic_inventory",
+    "gemini": "google_inventory",
+    "xai": "xai",
+    OPENROUTER_PROVIDER_ID: "openrouter",
+}
+_PLATFORM_CATALOG_CREDENTIAL_PROVIDER_ORDER = ("openai", "anthropic", "google", "xai", OPENROUTER_PROVIDER_ID)
 _LITELLM_METADATA_ONLY_PROVIDERS = frozenset({"openai", "anthropic", "bedrock", "google", "xai"})
 _LITELLM_DISCOVERY_PROVIDERS = frozenset({"openai", "anthropic", "gemini", "xai", "bedrock", "openrouter"})
 _LITELLM_APP_PROVIDER_BY_ROUTE_PROVIDER = {"gemini": "google"}
@@ -308,8 +331,22 @@ def _catalog_json_value(item: Any) -> Any:
     return item
 
 
-def _dataclass_payload(value: Any) -> dict[str, Any]:
+def _persisted_snapshot_write_schema_version() -> int:
+    schema_version = config_settings.MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION
+    if schema_version not in _PERSISTED_SNAPSHOT_READABLE_SCHEMA_VERSIONS:
+        raise ValueError(f"Unsupported model catalog snapshot write schema version: {schema_version!r}")
+    return schema_version
+
+
+def _dataclass_payload(value: Any, *, schema_version: int | None = None) -> dict[str, Any]:
+    schema_version = _persisted_snapshot_write_schema_version() if schema_version is None else schema_version
     payload = {key: _catalog_json_value(item) for key, item in asdict(value).items() if item is not None}
+    if schema_version < _PERSISTED_SNAPSHOT_EXTENDED_CAPABILITIES_SCHEMA_VERSION:
+        raw_reasoning = payload.get("reasoning")
+        if isinstance(raw_reasoning, dict):
+            raw_reasoning.pop("provider_default_effort", None)
+        for field_name in ("top_p_min", "top_p_max", "top_p_max_inclusive"):
+            payload.pop(field_name, None)
     if "supported_sampling_params" in payload:
         payload["supported_sampling_params"] = sorted(payload["supported_sampling_params"])
     if "supported_prompt_cache_ttls" in payload:
@@ -317,9 +354,9 @@ def _dataclass_payload(value: Any) -> dict[str, Any]:
     return payload
 
 
-def _model_spec_payload(spec: ModelSpec) -> dict[str, Any]:
+def _model_spec_payload(spec: ModelSpec, *, schema_version: int | None = None) -> dict[str, Any]:
     """Serialize required nullable metadata without collapsing unknown to absent."""
-    payload = _dataclass_payload(spec)
+    payload = _dataclass_payload(spec, schema_version=schema_version)
     payload["context_window"] = spec.context_window
     payload["supports_tools"] = spec.supports_tools
     return payload
@@ -339,9 +376,15 @@ def _source_version(value: Any, *, fallback: str = "unavailable") -> str:
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()[:24]
 
 
-def _catalog_snapshot_id(source_versions: dict[str, str], fetched_at: str) -> str:
+def _catalog_snapshot_id(
+    source_versions: dict[str, str],
+    fetched_at: str,
+    *,
+    schema_version: int | None = None,
+) -> str:
+    schema_version = _persisted_snapshot_write_schema_version() if schema_version is None else schema_version
     identity = {
-        "schema_version": _PERSISTED_SNAPSHOT_SCHEMA_VERSION,
+        "schema_version": schema_version,
         "sources": source_versions,
         "fetched_at": fetched_at,
     }
@@ -350,20 +393,27 @@ def _catalog_snapshot_id(source_versions: dict[str, str], fetched_at: str) -> st
 
 
 def _catalog_snapshot_to_payload(snapshot: CatalogSnapshot) -> dict[str, Any]:
+    schema_version = _persisted_snapshot_write_schema_version()
     return {
-        "schema_version": _PERSISTED_SNAPSHOT_SCHEMA_VERSION,
+        "schema_version": schema_version,
         "stored_at": _utc_now_iso(),
         "snapshot": {
             "snapshot_id": snapshot.snapshot_id,
             "fetched_at": snapshot.fetched_at,
-            "facts": {model_id: _dataclass_payload(facts) for model_id, facts in snapshot.facts.items()},
+            "facts": {
+                model_id: _dataclass_payload(facts, schema_version=schema_version)
+                for model_id, facts in snapshot.facts.items()
+            },
             "provenance": snapshot.provenance,
             "source_versions": snapshot.source_versions,
             "bedrock_pricing": {
                 "source_version": snapshot.bedrock_rate_source_version,
                 "rates": [rate.to_payload() for rate in snapshot.bedrock_rates],
             },
-            "discovered": {model_id: _model_spec_payload(spec) for model_id, spec in snapshot.discovered.items()},
+            "discovered": {
+                model_id: _model_spec_payload(spec, schema_version=schema_version)
+                for model_id, spec in snapshot.discovered.items()
+            },
             "available_model_ids": sorted(snapshot.available_model_ids),
             "warnings": snapshot.warnings,
             "rejected": snapshot.rejected,
@@ -394,6 +444,8 @@ def _provider_rate_cards_for_snapshot(
             return
         operation = _RATE_CARD_OPERATIONS[get_model_category(model_id)]
         for bucket in sorted(_RATE_BUCKET_KEYS):
+            if operation == "embedding" and bucket != "input":
+                continue
             rate = rates[bucket]
             if rate is None:
                 # The provider or route publishes no rate for this operation.
@@ -436,16 +488,13 @@ def _provider_rate_cards_for_snapshot(
                     )
                 )
 
-    for model_id in sorted(snapshot.available_model_ids):
+    for model_id in sorted({*snapshot.available_model_ids, *get_supported_embedding_model_ids()}):
         if model_id in snapshot.discovered:
             spec = snapshot.discovered[model_id]
         else:
-            spec = overrides.get(model_id)
+            spec = overrides.get(model_id) or get_model_spec(model_id)
             if spec is None:
-                try:
-                    spec = get_code_model_spec(model_id)
-                except KeyError:
-                    continue
+                continue
         if spec.provider == "bedrock" or spec.cost_per_1k_tokens is None:
             continue
 
@@ -465,7 +514,9 @@ def _provider_rate_cards_for_snapshot(
                 long_context_tier="standard",
             )
         batch_rates, long_batch_rates = (
-            (None, None) if model_id in snapshot.discovered else get_published_batch_rates(model_id)
+            (None, None)
+            if model_id in snapshot.discovered or get_model_category(model_id) != "chat"
+            else get_published_batch_rates(model_id)
         )
         if batch_rates is not None and "batch" not in (spec.service_tier_cost_per_1k_tokens or {}):
             add_rate_table(
@@ -552,8 +603,9 @@ def _provider_rate_cards_for_snapshot(
             # The rates are code-owned reviewed literals; the published pricing
             # page is the document they were reviewed against, not a live feed.
             source = _REVIEWED_RATE_CARD_SOURCE_BY_PROVIDER[provider]
-            source_version = _REVIEWED_RATE_CARD_SOURCE_VERSION
-            effective_from = datetime.fromisoformat(PRICING_VERSION[:10]).replace(tzinfo=timezone.utc)
+            reviewed_version = _REVIEWED_RATE_CARD_VERSION_BY_PROVIDER[provider]
+            source_version = f"reviewed@{reviewed_version}"
+            effective_from = datetime.fromisoformat(reviewed_version[:10]).replace(tzinfo=timezone.utc)
         elif provider == "openrouter":
             source = _OPENROUTER_MODELS_URL
             source_version = f"{snapshot.source_versions['openrouter']}@{snapshot.fetched_at}"
@@ -743,10 +795,6 @@ def _catalog_facts_from_payload(value: Any, *, model_id: str) -> CatalogFacts:
     return facts
 
 
-def _string_list_is_valid(value: Any) -> bool:
-    return value is None or isinstance(value, list) and all(isinstance(item, str) for item in value)
-
-
 def _require_exact_string_list(value: Any, *, field_name: str) -> list[str]:
     if not isinstance(value, list) or any(
         not isinstance(item, str) or not item or item != item.strip() for item in value
@@ -917,7 +965,12 @@ def _model_spec_from_payload(value: Any, *, model_id: str) -> ModelSpec:
 
 def _catalog_snapshot_from_payload(payload: Any) -> CatalogSnapshot:
     root = _require_mapping(payload, field_name="root")
-    if root.get("schema_version") != _PERSISTED_SNAPSHOT_SCHEMA_VERSION:
+    schema_version = root.get("schema_version")
+    if (
+        isinstance(schema_version, bool)
+        or not isinstance(schema_version, int)
+        or schema_version not in _PERSISTED_SNAPSHOT_READABLE_SCHEMA_VERSIONS
+    ):
         raise ModelCatalogSnapshotLoadError("Persisted model catalog snapshot schema version is unsupported")
 
     snapshot_payload = _require_mapping(root.get("snapshot"), field_name="snapshot")
@@ -1010,7 +1063,11 @@ def _catalog_snapshot_from_payload(payload: Any) -> CatalogSnapshot:
         raise ModelCatalogSnapshotLoadError(
             f"Persisted model catalog discovered models must all be available: {', '.join(unavailable_discovered_ids)}"
         )
-    expected_snapshot_id = _catalog_snapshot_id(source_versions, fetched_at)
+    expected_snapshot_id = _catalog_snapshot_id(
+        source_versions,
+        fetched_at,
+        schema_version=schema_version,
+    )
     if snapshot_id != expected_snapshot_id:
         raise ModelCatalogSnapshotLoadError("Persisted model catalog snapshot_id does not match source_versions")
     warnings = _require_finding_list(snapshot_payload.get("warnings"), field_name="warnings")
@@ -3050,7 +3107,7 @@ class ModelCatalogService:
             safe_increment("model_catalog.snapshot_load", tags=["outcome:failed"])
             logger.warning(
                 f"Persisted model catalog snapshot failed registry validation; "
-                f"catalog endpoints stay empty until refresh: {exc}",
+                f"serving static candidates until refresh: {exc}",
                 event="model_catalog.snapshot_load_failed",
                 data={"path": source, "snapshot_id": snapshot.snapshot_id},
             )
@@ -3084,8 +3141,8 @@ class ModelCatalogService:
         Called during FastAPI lifespan before the app yields and starts serving
         traffic, so model policy/admin endpoints see the latest known catalog
         immediately after a process restart. Invalid/corrupt snapshots are
-        rejected as a whole and the catalog remains gated until the refresh loop
-        applies a valid snapshot.
+        rejected as a whole; the static code-owned candidates remain available
+        while the refresh loop attempts to apply a valid dynamic snapshot.
         """
         if self._active is None:
             set_model_catalog_ready(False)
@@ -3098,8 +3155,7 @@ class ModelCatalogService:
             self._persisted_snapshot_last_error = str(exc)
             safe_increment("model_catalog.snapshot_load", tags=["outcome:failed"])
             logger.warning(
-                "Persisted model catalog snapshot could not be loaded; "
-                f"catalog endpoints stay empty until refresh: {exc}",
+                f"Persisted model catalog snapshot could not be loaded; serving static candidates until refresh: {exc}",
                 event="model_catalog.snapshot_load_failed",
                 data={"path": str(path)},
             )
@@ -3526,6 +3582,8 @@ class ModelCatalogService:
                         )
         return {
             "auto_refresh_enabled": bool(config_settings.MODEL_CATALOG_AUTO_REFRESH),
+            "persisted_snapshot_readable_schema_versions": sorted(_PERSISTED_SNAPSHOT_READABLE_SCHEMA_VERSIONS),
+            "persisted_snapshot_write_schema_version": _persisted_snapshot_write_schema_version(),
             "snapshot_active": active is not None,
             "snapshot_id": active.snapshot_id if active is not None else None,
             "source_versions": dict(active.source_versions) if active is not None else {},
@@ -3559,6 +3617,24 @@ class ModelCatalogService:
         canonical_id = get_canonical_model_id(model_id) or model_id
         return self._active.provenance.get(canonical_id)
 
+    def platform_inventory_access(self, model_id: str) -> bool | None:
+        """Return an authoritative platform-inventory verdict when one exists.
+
+        The active catalog snapshot is assembled once per refresh, so this is
+        an in-memory membership check rather than another provider request.
+        ``None`` preserves fail-open behavior when the platform provider did
+        not publish a usable inventory. Bedrock is intentionally excluded: its
+        region- and credential-scoped discovery feeds the tenant access cache.
+        """
+        if self._active is None:
+            return None
+        provider = model_id.partition("/")[0]
+        source = _PLATFORM_INVENTORY_SOURCE_BY_MODEL_PROVIDER.get(provider)
+        if source is None or self._active.source_versions.get(source, "unavailable") == "unavailable":
+            return None
+        canonical_id = get_canonical_model_id(model_id) or model_id
+        return canonical_id in self._active.available_model_ids
+
     async def _build_snapshot(self) -> CatalogSnapshot:
         fetched_at = _utc_now_iso()
         # follow_redirects stays False (httpx default, made explicit): a catalog
@@ -3575,23 +3651,33 @@ class ModelCatalogService:
                 raise ModelCatalogRefreshError(
                     f"LiteLLM map has {len(raw_map)} entries; expected at least {_MIN_LITELLM_MAP_ENTRIES}"
                 )
-            platform_providers = ("openai", "anthropic", "google", "xai", OPENROUTER_PROVIDER_ID)
-            platform_api_keys = dict(
-                zip(
-                    platform_providers,
-                    await asyncio.gather(
-                        *(
-                            resolve_platform_provider_api_key(
-                                provider,
-                                secrets_manager=self._platform_secrets_manager,
-                            )
-                            for provider in platform_providers
-                        )
-                    ),
-                    strict=True,
-                )
+            credential_providers = tuple(
+                provider
+                for provider in _PLATFORM_CATALOG_CREDENTIAL_PROVIDER_ORDER
+                if provider in config_settings.AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS
             )
-            xai_models = await _fetch_xai_models(client, api_key=platform_api_keys["xai"])
+            platform_api_keys: dict[str, str | None] = dict.fromkeys(_PLATFORM_CATALOG_CREDENTIAL_PROVIDER_ORDER)
+            if credential_providers:
+                platform_api_keys.update(
+                    zip(
+                        credential_providers,
+                        await asyncio.gather(
+                            *(
+                                resolve_platform_provider_api_key(
+                                    provider,
+                                    secrets_manager=self._platform_secrets_manager,
+                                )
+                                for provider in credential_providers
+                            )
+                        ),
+                        strict=True,
+                    )
+                )
+            xai_models = (
+                await _fetch_xai_models(client, api_key=platform_api_keys["xai"])
+                if "xai" in credential_providers
+                else None
+            )
             openrouter_models = await _fetch_openrouter_models(
                 client,
                 api_key=platform_api_keys[OPENROUTER_PROVIDER_ID],
@@ -3611,21 +3697,22 @@ class ModelCatalogService:
                 safe_increment("model_catalog.provider_pricing_unavailable", tags=["provider:bedrock"])
                 bedrock_price_list = None
 
-        try:
-            direct_provider_inventories = await asyncio.to_thread(
-                _fetch_direct_provider_inventories,
-                openai_api_key=platform_api_keys["openai"],
-                anthropic_api_key=platform_api_keys["anthropic"],
-                gemini_api_key=platform_api_keys["google"],
-            )
-        except Exception as exc:  # noqa: BLE001 - source failures retain the committed provider partitions
-            logger.warning(
-                f"First-party direct-provider inventory refresh failed: {exc}",
-                event="model_catalog.source_error",
-                data={"source": "direct_provider_inventories"},
-            )
-            safe_increment("model_catalog.source_error", tags=["source:direct_provider_inventories"])
-            direct_provider_inventories = {}
+        direct_provider_inventories: dict[str, ProviderCatalogSourceResult] = {}
+        if any(provider in credential_providers for provider in _DIRECT_INVENTORY_PREFIX):
+            try:
+                direct_provider_inventories = await asyncio.to_thread(
+                    _fetch_direct_provider_inventories,
+                    openai_api_key=platform_api_keys["openai"],
+                    anthropic_api_key=platform_api_keys["anthropic"],
+                    gemini_api_key=platform_api_keys["google"],
+                )
+            except Exception as exc:  # noqa: BLE001 - source failures retain the committed provider partitions
+                logger.warning(
+                    f"First-party direct-provider inventory refresh failed: {exc}",
+                    event="model_catalog.source_error",
+                    data={"source": "direct_provider_inventories"},
+                )
+                safe_increment("model_catalog.source_error", tags=["source:direct_provider_inventories"])
 
         canonical_ids = get_supported_model_ids()
         static_model_ids = set(canonical_ids)
@@ -4097,3 +4184,8 @@ def has_catalog_rate_card_pricing(model_id: str) -> bool:
 
 def get_model_catalog_provenance(model_id: str) -> str | None:
     return get_model_catalog_service().model_provenance(model_id)
+
+
+def get_platform_model_inventory_access(model_id: str) -> bool | None:
+    """Return the active platform credential inventory verdict, if known."""
+    return get_model_catalog_service().platform_inventory_access(model_id)

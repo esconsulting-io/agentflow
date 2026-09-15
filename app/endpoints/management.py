@@ -81,7 +81,10 @@ from framework.services.agent_tool_assignment_service import (
     get_active_agent_tool_assignments,
     require_active_agent_tool_assignments,
 )
-from framework.services.knowledge_base_assignments import validate_knowledge_base_ids
+from framework.services.knowledge_base_assignments import (
+    runtime_visible_knowledge_base_ids,
+    validate_knowledge_base_ids,
+)
 from framework.services.subagent_service import (
     InvalidToolAssignmentsError,
     validate_artifact_ids,
@@ -451,6 +454,7 @@ async def _load_agent_resource_assignments(
         get_active_agent_tool_assignments(db, [agent_id]),
     )
     artifact_ids = await exposed_artifact_assignment_ids(db, artifact_ids)
+    kb_ids = runtime_visible_knowledge_base_ids(kb_ids)
     return (
         kb_ids,
         skill_ids,

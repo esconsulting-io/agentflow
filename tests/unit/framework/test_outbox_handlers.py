@@ -30,7 +30,6 @@ from framework.services.outbox_handlers import (
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
     HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP,
-    HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
     _absorb_integrity_error,
     _artifact_action_follow_up,
     _complete_execution_part,
@@ -41,7 +40,6 @@ from framework.services.outbox_handlers import (
     _record_llm_usage,
     _release_llm_budget_reservations,
     _trigger_background_follow_up,
-    _trigger_child_message_wake,
     _validate_artifact_action_user,
     register_default_outbox_handlers,
 )
@@ -111,27 +109,16 @@ def test_artifact_goal_handler_names_are_registered() -> None:
     assert HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION in registered
 
 
-def test_background_follow_up_handler_name_is_registered() -> None:
-    assert HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP == "trigger_background_follow_up"
-
-    register_default_outbox_handlers()
-    registered = get_registered_handlers()
-
-    assert HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP in registered
-
-
-def test_child_message_wake_handler_name_is_registered() -> None:
-    register_default_outbox_handlers()
-
-    assert HANDLER_TRIGGER_CHILD_MESSAGE_WAKE in get_registered_handlers()
-
-
 @pytest.mark.asyncio
 async def test_background_follow_up_handler_delegates_to_batch_processor(monkeypatch) -> None:
     trigger_follow_up = AsyncMock()
     monkeypatch.setattr("framework.batch.processor._trigger_agent_background_follow_up", trigger_follow_up)
 
-    await _trigger_background_follow_up(
+    assert HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP == "trigger_background_follow_up"
+    monkeypatch.setattr("framework.services.outbox_service._handlers", {})
+    register_default_outbox_handlers()
+    handler = get_registered_handlers()["trigger_background_follow_up"]
+    await handler(
         {
             "job_id": "job_1",
             "conversation_id": "conv_1",
@@ -203,7 +190,10 @@ async def test_child_message_wake_handler_enqueues_long_running_wake_job(monkeyp
         "seq": 42,
     }
 
-    post_commit = await _trigger_child_message_wake(payload, session=session)
+    monkeypatch.setattr("framework.services.outbox_service._handlers", {})
+    register_default_outbox_handlers()
+    handler = get_registered_handlers()["trigger_child_message_wake"]
+    post_commit = await handler(payload, session=session)
 
     enqueue_wake.assert_awaited_once_with(
         session=session,
@@ -703,8 +693,8 @@ async def test_record_llm_usage_binds_aware_created_at() -> None:
             "provider": "anthropic",
             "model_name": "claude",
             "pricing_version": "v1",
-            "success": True,
-            "accounting_contract_version": 0,
+            "success": False,
+            "accounting_contract_version": 1,
             "created_at": created_at_iso,
         },
         session=_CapturingSession(),

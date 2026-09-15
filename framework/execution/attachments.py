@@ -6,9 +6,10 @@ from typing import Any
 
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.attachments import get_attachment_content
+from framework.attachments.policy import validate_attachment_file_id
 from framework.context.tool_context import get_tenant_id
 from framework.vision import supports_vision_model
-from framework.vision.message_formatter import create_image_content, is_vision_file
+from framework.vision.message_formatter import create_image_content, is_ready_vision_file
 
 
 async def gather_attachment_contents(
@@ -29,16 +30,10 @@ async def gather_attachment_contents(
     # Validate IDs synchronously first
     validated_ids: list[str] = []
     for raw_file_id in attachment_ids:
-        if not isinstance(raw_file_id, str):
-            raise ValueError("Attachment IDs must be strings")
-        if not raw_file_id:
-            raise ValueError("Attachment IDs cannot be empty")
-        stripped = raw_file_id.strip()
-        if raw_file_id != stripped:
-            if not stripped:
-                raise ValueError("Attachment IDs cannot be empty")
-            raise ValueError("Attachment IDs must be canonical, unpadded strings")
-        validated_ids.append(raw_file_id)
+        try:
+            validated_ids.append(validate_attachment_file_id(raw_file_id))
+        except ValueError as exc:
+            raise ValueError(str(exc).replace("attachment file_id", "Attachment ID")) from exc
 
     # Fetch all attachments concurrently with bounded concurrency
     sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
@@ -70,7 +65,7 @@ async def gather_attachment_contents(
 
     results = await asyncio.gather(*(_fetch(fid) for fid in validated_ids), return_exceptions=True)
     for result in results:
-        if isinstance(result, Exception):
+        if isinstance(result, BaseException):
             raise result
     return [r for r in results if not isinstance(r, BaseException)]
 
@@ -97,7 +92,7 @@ def build_user_content(
 
     content_parts: list[dict[str, Any]] = [{"type": "text", "text": enriched_text}]
     for fc in file_contents:
-        if not is_vision_file(fc):
+        if not is_ready_vision_file(fc):
             continue
         image_part = create_image_content(fc, image_detail or "auto")
         if image_part:

@@ -10,7 +10,8 @@ import re
 import tempfile
 from typing import Any
 
-from framework.attachments.ingestion import MAX_FILE_SIZE, ingest_file
+from framework.attachments.ingestion import ingest_file
+from framework.attachments.policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
 from framework.models.enums import FileType
 from framework.security.redaction import redact_text
 
@@ -345,7 +346,7 @@ async def fetch_slack_file_metadata(
     client: Any | None = None,
     session: Any | None = None,
     bearer_token: str | None = None,
-    max_size_bytes: int = MAX_FILE_SIZE,
+    max_size_bytes: int = MAX_ATTACHMENT_FILE_SIZE_BYTES,
     api_base_url: str = SLACK_API_BASE_URL,
 ) -> SlackFileMetadata:
     """Fetch and validate Slack ``files.info`` metadata."""
@@ -366,7 +367,7 @@ async def download_slack_file_to_path(
     *,
     session: Any,
     bearer_token: str | None = None,
-    max_size_bytes: int = MAX_FILE_SIZE,
+    max_size_bytes: int = MAX_ATTACHMENT_FILE_SIZE_BYTES,
 ) -> None:
     """Download a Slack private file URL to ``destination`` using injected auth."""
     content = await _session_get_bytes(
@@ -388,7 +389,7 @@ async def ingest_slack_file(
     client: Any | None = None,
     session: Any | None = None,
     bearer_token: str | None = None,
-    max_size_bytes: int = MAX_FILE_SIZE,
+    max_size_bytes: int = MAX_ATTACHMENT_FILE_SIZE_BYTES,
     api_base_url: str = SLACK_API_BASE_URL,
     ingest_file_fn: Callable[..., Awaitable[dict[str, Any]]] = ingest_file,
 ) -> dict[str, Any]:

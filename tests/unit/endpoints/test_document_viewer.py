@@ -597,9 +597,10 @@ async def test_attachment_document_viewer_returns_standard_payload(monkeypatch: 
         "file_size": 21,
         "uploaded_at": "2026-05-03T12:30:00Z",
         "agent_id": "agent-1",
+        "content_preview_truncated": True,
     }
 
-    async def _get_attachment_content(file_id: str, tenant: str | None = None):
+    async def _get_attachment_content(file_id: str, tenant: str | None = None, **_kwargs):
         state["content_calls"].append({"file_id": file_id, "tenant": tenant})
         return {
             "metadata": metadata,
@@ -621,6 +622,8 @@ async def test_attachment_document_viewer_returns_standard_payload(monkeypatch: 
         "file_type": "pdf",
         "encoding": "utf-8",
         "summary": "attachment summary",
+        "processing_status": "ready",
+        "content_preview_truncated": True,
     }
 
 
@@ -635,6 +638,37 @@ async def test_attachment_document_viewer_rejects_padded_file_id_before_metadata
 
     assert exc_info.value.status_code == 400
     assert exc_info.value.detail == "file_id cannot include leading or trailing whitespace"
+
+
+async def test_attachment_document_viewer_exposes_unavailable_processing_state(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    metadata = {
+        "original_name": "broken.txt",
+        "file_type": ".txt",
+        "file_size": 21,
+        "uploaded_at": "2026-05-03T12:30:00Z",
+        "agent_id": "agent-1",
+        "processing_status": "unavailable",
+        "processing_error_code": "parse_failed",
+        "processing_error": "Text extraction failed",
+    }
+
+    async def _get_attachment_content(_file_id: str, tenant: str | None = None, **_kwargs):  # noqa: ARG001
+        return {
+            "metadata": metadata,
+            "content": {"text": "", "summary": "Text extraction failed"},
+        }
+
+    _patch_attachment_metadata(monkeypatch, metadata)
+    monkeypatch.setattr(document_viewer, "get_attachment_content", _get_attachment_content)
+
+    payload = await document_viewer.get_attachment_document_view(current_user=_auth_user(), file_id="file-1")
+
+    assert payload["content"] == ""
+    assert payload["processing_status"] == "unavailable"
+    assert payload["processing_error_code"] == "parse_failed"
+    assert payload["processing_error"] == "Text extraction failed"
 
 
 async def test_attachment_document_viewer_rejects_padded_agent_id_before_lookup(monkeypatch: pytest.MonkeyPatch):
@@ -672,7 +706,7 @@ async def test_attachment_document_viewer_preserves_null_summary(monkeypatch: py
         "agent_id": "agent-1",
     }
 
-    async def _get_attachment_content(_file_id: str, tenant: str | None = None):
+    async def _get_attachment_content(_file_id: str, tenant: str | None = None, **_kwargs):
         return {
             "metadata": metadata,
             "content": {"text": "attachment text", "summary": None},
@@ -699,7 +733,7 @@ async def test_agent_scoped_attachment_document_viewer_rejects_mismatched_agent(
     async def _get_agent_by_id(agent_id: str):
         return SimpleNamespace(id=agent_id)
 
-    async def _get_attachment_content(_file_id: str, tenant: str | None = None):
+    async def _get_attachment_content(_file_id: str, tenant: str | None = None, **_kwargs):
         return {
             "metadata": metadata,
             "content": {"text": "attachment text", "summary": "attachment summary"},
@@ -732,7 +766,7 @@ async def test_agent_scoped_attachment_document_viewer_uses_resolved_agent_id(mo
     async def _get_agent_by_id(agent_id: str):
         return SimpleNamespace(name=agent_id, _db_agent_id="agent-db-id")
 
-    async def _get_attachment_content(_file_id: str, tenant: str | None = None):
+    async def _get_attachment_content(_file_id: str, tenant: str | None = None, **_kwargs):
         return {
             "metadata": metadata,
             "content": {"text": "attachment text", "summary": "attachment summary"},
@@ -764,6 +798,7 @@ async def test_canonical_document_viewer_route_dispatches_to_kb_viewer(monkeypat
         "last_modified": None,
         "file_type": "MD",
         "encoding": "utf-8",
+        "processing_status": "ready",
     }
 
     async def _current_user() -> AuthenticatedPrincipal:
@@ -790,6 +825,7 @@ async def test_canonical_document_viewer_route_dispatches_to_kb_viewer(monkeypat
             app.dependency_overrides[get_current_user] = previous_user_override
 
     expected_response = {key: value for key, value in expected.items() if value is not None}
+    expected_response["content_preview_truncated"] = False
     assert response.status_code == 200
     assert response.json() == expected_response
     assert state == {"current_user": _auth_user(), "kb_id": "kb-1", "document_id": "doc-1", "file_path": None}
@@ -809,7 +845,7 @@ async def test_canonical_document_viewer_route_dispatches_to_attachment_viewer(m
         "agent_id": "agent-1",
     }
 
-    async def _get_attachment_content(file_id: str, tenant: str | None = None):
+    async def _get_attachment_content(file_id: str, tenant: str | None = None, **_kwargs):
         return {
             "metadata": metadata,
             "content": {"text": "attachment text", "summary": "attachment summary"},
@@ -842,4 +878,6 @@ async def test_canonical_document_viewer_route_dispatches_to_attachment_viewer(m
         "file_type": "txt",
         "encoding": "utf-8",
         "summary": "attachment summary",
+        "processing_status": "ready",
+        "content_preview_truncated": False,
     }

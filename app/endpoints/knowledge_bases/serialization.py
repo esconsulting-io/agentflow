@@ -58,6 +58,10 @@ def document_to_chunk(
     metadata = dict(metadata)
     # Strip internal-only fields (embedding is large and only used for MMR)
     metadata.pop("embedding", None)
+    metadata.pop("managed_by", None)
+    for key in tuple(metadata):
+        if key.startswith("ownership_"):
+            metadata.pop(key, None)
     adapter_fts_rank = metadata.get("fts_rank")
     if adapter_fts_rank is None:
         adapter_fts_rank = chunk_data.get("fts_rank")

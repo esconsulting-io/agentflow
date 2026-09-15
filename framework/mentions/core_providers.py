@@ -6,8 +6,9 @@ from typing import Any
 from fastapi import HTTPException
 
 from framework.attachments import get_attachment_metadata, search_attachment_files
-from framework.context.tool_context import get_is_tenant_admin, get_tenant_context
+from framework.context.tool_context import get_auth_principal, get_is_tenant_admin, get_tenant_context
 from framework.database.connection import get_database
+from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.knowledge_bases.registry import list_knowledge_bases
 from framework.mentions.models import (
     MentionDefinition,
@@ -70,7 +71,21 @@ class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
             include_private=get_is_tenant_admin(),
             enforce_read_policy=True,
         )
-        match = next((kb for kb in knowledge_bases if kb.id == ref_id), None)
+        principal = get_auth_principal()
+        match = next(
+            (
+                kb
+                for kb in knowledge_bases
+                if kb.id == ref_id
+                and runtime_resource_is_enabled(
+                    principal,
+                    resource_type="knowledge_base",
+                    resource_name=kb.name,
+                    resource_id=kb.id,
+                )
+            ),
+            None,
+        )
         return MentionHydrationResult(id=ref_id, name=match.name) if match else None
 
     async def search(
@@ -97,6 +112,13 @@ class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
         normalized_query = query.casefold().strip()
         results: list[MentionOption] = []
         for kb in knowledge_bases:
+            if not runtime_resource_is_enabled(
+                current_user,
+                resource_type="knowledge_base",
+                resource_name=kb.name,
+                resource_id=kb.id,
+            ):
+                continue
             haystack = f"{kb.name} {kb.description or ''}".casefold()
             if normalized_query and normalized_query not in haystack:
                 continue
@@ -133,17 +155,20 @@ class FileMentionProvider(_DeveloperOwnedMentionProvider):
         if current_user is None or tenant is None:
             return []
 
-        search_limit = min(max(limit * 4, limit), 200)
+        user_id = _exact_id(getattr(current_user, "user_id", None))
+        if user_id is None:
+            return []
+
         attachments = await search_attachment_files(
             query=query.strip(),
             agent_id=(context.agent_id if context else "") or "",
-            limit=search_limit,
+            limit=limit,
+            viewer_user_id=None if get_is_tenant_admin() else user_id,
             tenant=tenant,
         )
-        visible_attachments = await self._filter_visible_attachments(attachments, current_user)
 
         options: list[MentionOption] = []
-        for attachment in visible_attachments:
+        for attachment in attachments:
             file_id = _exact_id(attachment.get("file_id"))
             name = _text(attachment.get("original_name"))
             if file_id is None or not name:

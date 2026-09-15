@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.endpoints.shared import get_agent_registry
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
@@ -36,16 +36,20 @@ from framework.llm.model_registry import (
     supported_reasoning_efforts_payload,
     supports_vision,
 )
-from framework.llm.provider_model_access import ProviderModelAccess, resolve_provider_model_access
+from framework.llm.provider_model_access import (
+    PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
+    ProviderModelAccess,
+    resolve_provider_model_access,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.models.prompt_chips import DEFAULT_PROMPT_CHIPS, effective_prompt_chips, prompt_chip_source
+from framework.services.bedrock_llm import BEDROCK_PROVIDER_ID, BedrockModelDiscoveryError
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 from framework.services.tenant_llm_service import (
-    ResolvedModelPricing,
     TenantLLMService,
     get_available_chat_model_ids,
     get_tenant_llm_service,
-    resolve_model_dispatch_availability,
+    resolve_model_access_availability,
 )
 from framework.skills import count_skills_by_agent_ids
 
@@ -167,20 +171,18 @@ def _model_info_dict(
     model_str: str,
     *,
     assigned_helpers: list[str] | None = None,
-    pricing: ResolvedModelPricing | None = None,
-    credential_mode: Literal["platform", "byo"] = "platform",
     provider_access: ProviderModelAccess | None = None,
+    require_provider_access: bool = False,
 ) -> dict | None:
     spec = get_model_spec(model_str)
     provider = get_model_provider(model_str, default="unknown")
     if not spec or "/" not in model_str:
         return None
 
-    availability = resolve_model_dispatch_availability(
+    availability = resolve_model_access_availability(
         model_str,
-        pricing=pricing,
-        credential_mode=credential_mode,
         provider_access=provider_access,
+        require_provider_access=require_provider_access,
     )
     model_name = spec.name
     reasoning = spec.reasoning
@@ -191,7 +193,8 @@ def _model_info_dict(
         "provider": provider,
         "description": spec.description or f"{model_name} model",
         # Raw probe verdict alongside the folded availability: null means the
-        # probe reached no verdict (fail-open), never that access was denied.
+        # probe reached no verdict. Execution-qualified callers fail closed on
+        # that unknown state while broader configuration surfaces may retain it.
         "providerAccessible": provider_access.accessible if provider_access is not None else None,
         "providerAccessReason": provider_access.reason if provider_access is not None else None,
         "capabilities": {
@@ -208,9 +211,8 @@ def _model_info_dict(
         "supportedReasoningEfforts": supported_reasoning_efforts,
         "defaultReasoningEffort": reasoning.default_effort if reasoning is not None else None,
         "supportedTextVerbosity": list(spec.supported_text_verbosity) if spec.supported_text_verbosity else None,
-        # Availability comes from the same predicate the dispatch gate enforces,
-        # so an unpriceable model stays listed with a reason instead of silently
-        # disappearing from the picker.
+        # Access is independent of pricing. The catalog rates below are display
+        # metadata; dispatch captures and validates its own financial evidence.
         "available": availability.available,
         "availabilityReason": availability.reason,
         "pricingMode": availability.pricing_mode,
@@ -224,11 +226,6 @@ def _model_info_dict(
         model_info["maxTokens"] = spec.max_tokens
     model_info["releasedAt"] = spec.released_at
     return model_info
-
-
-# The picker must not wait on a cold provider probe. The fetch is shielded, so
-# a caller that gives up still warms the 30s cache for the next request.
-_PROVIDER_ACCESS_PICKER_DEADLINE_SECONDS = 0.75
 
 
 def catalog_model_payloads() -> list[dict]:
@@ -252,11 +249,6 @@ async def tenant_model_payloads(principal: AuthenticatedPrincipal) -> list[dict]
     tenant_policy, helper_models = await tenant_service.get_model_policy_with_helpers(principal.tenant_name)
     policy = merge_runtime_effective_model_policy(tenant_policy, principal)
     model_ids = sort_model_ids_for_display(get_available_chat_model_ids(policy))
-    pricing_by_model = await tenant_service.resolve_model_pricing_details(
-        principal.tenant_name,
-        model_ids,
-        credential_mode=policy.mode,
-    )
     helpers_by_model: dict[str, list[str]] = {}
     for helper in AgentFlowLLMHelper:
         resolved = TenantLLMService.helper_model_for_policy(policy, helper_models, helper)
@@ -264,25 +256,75 @@ async def tenant_model_payloads(principal: AuthenticatedPrincipal) -> list[dict]
             helpers_by_model.setdefault(resolved.model, []).append(helper.value)
 
     # One probe per provider, bounded so a slow provider cannot hold up the
-    # picker: whatever has not answered is unknown, and unknown changes nothing.
+    # picker. This execution-qualified surface fails closed when a supported
+    # provider cannot establish positive access.
     access_by_model = await resolve_provider_model_access(
         tenant_id=principal.tenant_name,
         model_ids=list(model_ids),
         credential_mode=policy.mode,
-        deadline_s=_PROVIDER_ACCESS_PICKER_DEADLINE_SECONDS,
+        deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
     )
+    bedrock_model_ids = [
+        model_id for model_id in model_ids if get_model_provider(model_id, default="") == BEDROCK_PROVIDER_ID
+    ]
+    if bedrock_model_ids:
+        try:
+            accessible_bedrock_ids = await tenant_service.get_bedrock_accessible_model_ids(
+                principal.tenant_name,
+                model_ids=bedrock_model_ids,
+                credential_mode=policy.mode,
+                deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
+            )
+        except (BedrockModelDiscoveryError, RuntimeError, ValueError) as exc:
+            logger.warning(
+                "Bedrock access could not be verified while building the tenant model catalog",
+                data={"tenant_id": principal.tenant_name, "error": str(exc)},
+            )
+            access_by_model.update(
+                {
+                    model_id: ProviderModelAccess(
+                        accessible=None,
+                        reason="Bedrock access could not be verified for this exact inference target.",
+                    )
+                    for model_id in bedrock_model_ids
+                }
+            )
+        else:
+            access_by_model.update(
+                {
+                    model_id: ProviderModelAccess(
+                        accessible=model_id in accessible_bedrock_ids,
+                        reason=(
+                            None
+                            if model_id in accessible_bedrock_ids
+                            else (
+                                "Bedrock did not list this exact inference target for the resolved credentials "
+                                "and region."
+                            )
+                        ),
+                    )
+                    for model_id in bedrock_model_ids
+                }
+            )
 
     available_models: list[dict] = []
     for model_str in sort_model_ids_for_display(model_ids):
         model_info = _model_info_dict(
             model_str,
             assigned_helpers=helpers_by_model.get(model_str, []),
-            pricing=pricing_by_model.get(model_str),
-            credential_mode=policy.mode,
             provider_access=access_by_model.get(model_str),
+            require_provider_access=True,
         )
         if model_info is not None:
             available_models.append(model_info)
+    if not any(model["available"] for model in available_models) and any(
+        access.accessible is None for access in access_by_model.values()
+    ):
+        raise HTTPException(
+            status_code=503,
+            detail="Model access verification is temporarily unavailable. Please retry.",
+            headers={"Retry-After": "2"},
+        )
     return available_models
 
 

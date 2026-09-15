@@ -38,6 +38,10 @@ class KnowledgeBaseError(FrameworkError):
         return error_info
 
 
+class KnowledgeBaseQuarantinedError(KnowledgeBaseError):
+    """Raised when an operator attempts to re-enable an ownerless quarantined KB."""
+
+
 class SearchError(KnowledgeBaseError):
     """Exception raised when search operations fail."""
 

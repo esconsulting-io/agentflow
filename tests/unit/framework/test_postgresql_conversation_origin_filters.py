@@ -11,6 +11,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import InvalidRequestError, SQLAlchemyError
 
 from framework.database.migration_models import (
+    Attachment,
     Conversation,
     ConversationPart,
     KBDocumentModel,
@@ -133,6 +134,83 @@ def test_generated_tsvector_columns_are_deferred_from_default_orm_loads() -> Non
     for model in (ConversationPart, KBDocumentModel, Memory):
         select_list = compile_postgresql_sql(select(model)).split(" FROM ", maxsplit=1)[0]
         assert "content_tsvector" not in select_list
+
+
+def test_attachment_search_visibility_is_scoped_inside_the_correlated_conversation_exists() -> None:
+    db = make_postgresql_db()
+    viewer_user_id = canonical_test_user_id("auth0|viewer")
+    stmt = select(Attachment.id).where(
+        *db._attachment_search_filters(
+            query="",
+            file_type=None,
+            file_types=None,
+            size_category=None,
+            conversation_id=None,
+            agent_id=None,
+            viewer_user_id=viewer_user_id,
+            scope_partition_key="external:account:athens",
+        )
+    )
+
+    sql = compile_postgresql_sql(stmt)
+
+    assert "attachments.conversation_id IS NOT NULL" in sql
+    assert "conversations.id = attachments.conversation_id" in sql
+    assert "conversations.is_active" in sql
+    assert "conversations.scope_partition_key = 'external:account:athens'" in sql
+    assert "conversation_grants.conversation_id = conversations.id" in sql
+    assert f"conversation_grants.grantee_id = '{viewer_user_id}'" in sql
+    assert "attachments.conversation_id IS NULL" in sql
+    assert "attachments.extra_metadata ->> 'uploaded_by_user_id'" in sql
+    assert f"= '{viewer_user_id}'" in sql
+
+
+def test_attachment_search_with_empty_viewer_id_fails_closed() -> None:
+    db = make_postgresql_db()
+    stmt = select(Attachment.id).where(
+        *db._attachment_search_filters(
+            query="",
+            file_type=None,
+            file_types=None,
+            size_category=None,
+            conversation_id=None,
+            agent_id=None,
+            viewer_user_id="",
+            scope_partition_key=None,
+        )
+    )
+
+    sql = compile_postgresql_sql(stmt)
+
+    assert "attachments.conversation_id IS NOT NULL" in sql
+    assert "conversation_grants.grantee_id = ''" in sql
+    assert "attachments.extra_metadata ->> 'uploaded_by_user_id') AS VARCHAR) = ''" in sql
+
+
+def test_attachment_search_supports_exact_metadata_and_age_filters() -> None:
+    db = make_postgresql_db()
+    cutoff = datetime(2026, 1, 1, 0, 0, 0)
+    stmt = select(Attachment.id).where(
+        *db._attachment_search_filters(
+            query="",
+            file_type=None,
+            file_types=None,
+            size_category=None,
+            conversation_id="conv-1",
+            agent_id=None,
+            viewer_user_id=None,
+            scope_partition_key=None,
+            source="report_pdf",
+            content_hash="hash-1",
+            uploaded_before=cutoff,
+        )
+    )
+
+    sql = compile_postgresql_sql(stmt)
+
+    assert "attachments.extra_metadata ->> 'source'" in sql
+    assert "attachments.extra_metadata ->> 'content_hash'" in sql
+    assert "attachments.uploaded_at < '2026-01-01 00:00:00'" in sql
 
 
 @pytest.mark.asyncio

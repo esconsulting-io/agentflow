@@ -67,13 +67,6 @@ def _annotation_source(annotation: Any) -> str | None:
     return None
 
 
-def _annotation_display(annotation: Any) -> str | None:
-    source = _annotation_source(annotation)
-    if source:
-        return source
-    return getattr(annotation, "__name__", repr(annotation))
-
-
 def _annotation_references_name(annotation: Any, missing_name: str) -> bool:
     source = _annotation_source(annotation)
     if not source:

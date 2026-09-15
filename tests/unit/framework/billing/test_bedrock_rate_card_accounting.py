@@ -104,6 +104,18 @@ def test_bedrock_rate_selection_isolated_by_source_region_and_routing_type():
         )
 
 
+@pytest.mark.parametrize(
+    "model", ["us.anthropic.claude-sonnet-4-20250514-v1:0", "bedrock/us.anthropic.claude-sonnet-4-20250514-v1:0"]
+)
+def test_bedrock_served_profile_resolves_using_captured_provider(model):
+    from framework.llm.litellm_service import _rate_card_accounting_model_name
+
+    plan = SimpleNamespace(
+        rate_card=_card(_entry("input_tokens", "3")), operation="chat_completion", provider="bedrock"
+    )
+    assert _rate_card_accounting_model_name(model, charge_plan=plan) == _MODEL
+
+
 @pytest.mark.asyncio
 async def test_bedrock_predispatch_requires_complete_route_and_eligible_cache_ttl(monkeypatch):
     from framework.llm import litellm_service
@@ -126,7 +138,7 @@ async def test_bedrock_predispatch_requires_complete_route_and_eligible_cache_tt
     credentials = SimpleNamespace(
         billing_scope_id="billing-scope-test",
         credential_version_id="credential-version-test",
-        pricing_authorization="standard_list",
+        pricing_authorization="scope_bound",
     )
 
     plan = await litellm_service.capture_provider_charge_plan(

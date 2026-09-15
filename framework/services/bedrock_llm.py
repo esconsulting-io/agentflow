@@ -2,13 +2,16 @@
 
 import asyncio
 from collections import OrderedDict
+from collections.abc import Collection
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import hashlib
 import json
 import time
 from typing import Any, Literal, cast
 
 import boto3
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 import httpx
 
 from framework.llm.model_registry import (
@@ -21,6 +24,9 @@ from framework.security.fingerprints import credential_fingerprint
 
 _BEDROCK_MODEL_DISCOVERY_CACHE_TTL = 300
 _BEDROCK_MODEL_DISCOVERY_CACHE_MAX = 500
+BEDROCK_MODEL_DISCOVERY_DEADLINE_SECONDS = 5.0
+_BEDROCK_FOUNDATION_ACCESS_CONCURRENCY = 8
+_BEDROCK_FOUNDATION_ACCESS_TARGET_MAX = 256
 
 BEDROCK_PROVIDER_ID = "bedrock"
 BEDROCK_AUTH_MODE_API_KEY = "api_key"
@@ -44,6 +50,10 @@ class BedrockCredentialPayload:
 @dataclass(frozen=True)
 class BedrockDiscoveredModel:
     id: str
+
+
+class BedrockModelDiscoveryError(ValueError):
+    """A configured Bedrock provider failed while its exact inventory was read."""
 
 
 def validate_bedrock_auth_mode(
@@ -270,8 +280,9 @@ class BedrockModelDiscovery:
         credentials: BedrockCredentialPayload,
         *,
         refresh: bool = False,
+        target_model_ids: Collection[str] | None = None,
     ) -> list[BedrockDiscoveredModel]:
-        cache_key = self._cache_key(tenant_id, credentials)
+        cache_key = self._cache_key(tenant_id, credentials, target_model_ids=target_model_ids)
         cached = self._cache.get(cache_key)
         if cached is not None and not refresh:
             value, expiry = cached
@@ -280,7 +291,7 @@ class BedrockModelDiscovery:
                 return value
             del self._cache[cache_key]
 
-        models = await self.discover_from_payload(credentials)
+        models = await self.discover_from_payload(credentials, target_model_ids=target_model_ids)
         if len(self._cache) >= _BEDROCK_MODEL_DISCOVERY_CACHE_MAX:
             self._cache.popitem(last=False)
         self._cache[cache_key] = (models, time.monotonic() + _BEDROCK_MODEL_DISCOVERY_CACHE_TTL)
@@ -289,16 +300,37 @@ class BedrockModelDiscovery:
     async def discover_from_payload(
         self,
         credentials: BedrockCredentialPayload,
+        *,
+        target_model_ids: Collection[str] | None = None,
     ) -> list[BedrockDiscoveredModel]:
         if credentials.auth_mode == BEDROCK_AUTH_MODE_API_KEY:
-            return await self._discover_bedrock_api_key_models(credentials)
+            discovered = await self._discover_bedrock_api_key_models(credentials)
+            if target_model_ids is None:
+                return discovered
+            targets = set(target_model_ids)
+            return [model for model in discovered if model.id in targets]
+        if target_model_ids is not None:
+            return await asyncio.to_thread(
+                self._discover_bedrock_model_targets_sync,
+                credentials,
+                target_model_ids,
+            )
         return await asyncio.to_thread(self._discover_bedrock_foundation_models_sync, credentials)
 
     @staticmethod
-    def _cache_key(tenant_id: str, credentials: BedrockCredentialPayload) -> str:
+    def _cache_key(
+        tenant_id: str,
+        credentials: BedrockCredentialPayload,
+        *,
+        target_model_ids: Collection[str] | None = None,
+    ) -> str:
         secret_marker = credentials.api_key or credentials.aws_access_key_id or ""
         fingerprint = credential_fingerprint(secret_marker) if secret_marker else "platform"
-        return f"{tenant_id}:{credentials.auth_mode}:{credentials.aws_region}:{fingerprint}"
+        target_marker = "inventory"
+        if target_model_ids is not None:
+            canonical_targets = "\0".join(sorted(set(target_model_ids)))
+            target_marker = hashlib.sha256(canonical_targets.encode()).hexdigest()
+        return f"{tenant_id}:{credentials.auth_mode}:{credentials.aws_region}:{fingerprint}:{target_marker}"
 
     @staticmethod
     def _bedrock_string_set(value: Any, field_name: str, model_id: str) -> frozenset[str]:
@@ -373,12 +405,16 @@ class BedrockModelDiscovery:
         try:
             client = boto3.client("bedrock", **client_kwargs)
             response = client.list_foundation_models()
+        except NoCredentialsError as exc:
+            raise BedrockModelDiscoveryError("Bedrock AWS credentials are unavailable for model discovery.") from exc
         except (BotoCoreError, ClientError) as exc:
-            raise ValueError("Bedrock model discovery failed for AWS credentials.") from exc
+            raise BedrockModelDiscoveryError("Bedrock model discovery failed for AWS credentials.") from exc
 
         raw_models = response.get("modelSummaries")
         if not isinstance(raw_models, list):
-            raise ValueError("Bedrock model discovery response did not include modelSummaries.")
+            raise BedrockModelDiscoveryError(
+                "Bedrock foundation-model discovery response did not include modelSummaries."
+            )
 
         discovered: list[BedrockDiscoveredModel] = []
         for summary in raw_models:
@@ -410,7 +446,127 @@ class BedrockModelDiscovery:
             if not _is_supported_bedrock_model(model_id):
                 continue
             discovered.append(BedrockDiscoveredModel(id=model_id))
+        discovered.extend(self._discover_bedrock_inference_profiles_sync(client))
         return sort_bedrock_discovered_models(discovered)
+
+    def _discover_bedrock_model_targets_sync(
+        self,
+        credentials: BedrockCredentialPayload,
+        target_model_ids: Collection[str],
+    ) -> list[BedrockDiscoveredModel]:
+        """Verify only the exact Bedrock routes the caller may execute.
+
+        Runtime selectors already know their candidate IDs. Scanning the full
+        foundation catalog (and checking every model serially) cannot complete
+        inside the bounded picker deadline and proves facts about unrelated
+        models. Exact profile and foundation-model APIs provide the relevant,
+        credential-scoped proof directly.
+        """
+        client_kwargs: dict[str, str] = {"region_name": credentials.aws_region}
+        if credentials.aws_access_key_id:
+            client_kwargs["aws_access_key_id"] = credentials.aws_access_key_id
+        if credentials.aws_secret_access_key:
+            client_kwargs["aws_secret_access_key"] = credentials.aws_secret_access_key
+        if credentials.aws_session_token:
+            client_kwargs["aws_session_token"] = credentials.aws_session_token
+        try:
+            client = boto3.client("bedrock", **client_kwargs)
+        except NoCredentialsError as exc:
+            raise BedrockModelDiscoveryError("Bedrock AWS credentials are unavailable for model discovery.") from exc
+        except (BotoCoreError, ClientError) as exc:
+            raise BedrockModelDiscoveryError("Bedrock model discovery failed for AWS credentials.") from exc
+
+        profile_targets: set[str] = set()
+        foundation_targets: dict[str, str] = {}
+        for model_id in sorted(set(target_model_ids)):
+            if not _is_supported_bedrock_model(model_id):
+                continue
+            raw_model_id = model_id.removeprefix(f"{BEDROCK_PROVIDER_ID}/")
+            first_component = raw_model_id.partition(".")[0]
+            is_profile = raw_model_id.startswith("arn:") or first_component in {
+                "apac",
+                "au",
+                "eu",
+                "global",
+                "jp",
+                "us",
+            }
+            if is_profile:
+                profile_targets.add(model_id)
+                continue
+            foundation_targets[raw_model_id] = model_id
+
+        discovered = (
+            [model for model in self._discover_bedrock_inference_profiles_sync(client) if model.id in profile_targets]
+            if profile_targets
+            else []
+        )
+        if len(foundation_targets) > _BEDROCK_FOUNDATION_ACCESS_TARGET_MAX:
+            raise BedrockModelDiscoveryError(
+                "Bedrock foundation-model access verification exceeded the bounded target limit."
+            )
+        if foundation_targets:
+            with ThreadPoolExecutor(
+                max_workers=min(_BEDROCK_FOUNDATION_ACCESS_CONCURRENCY, len(foundation_targets))
+            ) as executor:
+                availability = executor.map(
+                    lambda raw_id: self._bedrock_foundation_model_is_available(client, raw_id),
+                    foundation_targets,
+                )
+                discovered.extend(
+                    BedrockDiscoveredModel(id=foundation_targets[raw_id])
+                    for raw_id, available in zip(foundation_targets, availability, strict=True)
+                    if available
+                )
+        return sort_bedrock_discovered_models(discovered)
+
+    def _discover_bedrock_inference_profiles_sync(self, client: Any) -> list[BedrockDiscoveredModel]:
+        """Return exact active profile IDs visible to these credentials.
+
+        Foundation-model visibility is not evidence that a cross-region
+        inference profile such as ``us.anthropic.*`` is available. Bedrock's
+        ListInferenceProfiles response is already credential- and
+        region-scoped and explicitly describes profiles the caller can use.
+        """
+        list_profiles = getattr(client, "list_inference_profiles", None)
+        if not callable(list_profiles):
+            # Older SDKs cannot establish exact profile access. They may still
+            # discover foundation models, but profile IDs remain unavailable.
+            return []
+
+        discovered: list[BedrockDiscoveredModel] = []
+        next_token: str | None = None
+        while True:
+            request: dict[str, Any] = {"maxResults": 1000}
+            if next_token is not None:
+                request["nextToken"] = next_token
+            try:
+                response = list_profiles(**request)
+            except (BotoCoreError, ClientError) as exc:
+                raise BedrockModelDiscoveryError(
+                    "Bedrock inference-profile discovery failed for AWS credentials."
+                ) from exc
+            summaries = response.get("inferenceProfileSummaries") if isinstance(response, dict) else None
+            if not isinstance(summaries, list):
+                raise BedrockModelDiscoveryError(
+                    "Bedrock inference-profile discovery response did not include inferenceProfileSummaries."
+                )
+            for summary in summaries:
+                if not isinstance(summary, dict) or summary.get("status") != "ACTIVE":
+                    continue
+                raw_profile_id = summary.get("inferenceProfileId")
+                if not isinstance(raw_profile_id, str) or not raw_profile_id:
+                    continue
+                model_id = bedrock_model_id_from_provider_id(raw_profile_id)
+                if _is_supported_bedrock_model(model_id):
+                    discovered.append(BedrockDiscoveredModel(id=model_id))
+            raw_next_token = response.get("nextToken")
+            if raw_next_token is None:
+                break
+            if not isinstance(raw_next_token, str) or not raw_next_token:
+                raise BedrockModelDiscoveryError("Bedrock inference-profile discovery returned an invalid nextToken.")
+            next_token = raw_next_token
+        return discovered
 
     @staticmethod
     def _bedrock_foundation_model_is_available(client: Any, model_id: str) -> bool:

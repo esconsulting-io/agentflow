@@ -14,10 +14,29 @@ from fastapi import HTTPException
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.attachments import get_attachment_metadata
 from framework.attachments.metadata import metadata_conversation_id
+from framework.attachments.policy import validate_attachment_file_id
 from framework.context.tool_context import get_is_tenant_admin, get_tenant_id, get_user_id
 from framework.exceptions import ToolError
 from framework.services.access_control_service import require_conversation_access
 from framework.services.s3_service import get_s3_service
+
+
+def _attachment_access_denied_error(file_id: str, *, tool_name: str) -> ToolError:
+    return ToolError(
+        f"Attachment access denied for UUID '{file_id}'.",
+        tool_name=tool_name,
+        error_type="ACCESS_DENIED",
+        is_retryable=False,
+    )
+
+
+def _attachment_not_found_error(file_id: str, *, tool_name: str) -> ToolError:
+    return ToolError(
+        f"Attachment {file_id} not found.",
+        tool_name=tool_name,
+        error_type="NOT_FOUND",
+        is_retryable=False,
+    )
 
 
 async def _require_attachment_context_access(metadata: dict, *, file_id: str, tool_name: str) -> None:
@@ -29,17 +48,19 @@ async def _require_attachment_context_access(metadata: dict, *, file_id: str, to
     conversation_id = metadata_conversation_id(metadata)
     if conversation_id:
         if not user_id:
-            raise ToolError(f"Attachment {file_id} not found", tool_name=tool_name)
+            raise _attachment_access_denied_error(file_id, tool_name=tool_name)
         try:
             await require_conversation_access(conversation_id, user_id)
         except HTTPException as exc:
-            raise ToolError(f"Attachment {file_id} not found", tool_name=tool_name) from exc
+            if exc.status_code in {401, 403, 404}:
+                raise _attachment_access_denied_error(file_id, tool_name=tool_name) from exc
+            raise
         return
 
     if user_id and metadata.get("uploaded_by_user_id") == user_id:
         return
 
-    raise ToolError(f"Attachment {file_id} not found", tool_name=tool_name)
+    raise _attachment_access_denied_error(file_id, tool_name=tool_name)
 
 
 async def resolve_file_attachments(
@@ -65,24 +86,18 @@ async def resolve_file_attachments(
 
     valid_ids: list[str] = []
     for raw_file_id in file_ids:
-        if not isinstance(raw_file_id, str):
-            raise ToolError("file_ids entries must be strings", tool_name=tool_name)
-        if not raw_file_id:
-            raise ToolError("file_ids cannot contain empty values", tool_name=tool_name)
-        stripped = raw_file_id.strip()
-        if raw_file_id != stripped:
-            if not stripped:
-                raise ToolError("file_ids cannot contain empty values", tool_name=tool_name)
-            raise ToolError("file_ids entries must be canonical, unpadded strings", tool_name=tool_name)
-        valid_ids.append(raw_file_id)
+        try:
+            valid_ids.append(validate_attachment_file_id(raw_file_id))
+        except ValueError as exc:
+            raise ToolError(str(exc), tool_name=tool_name) from exc
 
     sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
 
     async def _resolve_one(file_id: str) -> dict[str, str]:
         async with sem:
-            metadata = await get_attachment_metadata(file_id)
+            metadata = await get_attachment_metadata(file_id, tenant=tenant_id)
             if not metadata:
-                raise ToolError(f"Attachment {file_id} not found", tool_name=tool_name)
+                raise _attachment_not_found_error(file_id, tool_name=tool_name)
             await _require_attachment_context_access(metadata, file_id=file_id, tool_name=tool_name)
 
             s3_key = metadata.get("s3_key")
@@ -105,6 +120,6 @@ async def resolve_file_attachments(
 
     results = await asyncio.gather(*(_resolve_one(fid) for fid in valid_ids), return_exceptions=True)
     for result in results:
-        if isinstance(result, Exception):
+        if isinstance(result, BaseException):
             raise result
     return [r for r in results if not isinstance(r, BaseException)]

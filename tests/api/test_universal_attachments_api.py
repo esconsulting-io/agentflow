@@ -49,6 +49,7 @@ def universal_attachments_harness(monkeypatch):
         "ingest_calls": [],
         "search_results": [],
         "search_calls": [],
+        "count_calls": [],
         "attachment_contents": {},
         "attachment_metadata": {},
         "authorized_metadata_calls": [],
@@ -101,22 +102,54 @@ def universal_attachments_harness(monkeypatch):
     async def _search_attachment_files(
         query: str,
         file_type: str,
+        file_types: list[str] | None,
+        size_category: str | None,
         conversation_id: str,
         agent_id: str,
         limit: int,
         tenant: str,
+        offset: int,
+        viewer_user_id: str | None,
     ) -> list[dict[str, Any]]:
         state["search_calls"].append(
             {
                 "query": query,
                 "file_type": file_type,
+                "file_types": file_types,
+                "size_category": size_category,
                 "conversation_id": conversation_id,
                 "agent_id": agent_id,
                 "limit": limit,
+                "offset": offset,
+                "viewer_user_id": viewer_user_id,
                 "tenant": tenant,
             }
         )
         return list(state["search_results"])
+
+    async def _count_attachment_files(
+        query: str,
+        file_type: str,
+        file_types: list[str] | None,
+        size_category: str | None,
+        conversation_id: str,
+        agent_id: str | None = None,
+        viewer_user_id: str | None = None,
+        tenant: str | None = None,
+    ) -> int:
+        state["count_calls"].append(
+            {
+                "query": query,
+                "file_type": file_type,
+                "file_types": file_types,
+                "size_category": size_category,
+                "conversation_id": conversation_id,
+                "agent_id": agent_id,
+                "viewer_user_id": viewer_user_id,
+                "tenant": tenant,
+            }
+        )
+        return len(state["search_results"])
 
     async def _get_attachment_content(
         file_id: str,
@@ -143,11 +176,8 @@ def universal_attachments_harness(monkeypatch):
         state["delete_calls"].append({"file_id": file_id, "tenant": tenant})
         return bool(state["delete_success_map"].get(file_id, state["delete_success_default"]))
 
-    async def _filter_authorized_attachments(
-        attachments: list[dict[str, Any]],
-        _current_user: AuthenticatedPrincipal,
-    ) -> list[dict[str, Any]]:
-        return attachments
+    async def _is_tenant_admin_principal(*_args, **_kwargs) -> bool:
+        return False
 
     class _FakeS3Service:
         async def download_file(self, key: str, return_content: bool = False):
@@ -162,12 +192,13 @@ def universal_attachments_harness(monkeypatch):
     monkeypatch.setattr(attachments_endpoints, "require_conversation_access", _require_conversation_access)
     monkeypatch.setattr(attachments_endpoints, "ingest_file", _ingest_file)
     monkeypatch.setattr(attachments_endpoints, "search_attachment_files", _search_attachment_files)
+    monkeypatch.setattr(attachments_endpoints, "count_attachment_files", _count_attachment_files)
     monkeypatch.setattr(attachments_endpoints, "get_attachment_content", _get_attachment_content)
     monkeypatch.setattr(
         attachments_endpoints, "get_authorized_attachment_metadata", _get_authorized_attachment_metadata
     )
     monkeypatch.setattr(attachments_endpoints, "delete_attachment", _delete_attachment)
-    monkeypatch.setattr(attachments_endpoints, "filter_authorized_attachments", _filter_authorized_attachments)
+    monkeypatch.setattr(attachments_endpoints, "is_tenant_admin_principal", _is_tenant_admin_principal)
     monkeypatch.setattr(document_viewer_endpoints, "get_attachment_content", _get_attachment_content)
     monkeypatch.setattr(
         document_viewer_endpoints,
@@ -204,6 +235,66 @@ async def test_upload_universal_attachment_without_conversation_id(
     assert call["tenant"] == "test-tenant"
     assert call["uploaded_by_user_id"] == canonical_test_user_id("auth0|universal-attachments-test-user")
     assert universal_attachments_harness["verify_calls"] == []
+
+
+async def test_attachment_policy_publishes_the_shared_limits(api_client: AsyncClient, universal_attachments_harness):
+    response = await api_client.get("/api/v1/attachments/policy")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "max_file_size_bytes": 25 * 1024 * 1024,
+        "max_file_count": 25,
+        "max_context_tokens_per_file": 50_000,
+    }
+
+
+async def test_upload_universal_attachment_returns_processing_state(
+    api_client: AsyncClient, universal_attachments_harness
+):
+    universal_attachments_harness["ingest_result"]["metadata"].update(
+        {
+            "processing_status": "unavailable",
+            "processing_error_code": "parse_failed",
+            "processing_error": "We couldn't extract text from this file.",
+        }
+    )
+
+    response = await api_client.post(
+        "/api/v1/attachments",
+        files={"file": ("large.txt", b"large original", "text/plain")},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["processing_status"] == "unavailable"
+    assert response.json()["processing_error_code"] == "parse_failed"
+
+
+async def test_get_universal_attachment_content_returns_processing_state(
+    api_client: AsyncClient, universal_attachments_harness
+):
+    file_id = "unavailable-content"
+    universal_attachments_harness["attachment_metadata"][file_id] = {
+        "file_id": file_id,
+        "original_name": "broken.txt",
+        "file_type": ".txt",
+        "file_size": 15,
+        "uploaded_at": "2026-05-03T12:30:00Z",
+        "processing_status": "unavailable",
+        "processing_error_code": "parse_failed",
+        "processing_error": "Text extraction failed",
+    }
+    universal_attachments_harness["attachment_contents"][file_id] = {
+        "metadata": universal_attachments_harness["attachment_metadata"][file_id],
+        "content": {"text": "", "summary": "Text extraction failed"},
+    }
+
+    response = await api_client.get(f"/api/v1/attachments/{file_id}/content")
+
+    assert response.status_code == 200
+    assert response.json()["content"] == ""
+    assert response.json()["processing_status"] == "unavailable"
+    assert response.json()["processing_error_code"] == "parse_failed"
+    assert response.json()["processing_error"] == "Text extraction failed"
 
 
 async def test_upload_universal_attachment_validates_known_conversation(
@@ -329,7 +420,14 @@ async def test_list_universal_attachments_returns_search_results(
 
     response = await api_client.get(
         "/api/v1/attachments",
-        params={"conversation_id": "conv-1", "query": "alpha", "file_type": ".txt", "limit": 7},
+        params={
+            "conversation_id": "conv-1",
+            "query": "alpha",
+            "file_type": ".txt",
+            "file_types": [".txt", ".pdf"],
+            "size_category": "small",
+            "limit": 7,
+        },
     )
 
     assert response.status_code == 200
@@ -342,12 +440,25 @@ async def test_list_universal_attachments_returns_search_results(
         {
             "query": "alpha",
             "file_type": ".txt",
+            "file_types": [".txt", ".pdf"],
+            "size_category": "small",
             "conversation_id": "conv-1",
             "agent_id": "",
             "limit": 7,
+            "offset": 0,
+            "viewer_user_id": canonical_test_user_id("auth0|universal-attachments-test-user"),
             "tenant": "test-tenant",
         }
     ]
+
+
+async def test_list_universal_attachments_rejects_unknown_size_category(
+    api_client: AsyncClient, universal_attachments_harness
+):
+    response = await api_client.get("/api/v1/attachments", params={"size_category": "huge"})
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "size_category must be one of: small, medium, large"
 
 
 async def test_get_universal_attachment_details_returns_preview(api_client: AsyncClient, universal_attachments_harness):
@@ -469,7 +580,7 @@ async def test_get_universal_attachment_excerpt_rejects_missing_attachment_befor
 async def test_get_universal_attachment_excerpt_crosses_real_conversation_authorization(
     api_client: AsyncClient, universal_attachments_harness, monkeypatch
 ):
-    file_id = "conversation-scoped-excerpt"
+    file_id = "11111111-1111-4111-8111-111111111111"
     metadata = {
         "file_id": file_id,
         "original_name": "security-review.docx",

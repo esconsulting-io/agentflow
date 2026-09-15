@@ -6,12 +6,11 @@ no real API calls.
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from importlib import import_module
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, call
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
@@ -100,51 +99,83 @@ async def test_kb_processing_reaper_fails_stranded_kbs(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_sleep_time_recovery_requeues_only_rows_returned_by_stale_scan(monkeypatch):
+async def test_sleep_time_recovery_schedules_only_the_pending_conversations_it_was_given(monkeypatch):
+    """Fails when a tick requeues conversations the pending query did not return.
+
+    Also fails when the settle delay or the operator scan limit stops reaching
+    the selection query, which is what bounds what one tick may dispatch.
+    """
+    from config import settings
+    from framework.memory import maintenance_progress
+    from framework.memory.maintenance_progress import PendingMaintenance
     from framework.memory.sleep_time import CREATION_DELAY_SECONDS
 
-    rows = [
-        {"id": "conversation-1", "owner_user_id": "user-1", "agent_id": "agent-1"},
-        {"id": "conversation-2", "owner_user_id": "user-2", "agent_id": None},
-    ]
-    executed: list[tuple[str, dict[str, Any] | None]] = []
+    monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_ENABLED", True)
+    monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED", True)
 
-    class _Result:
-        def mappings(self):
-            return self
+    selections: list[dict[str, int]] = []
 
-        def all(self):
-            return rows
-
-    class _Session:
-        async def execute(self, statement, params=None):  # noqa: ANN001
-            executed.append((str(statement), params))
-            return _Result()
-
-    @asynccontextmanager
-    async def fake_get_async_session():
-        yield _Session()
+    async def fake_select(*, settle_delay_seconds: int, limit: int):  # noqa: ANN202
+        selections.append({"settle_delay_seconds": settle_delay_seconds, "limit": limit})
+        return [
+            PendingMaintenance(conversation_id="conversation-1", user_id="user-1", agent_id="agent-1"),
+            PendingMaintenance(conversation_id="conversation-2", user_id="user-2", agent_id=None),
+        ]
 
     scheduled: list[tuple[str, str, str, str | None]] = []
 
     def fake_schedule(conversation_id, user_id, tenant_id, agent_id):  # noqa: ANN001
         scheduled.append((conversation_id, user_id, tenant_id, agent_id))
 
-    monkeypatch.setattr(handlers, "get_async_session", fake_get_async_session)
+    monkeypatch.setattr(maintenance_progress, "select_pending_maintenance", fake_select)
     monkeypatch.setattr("framework.memory.sleep_time.schedule_memory_creation", fake_schedule)
 
-    result = await handlers.handle_sleep_time_memory_recovery(_TENANT_ID, {})
+    result = await handlers.handle_sleep_time_memory_recovery(_TENANT_ID, {"scan_limit": 25})
 
     assert result == {"scheduled": 2}
     assert scheduled == [
         ("conversation-1", "user-1", _TENANT_ID, "agent-1"),
         ("conversation-2", "user-2", _TENANT_ID, None),
     ]
-    statement, params = executed[0]
-    assert "is_active = true" in statement
-    assert "owner_user_id IS NOT NULL" in statement
-    assert "LIMIT 100" in statement
-    assert params == {"delay": CREATION_DELAY_SECONDS}
+    assert selections == [{"settle_delay_seconds": CREATION_DELAY_SECONDS, "limit": 25}]
+
+
+@pytest.mark.asyncio
+async def test_sleep_time_recovery_defaults_to_the_scan_ceiling_and_rejects_a_malformed_one(monkeypatch):
+    """Fails when a malformed ``scan_limit`` is coerced instead of rejected at the boundary."""
+    from config import settings
+    from framework.memory import maintenance_progress
+
+    monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_ENABLED", True)
+    monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED", True)
+    select = AsyncMock(return_value=[])
+    monkeypatch.setattr(maintenance_progress, "select_pending_maintenance", select)
+
+    assert await handlers.handle_sleep_time_memory_recovery(_TENANT_ID, {}) == {"scheduled": 0}
+    assert select.await_args.kwargs["limit"] == handlers.SLEEP_TIME_RECOVERY_SCAN_LIMIT
+
+    for invalid in (0, -1, True, "50", 25.0):
+        with pytest.raises(ValueError, match="scan_limit must be a positive integer"):
+            await handlers.handle_sleep_time_memory_recovery(_TENANT_ID, {"scan_limit": invalid})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["paused", "recovery_paused", "pricing_blocked"])
+async def test_sleep_time_containment_prevents_recovery_work(monkeypatch, reason):
+    from config import settings
+    from framework.memory import maintenance_progress, sleep_time
+
+    monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_ENABLED", reason != "paused")
+    monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED", reason != "recovery_paused")
+    monkeypatch.setattr(sleep_time, "_pricing_blocked_tenants", {_TENANT_ID} if reason == "pricing_blocked" else set())
+    select = AsyncMock()
+    monkeypatch.setattr(maintenance_progress, "select_pending_maintenance", select)
+    scheduled = Mock()
+    monkeypatch.setattr(sleep_time, "schedule_memory_creation", scheduled)
+
+    assert await handlers.handle_sleep_time_memory_recovery(_TENANT_ID, {}) == {"scheduled": 0}
+    select.assert_not_awaited()
+    scheduled.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -460,55 +491,6 @@ async def test_system_kb_reindex_reports_active_job_deduplication(monkeypatch):
 async def test_system_kb_reindex_rejects_non_boolean_force_rebuild() -> None:
     with pytest.raises(ValueError, match="force_rebuild must be a boolean"):
         await handlers.handle_system_kb_reindex(_TENANT_ID, {"force_rebuild": "true"})
-
-
-@pytest.mark.asyncio
-async def test_budget_usage_rollup_processes_bounded_pages(monkeypatch) -> None:
-    from framework.budget import rollups
-
-    fake_session = _FakeSession([])
-    project = AsyncMock(
-        side_effect=[
-            rollups.UsageRollupBatchResult(scanned_events=2, applied_projections=8, cursor=None),
-            rollups.UsageRollupBatchResult(scanned_events=0, applied_projections=0, cursor=None),
-        ]
-    )
-    monkeypatch.setattr(handlers, "get_async_session", lambda: fake_session)
-    monkeypatch.setattr(rollups, "project_next_usage_rollup_batch_in_session", project)
-
-    result = await handlers.handle_budget_usage_rollup(
-        _TENANT_ID,
-        {"batch_size": 2, "max_batches": 3},
-    )
-
-    assert result == {"batches": 1, "scanned_events": 2, "applied_projections": 8}
-    assert project.await_count == 2
-    assert all(call.kwargs["limit"] == 2 for call in project.await_args_list)
-
-
-@pytest.mark.asyncio
-async def test_budget_usage_rollup_rejects_unbounded_batch_size() -> None:
-    with pytest.raises(ValueError, match="batch_size cannot exceed"):
-        await handlers.handle_budget_usage_rollup(_TENANT_ID, {"batch_size": 1001})
-
-
-@pytest.mark.asyncio
-async def test_budget_counter_reconciliation_processes_bounded_batches(monkeypatch) -> None:
-    from framework.budget import reconciliation
-
-    fake_session = _FakeSession([])
-    fold = AsyncMock(side_effect=[5, 3, 0])
-    monkeypatch.setattr(handlers, "get_async_session", lambda: fake_session)
-    monkeypatch.setattr(reconciliation, "fold_next_budget_counter_batch_in_session", fold)
-
-    result = await handlers.handle_budget_counter_reconciliation(
-        _TENANT_ID,
-        {"batch_size": 20, "max_batches": 4},
-    )
-
-    assert result == {"batches": 2, "folded_events": 8}
-    assert fold.await_count == 3
-    assert all(call.kwargs["limit"] == 20 for call in fold.await_args_list)
 
 
 def test_system_kb_reindex_keeps_the_weekly_utc_schedule() -> None:

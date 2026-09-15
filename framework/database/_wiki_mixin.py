@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from typing import Any
 
 from sqlalchemy import and_, case, desc, func, literal, or_, select, true, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -315,6 +316,7 @@ class _WikiMixin:
         *,
         expected_updated_at: datetime | None = None,
         check_cas: bool = False,
+        maintenance_claim: Any | None = None,
     ) -> tuple[WikiPageWriteStatus, WikiPageData | None]:
         """Create or update a wiki page, optionally guarded by ``updated_at`` CAS."""
         try:
@@ -348,6 +350,11 @@ class _WikiMixin:
                         updated_at=now,
                     )
                     session.add(row)
+
+                if maintenance_claim is not None:
+                    from framework.memory.maintenance_progress import record_maintenance_application_in_session
+
+                    await record_maintenance_application_in_session(session, maintenance_claim, outcome="wiki_updated")
 
                 await session.commit()
                 return "saved", self._wiki_page_to_data(row)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
@@ -308,6 +309,66 @@ async def _configure(monkeypatch: pytest.MonkeyPatch, database_url: str, install
             ),
             {"snapshot_id": snapshot_id},
         )
+
+
+@pytest.mark.asyncio
+async def test_embedding_card_upgrade_preserves_historical_card_and_is_repeatable(monkeypatch):
+    from framework.llm import model_catalog
+
+    snapshot = model_catalog.CatalogSnapshot(
+        snapshot_id="catalog:before-embedding-upgrade",
+        fetched_at="2026-09-07T00:00:00+00:00",
+        facts={},
+        provenance={},
+        source_versions={},
+        discovered={},
+        available_model_ids=frozenset({"openai/gpt-5.6-sol"}),
+        warnings=(),
+        rejected={},
+    )
+    current = next(
+        card
+        for card in model_catalog._provider_rate_cards_for_snapshot(snapshot, overrides={})
+        if card.provider == "openai"
+    )
+    # The published pre-upgrade card has chat entries but no embedding entries.
+    historical = replace(
+        current,
+        source_version="reviewed@2026-08-23-1",
+        effective_from=datetime(2026, 8, 23, tzinfo=timezone.utc),
+        entries=tuple(entry for entry in current.entries if entry.operation != "embedding"),
+    )
+    historical = replace(historical, rate_card_id=f"provider-rate-card:openai:{historical.digest[:24]}")
+    async with _disposable_control_database() as (database_url, installation_id):
+        await _configure(monkeypatch, database_url, installation_id)
+        scope = _scope()
+        await register_provider_billing_scope(scope)
+        await insert_provider_rate_card(historical)
+        await insert_provider_rate_card(current)
+        await insert_provider_rate_card(current)
+        assert (
+            await get_effective_rate_card(
+                provider="openai",
+                billing_scope_id=scope.billing_scope_id,
+                effective_at=datetime(2026, 9, 7, tzinfo=timezone.utc),
+            )
+            == historical
+        )
+        assert (
+            await get_effective_rate_card(
+                provider="openai",
+                billing_scope_id=scope.billing_scope_id,
+                effective_at=datetime(2026, 9, 8, tzinfo=timezone.utc),
+            )
+            == current
+        )
+        assert {entry.model for entry in current.entries if entry.operation == "embedding"} == {
+            "openai/text-embedding-3-small",
+            "openai/text-embedding-3-large",
+            "openai/text-embedding-ada-002",
+        }
+        async with control_database.control_database_engine().connect() as connection:
+            assert await connection.scalar(sa.text("SELECT COUNT(*) FROM provider_rate_cards")) == 2
 
 
 @pytest.mark.asyncio

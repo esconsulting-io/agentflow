@@ -21,7 +21,7 @@ from config.settings import (
 from framework.logging.enhanced_logger import get_logger
 from framework.vision import get_default_vision_model, supports_vision_model
 from framework.vision.analyzer import VisionAnalyzer
-from framework.vision.message_formatter import is_vision_file
+from framework.vision.message_formatter import is_ready_vision_file
 
 logger = get_logger()
 
@@ -51,7 +51,7 @@ async def build_retrieval_query_text(
     captioning is unavailable or fails, the original text is returned (the prior
     drop behaviour) with a logged warning — retrieval never crashes on this.
     """
-    images = [content for content in image_contents if is_vision_file(content)]
+    images = [content for content in image_contents if is_ready_vision_file(content)]
     if not images:
         return message
 

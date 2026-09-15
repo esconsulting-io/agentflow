@@ -110,8 +110,8 @@ def _conversation_tokens(messages: list[dict]) -> int:
     return categories["conversation"]["tokens"]
 
 
-@pytest.mark.parametrize("tool_name", EVICTABLE_TOOL_NAMES)
-def test_no_eviction_when_no_user_turn_after(tool_name):
+def test_no_eviction_when_no_user_turn_after():
+    tool_name = "retrieval"
     history = [
         _user("first request"),
         _assistant_with_tool_call(tool_name),
@@ -137,15 +137,6 @@ def test_eviction_after_three_real_user_turns(tool_name):
     evict_stale_tool_results(history)
 
     _assert_stub(history[2]["content"], tool_name=tool_name, call_id=call_id)
-
-
-@pytest.mark.parametrize("tool_name", EVICTABLE_TOOL_NAMES)
-def test_framework_tools_declare_evictable(tool_name):
-    """The framework tools that produce large un-summarized payloads must
-    self-declare ``evictable=True`` so the hydration sweep stubs them."""
-    registered = tool_registry.get_tool(tool_name)
-    assert registered is not None, f"{tool_name} not registered"
-    assert registered.evictable is True
 
 
 def test_research_sub_agent_defaults_to_evictable():

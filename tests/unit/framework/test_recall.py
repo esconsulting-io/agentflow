@@ -55,10 +55,6 @@ def test_fuse_archival_matches_empty_branches_return_empty():
     assert fuse_archival_matches([], [], limit=10) == []
 
 
-def test_archival_recall_sql_uses_or_semantics():
-    assert "replace(plainto_tsquery('english', :query)::text, '&', '|')" in ARCHIVAL_RECALL_SQL
-
-
 def test_archival_recall_sql_guards_empty_tsquery_with_nullif():
     assert "NULLIF(replace(plainto_tsquery('english', :query)::text, '&', '|'), '')::tsquery" in ARCHIVAL_RECALL_SQL
     assert "replace(plainto_tsquery('english', :query)::text, '&', '|')::tsquery" not in ARCHIVAL_RECALL_SQL

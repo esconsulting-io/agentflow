@@ -19,7 +19,7 @@ import json
 from typing import TYPE_CHECKING, Any, cast as typing_cast
 import uuid
 
-from sqlalchemy import Integer, and_, case, cast, delete, desc, exists, func, or_, select, text
+from sqlalchemy import Integer, and_, case, cast, delete, desc, exists, func, or_, select, text, true
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, InvalidRequestError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker as sessionmaker, create_async_engine
@@ -2527,6 +2527,21 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to get attachment {attachment_id}: {e}")
             raise
 
+    async def update_attachment_metadata(self, attachment_id: str, metadata: dict[str, Any]) -> bool:
+        """Replace attachment metadata while preserving the durable original row."""
+        try:
+            async with self.async_session_factory() as session:
+                db_attachment = await session.get(Attachment, attachment_id)
+                if not db_attachment:
+                    logger.error(f"update_attachment_metadata: row not found id={attachment_id}")
+                    return False
+                db_attachment.extra_metadata = metadata
+                await session.commit()
+                return True
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update attachment {attachment_id} metadata: {e}")
+            raise
+
     async def delete_attachment(self, attachment_id: str) -> bool:
         """Delete an attachment record."""
         return await self._delete_by_id(Attachment, attachment_id, "attachment")
@@ -2560,24 +2575,37 @@ class PostgreSQLDatabase(
         self,
         query: str = "",
         file_type: str | None = None,
+        file_types: Sequence[str] | None = None,
+        size_category: str | None = None,
         conversation_id: str | None = None,
+        agent_id: str | None = None,
+        viewer_user_id: str | None = None,
+        scope_partition_key: str | None = None,
         limit: int = 100,
+        offset: int = 0,
+        source: str | None = None,
+        content_hash: str | None = None,
+        uploaded_before: datetime | None = None,
     ) -> list[AttachmentData]:
         """Search attachments by various criteria."""
         try:
             async with self.async_session_factory() as session:
-                stmt = select(Attachment)
-
-                if query:
-                    stmt = stmt.where(Attachment.filename.ilike(f"%{query}%"))
-
-                if file_type:
-                    stmt = stmt.where(Attachment.file_type == file_type)
-
-                if conversation_id:
-                    stmt = stmt.where(Attachment.conversation_id == conversation_id)
-
-                stmt = stmt.order_by(Attachment.uploaded_at.desc()).limit(limit)
+                stmt = select(Attachment).where(
+                    *self._attachment_search_filters(
+                        query=query,
+                        file_type=file_type,
+                        file_types=file_types,
+                        size_category=size_category,
+                        conversation_id=conversation_id,
+                        agent_id=agent_id,
+                        viewer_user_id=viewer_user_id,
+                        scope_partition_key=scope_partition_key,
+                        source=source,
+                        content_hash=content_hash,
+                        uploaded_before=uploaded_before,
+                    )
+                )
+                stmt = stmt.order_by(Attachment.uploaded_at.desc(), Attachment.id.desc()).offset(offset).limit(limit)
 
                 result = await session.execute(stmt)
                 attachments = result.scalars().all()
@@ -2587,6 +2615,97 @@ class PostgreSQLDatabase(
         except SQLAlchemyError as e:
             logger.error(f"Failed to search attachments: {e}")
             raise
+
+    async def count_attachments(
+        self,
+        query: str = "",
+        file_type: str | None = None,
+        file_types: Sequence[str] | None = None,
+        size_category: str | None = None,
+        conversation_id: str | None = None,
+        agent_id: str | None = None,
+        viewer_user_id: str | None = None,
+        scope_partition_key: str | None = None,
+    ) -> int:
+        """Count attachments using the same filters as ``search_attachments``."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(func.count(Attachment.id)).where(
+                    *self._attachment_search_filters(
+                        query=query,
+                        file_type=file_type,
+                        file_types=file_types,
+                        size_category=size_category,
+                        conversation_id=conversation_id,
+                        agent_id=agent_id,
+                        viewer_user_id=viewer_user_id,
+                        scope_partition_key=scope_partition_key,
+                    )
+                )
+
+                result = await session.execute(stmt)
+                return int(result.scalar_one())
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to count attachments: {e}")
+            raise
+
+    def _attachment_search_filters(
+        self,
+        *,
+        query: str,
+        file_type: str | None,
+        file_types: Sequence[str] | None,
+        size_category: str | None,
+        conversation_id: str | None,
+        agent_id: str | None,
+        viewer_user_id: str | None,
+        scope_partition_key: str | None,
+        source: str | None = None,
+        content_hash: str | None = None,
+        uploaded_before: datetime | None = None,
+    ) -> list[Any]:
+        filters: list[Any] = []
+        if query:
+            filters.append(Attachment.filename.ilike(f"%{query}%"))
+        if file_type:
+            filters.append(Attachment.file_type == file_type)
+        if file_types:
+            filters.append(Attachment.file_type.in_(file_types))
+        if size_category == "small":
+            filters.append(Attachment.file_size < 1024 * 1024)
+        elif size_category == "medium":
+            filters.append(and_(Attachment.file_size >= 1024 * 1024, Attachment.file_size <= 10 * 1024 * 1024))
+        elif size_category == "large":
+            filters.append(Attachment.file_size > 10 * 1024 * 1024)
+        if conversation_id:
+            filters.append(Attachment.conversation_id == conversation_id)
+        if agent_id:
+            filters.append(Attachment.extra_metadata["agent_id"].as_string() == agent_id)
+        if source is not None:
+            filters.append(Attachment.extra_metadata["source"].as_string() == source)
+        if content_hash is not None:
+            filters.append(Attachment.extra_metadata["content_hash"].as_string() == content_hash)
+        if uploaded_before is not None:
+            filters.append(Attachment.uploaded_at < uploaded_before)
+        if viewer_user_id is not None:
+            scope_filter = (
+                true() if scope_partition_key is None else Conversation.scope_partition_key == scope_partition_key
+            )
+            linked_visible = and_(
+                Attachment.conversation_id.is_not(None),
+                exists().where(
+                    Conversation.id == Attachment.conversation_id,
+                    Conversation.is_active,
+                    scope_filter,
+                    self._conversation_grant_exists(user_id=viewer_user_id, required_access_level="viewer"),
+                ),
+            )
+            unlinked_visible = and_(
+                Attachment.conversation_id.is_(None),
+                Attachment.extra_metadata["uploaded_by_user_id"].as_string() == viewer_user_id,
+            )
+            filters.append(or_(linked_visible, unlinked_visible))
+        return filters
 
     async def update_attachment_part(
         self, attachment_id: str, part_id: str, conversation_id: str | None = None
@@ -5134,6 +5253,7 @@ class PostgreSQLDatabase(
         *,
         archival_dedup_threshold: float | None = None,
         scope_partition_key: str | None = None,
+        maintenance_claim: Any | None = None,
     ) -> list[MemoryData]:
         """Apply memory row mutations in one transaction."""
         try:
@@ -5408,6 +5528,10 @@ class PostgreSQLDatabase(
                     owner_user_id,
                     [(row.id, embedding) for row, embedding in embedding_writes],
                 )
+                if maintenance_claim is not None:
+                    from framework.memory.maintenance_progress import record_maintenance_application_in_session
+
+                    await record_maintenance_application_in_session(session, maintenance_claim, outcome="updated")
                 return [self._memory_to_data(row) for row in result_rows]
         except ValueError:
             raise

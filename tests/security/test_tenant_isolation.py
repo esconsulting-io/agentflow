@@ -465,7 +465,7 @@ class TestAttachmentIsolation:
 
     async def test_seed_lives_in_tenant_a_only(self, isolated_tenants: tuple[str, str]):
         tenant_a, tenant_b = isolated_tenants
-        attachment_id = f"att-{uuid.uuid4().hex[:8]}"
+        attachment_id = str(uuid.uuid4())
         await _seed_attachment(tenant_a, attachment_id=attachment_id)
 
         assert await _count_rows(tenant_a, "attachments", "id", attachment_id) == 1
@@ -475,7 +475,7 @@ class TestAttachmentIsolation:
 
     async def test_cross_tenant_get_returns_404(self, isolated_tenants: tuple[str, str], asgi_client_as):
         tenant_a, tenant_b = isolated_tenants
-        attachment_id = f"att-{uuid.uuid4().hex[:8]}"
+        attachment_id = str(uuid.uuid4())
         await _seed_attachment(tenant_a, attachment_id=attachment_id)
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
@@ -489,7 +489,7 @@ class TestAttachmentIsolation:
 
     async def test_cross_tenant_delete_returns_404(self, isolated_tenants: tuple[str, str], asgi_client_as):
         tenant_a, tenant_b = isolated_tenants
-        attachment_id = f"att-{uuid.uuid4().hex[:8]}"
+        attachment_id = str(uuid.uuid4())
         await _seed_attachment(tenant_a, attachment_id=attachment_id)
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
@@ -507,7 +507,7 @@ class TestAttachmentIsolation:
     ):
         """Tenant A seeds an attachment; tenant B's list must not surface it."""
         tenant_a, tenant_b = isolated_tenants
-        attachment_id = f"att-{uuid.uuid4().hex[:8]}"
+        attachment_id = str(uuid.uuid4())
         filename = f"isolationtest-{attachment_id}.txt"
         await _seed_attachment(tenant_a, attachment_id=attachment_id, filename=filename)
 

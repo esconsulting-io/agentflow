@@ -91,6 +91,8 @@ class CatalogStatusResponse(BaseModel):
     persisted_snapshot_loaded: bool
     persisted_snapshot_path: str
     persisted_snapshot_last_error: str | None
+    persisted_snapshot_readable_schema_versions: list[int]
+    persisted_snapshot_write_schema_version: int
     catalog_degraded_reason: str | None
     litellm_projection_enabled: bool
     litellm_projection: CatalogProjectionStatus | None

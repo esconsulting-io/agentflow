@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -26,7 +25,7 @@ def _request(**overrides: Any) -> CompletionRequest:
     return CompletionRequest.model_validate(payload)
 
 
-async def test_submit_provider_batch_builds_litellm_jsonl_and_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_submit_provider_batch_is_rejected_before_upload_or_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
     uploads: list[dict[str, Any]] = []
     batches: list[dict[str, Any]] = []
 
@@ -45,39 +44,12 @@ async def test_submit_provider_batch_builds_litellm_jsonl_and_metadata(monkeypat
     monkeypatch.setattr(provider_batches.litellm, "acreate_batch", _acreate_batch)
     monkeypatch.setattr(provider_batches, "_litellm_auth_kwargs", _litellm_auth_kwargs)
 
-    submission = await provider_batches.submit_provider_batch(
-        job_id="job-123",
-        request=_request(),
-        tenant_id=None,
-    )
+    with pytest.raises(provider_batches.ProviderBatchError, match="do not yet support funder admission"):
+        await provider_batches.submit_provider_batch(
+            job_id="job-123",
+            request=_request(),
+            tenant_id=None,
+        )
 
-    assert submission.provider_metadata == {
-        "provider": "openai",
-        "model": "openai/gpt-4.1-mini",
-        "provider_batch_id": "batch-provider-1",
-        "input_file_id": "file-provider-1",
-        "provider_status": "validating",
-        "item_count": 2,
-    }
-    upload = uploads[0]
-    filename, content, mime_type = upload["file"]
-    assert filename == "batch_requests.jsonl"
-    assert mime_type == "application/jsonl"
-    rows = [json.loads(line) for line in content.decode("utf-8").splitlines()]
-    assert [row["custom_id"] for row in rows] == ["item_0", "item_1"]
-    assert rows[0]["method"] == "POST"
-    assert rows[0]["url"] == "/v1/chat/completions"
-    assert rows[0]["body"]["model"] == "gpt-4.1-mini"
-    assert "response_format" in rows[0]["body"]
-    assert uploads[0]["api_key"] == "test-provider-key"
-    assert batches == [
-        {
-            "api_key": "test-provider-key",
-            "completion_window": "24h",
-            "endpoint": "/v1/chat/completions",
-            "input_file_id": "file-provider-1",
-            "custom_llm_provider": "openai",
-            "metadata": {"agentflow_job_id": "job-123"},
-            "model": "openai/gpt-4.1-mini",
-        }
-    ]
+    assert uploads == []
+    assert batches == []

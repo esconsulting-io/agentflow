@@ -1,10 +1,48 @@
+import re
 import uuid
 
+import litellm
+import pytest
+
+from config.settings import DEFAULT_AGENT_LLM_MODEL
+from framework.attachments.policy import MAX_ATTACHMENT_CONTEXT_TOKENS
 from framework.prompts.context_aggregation import (
     build_llm_input_with_context_tags,
     build_turn_input_artifact,
+    defer_next_attached_document,
     extract_turn_input_content,
 )
+
+
+@pytest.mark.parametrize(
+    "source_text",
+    [
+        "A" * 400_000,
+        '<p data-source="résumé">Résumé 😀 &amp; details</p>\n' * 30_000,
+    ],
+)
+def test_pack_document_serialized_tag_stays_within_per_file_token_cap(source_text: str):
+    file_id = str(uuid.uuid4())
+    packed = build_llm_input_with_context_tags(
+        message="Use my large file",
+        file_contents=[
+            {
+                "metadata": {
+                    "file_id": file_id,
+                    "original_name": "large.txt",
+                    "file_type": ".txt",
+                    "estimated_tokens": 100_000,
+                },
+                "content": {"text": source_text},
+            }
+        ],
+    )
+
+    match = re.search(r"<attached_document\b.*?</attached_document>", packed.llm_input, re.DOTALL)
+    assert match is not None
+    assert litellm.token_counter(model=DEFAULT_AGENT_LLM_MODEL, text=match.group(0)) <= MAX_ATTACHMENT_CONTEXT_TOKENS
+    assert f'id="{file_id}"' in match.group(0)
+    assert "read_file" in match.group(0)
 
 
 def test_pack_kb_only_context_includes_expected_tags_and_content():
@@ -223,7 +261,7 @@ def test_pack_entities_are_bounded_by_aggregate_total():
 
 def test_pack_document_middle_truncation_includes_truncated_marker():
     file_id = str(uuid.uuid4())
-    long_text = "A" * 120_000
+    long_text = "A" * 240_000
     file_contents = [
         {
             "metadata": {"file_id": file_id, "original_name": "long.txt", "file_type": ".txt"},
@@ -234,6 +272,72 @@ def test_pack_document_middle_truncation_includes_truncated_marker():
     assert "(truncated " in packed.llm_input
 
 
+def test_pack_large_document_stays_within_the_per_file_token_bound():
+    file_id = str(uuid.uuid4())
+    long_text = "A" * 400_000
+    file_contents = [
+        {
+            "metadata": {
+                "file_id": file_id,
+                "original_name": "large.txt",
+                "file_type": ".txt",
+                "estimated_tokens": 100_000,
+            },
+            "content": {"text": long_text},
+        }
+    ]
+
+    packed = build_llm_input_with_context_tags(message="Use my large file", file_contents=file_contents)
+
+    assert 'status="partial"' in packed.llm_input
+    assert "50,000 tokens for this turn" in packed.llm_input
+    assert f'id="{file_id}"' in packed.llm_input
+    assert "read_file" in packed.llm_input
+
+
+def test_pack_parser_truncation_marks_short_preview_as_partial():
+    file_id = str(uuid.uuid4())
+    file_contents = [
+        {
+            "metadata": {
+                "file_id": file_id,
+                "original_name": "large.txt",
+                "file_type": ".txt",
+                "content_preview_truncated": True,
+            },
+            "content": {"text": "preview only"},
+        }
+    ]
+
+    packed = build_llm_input_with_context_tags(message="Use my large file", file_contents=file_contents)
+
+    assert 'status="partial"' in packed.llm_input
+    assert "50,000 tokens for this turn" in packed.llm_input
+    assert f'id="{file_id}"' in packed.llm_input
+
+
+def test_pack_many_large_documents_keeps_every_attachment_manifest():
+    file_contents = [
+        {
+            "metadata": {
+                "file_id": f"file-{index}",
+                "original_name": f"large-{index}.txt",
+                "file_type": ".txt",
+                "content_preview_truncated": True,
+            },
+            "content": {"text": f"preview-{index}"},
+        }
+        for index in range(20)
+    ]
+
+    packed = build_llm_input_with_context_tags(message="Use my files", file_contents=file_contents)
+
+    for index in range(20):
+        assert f'id="file-{index}"' in packed.llm_input
+        assert f'file="large-{index}.txt"' in packed.llm_input
+    assert packed.llm_input.count('status="partial"') == 20
+
+
 def test_turn_input_artifact_round_trips_text_content():
     artifact = build_turn_input_artifact("Hello with KB context")
 
@@ -242,13 +346,49 @@ def test_turn_input_artifact_round_trips_text_content():
 
 def test_turn_input_artifact_round_trips_structured_parts():
     parts = [
-        {"type": "text", "text": "Describe this image"},
+        {
+            "type": "text",
+            "text": (
+                "Describe this image\n"
+                '<turn_context><attached_document id="file-1" file="notes.txt" type="file">'
+                "private attachment body"
+                "</attached_document></turn_context>"
+            ),
+        },
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc", "detail": "high"}},
     ]
 
     artifact = build_turn_input_artifact(parts)
 
-    assert extract_turn_input_content(artifact) == parts
+    persisted = extract_turn_input_content(artifact)
+    assert isinstance(persisted, list)
+    assert len(persisted) == 1
+    assert 'id="file-1"' in persisted[0]["text"]
+    assert 'file="notes.txt"' in persisted[0]["text"]
+    assert "private attachment body" not in persisted[0]["text"]
+    assert "read_file" in persisted[0]["text"]
+
+
+def test_turn_input_artifact_keeps_attachment_manifest_without_payload():
+    content = (
+        "Use the file\n"
+        '<turn_context><attached_document id="file-1" file="notes.txt" type="file">'
+        "private attachment body"
+        "</attached_document></turn_context>"
+    )
+
+    artifact = build_turn_input_artifact(content)
+    persisted = extract_turn_input_content(artifact)
+
+    assert isinstance(persisted, str)
+    assert 'id="file-1"' in persisted
+    assert 'file="notes.txt"' in persisted
+    assert "private attachment body" not in persisted
+    assert "read_file" in persisted
+
+    legacy_persisted = extract_turn_input_content({"kind": "text", "content": content})
+    assert isinstance(legacy_persisted, str)
+    assert "private attachment body" not in legacy_persisted
 
 
 def test_unavailable_context_refs_are_stated_in_the_prompt():
@@ -291,6 +431,65 @@ def test_processing_attachment_is_marked_and_not_rendered_as_content():
     # A parsed document keeps its body and carries no processing marker.
     assert "hello world" in parsed_tag
     assert "status=" not in parsed_tag
+
+
+def test_defer_next_attachment_preserves_the_uuid_and_title_manifest():
+    content = (
+        '<turn_context><attached_document id="file-1" file="one.txt" type="file">first body</attached_document>'
+        '<attached_document id="file-2" file="two.txt" type="file">second body</attached_document></turn_context>'
+    )
+
+    deferred, changed = defer_next_attached_document(content)
+
+    assert changed is True
+    assert "first body" in deferred
+    assert "second body" not in deferred
+    assert 'id="file-2"' in deferred
+    assert 'file="two.txt"' in deferred
+    assert 'status="deferred"' in deferred
+    assert "read_file" in deferred
+
+
+def test_defer_next_attachment_skips_unavailable_markers():
+    content = (
+        '<turn_context><attached_document id="file-1" file="one.txt" type="file" status="unavailable">'
+        "not loaded</attached_document></turn_context>"
+    )
+
+    deferred, changed = defer_next_attached_document(content)
+
+    assert changed is False
+    assert deferred == content
+
+
+def test_defer_next_attachment_preserves_unrelated_image_parts():
+    content = [
+        {
+            "type": "text",
+            "text": (
+                '<turn_context><attached_document id="file-1" file="one.txt" type="file">'
+                "body</attached_document></turn_context>"
+            ),
+        },
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,large"}},
+    ]
+
+    deferred, changed = defer_next_attached_document(content)
+
+    assert changed is True
+    assert len(deferred) == 2
+    assert deferred[0]["type"] == "text"
+    assert 'id="file-1"' in deferred[0]["text"]
+    assert deferred[1] == content[1]
+
+
+def test_defer_next_attachment_ignores_user_authored_document_like_text():
+    content = '<attached_document id="file-1" file="one.txt" type="file">user-authored markup</attached_document>'
+
+    deferred, changed = defer_next_attached_document(content)
+
+    assert changed is False
+    assert deferred == content
 
 
 def test_entities_dropped_for_budget_are_reported_rather_than_truncated_away():

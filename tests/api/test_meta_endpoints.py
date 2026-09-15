@@ -21,6 +21,10 @@ from app.middleware.public_routes import public_docs_enabled
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.database.connection import set_current_tenant
+from framework.extensions.contributions import (
+    extension_contribution_registry,
+    register_extension_platform_model_policy,
+)
 from framework.llm.helper_models import default_agentflow_helper_models
 from framework.llm.model_registry import (
     ModelSpec,
@@ -77,6 +81,16 @@ class _StubTenantLLMService:
 
     async def resolve_model_pricing_details(self, tenant_id, model_ids, *, credential_mode):  # noqa: ARG002
         return {model_id: ResolvedModelPricing(priceable=True) for model_id in model_ids}
+
+    async def get_bedrock_accessible_model_ids(  # noqa: ARG002
+        self,
+        tenant_id,
+        *,
+        model_ids,
+        credential_mode,
+        deadline_s,
+    ):
+        return frozenset(model_id for model_id in get_supported_model_ids() if model_id.startswith("bedrock/"))
 
 
 class _AgentLike:
@@ -138,6 +152,12 @@ def client_with_stub_registry(monkeypatch):
     set_agent_registry(_StubRegistry())
     set_current_tenant("syncly")
     monkeypatch.setattr("app.endpoints.meta.get_tenant_llm_service", lambda: _StubTenantLLMService())
+    from framework.llm.provider_model_access import ProviderModelAccess
+
+    async def allow_provider_access(*, model_ids, **_kwargs):
+        return {model_id: ProviderModelAccess(accessible=True) for model_id in model_ids}
+
+    monkeypatch.setattr("app.endpoints.meta.resolve_provider_model_access", allow_provider_access)
     monkeypatch.setattr("app.endpoints.meta.get_agent_display_name_overrides", AsyncMock(return_value={}))
     monkeypatch.setattr("app.endpoints.meta.get_database", AsyncMock(return_value=object()))
     monkeypatch.setattr(
@@ -296,7 +316,186 @@ async def test_models_annotates_provider_access_without_removing_models(
     assert models["openrouter/poolside/laguna-s-2.1"]["providerAccessible"] is None
     assert models["xai/grok-4.3"]["providerAccessible"] is False
     assert models["xai/grok-4.3"]["providerAccessReason"] == "credential rejected"
+    assert models["openai/gpt-5.4-mini"]["available"] is True
+    assert models["openrouter/poolside/laguna-s-2.1"]["available"] is False
+    assert models["openrouter/poolside/laguna-s-2.1"]["availabilityReason"]
+    assert models["xai/grok-4.3"]["available"] is False
     resolve_access.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_models_requires_exact_bedrock_profile_inventory_even_when_generic_access_is_positive(
+    client_with_stub_registry,
+    monkeypatch,
+):
+    from framework.llm.provider_model_access import ProviderModelAccess
+
+    profile_id = "bedrock/us.anthropic.claude-sonnet-4-6"
+    set_catalog_model_specs(
+        overrides={},
+        discovered={
+            profile_id: ModelSpec(
+                "Bedrock Claude Sonnet 4.6",
+                1_000_000,
+                "bedrock",
+                supports_tools=True,
+                released_at="2026-02-17",
+                catalog_source="bedrock_inventory",
+            )
+        },
+        available_model_ids={profile_id},
+        snapshot_id="catalog:bedrock-profile",
+    )
+    monkeypatch.setattr(
+        _StubTenantLLMService,
+        "policy",
+        TenantModelPolicy(
+            "platform",
+            frozenset(),
+            frozenset(),
+            enabled_models=frozenset({profile_id}),
+        ),
+    )
+    monkeypatch.setattr(
+        _StubTenantLLMService,
+        "get_bedrock_accessible_model_ids",
+        AsyncMock(return_value=frozenset()),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "app.endpoints.meta.resolve_provider_model_access",
+        AsyncMock(return_value={profile_id: ProviderModelAccess(accessible=True)}),
+    )
+
+    async with client_with_stub_registry as client:
+        response = await client.get("/api/v1/models")
+
+    assert response.status_code == 200
+    model = response.json()[0]
+    assert model["id"] == profile_id
+    assert model["available"] is False
+    assert model["providerAccessible"] is False
+    assert "exact inference target" in model["providerAccessReason"]
+
+
+@pytest.mark.asyncio
+async def test_bedrock_probe_timeout_returns_retryable_error_then_recovers(
+    client_with_stub_registry,
+    monkeypatch,
+):
+    from framework.services.bedrock_llm import BedrockModelDiscoveryError
+
+    profile_id = "bedrock/us.anthropic.claude-sonnet-4-6"
+    set_catalog_model_specs(
+        overrides={},
+        discovered={
+            profile_id: ModelSpec(
+                "Bedrock Claude Sonnet 4.6",
+                1_000_000,
+                "bedrock",
+                supports_tools=True,
+                released_at="2026-02-17",
+                catalog_source="bedrock_inventory",
+            )
+        },
+        available_model_ids={profile_id},
+        snapshot_id="catalog:bedrock-retry",
+    )
+    monkeypatch.setattr(
+        _StubTenantLLMService,
+        "policy",
+        TenantModelPolicy(
+            "platform",
+            frozenset(),
+            frozenset(),
+            enabled_models=frozenset({profile_id}),
+        ),
+    )
+    monkeypatch.setattr(
+        _StubTenantLLMService,
+        "get_bedrock_accessible_model_ids",
+        AsyncMock(
+            side_effect=[BedrockModelDiscoveryError("Provider inventory timed out"), frozenset({profile_id})],
+        ),
+    )
+    async with client_with_stub_registry as client:
+        failed = await client.get("/api/v1/models")
+        recovered = await client.get("/api/v1/models")
+    assert failed.status_code == 503
+    assert failed.headers["retry-after"] == "2"
+    assert "temporarily unavailable" in failed.text
+    assert recovered.status_code == 200
+    assert recovered.json()[0]["id"] == profile_id
+    assert recovered.json()[0]["available"] is True
+
+
+@pytest.mark.asyncio
+async def test_xplor_extension_candidates_intersect_exact_bedrock_inventory(
+    client_with_stub_registry,
+    monkeypatch,
+):
+    from framework.llm.provider_model_access import ProviderModelAccess
+
+    sonnet_id = "bedrock/us.anthropic.claude-sonnet-4-6"
+    haiku_id = "bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0"
+    nova_pro_id = "bedrock/us.amazon.nova-pro-v1:0"
+    nova_lite_id = "bedrock/us.amazon.nova-lite-v1:0"
+    embed_id = "bedrock/us.cohere.embed-v4:0"
+    model_ids = {sonnet_id, haiku_id, nova_pro_id, nova_lite_id, embed_id}
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_extension_platform_model_policy(
+            "xplor-static-catalog-test",
+            model_specs={
+                model_id: ModelSpec(
+                    name=model_id.rsplit("/", 1)[-1],
+                    context_window=200_000,
+                    provider="bedrock",
+                    cost_per_1k_tokens={
+                        "input": "0.001",
+                        "output": "0.005",
+                        "cached": "0.0001",
+                        "cache_write": "0.00125",
+                    },
+                    max_tokens=64_000,
+                    supports_tools=not model_id.endswith("embed-v4:0"),
+                    released_at="2026-09-03",
+                )
+                for model_id in model_ids
+            },
+            platform_model_replacements={},
+        )
+        monkeypatch.setattr(
+            _StubTenantLLMService,
+            "policy",
+            TenantModelPolicy("platform", frozenset(), frozenset(), enabled_models=frozenset(model_ids)),
+        )
+        monkeypatch.setattr(
+            _StubTenantLLMService,
+            "get_bedrock_accessible_model_ids",
+            AsyncMock(return_value=frozenset({sonnet_id, haiku_id})),
+            raising=False,
+        )
+        monkeypatch.setattr(
+            "app.endpoints.meta.resolve_provider_model_access",
+            AsyncMock(return_value={model_id: ProviderModelAccess(accessible=True) for model_id in model_ids}),
+        )
+
+        async with client_with_stub_registry as client:
+            response = await client.get("/api/v1/models")
+
+        assert response.status_code == 200
+        assert model_ids <= set(get_supported_model_ids())
+        models = {model["id"]: model for model in response.json()}
+        assert set(models) == model_ids - {embed_id}
+        assert {model_id for model_id, model in models.items() if model["available"]} == {sonnet_id, haiku_id}
+        assert all(
+            models[model_id]["providerAccessible"] is False
+            and "exact inference target" in models[model_id]["providerAccessReason"]
+            for model_id in {nova_pro_id, nova_lite_id}
+        )
+    finally:
+        extension_contribution_registry.restore(snapshot)
 
 
 @pytest.mark.asyncio
@@ -559,7 +758,7 @@ async def test_models_catalog_scope_returns_full_agentflow_catalog(client_with_s
 
 
 @pytest.mark.asyncio
-async def test_models_catalog_scope_excludes_litellm_sunset_models(client_with_stub_registry):
+async def test_models_catalog_scope_keeps_static_candidates_when_dynamic_source_omits_them(client_with_stub_registry):
     model_id = "anthropic/claude-sonnet-4-20250514"
     set_catalog_model_specs(
         overrides={},
@@ -571,7 +770,7 @@ async def test_models_catalog_scope_excludes_litellm_sunset_models(client_with_s
         response = await client.get("/api/v1/models", params={"scope": "catalog"})
 
     assert response.status_code == 200
-    assert not any(model["id"] == model_id for model in response.json())
+    assert any(model["id"] == model_id for model in response.json())
 
 
 @pytest.mark.asyncio

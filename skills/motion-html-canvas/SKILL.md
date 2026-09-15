@@ -15,7 +15,7 @@ required_tools:
 
 Create a durable `motion_html_canvas` artifact when the user wants a timed visual sequence rather than a static artifact.
 
-Use `create_motion_html_canvas(...)` when that tool is present. Otherwise, if `motion_html_canvas` is in the artifact catalog and `load_artifact_spec` is present, load its spec and emit the exact artifact tag. If neither path is available, say the requested motion canvas is unavailable. The artifact is an HTML frame deck; the AgentFlow UI injects the playback runtime. Do not include your own script tags.
+Use `create_motion_html_canvas(...)`, which is required for this skill. If it is unavailable, say the requested motion canvas is unavailable. The artifact is an HTML frame deck; the AgentFlow UI injects the playback runtime. Do not include your own script tags.
 
 ## When To Use
 
@@ -37,7 +37,7 @@ Do not use it when a static visual is enough. Start with `html_canvas` for raw H
 4. Load `html-template-registry` when the user asks for a beautiful, deck-like, presentation-like,
    editorial, branded, or open-ended visual treatment.
 5. Load `animation-patterns.md` when the user explicitly wants animation polish or the piece is longer than a few frames.
-6. Use the available creation path: call `create_motion_html_canvas` with the brief, target duration, aspect ratio, source context, and style hint, or load the `motion_html_canvas` artifact spec and emit its exact tag.
+6. Call `create_motion_html_canvas` with the brief, target duration, aspect ratio, source context, and style hint.
 7. When the creator tool returns `artifact_ids`, include `<artifact ref="RETURNED_ID" />` for the sequence you want to show.
 8. Tell the user what the sequence covers and how long it is.
 

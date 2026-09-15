@@ -215,7 +215,8 @@ async def _resolve_cached_result(
             raise ToolError(
                 f"Cache entry '{cache_id}' not found or expired. "
                 "If an artifact_id (art_...) was shown alongside this cache_id, "
-                "retry with that artifact_id. Otherwise re-run the original tool.",
+                "retry with that artifact_id. Otherwise use durable state or request a narrower derived result. "
+                "Do not replay the original operation unless it is separately known to be read-only or idempotent.",
                 tool_name="get_cached_result",
                 error_type="CachedResultNotFound",
             )
@@ -240,7 +241,8 @@ async def _resolve_cached_result(
     if request_part is None:
         raise ToolError(
             f"No tool or sub-agent response found for call_id '{tool_call_id}' in this conversation. "
-            "Re-run the original tool to refresh the result.",
+            "Use durable state or request a narrower derived result. "
+            "Do not replay the original operation unless it is separately known to be read-only or idempotent.",
             tool_name="get_cached_result",
             error_type="CachedResultNotFound",
         )

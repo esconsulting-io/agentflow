@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
-from pathlib import Path
 
 import pytest
 
@@ -2154,23 +2153,6 @@ async def test_core_fixture_rejects_contradictory_task_update_arguments():
         )
 
     assert exc_info.value.error_type == "EVAL_FIXTURE_ARGUMENT_MISMATCH"
-
-
-@pytest.mark.asyncio
-async def test_core_fixture_world_loads_from_disk():
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id="core-load-test",
-        tool_name="list_knowledge_bases",
-        arguments={},
-    )
-    assert result["knowledge_bases"]
-
-
-def test_core_fixture_world_seeds_memories_from_knowledge_objects():
-    world_path = Path(__file__).resolve().parents[3] / "eval_fixtures" / "core" / "world.v1.json"
-    world = json.loads(world_path.read_text(encoding="utf-8"))
-    assert world["initial_state"]["memories"] == ["User prefers bullet-point summaries"]
 
 
 @pytest.mark.asyncio

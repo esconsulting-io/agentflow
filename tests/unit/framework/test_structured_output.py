@@ -68,12 +68,6 @@ class TestMultiQueryProcessor:
         with pytest.raises(QueryProcessorError, match="missing `queries`"):
             _parse_queries(_fake_completion(json.dumps({"wrong_key": ["x"]})), "orig", "MultiQuery")
 
-    def test_schema_is_strict(self):
-        from framework.knowledge.query_processors.multi_query import _MULTI_QUERY_RESPONSE_FORMAT
-
-        assert _MULTI_QUERY_RESPONSE_FORMAT["type"] == "json_schema"
-        assert _MULTI_QUERY_RESPONSE_FORMAT["json_schema"]["strict"] is True
-
 
 class TestHyDEProcessor:
     def test_parse_valid(self):
@@ -388,6 +382,7 @@ class TestMultiQueryProcessorIntegration:
         # Schema-enforced call
         kwargs = llm.create_chat_completion.await_args.kwargs
         assert kwargs["response_format"]["type"] == "json_schema"
+        assert kwargs["response_format"]["json_schema"]["strict"] is True
 
     @pytest.mark.asyncio
     async def test_filters_duplicate_of_original(self):

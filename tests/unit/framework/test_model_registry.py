@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from dataclasses import fields
 from datetime import date
 from decimal import Decimal
+from hashlib import sha256
 import importlib.util
+import json
 from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
@@ -28,6 +31,7 @@ from framework.llm.model_registry import (
     get_model_provider,
     get_model_spec,
     get_published_batch_rates,
+    get_supported_embedding_model_ids,
     get_supported_model_ids,
     get_supported_model_ids_for_display,
     is_supported_model,
@@ -323,6 +327,24 @@ def test_gpt_55_current_api_variants_are_registered_with_exact_ids() -> None:
         normalize_supported_model_id("openai/chat-latest")
 
 
+def test_supported_embedding_models_have_specs_without_polluting_chat_model_ids() -> None:
+    embedding_ids = get_supported_embedding_model_ids()
+
+    assert embedding_ids == (
+        "openai/text-embedding-3-small",
+        "openai/text-embedding-3-large",
+        "openai/text-embedding-ada-002",
+        "bedrock/amazon.titan-embed-text-v2:0",
+        "openrouter/openai/text-embedding-3-small",
+    )
+    assert set(embedding_ids).isdisjoint(get_supported_model_ids())
+
+    small = get_model_spec("openai/text-embedding-3-small")
+    assert small is not None
+    assert small.provider == "openai"
+    assert small.cost_per_1k_tokens == _rates(input="0.00002", output="0", cached=None, cache_write=None)
+
+
 def test_current_claude_5_models_are_registered_but_not_silently_tenant_enabled() -> None:
     expected_rates = {
         "anthropic/claude-sonnet-5": _rates(input="0.002", output="0.01", cached="0.0002", cache_write="0.0025"),
@@ -469,16 +491,17 @@ def test_default_agent_model_is_supported() -> None:
     assert is_supported_model(DEFAULT_AGENT_LLM_MODEL)
 
 
-def test_agentflow_catalog_fails_closed_until_live_catalog_is_ready() -> None:
+def test_static_catalog_remains_ready_without_dynamic_overlay() -> None:
     set_model_catalog_ready(False)
     try:
-        assert get_agentflow_model_catalog_ids() == []
+        assert get_agentflow_model_catalog_ids()
+        assert model_registry.is_model_catalog_candidate(DEFAULT_AGENT_LLM_MODEL) is True
     finally:
         clear_spec_overrides()
 
 
-def test_catalog_gate_defaults_closed_in_a_fresh_process() -> None:
-    """Only the ASGI lifespan and the catalog service may open the gate."""
+def test_static_catalog_defaults_ready_in_a_fresh_process() -> None:
+    """A cold process serves validated code candidates without a catalog refresh."""
     module_spec = importlib.util.spec_from_file_location(
         "model_registry_fresh_default",
         Path(model_registry.__file__),
@@ -488,18 +511,201 @@ def test_catalog_gate_defaults_closed_in_a_fresh_process() -> None:
     module_spec.loader.exec_module(fresh)
 
     assert fresh._CATALOG_READY is False
-    assert fresh.get_agentflow_model_catalog_ids() == []
-    assert fresh.get_model_access_catalog_ids() == []
-    assert fresh.is_model_currently_available(DEFAULT_AGENT_LLM_MODEL) is False
+    assert fresh.is_model_catalog_ready() is True
+    assert fresh.get_agentflow_model_catalog_ids()
+    assert fresh.get_model_access_catalog_ids()
+    assert fresh.is_model_catalog_candidate(DEFAULT_AGENT_LLM_MODEL) is True
     assert fresh.is_catalog_model(DEFAULT_AGENT_LLM_MODEL) is False
 
-    # Clearing the overlay must also close the gate, never re-open it.
+    # Clearing dynamic enrichment cannot erase the code-owned catalog.
     fresh.set_model_catalog_ready(True)
     fresh.clear_spec_overrides()
     assert fresh._CATALOG_READY is False
+    assert fresh.is_model_catalog_ready() is True
+    assert fresh.get_agentflow_model_catalog_ids()
 
 
-def test_agentflow_catalog_drops_replacement_targets_missing_from_live_catalog(monkeypatch) -> None:
+def test_static_catalog_is_the_runtime_candidate_registry() -> None:
+    assert len(model_registry._CANONICAL_REGISTRY) == 71
+    assert get_supported_model_ids() == list(model_registry._CANONICAL_REGISTRY)
+    assert get_model_spec(DEFAULT_AGENT_LLM_MODEL) == model_registry._CANONICAL_REGISTRY[DEFAULT_AGENT_LLM_MODEL]
+
+
+def test_static_catalog_digest_and_pi_provenance_are_verifiable() -> None:
+    catalog_path = Path(model_registry.__file__).with_name("catalog") / "models.json"
+    payload = json.loads(catalog_path.read_text(encoding="utf-8"))
+    normalized_models = json.dumps(payload["models"], sort_keys=True, separators=(",", ":")).encode()
+
+    assert sha256(normalized_models).hexdigest() == payload["content_sha256"]
+    assert model_registry.get_code_catalog_digest() == payload["content_sha256"]
+    assert payload["source"]["git_revision"] == "781152fc24841dc54b22284514604048ebe5e2c9"
+    assert payload["source"]["package_sha256"] == "511a16f004f6431d79ea4c153fa0ea5d1b56e852c2b52f0fb5dbcb9a53aab7bc"
+    assert payload["source"]["license"] == "MIT"
+    license_bytes = catalog_path.with_name(payload["source"]["attribution_file"]).read_bytes()
+    assert sha256(license_bytes).hexdigest() == payload["source"]["license_sha256"]
+    assert license_bytes.startswith(b"MIT License")
+
+
+def _assert_json_field_survives_model_spec(field_name: str, raw_value: object, actual_value: object) -> None:
+    if field_name == "reasoning":
+        assert isinstance(raw_value, dict)
+        assert isinstance(actual_value, ReasoningCapabilities)
+        for reasoning_field in fields(ReasoningCapabilities):
+            expected = raw_value[reasoning_field.name]
+            actual = getattr(actual_value, reasoning_field.name)
+            if reasoning_field.name == "supported_efforts":
+                assert tuple(expected) == actual
+            else:
+                assert expected == actual
+        return
+    if field_name in {"cost_per_1k_tokens", "long_context_cost_per_1k_tokens"}:
+        if raw_value is None:
+            assert actual_value is None
+        else:
+            assert isinstance(raw_value, dict)
+            assert isinstance(actual_value, dict)
+            assert actual_value == {
+                key: None if value is None else Decimal(str(value)) for key, value in raw_value.items()
+            }
+        return
+    if field_name in {
+        "service_tier_cost_per_1k_tokens",
+        "long_context_service_tier_cost_per_1k_tokens",
+    }:
+        if raw_value is None:
+            assert actual_value is None
+        else:
+            assert isinstance(raw_value, dict)
+            assert isinstance(actual_value, dict)
+            assert actual_value == {
+                tier: {key: None if value is None else Decimal(str(value)) for key, value in rates.items()}
+                for tier, rates in raw_value.items()
+            }
+        return
+    if field_name in {"supported_sampling_params", "supported_prompt_cache_ttls"}:
+        assert frozenset(raw_value) == actual_value
+        return
+    if field_name == "supported_text_verbosity" and raw_value is not None:
+        assert tuple(raw_value) == actual_value
+        return
+    assert raw_value == actual_value
+
+
+def test_static_catalog_explicitly_round_trips_every_model_spec_execution_field() -> None:
+    payload = json.loads(model_registry._CODE_CATALOG_PATH.read_text(encoding="utf-8"))
+    expected_fields = {item.name for item in fields(ModelSpec)}
+
+    for model_id, entry in payload["models"].items():
+        raw_spec = entry["spec"]
+        assert set(raw_spec) == expected_fields, model_id
+        loaded_spec = model_registry.get_code_model_spec(model_id)
+        for field_name, raw_value in raw_spec.items():
+            _assert_json_field_survives_model_spec(field_name, raw_value, getattr(loaded_spec, field_name))
+
+
+@pytest.mark.parametrize(
+    ("mutation", "error"),
+    [
+        (lambda spec: spec.pop("default_temperature"), "missing ModelSpec fields: default_temperature"),
+        (lambda spec: spec.__setitem__("default_temperature", 99), "temperature bounds must contain"),
+        (lambda spec: spec["supported_sampling_params"].append(7), "supported_sampling_params.*string list"),
+        (lambda spec: spec["reasoning"].pop("supports_enabled"), "every reasoning capability field"),
+        (lambda spec: spec.__setitem__("supports_tools", "yes"), "supports_tools.*boolean or null"),
+        (lambda spec: spec.__setitem__("top_p_max", True), "top_p_max.*number or null"),
+        (lambda spec: spec.__setitem__("thinking_mechanism", "magic"), "thinking_mechanism.*budget, adaptive"),
+        (lambda spec: spec.__setitem__("supported_text_verbosity", ["extreme"]), "unsupported values"),
+        (lambda spec: spec["cost_per_1k_tokens"].pop("cached"), "cost_per_1k_tokens.*exactly"),
+        (lambda spec: spec["cost_per_1k_tokens"].__setitem__("discount", "0.1"), "cost_per_1k_tokens.*exactly"),
+        (lambda spec: spec["cost_per_1k_tokens"].__setitem__("input", None), "cost_per_1k_tokens.*input.*non-null"),
+        (lambda spec: spec["cost_per_1k_tokens"].__setitem__("cached", "NaN"), "cost_per_1k_tokens.*cached"),
+        (lambda spec: spec.__setitem__("context_window", -1), "context_window.*positive integer"),
+        (
+            lambda spec: spec.__setitem__("long_context_token_threshold", 0),
+            "long_context_token_threshold.*positive integer",
+        ),
+        (lambda spec: spec.__setitem__("max_tokens", -1), "max_tokens.*positive integer"),
+        (lambda spec: spec.__setitem__("name", 123), "name.*non-empty.*string"),
+        (lambda spec: spec.__setitem__("provider", " openai"), "provider.*non-empty trimmed string"),
+        (lambda spec: spec.__setitem__("description", 123), "description.*string"),
+        (lambda spec: spec.__setitem__("catalog_source", 123), "catalog_source.*string or null"),
+        (lambda spec: spec.__setitem__("released_at", 123), "released_at.*ISO date"),
+        (lambda spec: spec.__setitem__("released_at", "2026-02-30"), "released_at.*ISO date"),
+        (
+            lambda spec: spec.__setitem__(
+                "long_context_cost_per_1k_tokens",
+                {"input": "0.1", "output": "0.2", "cached": None},
+            ),
+            "long_context_cost_per_1k_tokens.*exactly",
+        ),
+        (
+            lambda spec: spec.__setitem__(
+                "service_tier_cost_per_1k_tokens",
+                {"batch": {"input": "0.1", "output": None, "cached": None, "cache_write": None}},
+            ),
+            "service_tier_cost_per_1k_tokens.*batch.*output.*non-null",
+        ),
+        (
+            lambda spec: spec.__setitem__(
+                "long_context_service_tier_cost_per_1k_tokens",
+                {" batch": {"input": "0.1", "output": "0.2", "cached": None, "cache_write": None}},
+            ),
+            "long_context_service_tier_cost_per_1k_tokens.*tier names",
+        ),
+        (
+            lambda spec: spec.__setitem__(
+                "long_context_service_tier_cost_per_1k_tokens",
+                {"priority": {"input": "0.1", "output": "0.2", "cached": None}},
+            ),
+            "long_context_service_tier_cost_per_1k_tokens.priority.*exactly",
+        ),
+    ],
+)
+def test_static_catalog_fails_closed_for_missing_or_malformed_execution_metadata(
+    tmp_path: Path,
+    mutation,
+    error: str,
+) -> None:
+    payload = json.loads(model_registry._CODE_CATALOG_PATH.read_text(encoding="utf-8"))
+    spec = payload["models"][DEFAULT_AGENT_LLM_MODEL]["spec"]
+    mutation(spec)
+    payload["content_sha256"] = sha256(
+        json.dumps(payload["models"], sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    invalid_path = tmp_path / "models.json"
+    invalid_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match=error):
+        model_registry._load_static_code_catalog(invalid_path)
+
+
+def test_static_catalog_digest_changes_with_a_financial_fact(tmp_path: Path) -> None:
+    payload = json.loads(model_registry._CODE_CATALOG_PATH.read_text(encoding="utf-8"))
+    payload["models"][DEFAULT_AGENT_LLM_MODEL]["spec"]["cost_per_1k_tokens"]["input"] = "999"
+    payload["content_sha256"] = sha256(
+        json.dumps(payload["models"], sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    changed_path = tmp_path / "models.json"
+    changed_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    _specs, _metadata, changed_digest = model_registry._load_static_code_catalog(changed_path)
+
+    assert changed_digest != model_registry.get_code_catalog_digest()
+
+
+def test_static_catalog_rejects_incomplete_required_pricing(tmp_path: Path) -> None:
+    payload = json.loads(model_registry._CODE_CATALOG_PATH.read_text(encoding="utf-8"))
+    del payload["models"][DEFAULT_AGENT_LLM_MODEL]["spec"]["cost_per_1k_tokens"]["input"]
+    payload["content_sha256"] = sha256(
+        json.dumps(payload["models"], sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    invalid_path = tmp_path / "models.json"
+    invalid_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="incomplete required pricing"):
+        model_registry._load_static_code_catalog(invalid_path)
+
+
+def test_static_replacement_targets_do_not_depend_on_live_catalog_membership(monkeypatch) -> None:
     source_id = "openai/gpt-5.5"
     replacement_id = "openai/gpt-5.5-pro"
     monkeypatch.setattr(model_registry, "_platform_model_replacements", lambda: {source_id: replacement_id})
@@ -509,7 +715,7 @@ def test_agentflow_catalog_drops_replacement_targets_missing_from_live_catalog(m
         available_model_ids={source_id},
         snapshot_id="catalog:test",
     )
-    assert get_agentflow_model_catalog_ids() == []
+    assert replacement_id in get_agentflow_model_catalog_ids()
 
 
 def test_reasoning_capable_models_support_the_declared_default_effort() -> None:

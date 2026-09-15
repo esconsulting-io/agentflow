@@ -39,6 +39,9 @@ from tests.fixtures.settings import user_settings_fixture
 # Mark all tests in this module as API tests
 pytestmark = [pytest.mark.api, pytest.mark.sub_agents, pytest.mark.streaming]
 
+TEST_ATTACHMENT_ID = "11111111-1111-4111-8111-111111111111"
+TEST_IMAGE_ATTACHMENT_ID = "22222222-2222-4222-8222-222222222222"
+
 
 @asynccontextmanager
 async def _noop_execution_guard(**_kwargs):
@@ -635,7 +638,7 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(t
     attachment_payload = [
         {
             "metadata": {
-                "file_id": "file-1",
+                "file_id": TEST_ATTACHMENT_ID,
                 "original_name": "brief.txt",
                 "file_type": "text/plain",
             },
@@ -705,7 +708,7 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(t
             "message_id": "m_direct_context",
             "stream": False,
             "verbose": True,
-            "attachment_ids": ["file-1"],
+            "attachment_ids": [TEST_ATTACHMENT_ID],
             "context_refs": [{"ref_system": "crm", "ref_type": "account", "ref_id": "acct-1"}],
             "knowledge_bases": ["kb-1"],
         }
@@ -733,7 +736,7 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(t
     assert len(user_parts) == 1
     assert user_parts[0]["content"] == "Summarize this"
     assert user_parts[0]["enrichment_data"] == {
-        "attachments": [{"file_id": "file-1", "filename": "brief.txt", "file_type": "text/plain"}],
+        "attachments": [{"file_id": TEST_ATTACHMENT_ID, "filename": "brief.txt", "file_type": "text/plain"}],
         "entities": [{"system": "crm", "type": "account", "id": "acct-1", "name": "Acme"}],
         "kb_results": {"kb_ids": ["kb-1"], "total": 1, "included": 1},
     }
@@ -769,7 +772,7 @@ async def test_subagent_run_direct_image_attachment_overrides_text_only_model(te
     image_payload = [
         {
             "metadata": {
-                "file_id": "img-1",
+                "file_id": TEST_IMAGE_ATTACHMENT_ID,
                 "original_name": "chart.png",
                 "file_type": ".PNG",
                 "url": "https://example.com/chart.png",
@@ -796,7 +799,7 @@ async def test_subagent_run_direct_image_attachment_overrides_text_only_model(te
                 "conversation_id": "c_direct_image",
                 "message_id": "m_direct_image",
                 "stream": False,
-                "attachment_ids": ["img-1"],
+                "attachment_ids": [TEST_IMAGE_ATTACHMENT_ID],
                 "model": "xai/grok-4.3",
             },
             headers={"Authorization": "Bearer test-token"},
@@ -809,7 +812,12 @@ async def test_subagent_run_direct_image_attachment_overrides_text_only_model(te
     assert len(user_parts) == 1
     turn_input = user_parts[0]["turn_input"]
     assert turn_input["kind"] == "parts"
-    assert any(part.get("type") == "image_url" for part in turn_input["content"])
+    assert len(turn_input["content"]) == 1
+    persisted_text = turn_input["content"][0]["text"]
+    assert "What is in this chart?" in persisted_text
+    assert f'id="{TEST_IMAGE_ATTACHMENT_ID}"' in persisted_text
+    assert 'file="chart.png"' in persisted_text
+    assert "Chart OCR fallback" not in persisted_text
 
 
 @pytest.mark.asyncio

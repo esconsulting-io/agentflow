@@ -1,0 +1,120 @@
+"""Administrative budget mutations reject foreign database context before I/O."""
+
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+import pytest
+from starlette.requests import Request
+
+from app.endpoints import admin_scopes, budget
+from app.middleware.auth0_middleware import get_current_principal
+from framework.budget.policy import BudgetPolicyDocument
+from tests.fixtures.principals import authenticated_principal_fixture
+
+pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+def test_budget_mutation_metadata_normalizes_reason(monkeypatch):
+    principal = authenticated_principal_fixture(user_id="admin", tenant_name="tenant-a")
+    monkeypatch.setattr(budget, "get_current_tenant", lambda: "tenant-a")
+    request = Request({"type": "http", "headers": [], "state": {"request_id": "request-123"}})
+    assert budget.budget_mutation_metadata(principal, request, reason="  Approved QA limit  ") == {
+        "request_id": "request-123",
+        "reason": "Approved QA limit",
+    }
+
+
+_MUTATIONS = [
+    ("PUT", "/budget", {"tenant_cap_usd": 25}),
+    ("PUT", "/budget/templates/tenant", {"expected_lock_version": 1, "document": {"monthly_cap_usd": "25"}}),
+    ("PUT", "/budget/users", {"user_id": "user", "user_cap_usd": 25}),
+    (
+        "PUT",
+        "/scopes/overrides",
+        {"provider_id": "teams", "scope_type": "account", "scope_id": "a", "override_document": {"budget": {}}},
+    ),
+    (
+        "PATCH",
+        "/scopes/overrides/budget",
+        {"provider_id": "teams", "scope_type": "account", "scope_id": "a", "fields": {}, "expected_lock_version": 0},
+    ),
+    ("DELETE", "/scopes/overrides?provider_id=teams&scope_type=account&scope_id=a", None),
+]
+
+
+@pytest.mark.parametrize(("method", "path", "body"), _MUTATIONS)
+@pytest.mark.parametrize("failure", ["foreign_tenant", "non_admin"])
+async def test_mutations_reject_unauthorized_context_before_persistence(monkeypatch, method, path, body, failure):
+    principal = authenticated_principal_fixture(
+        user_id="admin", tenant_name="tenant-a", token_scopes=["agentflow:admin"] if failure == "foreign_tenant" else []
+    )
+    app = FastAPI()
+    app.include_router(budget.router)
+    app.include_router(admin_scopes.router)
+    app.dependency_overrides[budget._resolve_scoped_budget_principal] = lambda: principal
+    app.dependency_overrides[get_current_principal] = lambda: principal
+    app.dependency_overrides[admin_scopes.get_scoped_config_override_service] = lambda: None
+    monkeypatch.setattr(budget, "get_current_tenant", lambda: "tenant-b" if failure == "foreign_tenant" else "tenant-a")
+    db = AsyncMock(side_effect=AssertionError("unauthorized database access"))
+    monkeypatch.setattr(budget, "get_database", db)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.request(method, "/admin" + path, json=body)
+    assert response.status_code == 403
+    assert response.json()["detail"] == (
+        "Budget mutation tenant context does not match the principal."
+        if failure == "foreign_tenant"
+        else "Tenant admin permission required for "
+        + ("scope administration." if path.startswith("/scopes") else "budget settings.")
+    )
+    db.assert_not_awaited()
+
+
+async def test_legacy_budget_update_merges_locked_current_policy_and_passes_audit(monkeypatch):
+    principal = authenticated_principal_fixture(
+        user_id="admin", tenant_name="tenant-a", token_scopes=["agentflow:admin"]
+    )
+    monkeypatch.setattr(budget, "get_current_tenant", lambda: "tenant-a")
+    session = SimpleNamespace(commit=AsyncMock(), rollback=AsyncMock())
+
+    @asynccontextmanager
+    async def session_factory():
+        yield session
+
+    monkeypatch.setattr(
+        budget, "get_database", AsyncMock(return_value=SimpleNamespace(async_session_factory=session_factory))
+    )
+    monkeypatch.setattr(
+        budget,
+        "_active_policy",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                policy_id="tenant", document=BudgetPolicyDocument(monthly_cap_usd="100", user_monthly_cap_usd="10")
+            )
+        ),
+    )
+    captured = {}
+
+    async def merge(_session, **kwargs):
+        captured.update(kwargs)
+        # A concurrent administrator has changed the user default since the initial read.
+        captured["result"] = kwargs["update"](BudgetPolicyDocument(monthly_cap_usd="100", user_monthly_cap_usd="20"))
+
+    monkeypatch.setattr(budget, "merge_budget_policy_in_session", merge)
+    monkeypatch.setattr(budget, "_current_budget_payload", AsyncMock(return_value="success"))
+    finish = AsyncMock()
+    authority = object()
+    monkeypatch.setattr("framework.budget.funder_runtime.runtime_authority", lambda: authority)
+    monkeypatch.setattr("framework.budget.funder_policy_changes.finish_context_policy_change", finish)
+    request = Request({"type": "http", "headers": [], "state": {"request_id": "request-123"}})
+    assert await budget.update_budget(budget.BudgetUpdateRequest(tenant_cap_usd=25), request, principal) == "success"
+    assert captured["result"].monthly_cap_usd == 25
+    assert captured["result"].user_monthly_cap_usd == 20
+    assert captured["updated_by_user_id"] == principal.user_id
+    assert captured["request_id"] == "request-123"
+    assert captured["reason"] == "Administrative budget update"
+    session.commit.assert_awaited_once()
+    finish.assert_awaited_once()
+    assert finish.await_args.args[1] is authority

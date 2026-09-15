@@ -44,7 +44,10 @@ from framework.services.agent_resource_tool_requirements import (
     resolve_agent_tool_snapshot,
 )
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
-from framework.services.knowledge_base_assignments import validate_knowledge_base_ids
+from framework.services.knowledge_base_assignments import (
+    runtime_visible_knowledge_base_ids,
+    validate_knowledge_base_ids,
+)
 from framework.services.prompt_config_service import (
     PromptConfigRevisionConflict,
     get_prompt_config_service,
@@ -437,6 +440,9 @@ async def _load_agent_resource_values(db: Any, agent_id: str, paths: set[str]) -
         if assignments is None:
             raise RuntimeError("active agent tool assignments are unavailable")
         loaded["resources.toolIds"] = list(assignments.tool_ids)
+    knowledge_base_ids = loaded.get("resources.knowledgeBaseIds")
+    if knowledge_base_ids is not None:
+        loaded["resources.knowledgeBaseIds"] = runtime_visible_knowledge_base_ids(knowledge_base_ids)
     return loaded
 
 
@@ -650,7 +656,9 @@ async def _update_agent_settings(
         if "tool_ids" in validated_resources:
             after_values["resources.toolIds"] = list(resolved_tool_ids or [])
         if "kb_ids" in validated_resources:
-            after_values["resources.knowledgeBaseIds"] = validated_resources["kb_ids"]
+            after_values["resources.knowledgeBaseIds"] = runtime_visible_knowledge_base_ids(
+                validated_resources["kb_ids"]
+            )
         if "skill_ids" in validated_resources:
             after_values["resources.skillIds"] = validated_resources["skill_ids"]
         if "artifact_ids" in validated_resources:

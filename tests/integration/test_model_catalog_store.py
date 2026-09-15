@@ -35,7 +35,8 @@ from framework.llm.model_catalog import (
     _catalog_snapshot_id,
     _catalog_snapshot_to_payload,
 )
-from framework.llm.model_registry import get_code_model_spec
+from framework.llm.model_registry import ModelSpec, get_code_model_spec
+from tests.fixtures.model_catalog_extension import EXTENSION_MODEL_ID, EXTENSION_MODEL_SPEC, EXTENSION_MODULE
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
 TEST_INSTALLATION_ID = str(uuid4())
@@ -83,12 +84,16 @@ async def _disposable_catalog_database() -> AsyncIterator[str]:
             raise RuntimeError(f"Disposable model catalog database was not dropped: {database_name}")
 
 
-async def _migrate_catalog_database(database_url: str) -> None:
+async def _migrate_catalog_database(database_url: str, *, extension_modules: str | None = None) -> None:
     root = Path(__file__).parents[2]
     env = os.environ.copy()
     env["AGENTFLOW_CONTROL_DATABASE_URL"] = database_url
     env["AGENTFLOW_INSTALLATION_ID"] = TEST_INSTALLATION_ID
     env["PYTHON_DOTENV_DISABLED"] = "1"
+    if extension_modules is not None:
+        env["AGENTFLOW_EXTENSION_MODULES"] = extension_modules
+        existing_pythonpath = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = str(root) if existing_pythonpath is None else f"{root}{os.pathsep}{existing_pythonpath}"
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         str(root / "scripts" / "migrate_model_catalog.py"),
@@ -244,11 +249,21 @@ async def test_transactional_head_cas_and_restart_safe_rollback(monkeypatch: pyt
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model_id", "spec", "extension_modules"),
+    (
+        ("openai/gpt-5.4", get_code_model_spec("openai/gpt-5.4"), None),
+        (EXTENSION_MODEL_ID, EXTENSION_MODEL_SPEC, EXTENSION_MODULE),
+    ),
+    ids=("canonical-model", "extension-model"),
+)
 async def test_control_migration_republishes_standard_list_rates_from_a_preexisting_catalog_head(
     monkeypatch: pytest.MonkeyPatch,
+    model_id: str,
+    spec: ModelSpec,
+    extension_modules: str | None,
 ) -> None:
-    model_id = "openai/gpt-5.4"
-    spec = get_code_model_spec(model_id)
+    provider = spec.provider
     fetched_at = "2026-08-22T12:34:56+00:00"
     source_versions = {"litellm": f"pre-rate-card-migration-{uuid4()}"}
     snapshot = CatalogSnapshot(
@@ -279,38 +294,39 @@ async def test_control_migration_republishes_standard_list_rates_from_a_preexist
         )
         assert committed is not None and committed.committed is True
 
-        await _migrate_catalog_database(database_url)
+        await _migrate_catalog_database(database_url, extension_modules=extension_modules)
         await model_catalog_store.close_model_catalog_store()
         scope = ProviderBillingScope(
             billing_scope_id=f"pbs_{uuid4().hex}",
-            provider="openai",
+            provider=provider,
             scope_kind="byo",
             pricing_authorization="standard_list",
         )
         await register_provider_billing_scope(scope)
         restored = await get_effective_rate_card(
-            provider="openai",
+            provider=provider,
             billing_scope_id=scope.billing_scope_id,
             effective_at=datetime.now(timezone.utc),
         )
 
         assert restored is not None
-        assert restored.provider == "openai"
+        assert restored.provider == provider
         assert model_id in restored.models_for_operation("chat_completion")
 
-        await _migrate_catalog_database(database_url)
+        await _migrate_catalog_database(database_url, extension_modules=extension_modules)
         engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
         try:
             with engine.connect() as connection:
-                global_openai_cards = connection.scalar(
+                global_provider_cards = connection.scalar(
                     sa.text(
                         "SELECT count(*) FROM provider_rate_cards "
-                        "WHERE provider = 'openai' AND billing_scope_id IS NULL"
-                    )
+                        "WHERE provider = :provider AND billing_scope_id IS NULL"
+                    ),
+                    {"provider": provider},
                 )
         finally:
             engine.dispose()
-        assert global_openai_cards == 1
+        assert global_provider_cards == 1
 
 
 @pytest.mark.asyncio
@@ -527,7 +543,7 @@ async def test_control_database_is_fenced_to_one_installation(monkeypatch: pytes
 
 
 @pytest.mark.asyncio
-async def test_lifespan_fails_closed_for_unmigrated_store_then_serves_validated_local_lkg(
+async def test_lifespan_serves_static_catalog_for_unmigrated_store_then_validated_local_lkg(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -545,10 +561,9 @@ async def test_lifespan_fails_closed_for_unmigrated_store_then_serves_validated_
         monkeypatch.setattr(model_catalog, "get_model_catalog_service", lambda: service)
         await model_catalog_store.close_model_catalog_store()
 
-        with pytest.raises(RuntimeError, match="no validated catalog snapshot"):
-            await lifespan_module._initialize_model_catalog_readiness()
+        await lifespan_module._initialize_model_catalog_readiness()
         assert service.active_snapshot_id is None
-        assert get_agentflow_model_catalog_ids() == []
+        assert get_agentflow_model_catalog_ids()
 
         fetched_at = "2026-08-21T12:00:00+00:00"
         source_versions = {"test": "validated-local-lkg"}

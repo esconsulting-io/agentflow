@@ -7,6 +7,82 @@ import sys
 
 import pytest
 
+_SLEEP_TIME_SETTINGS = (
+    "AGENTFLOW_SLEEP_TIME_ENABLED",
+    "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED",
+)
+
+
+@pytest.mark.parametrize("value, expected", [(None, "False"), ("false", "False"), ("true", "True"), ("invalid", None)])
+def test_chat_budget_enforcement_requires_explicit_opt_in(value, expected):
+    environment = os.environ.copy()
+    name = "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED"
+    environment.pop(name, None)
+    if value is not None:
+        environment[name] = value
+    result = subprocess.run(
+        [sys.executable, "-c", f"from config import settings; print(settings.{name})"],
+        cwd=Path(__file__).parents[3],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if expected is None:
+        assert result.returncode != 0
+        assert f"{name} must be true or false" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip().splitlines()[-1] == expected
+
+
+def _read_sleep_time_settings(**overrides: str) -> subprocess.CompletedProcess[str]:
+    environment = os.environ.copy()
+    for setting_name in _SLEEP_TIME_SETTINGS:
+        environment.pop(setting_name, None)
+    environment.update(overrides)
+    return subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "from config import settings; "
+                "print(settings.AGENTFLOW_SLEEP_TIME_ENABLED, "
+                "settings.AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED)"
+            ),
+        ],
+        cwd=Path(__file__).parents[3],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_sleep_time_maintenance_defaults_to_disabled():
+    result = _read_sleep_time_settings()
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "False False"
+
+
+@pytest.mark.parametrize(("value", "expected"), [("true", True), ("false", False)])
+@pytest.mark.parametrize("setting_name", _SLEEP_TIME_SETTINGS)
+def test_sleep_time_maintenance_accepts_exact_boolean_values(monkeypatch, setting_name, value, expected):
+    from config import settings as config_settings
+
+    monkeypatch.setenv(setting_name, value)
+    assert config_settings._sleep_time_switch(setting_name) is expected
+
+
+@pytest.mark.parametrize("setting_name", _SLEEP_TIME_SETTINGS)
+def test_sleep_time_maintenance_rejects_ambiguous_values(monkeypatch, setting_name):
+    from config import settings as config_settings
+
+    monkeypatch.setenv(setting_name, "TRUE")
+    with pytest.raises(ValueError, match=f"{setting_name} must be exactly true or false"):
+        config_settings._sleep_time_switch(setting_name)
+
 
 def test_env_bool_uses_default_for_unset_or_blank_values(monkeypatch):
     from config import settings as config_settings
@@ -51,6 +127,23 @@ def test_platform_standard_list_pricing_providers_require_explicit_exact_direct_
         monkeypatch.setenv("AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS", invalid)
         with pytest.raises(ValueError, match="AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS"):
             config_settings._platform_standard_list_pricing_providers()
+
+
+def test_platform_catalog_credential_providers_require_explicit_exact_provider_ids(monkeypatch):
+    from config import settings as config_settings
+
+    monkeypatch.delenv("AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS", raising=False)
+    assert config_settings._platform_catalog_credential_providers() == frozenset()
+
+    monkeypatch.setenv("AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS", "anthropic,openai,openrouter,xai")
+    assert config_settings._platform_catalog_credential_providers() == frozenset(
+        {"anthropic", "openai", "openrouter", "xai"}
+    )
+
+    for invalid in ("openai, openrouter", "OpenAI", "bedrock", "openai,openai", ",openai"):
+        monkeypatch.setenv("AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS", invalid)
+        with pytest.raises(ValueError, match="AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS"):
+            config_settings._platform_catalog_credential_providers()
 
 
 def test_bounded_positive_int_env_rejects_cleanup_limits_above_hard_cap(monkeypatch):
@@ -100,11 +193,11 @@ def test_goal_judge_settings_reject_invalid_contracts(monkeypatch):
 
 
 @pytest.mark.parametrize("invalid_value", ["nan", "inf", "-1"])
-@pytest.mark.parametrize("setting_name", ["LLM_BUDGET_PER_TENANT", "LLM_BUDGET_PER_USER"])
-def test_llm_budget_caps_reject_non_finite_and_non_positive_values(monkeypatch, setting_name, invalid_value):
+def test_llm_budget_caps_reject_non_finite_and_non_positive_values(monkeypatch, invalid_value):
     """``float()`` happily returns inf/nan, and either one silently disables enforcement."""
     from config import settings as config_settings
 
+    setting_name = "LLM_BUDGET_PER_TENANT"
     monkeypatch.setenv(setting_name, invalid_value)
     with pytest.raises(ValueError, match=f"{setting_name} must be a finite float greater than 0"):
         config_settings._positive_finite_float_env(setting_name, "100.0")

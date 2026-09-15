@@ -54,10 +54,11 @@ from framework.llm.model_registry import (
     get_model_category,
     get_model_provider,
     get_model_spec,
+    get_supported_embedding_model_ids,
     get_supported_model_ids,
     is_agentflow_model_catalog_id,
     is_catalog_model,
-    is_model_currently_available,
+    is_model_catalog_candidate,
     model_display_sort_key,
     normalize_supported_model_id,
     sort_model_ids_for_display,
@@ -74,11 +75,13 @@ from framework.services.bedrock_llm import (
     BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
     BEDROCK_AUTH_MODE_KEY,
     BEDROCK_DISCOVERED_MODEL_IDS_KEY,
+    BEDROCK_MODEL_DISCOVERY_DEADLINE_SECONDS,
     BEDROCK_PROVIDER_ID,
     BEDROCK_REGION_KEY,
     BedrockCredentialPayload,
     BedrockDiscoveredModel,
     BedrockModelDiscovery,
+    BedrockModelDiscoveryError,
     bedrock_auth_mode_from_preferences,
     bedrock_discovered_model_id_set,
     bedrock_discovered_model_ids_from_preferences,
@@ -124,16 +127,7 @@ LLM_KEY_MODES = {"platform", "byo"}
 SUPPORTED_PROVIDER_IDS = frozenset(
     {"openai", "anthropic", "google", "xai", BEDROCK_PROVIDER_ID, OPENROUTER_PROVIDER_ID}
 )
-_OPENAI_EMBEDDING_MODEL_IDS = (
-    DEFAULT_EMBEDDING_MODEL,
-    "openai/text-embedding-3-large",
-    "openai/text-embedding-ada-002",
-)
-SUPPORTED_EMBEDDING_MODEL_IDS = (
-    *_OPENAI_EMBEDDING_MODEL_IDS,
-    "bedrock/amazon.titan-embed-text-v2:0",
-    "openrouter/openai/text-embedding-3-small",
-)
+SUPPORTED_EMBEDDING_MODEL_IDS = get_supported_embedding_model_ids()
 
 
 def _platform_bedrock_default_chain_components(region: str) -> dict[str, str]:
@@ -174,9 +168,11 @@ def _platform_bedrock_default_chain_components(region: str) -> dict[str, str]:
 
 
 EXTRA_BYO_MODELS_BY_PROVIDER: dict[str, frozenset[str]] = {
-    "openai": frozenset(_OPENAI_EMBEDDING_MODEL_IDS),
-    "bedrock": frozenset({"bedrock/amazon.titan-embed-text-v2:0"}),
-    "openrouter": frozenset({"openrouter/openai/text-embedding-3-small"}),
+    "openai": frozenset(model_id for model_id in SUPPORTED_EMBEDDING_MODEL_IDS if model_id.startswith("openai/")),
+    "bedrock": frozenset(model_id for model_id in SUPPORTED_EMBEDDING_MODEL_IDS if model_id.startswith("bedrock/")),
+    "openrouter": frozenset(
+        model_id for model_id in SUPPORTED_EMBEDDING_MODEL_IDS if model_id.startswith("openrouter/")
+    ),
 }
 _PLATFORM_NON_CHAT_MODEL_IDS = frozenset(
     model
@@ -192,7 +188,7 @@ __all__ = [
     "BEDROCK_REGION_KEY",
     "BedrockCredentialPayload",
     "BedrockDiscoveredModel",
-    "ModelDispatchAvailability",
+    "ModelAccessAvailability",
     "ModelPricingMode",
     "ResolvedLiteLLMCredentials",
     "ResolvedModelPricing",
@@ -211,7 +207,7 @@ __all__ = [
     "is_supported_provider_id",
     "openrouter_litellm_params",
     "provider_entitlement_reason",
-    "resolve_model_dispatch_availability",
+    "resolve_model_access_availability",
     "resolve_reflection_model",
     "resolve_reflection_model_from_policy",
     "resolve_guardrail_model_from_policy",
@@ -299,7 +295,7 @@ class ResolvedModelPricing:
 
 ModelPricingMode = Literal["provider_receipt", "rate_card", "unavailable"]
 _UNVERIFIED_TOOL_SUPPORT_REASON = "AgentFlow has not verified tool-calling support for this provider model."
-_NO_RESOLVED_PRICING_REASON = "Exact pricing metadata is unavailable; this model is retained for visibility."
+_UNVERIFIED_PROVIDER_ACCESS_REASON = "Provider access could not be verified for this model."
 
 
 def provider_entitlement_reason(model_id: str) -> str:
@@ -313,62 +309,44 @@ def provider_entitlement_reason(model_id: str) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class ModelDispatchAvailability:
-    """Whether a model can be dispatched right now, and why not when it cannot."""
+class ModelAccessAvailability:
+    """Selection eligibility, independent of the billing control plane."""
 
     available: bool
     reason: str | None
     pricing_mode: ModelPricingMode
 
 
-def resolve_model_dispatch_availability(
+def resolve_model_access_availability(
     model_id: str,
     *,
-    pricing: ResolvedModelPricing | None,
-    credential_mode: Literal["platform", "byo"],
     provider_access: "ProviderModelAccess | None" = None,
-) -> ModelDispatchAvailability:
-    """Return the verdict the dispatch gate will enforce for one model.
-
-    Dispatch authorizes a direct-provider call from the immutable rate card
-    resolved for the credential's billing scope, never from the catalog's
-    flattened ``cost_per_1k_tokens``. Every read surface calls this so the
-    model picker and the gate cannot disagree about what is dispatchable.
-
-    ``provider_access`` folds the per-credential provider model list into the
-    same verdict. Only a definitive exclusion -- the probe succeeded and the
-    model was absent from the list -- makes a model unavailable. An unknown or
-    failed probe (``accessible is None``) changes nothing, so a network blip
-    can never empty the model picker.
-    """
+    require_provider_access: bool = False,
+) -> ModelAccessAvailability:
+    """Check agent capability and credential access, never price readiness."""
     if get_model_category(model_id) == "chat" and not supports_tools(model_id):
-        return ModelDispatchAvailability(False, _UNVERIFIED_TOOL_SUPPORT_REASON, "unavailable")
+        return ModelAccessAvailability(False, _UNVERIFIED_TOOL_SUPPORT_REASON, "unavailable")
     if provider_access is not None and provider_access.accessible is False:
-        return ModelDispatchAvailability(
-            False,
-            provider_access.reason or provider_entitlement_reason(model_id),
-            "unavailable",
+        return ModelAccessAvailability(
+            False, provider_access.reason or provider_entitlement_reason(model_id), "unavailable"
         )
-    if requires_exact_provider_cost_receipt(model_id):
-        return ModelDispatchAvailability(True, None, "provider_receipt")
-    spec = get_model_spec(model_id)
-    has_catalog_rate_table = spec is not None and spec.cost_per_1k_tokens is not None
-    if pricing is None:
-        # No credential scope was resolved (tenant-independent catalog listing):
-        # the catalog rate table is all the evidence there is.
-        if has_catalog_rate_table:
-            return ModelDispatchAvailability(True, None, "rate_card")
-        return ModelDispatchAvailability(False, _NO_RESOLVED_PRICING_REASON, "unavailable")
-    if pricing.priceable:
-        return ModelDispatchAvailability(True, None, "rate_card")
-    if pricing.unavailable_reason is not None:
-        return ModelDispatchAvailability(False, pricing.unavailable_reason, "unavailable")
-    if not has_catalog_rate_table:
-        return ModelDispatchAvailability(False, _NO_RESOLVED_PRICING_REASON, "unavailable")
-    return ModelDispatchAvailability(
-        False,
-        f"Exact pricing is unavailable for the resolved {credential_mode} credential billing scope.",
-        "unavailable",
+    if require_provider_access:
+        from framework.llm.provider_model_access import is_provider_model_access_probe_supported
+
+        if is_provider_model_access_probe_supported(model_id) and (
+            provider_access is None or provider_access.accessible is not True
+        ):
+            return ModelAccessAvailability(
+                False,
+                provider_access.reason
+                if provider_access is not None and provider_access.reason
+                else _UNVERIFIED_PROVIDER_ACCESS_REASON,
+                "unavailable",
+            )
+    # This wire field names the accounting method, not a successful lookup or
+    # authorization to spend. Financial preflight remains a dispatch concern.
+    return ModelAccessAvailability(
+        True, None, "provider_receipt" if requires_exact_provider_cost_receipt(model_id) else "rate_card"
     )
 
 
@@ -479,7 +457,7 @@ def get_available_guardrail_model_ids(policy: TenantModelPolicy) -> set[str]:
     return {
         model_id
         for model_id in get_known_model_ids()
-        if is_model_currently_available(model_id)
+        if is_model_catalog_candidate(model_id)
         and policy.is_guardrail_model_enabled(model_id)
         and supports_json_schema_response_format(model_id)
     }
@@ -519,7 +497,7 @@ def get_supported_byo_model_ids(provider: str | None = None) -> list[str]:
     model_ids = {
         model
         for model in model_ids
-        if model in SUPPORTED_EMBEDDING_MODEL_IDS or is_model_currently_available(model) or is_catalog_model(model)
+        if model in SUPPORTED_EMBEDDING_MODEL_IDS or is_model_catalog_candidate(model) or is_catalog_model(model)
     }
     return sort_model_ids_for_display(model_ids)
 
@@ -1898,29 +1876,48 @@ class TenantLLMService:
             effective_policy=effective_policy,
         )
         if tenant_id:
-            await self._require_provider_model_entitlement(tenant_id, resolved.model)
+            await self._require_provider_model_entitlement(
+                tenant_id,
+                resolved.model,
+                credential_mode=resolved.policy.mode,
+            )
         return resolved
 
     @staticmethod
-    async def _require_provider_model_entitlement(tenant_id: str, model_id: str) -> None:
+    async def _require_provider_model_entitlement(
+        tenant_id: str,
+        model_id: str,
+        *,
+        credential_mode: Literal["active", "platform", "byo"] = "active",
+    ) -> None:
         """Refuse a model the provider has already said this credential cannot reach.
 
         Without this the provider answers the same question with a raw 404
         *after* the request goes out, which reads as an AgentFlow bug rather
-        than a provider entitlement the tenant can fix. The probe is read from
-        cache only: dispatch pays no provider round trip, and an unprobed model
-        is simply dispatched as before.
+        than a provider entitlement the tenant can fix. Tenant-specific probes
+        are read from cache only. Platform mode may also use the active catalog's
+        already-materialized credential inventory, so dispatch performs no new
+        provider or database I/O and only fails open when no authoritative
+        inventory is available.
         """
         from framework.llm.provider_model_access import resolve_provider_model_access
 
         access = await resolve_provider_model_access(
             tenant_id=tenant_id,
             model_ids=[model_id],
+            credential_mode=credential_mode,
             cached_only=True,
         )
         entry = access.get(model_id)
         if entry is not None and entry.accessible is False:
             raise TenantModelPolicyError(entry.reason or provider_entitlement_reason(model_id))
+        if entry is not None and entry.accessible is True:
+            return
+        if credential_mode == "platform":
+            from framework.llm.model_catalog import get_platform_model_inventory_access
+
+            if get_platform_model_inventory_access(model_id) is False:
+                raise TenantModelPolicyError(provider_entitlement_reason(model_id))
 
     async def _resolve_policy_model(
         self,
@@ -2060,7 +2057,14 @@ class TenantLLMService:
         helper: AgentFlowLLMHelper,
     ) -> ResolvedTenantModel | None:
         policy, helper_models = await self.get_model_policy_with_helpers(tenant_id)
-        return self.helper_model_for_policy(policy, helper_models, helper)
+        resolved = self.helper_model_for_policy(policy, helper_models, helper)
+        if resolved is not None:
+            await self._require_provider_model_entitlement(
+                tenant_id,
+                resolved.model,
+                credential_mode=resolved.policy.mode,
+            )
+        return resolved
 
     @staticmethod
     def helper_model_for_policy(
@@ -2202,6 +2206,93 @@ class TenantLLMService:
             return frozenset()
         preferences = getattr(config, "model_preferences", None)
         return bedrock_discovered_model_ids_from_preferences(preferences)
+
+    async def get_bedrock_accessible_model_ids(
+        self,
+        tenant_id: str,
+        *,
+        model_ids: Sequence[str],
+        credential_mode: Literal["platform", "byo"],
+        deadline_s: float = BEDROCK_MODEL_DISCOVERY_DEADLINE_SECONDS,
+    ) -> frozenset[str]:
+        """Discover exact Bedrock targets for the credential scope that pays.
+
+        The resolved billing scope is also the discovery-cache owner, so
+        platform credentials share one inventory while BYO configurations stay
+        isolated. A bounded caller may time out, but the shielded discovery
+        keeps warming the cache for the next catalog request.
+        """
+        try:
+            return await asyncio.wait_for(
+                asyncio.shield(
+                    self._discover_bedrock_accessible_model_ids(
+                        tenant_id,
+                        model_ids=model_ids,
+                        credential_mode=credential_mode,
+                    )
+                ),
+                timeout=deadline_s,
+            )
+        except TimeoutError as exc:
+            raise BedrockModelDiscoveryError(
+                "Bedrock model discovery timed out while reading the exact provider inventory."
+            ) from exc
+
+    async def _discover_bedrock_accessible_model_ids(
+        self,
+        tenant_id: str,
+        *,
+        model_ids: Sequence[str],
+        credential_mode: Literal["platform", "byo"],
+    ) -> frozenset[str]:
+        resolved = await self.resolve_litellm_credentials(
+            tenant_id,
+            f"{BEDROCK_PROVIDER_ID}/probe",
+            credential_mode=credential_mode,
+        )
+        params = resolved.params
+        raw_region = params.get("aws_region_name")
+        if not isinstance(raw_region, str) or not raw_region:
+            raise BedrockModelDiscoveryError("Resolved Bedrock credentials do not include an AWS region.")
+        raw_api_key = params.get("api_key")
+        auth_mode = (
+            BEDROCK_AUTH_MODE_API_KEY
+            if isinstance(raw_api_key, str) and raw_api_key
+            else BEDROCK_AUTH_MODE_AWS_CREDENTIALS
+        )
+        payload = BedrockCredentialPayload(
+            auth_mode=auth_mode,
+            aws_region=raw_region,
+            api_key=raw_api_key if isinstance(raw_api_key, str) and raw_api_key else None,
+            aws_access_key_id=(
+                params.get("aws_access_key_id") if isinstance(params.get("aws_access_key_id"), str) else None
+            ),
+            aws_secret_access_key=(
+                params.get("aws_secret_access_key") if isinstance(params.get("aws_secret_access_key"), str) else None
+            ),
+            aws_session_token=(
+                params.get("aws_session_token") if isinstance(params.get("aws_session_token"), str) else None
+            ),
+        )
+        cache_owner = resolved.billing_scope_id or tenant_id
+        discovered = await self._bedrock_discovery.discover_cached(
+            cache_owner,
+            payload,
+            target_model_ids=model_ids,
+        )
+        accessible_ids = bedrock_discovered_model_id_set(discovered)
+        credential_version_id = resolved.credential_version_id
+        if isinstance(credential_version_id, str) and credential_version_id.strip():
+            from framework.llm.provider_model_access import remember_provider_model_access
+
+            remember_provider_model_access(
+                tenant_id=tenant_id,
+                provider=BEDROCK_PROVIDER_ID,
+                credential_version_id=credential_version_id,
+                credential_mode=credential_mode,
+                model_ids=accessible_ids,
+            )
+        return frozenset(accessible_ids)
 
     async def discover_tenant_bedrock_models(
         self,
@@ -3107,8 +3198,15 @@ async def resolve_reflection_model(
             )
         return preferred
 
-    policy = await get_tenant_llm_service().get_model_policy(tenant_id)
-    return resolve_reflection_model_from_policy(policy, agent_reflection_model, tenant_id=tenant_id)
+    service = get_tenant_llm_service()
+    policy = await service.get_model_policy(tenant_id)
+    resolved = resolve_reflection_model_from_policy(policy, agent_reflection_model, tenant_id=tenant_id)
+    await service._require_provider_model_entitlement(
+        tenant_id,
+        resolved,
+        credential_mode=policy.mode,
+    )
+    return resolved
 
 
 def resolve_reflection_model_from_policy(

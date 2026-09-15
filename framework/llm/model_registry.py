@@ -3,8 +3,13 @@ Centralized registry of model specifications including context lengths and reaso
 """
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
+from datetime import date
 from decimal import Decimal, InvalidOperation
+from hashlib import sha256
+import json
+from math import isfinite
+from pathlib import Path
 from typing import Annotated, Any, Literal, Mapping, Self, TypeAlias, get_args
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
@@ -110,13 +115,19 @@ GEMINI_REASONING_EFFORTS: list[str] = ["none", "low", "medium", "high"]
 
 @dataclass(frozen=True)
 class ReasoningCapabilities:
-    """Presence-aware reasoning controls for one effective model route."""
+    """Presence-aware reasoning controls for one effective model route.
+
+    ``default_effort`` is AgentFlow's explicit-enable default. It is separate
+    from the provider behavior when the reasoning field is omitted, which is
+    recorded by ``provider_default_effort`` when the provider publishes it.
+    """
 
     state: ReasoningCapabilityState = "unknown"
     effort_support: ReasoningEffortSupport = "unknown"
     supported_efforts: tuple[ReasoningEffortValue, ...] = ()
     supports_max_tokens: bool | None = None
     default_effort: ReasoningEffortValue | None = None
+    provider_default_effort: ReasoningEffortValue | None = None
     supports_enabled: bool = False
     supports_disabled: bool = False
 
@@ -139,6 +150,8 @@ class ReasoningCapabilities:
             raise ValueError("supports_enabled and supports_disabled must be booleans")
         if self.default_effort is not None and self.default_effort not in REASONING_EFFORT_VALUES:
             raise ValueError(f"Invalid default reasoning effort: {self.default_effort!r}")
+        if self.provider_default_effort is not None and self.provider_default_effort not in REASONING_EFFORT_VALUES:
+            raise ValueError(f"Invalid provider default reasoning effort: {self.provider_default_effort!r}")
         if self.default_effort is not None and self.effort_support == "none":
             raise ValueError("A default reasoning effort requires effort support")
         if (
@@ -267,6 +280,11 @@ class ModelSpec:
     # empty set is fail-closed: missing or malformed catalog metadata cannot
     # turn an unproven provider parameter into an allowed request.
     supported_sampling_params: frozenset[SamplingParameter] = field(default_factory=frozenset, kw_only=True)
+    # Some providers support Top P only in a restricted interval. These fields
+    # are reader-compatible metadata until the schema-8 writer is activated.
+    top_p_min: float | None = field(default=None, kw_only=True)
+    top_p_max: float | None = field(default=None, kw_only=True)
+    top_p_max_inclusive: bool = field(default=True, kw_only=True)
     # ISO public release/snapshot date used for user-facing display order.
     released_at: str = field(kw_only=True)
     # Dynamic catalog metadata. Code-owned models keep this unset. Discovered
@@ -310,6 +328,19 @@ class ModelSpec:
         if invalid:
             raise ValueError(f"Unsupported sampling parameter names: {sorted(invalid)}")
         self.supported_sampling_params = supported
+        for bound_name, bound in (("top_p_min", self.top_p_min), ("top_p_max", self.top_p_max)):
+            if bound is not None and (isinstance(bound, bool) or not isinstance(bound, int | float)):
+                raise ValueError(f"{bound_name} must be a number or null")
+            if bound is not None and not 0 <= float(bound) <= 1:
+                raise ValueError(f"{bound_name} must be between 0 and 1")
+        if (
+            self.top_p_min is not None
+            and self.top_p_max is not None
+            and (self.top_p_min > self.top_p_max or (self.top_p_min == self.top_p_max and not self.top_p_max_inclusive))
+        ):
+            raise ValueError("top_p_min/top_p_max must describe a non-empty interval")
+        if not isinstance(self.top_p_max_inclusive, bool):
+            raise ValueError("top_p_max_inclusive must be a boolean")
         cache_ttls = frozenset(self.supported_prompt_cache_ttls)
         if invalid_cache_ttls := cache_ttls - {"5m", "1h"}:
             raise ValueError(f"Unsupported prompt-cache TTLs: {sorted(invalid_cache_ttls)}")
@@ -321,6 +352,19 @@ class ModelSpec:
     def supports_top_p(self) -> bool:
         """Whether this model explicitly supports a Top P override."""
         return "top_p" in self.supported_sampling_params
+
+    def accepts_top_p(self, value: float) -> bool:
+        """Whether ``value`` is inside this model's published Top P range."""
+        if not self.supports_top_p:
+            return False
+        if self.top_p_min is not None and value < self.top_p_min:
+            return False
+        if self.top_p_max is not None:
+            if self.top_p_max_inclusive and value > self.top_p_max:
+                return False
+            if not self.top_p_max_inclusive and value >= self.top_p_max:
+                return False
+        return True
 
 
 TEXT_VERBOSITY_VALUES: tuple[str, ...] = ("low", "medium", "high")
@@ -686,1803 +730,294 @@ DEEPSEEK_V4_REASONING_MODELS: frozenset[str] = frozenset(
 _PROVIDER_ALIASES = {"gemini": "google"}
 
 
-# Canonical model registry — one entry per model, keyed by provider-prefixed ID.
-# Bare-name aliases (e.g. "gpt-5") are derived automatically below.
-_CANONICAL_REGISTRY: dict[str, ModelSpec] = {
-    # === OpenAI GPT-5.6 Series ===
-    "openai/gpt-5.6-sol": ModelSpec(
-        "GPT-5.6 Sol",
-        1050000,
+_CODE_CATALOG_PATH = Path(__file__).with_name("catalog") / "models.json"
+
+_STATIC_MODEL_SPEC_FIELDS = frozenset(item.name for item in fields(ModelSpec))
+_STATIC_REASONING_FIELDS = frozenset(item.name for item in fields(ReasoningCapabilities))
+_STATIC_BOOLEAN_FIELDS = frozenset(
+    {
+        "supports_vision",
+        "supports_json_schema_response_format",
+        "supports_prompt_caching",
+        "top_p_max_inclusive",
+    }
+)
+_STATIC_NUMBER_FIELDS = frozenset({"default_temperature", "min_temperature", "max_temperature"})
+_STATIC_NULLABLE_NUMBER_FIELDS = frozenset({"top_p_min", "top_p_max"})
+_STATIC_NULLABLE_INTEGER_FIELDS = frozenset({"context_window", "long_context_token_threshold", "max_tokens"})
+_STATIC_RATE_BUCKETS = frozenset({"input", "output", "cached", "cache_write"})
+_STATIC_RATE_TABLE_FIELDS = (
+    "cost_per_1k_tokens",
+    "long_context_cost_per_1k_tokens",
+)
+_STATIC_SERVICE_TIER_RATE_TABLE_FIELDS = (
+    "service_tier_cost_per_1k_tokens",
+    "long_context_service_tier_cost_per_1k_tokens",
+)
+
+
+def _canonical_json_bytes(value: object) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _is_static_catalog_model_id(model_id: object) -> bool:
+    if not isinstance(model_id, str) or not model_id or model_id != model_id.strip():
+        return False
+    if any(char.isspace() for char in model_id):
+        return False
+    provider, separator, route_id = model_id.partition("/")
+    return bool(
+        separator == "/"
+        and provider
+        and route_id
+        and provider[0].isalpha()
+        and all(char.islower() or char.isdigit() or char in {"_", "-"} for char in provider)
+    )
+
+
+def _validate_static_rate_table(
+    model_id: str,
+    field_name: str,
+    rates: object,
+    *,
+    nullable: bool,
+) -> None:
+    if rates is None and nullable:
+        return
+    error_prefix = f"Static model catalog entry {model_id!r} has incomplete required pricing; {field_name}"
+    if not isinstance(rates, dict) or set(rates) != _STATIC_RATE_BUCKETS:
+        raise RuntimeError(f"{error_prefix} must contain exactly input, output, cached, and cache_write")
+    for bucket in ("input", "output", "cached", "cache_write"):
+        value = rates[bucket]
+        if value is None:
+            if bucket in {"input", "output"}:
+                raise RuntimeError(f"{error_prefix} bucket {bucket!r} must be non-null")
+            continue
+        try:
+            exact_rate(value)
+        except ValueError as exc:
+            raise RuntimeError(
+                f"{error_prefix} bucket {bucket!r} must be a finite non-negative decimal or null"
+            ) from exc
+
+
+def _validate_static_service_tier_rate_tables(model_id: str, field_name: str, tables: object) -> None:
+    if tables is None:
+        return
+    if not isinstance(tables, dict) or not tables:
+        raise RuntimeError(
+            f"Static model catalog entry {model_id!r} field {field_name!r} must be null or a non-empty object"
+        )
+    for tier, rates in tables.items():
+        if not isinstance(tier, str) or not tier or tier != tier.strip():
+            raise RuntimeError(
+                f"Static model catalog entry {model_id!r} field {field_name!r} "
+                "tier names must be non-empty trimmed strings"
+            )
+        _validate_static_rate_table(model_id, f"{field_name}.{tier}", rates, nullable=False)
+
+
+def _validate_static_spec_payload(model_id: str, spec_payload: Mapping[str, Any]) -> None:
+    """Require an explicit, typed JSON value for every ModelSpec field.
+
+    Optional fields remain explicit as ``null`` or an empty list. That keeps a
+    missing catalog fact from silently acquiring a dataclass default and makes
+    new execution controls a deliberate catalog-schema change.
+    """
+    provided_fields = set(spec_payload)
+    missing_fields = sorted(_STATIC_MODEL_SPEC_FIELDS - provided_fields)
+    unknown_fields = sorted(provided_fields - _STATIC_MODEL_SPEC_FIELDS)
+    if missing_fields or unknown_fields:
+        details = []
+        if missing_fields:
+            details.append(f"missing ModelSpec fields: {', '.join(missing_fields)}")
+        if unknown_fields:
+            details.append(f"unknown ModelSpec fields: {', '.join(unknown_fields)}")
+        raise RuntimeError(f"Static model catalog entry {model_id!r} has an incomplete spec: {'; '.join(details)}")
+
+    for field_name in ("name", "provider"):
+        value = spec_payload[field_name]
+        if not isinstance(value, str) or not value or value != value.strip():
+            raise RuntimeError(
+                f"Static model catalog entry {model_id!r} field {field_name!r} must be a non-empty trimmed string"
+            )
+    if not isinstance(spec_payload["description"], str):
+        raise RuntimeError(f"Static model catalog entry {model_id!r} field 'description' must be a string")
+    for field_name in ("catalog_source", "catalog_discovered_at"):
+        value = spec_payload[field_name]
+        if value is not None and (not isinstance(value, str) or not value or value != value.strip()):
+            raise RuntimeError(
+                f"Static model catalog entry {model_id!r} field {field_name!r} "
+                "must be a non-empty trimmed string or null"
+            )
+    released_at = spec_payload["released_at"]
+    try:
+        release_date = date.fromisoformat(released_at) if isinstance(released_at, str) else None
+    except ValueError:
+        release_date = None
+    if release_date is None or release_date.isoformat() != released_at:
+        raise RuntimeError(f"Static model catalog entry {model_id!r} field 'released_at' must be an ISO date")
+
+    for field_name in _STATIC_RATE_TABLE_FIELDS:
+        _validate_static_rate_table(
+            model_id,
+            field_name,
+            spec_payload[field_name],
+            nullable=field_name != "cost_per_1k_tokens",
+        )
+    for field_name in _STATIC_SERVICE_TIER_RATE_TABLE_FIELDS:
+        _validate_static_service_tier_rate_tables(model_id, field_name, spec_payload[field_name])
+
+    reasoning = spec_payload["reasoning"]
+    if not isinstance(reasoning, dict) or set(reasoning) != _STATIC_REASONING_FIELDS:
+        raise RuntimeError(
+            f"Static model catalog entry {model_id!r} must declare every reasoning capability field explicitly"
+        )
+
+    for field_name in _STATIC_BOOLEAN_FIELDS:
+        if not isinstance(spec_payload[field_name], bool):
+            raise RuntimeError(f"Static model catalog entry {model_id!r} field {field_name!r} must be a boolean")
+    if spec_payload["supports_tools"] is not None and not isinstance(spec_payload["supports_tools"], bool):
+        raise RuntimeError(f"Static model catalog entry {model_id!r} field 'supports_tools' must be a boolean or null")
+
+    for field_name in _STATIC_NUMBER_FIELDS:
+        value = spec_payload[field_name]
+        if isinstance(value, bool) or not isinstance(value, int | float) or not isfinite(float(value)):
+            raise RuntimeError(f"Static model catalog entry {model_id!r} field {field_name!r} must be a finite number")
+    if not (spec_payload["min_temperature"] <= spec_payload["default_temperature"] <= spec_payload["max_temperature"]):
+        raise RuntimeError(
+            f"Static model catalog entry {model_id!r} temperature bounds must contain the default temperature"
+        )
+    for field_name in _STATIC_NULLABLE_NUMBER_FIELDS:
+        value = spec_payload[field_name]
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, int | float) or not isfinite(float(value))
+        ):
+            raise RuntimeError(f"Static model catalog entry {model_id!r} field {field_name!r} must be a number or null")
+    for field_name in _STATIC_NULLABLE_INTEGER_FIELDS:
+        value = spec_payload[field_name]
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value <= 0):
+            raise RuntimeError(
+                f"Static model catalog entry {model_id!r} field {field_name!r} must be a positive integer or null"
+            )
+
+    for field_name in ("supported_sampling_params", "supported_prompt_cache_ttls"):
+        value = spec_payload[field_name]
+        if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+            raise RuntimeError(f"Static model catalog entry {model_id!r} field {field_name!r} must be a string list")
+    text_verbosity = spec_payload["supported_text_verbosity"]
+    if text_verbosity is not None and (
+        not isinstance(text_verbosity, list) or any(not isinstance(item, str) for item in text_verbosity)
+    ):
+        raise RuntimeError(
+            f"Static model catalog entry {model_id!r} field 'supported_text_verbosity' must be a string list or null"
+        )
+    if text_verbosity is not None and (
+        len(set(text_verbosity)) != len(text_verbosity) or set(text_verbosity) - set(TEXT_VERBOSITY_VALUES)
+    ):
+        raise RuntimeError(
+            f"Static model catalog entry {model_id!r} field 'supported_text_verbosity' contains unsupported values"
+        )
+    if spec_payload["thinking_mechanism"] not in {None, "budget", "adaptive"}:
+        raise RuntimeError(
+            f"Static model catalog entry {model_id!r} field 'thinking_mechanism' must be budget, adaptive, or null"
+        )
+
+
+def _load_static_code_catalog(path: Path = _CODE_CATALOG_PATH) -> tuple[dict[str, ModelSpec], dict[str, Any], str]:
+    """Load the reviewed, code-owned candidate catalog without network or database I/O."""
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Static model catalog could not be loaded from {path}") from exc
+    if not isinstance(payload, dict) or payload.get("schema_version") != 1:
+        raise RuntimeError("Static model catalog must use schema_version=1")
+    raw_models = payload.get("models")
+    if not isinstance(raw_models, dict) or not raw_models:
+        raise RuntimeError("Static model catalog must contain a non-empty models object")
+    expected_digest = payload.get("content_sha256")
+    actual_digest = sha256(_canonical_json_bytes(raw_models)).hexdigest()
+    if expected_digest != actual_digest:
+        raise RuntimeError("Static model catalog content_sha256 does not match its normalized model content")
+
+    source = payload.get("source")
+    required_source_fields = {
+        "name",
+        "package",
+        "git_revision",
+        "source_url",
+        "package_url",
+        "package_sha256",
+        "generated_module_sha256",
+        "license",
+        "license_sha256",
+        "attribution_file",
+    }
+    if not isinstance(source, dict) or required_source_fields - set(source):
+        raise RuntimeError("Static model catalog source provenance is incomplete")
+    if not isinstance(payload.get("captured_at"), str) or not payload["captured_at"]:
+        raise RuntimeError("Static model catalog captured_at is required")
+
+    specs: dict[str, ModelSpec] = {}
+    for model_id, entry in raw_models.items():
+        if not _is_static_catalog_model_id(model_id):
+            raise RuntimeError(f"Static model catalog contains invalid model id {model_id!r}")
+        if not isinstance(entry, dict) or not isinstance(entry.get("upstream"), dict):
+            raise RuntimeError(f"Static model catalog entry {model_id!r} has no upstream provenance")
+        spec_payload = entry.get("spec")
+        if not isinstance(spec_payload, dict):
+            raise RuntimeError(f"Static model catalog entry {model_id!r} has no spec object")
+        _validate_static_spec_payload(model_id, spec_payload)
+        normalized = dict(spec_payload)
+        if isinstance(normalized.get("supported_text_verbosity"), list):
+            normalized["supported_text_verbosity"] = tuple(normalized["supported_text_verbosity"])
+        try:
+            specs[model_id] = ModelSpec(**normalized)
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError(f"Static model catalog entry {model_id!r} is invalid: {exc}") from exc
+    return specs, payload, actual_digest
+
+
+_CANONICAL_REGISTRY, _CODE_CATALOG_METADATA, _CODE_CATALOG_DIGEST = _load_static_code_catalog()
+
+_EMBEDDING_MODEL_SPECS: dict[str, ModelSpec] = {
+    "openai/text-embedding-3-small": ModelSpec(
+        "Text Embedding 3 Small",
+        8191,
         "openai",
-        "OpenAI's frontier GPT-5.6 model for complex professional work",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high", "xhigh", "max"),
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.004"),
-            "output": Decimal("0.02"),
-            "cached": Decimal("0.0004"),
-            "cache_write": None,
-        },
-        long_context_token_threshold=272000,
-        long_context_cost_per_1k_tokens={
-            "input": Decimal("0.008"),
-            "output": Decimal("0.03"),
-            "cached": Decimal("0.0008"),
-            "cache_write": None,
-        },
-        max_tokens=128000,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_text_verbosity=TEXT_VERBOSITY_VALUES,
-        supported_sampling_params=SAMPLING_PARAMS_WITHOUT_TOP_P,
-        released_at="2026-07-09",
+        "OpenAI text embedding model",
+        cost_per_1k_tokens={"input": Decimal("0.00002"), "output": Decimal("0"), "cached": None, "cache_write": None},
+        released_at="2024-01-25",
     ),
-    "openai/gpt-5.6-terra": ModelSpec(
-        "GPT-5.6 Terra",
-        1050000,
+    "openai/text-embedding-3-large": ModelSpec(
+        "Text Embedding 3 Large",
+        8191,
         "openai",
-        "Balanced GPT-5.6 model for everyday production workloads",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high", "xhigh", "max"),
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.002"),
-            "output": Decimal("0.012"),
-            "cached": Decimal("0.0002"),
-            "cache_write": None,
-        },
-        long_context_token_threshold=272000,
-        long_context_cost_per_1k_tokens={
-            "input": Decimal("0.004"),
-            "output": Decimal("0.018"),
-            "cached": Decimal("0.0004"),
-            "cache_write": None,
-        },
-        max_tokens=128000,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_text_verbosity=TEXT_VERBOSITY_VALUES,
-        supported_sampling_params=SAMPLING_PARAMS_WITHOUT_TOP_P,
-        released_at="2026-07-09",
+        "OpenAI text embedding model",
+        cost_per_1k_tokens={"input": Decimal("0.00013"), "output": Decimal("0"), "cached": None, "cache_write": None},
+        released_at="2024-01-25",
     ),
-    "openai/gpt-5.6-luna": ModelSpec(
-        "GPT-5.6 Luna",
-        1050000,
+    "openai/text-embedding-ada-002": ModelSpec(
+        "Text Embedding Ada 002",
+        8191,
         "openai",
-        "Cost-efficient GPT-5.6 model for high-volume workloads",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high", "xhigh", "max"),
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.0002"),
-            "output": Decimal("0.0012"),
-            "cached": Decimal("0.00002"),
-            "cache_write": None,
-        },
-        long_context_token_threshold=272000,
-        long_context_cost_per_1k_tokens={
-            "input": Decimal("0.0004"),
-            "output": Decimal("0.0018"),
-            "cached": Decimal("0.00004"),
-            "cache_write": None,
-        },
-        max_tokens=128000,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_text_verbosity=TEXT_VERBOSITY_VALUES,
-        supported_sampling_params=SAMPLING_PARAMS_WITHOUT_TOP_P,
-        released_at="2026-07-09",
+        "OpenAI text embedding model",
+        cost_per_1k_tokens={"input": Decimal("0.0001"), "output": Decimal("0"), "cached": None, "cache_write": None},
+        released_at="2022-12-15",
     ),
-    # === OpenAI GPT-5.5 / GPT-5.4 Series ===
-    "openai/gpt-5.5": ModelSpec(
-        "GPT-5.5 Thinking",
-        1050000,
-        "openai",
-        "OpenAI's best model for agents, coding, and long-context professional work",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high", "xhigh"),
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.005"),
-            "output": Decimal("0.03"),
-            "cached": Decimal("0.0005"),
-            "cache_write": None,
-        },
-        long_context_token_threshold=272000,
-        long_context_cost_per_1k_tokens={
-            "input": Decimal("0.01"),
-            "output": Decimal("0.045"),
-            "cached": Decimal("0.001"),
-            "cache_write": None,
-        },
-        max_tokens=128000,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_text_verbosity=TEXT_VERBOSITY_VALUES,
-        supported_sampling_params=SAMPLING_PARAMS_WITHOUT_TOP_P,
-        released_at="2026-04-23",
-    ),
-    "openai/gpt-5.5-pro": ModelSpec(
-        "GPT-5.5 Pro",
-        1050000,
-        "openai",
-        "Higher-accuracy GPT-5.5 variant for the hardest professional and research workflows",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("medium", "high", "xhigh"),
-            default_effort="medium",
-            supports_enabled=True,
-        ),
-        cost_per_1k_tokens={"input": Decimal("0.03"), "output": Decimal("0.18"), "cached": None, "cache_write": None},
-        long_context_token_threshold=272000,
-        long_context_cost_per_1k_tokens={
-            "input": Decimal("0.06"),
-            "output": Decimal("0.27"),
-            "cached": None,
-            "cache_write": None,
-        },
-        max_tokens=128000,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_text_verbosity=TEXT_VERBOSITY_VALUES,
-        supported_sampling_params=SAMPLING_PARAMS_WITHOUT_TOP_P,
-        released_at="2026-04-23",
-    ),
-    "openai/gpt-5.4": ModelSpec(
-        "GPT-5.4",
-        1050000,
-        "openai",
-        "Frontier model for agentic, coding, and professional workflows",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high", "xhigh"),
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.0025"),
-            "output": Decimal("0.015"),
-            "cached": Decimal("0.00025"),
-            "cache_write": None,
-        },
-        long_context_token_threshold=272000,
-        long_context_cost_per_1k_tokens={
-            "input": Decimal("0.005"),
-            "output": Decimal("0.0225"),
-            "cached": Decimal("0.0005"),
-            "cache_write": None,
-        },
-        max_tokens=128000,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_text_verbosity=TEXT_VERBOSITY_VALUES,
-        supported_sampling_params=SAMPLING_PARAMS_WITHOUT_TOP_P,
-        released_at="2026-03-05",
-    ),
-    "openai/gpt-5.4-mini": ModelSpec(
-        "GPT-5.4 mini",
-        272000,
-        "openai",
-        "Strongest mini model for coding, computer use, and subagents",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high", "xhigh"),
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.00075"),
-            "output": Decimal("0.0045"),
-            "cached": Decimal("0.000075"),
-            "cache_write": None,
-        },
-        max_tokens=128000,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_text_verbosity=TEXT_VERBOSITY_VALUES,
-        supported_sampling_params=SAMPLING_PARAMS_WITHOUT_TOP_P,
-        released_at="2026-03-17",
-    ),
-    "openai/gpt-5.4-nano": ModelSpec(
-        "GPT-5.4 nano",
-        272000,
-        "openai",
-        "Cheapest GPT-5.4-class model for high-volume tasks",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high", "xhigh"),
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.0002"),
-            "output": Decimal("0.00125"),
-            "cached": Decimal("0.00002"),
-            "cache_write": None,
-        },
-        max_tokens=128000,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_text_verbosity=TEXT_VERBOSITY_VALUES,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-03-17",
-    ),
-    # === Anthropic Claude 4+ ===
-    # Extended-thinking Claude models declare reasoning efforts so the chat
-    # path enables Anthropic's native thinking channel, via one of two
-    # mechanisms. thinking_mechanism="budget" (Claude 4.0–4.5): LiteLLM maps
-    # each effort to a thinking budget_tokens value (low=1024, medium=2048,
-    # high=4096, xhigh=8192, max=16384), and Anthropic requires
-    # budget_tokens < max_tokens — each spec declares exactly the efforts
-    # whose budgets fit under its max_tokens, which is LiteLLM's
-    # max_output_tokens for the model. thinking_mechanism="adaptive"
-    # (Claude 4.6+): LiteLLM maps every effort to thinking
-    # {"type": "adaptive"} plus output_config {"effort": ...} with no
-    # budget_tokens, so no budget fitting applies — each spec declares
-    # exactly the efforts LiteLLM's request-build gate accepts for the model
-    # ("xhigh" is Opus 4.7+ only). "none" disables thinking on both
-    # mechanisms.
-    "anthropic/claude-sonnet-4-20250514": ModelSpec(
-        "Claude Sonnet 4",
-        200000,
-        "anthropic",
-        "Claude 4 Sonnet model",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high", "xhigh", "max"),
-            supports_max_tokens=True,
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.003"),
-            "output": Decimal("0.015"),
-            "cached": Decimal("0.0003"),
-            "cache_write": Decimal("0.00375"),
-        },
-        max_tokens=64000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        thinking_mechanism="budget",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2025-05-22",
-    ),
-    "anthropic/claude-opus-4-20250522": ModelSpec(
-        "Claude Opus 4",
-        200000,
-        "anthropic",
-        "Claude 4 flagship model",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high", "xhigh", "max"),
-            supports_max_tokens=True,
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.015"),
-            "output": Decimal("0.075"),
-            "cached": Decimal("0.0015"),
-            "cache_write": Decimal("0.01875"),
-        },
-        max_tokens=32000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        thinking_mechanism="budget",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2025-05-22",
-    ),
-    "anthropic/claude-opus-4-1-20250805": ModelSpec(
-        "Claude Opus 4.1",
-        200000,
-        "anthropic",
-        "Claude 4.1 enhanced model",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high", "xhigh", "max"),
-            supports_max_tokens=True,
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.015"),
-            "output": Decimal("0.075"),
-            "cached": Decimal("0.0015"),
-            "cache_write": Decimal("0.01875"),
-        },
-        max_tokens=32000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        thinking_mechanism="budget",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2025-08-05",
-    ),
-    "anthropic/claude-opus-4-5-20251101": ModelSpec(
-        "Claude Opus 4.5",
-        200000,
-        "anthropic",
-        "Claude 4.5 flagship model",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high", "xhigh", "max"),
-            supports_max_tokens=True,
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.005"),
-            "output": Decimal("0.025"),
-            "cached": Decimal("0.0005"),
-            "cache_write": Decimal("0.00625"),
-        },
-        max_tokens=64000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        thinking_mechanism="budget",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2025-11-24",
-    ),
-    "anthropic/claude-opus-4-6": ModelSpec(
-        "Claude Opus 4.6",
-        1000000,
-        "anthropic",
-        "Anthropic's most intelligent model for agents and coding",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high", "max"),
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.005"),
-            "output": Decimal("0.025"),
-            "cached": Decimal("0.0005"),
-            "cache_write": Decimal("0.00625"),
-        },
-        max_tokens=128000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        thinking_mechanism="adaptive",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-02-05",
-    ),
-    "anthropic/claude-sonnet-4-6": ModelSpec(
-        "Claude Sonnet 4.6",
-        1000000,
-        "anthropic",
-        "Anthropic's latest Sonnet model for agents, coding, and long-context reasoning",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high", "max"),
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.003"),
-            "output": Decimal("0.015"),
-            "cached": Decimal("0.0003"),
-            "cache_write": Decimal("0.00375"),
-        },
-        max_tokens=64000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        thinking_mechanism="adaptive",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-02-17",
-    ),
-    "anthropic/claude-opus-4-7": ModelSpec(
-        "Claude Opus 4.7",
-        1000000,
-        "anthropic",
-        "Claude Opus model for complex reasoning, vision tasks, memory, and agentic coding",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high", "xhigh", "max"),
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.005"),
-            "output": Decimal("0.025"),
-            "cached": Decimal("0.0005"),
-            "cache_write": Decimal("0.00625"),
-        },
-        max_tokens=128000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        thinking_mechanism="adaptive",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=NO_SAMPLING_PARAMS,
-        released_at="2026-04-16",
-    ),
-    "anthropic/claude-opus-4-8": ModelSpec(
-        "Claude Opus 4.8",
-        1000000,
-        "anthropic",
-        "Anthropic's newest Opus model for long-running agents, coding, and professional workflows",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high", "xhigh", "max"),
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.005"),
-            "output": Decimal("0.025"),
-            "cached": Decimal("0.0005"),
-            "cache_write": Decimal("0.00625"),
-        },
-        max_tokens=128000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        thinking_mechanism="adaptive",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=NO_SAMPLING_PARAMS,
-        released_at="2026-05-28",
-    ),
-    "anthropic/claude-sonnet-4-5-20250929": ModelSpec(
-        "Claude Sonnet 4.5",
-        200000,
-        "anthropic",
-        "Claude 4.5 balanced model",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high", "xhigh", "max"),
-            supports_max_tokens=True,
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.003"),
-            "output": Decimal("0.015"),
-            "cached": Decimal("0.0003"),
-            "cache_write": Decimal("0.00375"),
-        },
-        max_tokens=64000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        thinking_mechanism="budget",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2025-09-29",
-    ),
-    "anthropic/claude-haiku-4-5-20251001": ModelSpec(
-        "Claude Haiku 4.5",
-        200000,
-        "anthropic",
-        "Claude 4.5 fast and efficient model",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high", "xhigh", "max"),
-            supports_max_tokens=True,
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.001"),
-            "output": Decimal("0.005"),
-            "cached": Decimal("0.0001"),
-            "cache_write": Decimal("0.00125"),
-        },
-        max_tokens=64000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        thinking_mechanism="budget",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2025-10-15",
-    ),
-    "anthropic/claude-sonnet-5": ModelSpec(
-        "Claude Sonnet 5",
-        1000000,
-        "anthropic",
-        "Anthropic's latest Sonnet model for fast, capable agentic work",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("low", "medium", "high", "max"),
-            default_effort="low",
-            supports_enabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.002"),
-            "output": Decimal("0.01"),
-            "cached": Decimal("0.0002"),
-            "cache_write": Decimal("0.0025"),
-        },
-        max_tokens=128000,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-        thinking_mechanism="adaptive",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=NO_SAMPLING_PARAMS,
-        released_at="2026-06-30",
-    ),
-    "anthropic/claude-opus-5": ModelSpec(
-        "Claude Opus 5",
-        1000000,
-        "anthropic",
-        "Anthropic's flagship model for complex agentic and enterprise work",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("low", "medium", "high", "xhigh", "max"),
-            default_effort="low",
-            supports_enabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.005"),
-            "output": Decimal("0.025"),
-            "cached": Decimal("0.0005"),
-            "cache_write": Decimal("0.00625"),
-        },
-        max_tokens=128000,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-        thinking_mechanism="adaptive",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=NO_SAMPLING_PARAMS,
-        released_at="2026-07-24",
-    ),
-    "anthropic/claude-fable-5": ModelSpec(
-        "Claude Fable 5",
-        1000000,
-        "anthropic",
-        "Anthropic's most capable generally available model for long-running agents",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("low", "medium", "high", "xhigh", "max"),
-            default_effort="low",
-            supports_enabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.01"),
-            "output": Decimal("0.05"),
-            "cached": Decimal("0.001"),
-            "cache_write": Decimal("0.0125"),
-        },
-        max_tokens=128000,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-        thinking_mechanism="adaptive",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=NO_SAMPLING_PARAMS,
-        released_at="2026-06-09",
-    ),
-    "anthropic/claude-mythos-5": ModelSpec(
-        "Claude Mythos 5",
-        1000000,
-        "anthropic",
-        "Limited-availability Anthropic model for approved Project Glasswing customers",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("low", "medium", "high", "xhigh", "max"),
-            default_effort="low",
-            supports_enabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.01"),
-            "output": Decimal("0.05"),
-            "cached": Decimal("0.001"),
-            "cache_write": Decimal("0.0125"),
-        },
-        max_tokens=128000,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-        thinking_mechanism="adaptive",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=NO_SAMPLING_PARAMS,
-        released_at="2026-06-09",
-    ),
-    # === Amazon Bedrock ===
-    # Extended-thinking Claude models declare reasoning efforts so the chat
-    # path enables Anthropic's native thinking channel. LiteLLM maps each
-    # effort to a thinking budget_tokens value (low=1024, medium=2048,
-    # high=4096, xhigh=8192, max=16384), and Anthropic requires
-    # budget_tokens < max_tokens — each spec declares exactly the efforts
-    # whose budgets fit under its max_tokens, which is LiteLLM's
-    # max_output_tokens for the model. LiteLLM caps the Bedrock 3.7 Sonnet
-    # route at 8192 output tokens (the direct anthropic/ route allows
-    # 64000), so that spec cannot fit the "xhigh"/"max" budgets.
-    "bedrock/anthropic.claude-sonnet-4-20250514-v1:0": ModelSpec(
-        "Bedrock Claude Sonnet 4",
-        200000,
+    "bedrock/amazon.titan-embed-text-v2:0": ModelSpec(
+        "Amazon Titan Text Embeddings V2",
+        8192,
         "bedrock",
-        "Claude Sonnet 4 served through Amazon Bedrock",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high", "xhigh", "max"),
-            supports_max_tokens=True,
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.003"),
-            "output": Decimal("0.015"),
-            "cached": Decimal("0.0003"),
-            "cache_write": Decimal("0.00375"),
-        },
-        max_tokens=64000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_prompt_caching=True,
-        supported_prompt_cache_ttls=frozenset({"5m"}),
-        thinking_mechanism="budget",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2025-05-22",
+        "Amazon Bedrock text embedding model",
+        released_at="2024-05-30",
     ),
-    "bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0": ModelSpec(
-        "Bedrock Claude 3.7 Sonnet",
-        200000,
-        "bedrock",
-        "Claude 3.7 Sonnet served through Amazon Bedrock",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high"),
-            supports_max_tokens=True,
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.003"),
-            "output": Decimal("0.015"),
-            "cached": Decimal("0.0003"),
-            "cache_write": Decimal("0.00375"),
-        },
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_prompt_caching=True,
-        supported_prompt_cache_ttls=frozenset({"5m"}),
-        thinking_mechanism="budget",
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2025-02-24",
-    ),
-    # AWS never took Claude 3.5 Sonnet v2 prompt caching to GA — only
-    # accounts grandfathered from the preview keep access — so this spec
-    # leaves supports_prompt_caching off to avoid Converse rejections.
-    "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0": ModelSpec(
-        "Bedrock Claude 3.5 Sonnet",
-        200000,
-        "bedrock",
-        "Claude 3.5 Sonnet v2 served through Amazon Bedrock",
-        cost_per_1k_tokens={
-            "input": Decimal("0.003"),
-            "output": Decimal("0.015"),
-            "cached": Decimal("0.0003"),
-            "cache_write": Decimal("0.00375"),
-        },
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2024-10-22",
-    ),
-    "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0": ModelSpec(
-        "Bedrock Claude 3.5 Haiku",
-        200000,
-        "bedrock",
-        "Claude 3.5 Haiku served through Amazon Bedrock",
-        cost_per_1k_tokens={
-            "input": Decimal("0.0008"),
-            "output": Decimal("0.004"),
-            "cached": Decimal("0.00008"),
-            "cache_write": Decimal("0.001"),
-        },
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supports_prompt_caching=True,
-        supported_prompt_cache_ttls=frozenset({"5m"}),
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2024-10-22",
-    ),
-    # === XAI Grok 3+ ===
-    "xai/grok-3": ModelSpec(
-        "Grok 3",
-        131072,
-        "xai",
-        "XAI's advanced model with strong capabilities",
-        cost_per_1k_tokens={
-            "input": Decimal("0.003"),
-            "output": Decimal("0.015"),
-            "cached": Decimal("0.00075"),
-            "cache_write": None,
-        },
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2025-04-03",
-    ),
-    "xai/grok-3-mini": ModelSpec(
-        "Grok 3 Mini",
-        131072,
-        "xai",
-        "Smaller, more efficient Grok 3",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("low", "high"),
-            default_effort="low",
-            supports_enabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.0003"),
-            "output": Decimal("0.0005"),
-            "cached": Decimal("0.000075"),
-            "cache_write": None,
-        },
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2025-04-03",
-    ),
-    "xai/grok-4": ModelSpec(
-        "Grok 4",
-        256000,
-        "xai",
-        "XAI's most capable reasoning model",
-        cost_per_1k_tokens={
-            "input": Decimal("0.003"),
-            "output": Decimal("0.015"),
-            "cached": Decimal("0.00075"),
-            "cache_write": None,
-        },
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2025-07-09",
-    ),
-    "xai/grok-4.3": ModelSpec(
-        "Grok 4.3",
-        1000000,
-        "xai",
-        "xAI's recommended flagship model for agentic tool calling and instruction following",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high"),
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.00125"),
-            "output": Decimal("0.0025"),
-            "cached": Decimal("0.0002"),
-            "cache_write": None,
-        },
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-05-15",
-    ),
-    "xai/grok-4.20": ModelSpec(
-        "Grok 4.20",
-        2000000,
-        "xai",
-        "High-context Grok 4.20 reasoning model",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("low", "medium", "high"),
-            default_effort="low",
-            supports_enabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.00125"),
-            "output": Decimal("0.0025"),
-            "cached": Decimal("0.0002"),
-            "cache_write": None,
-        },
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-03-10",
-    ),
-    "xai/grok-4.20-0309-reasoning": ModelSpec(
-        "Grok 4.20 0309 Reasoning",
-        2000000,
-        "xai",
-        "High-context Grok 4.20 reasoning model pinned to the 0309 release",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("low", "medium", "high"),
-            default_effort="low",
-            supports_enabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.00125"),
-            "output": Decimal("0.0025"),
-            "cached": Decimal("0.0002"),
-            "cache_write": None,
-        },
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-03-09",
-    ),
-    "xai/grok-4.20-non-reasoning": ModelSpec(
-        "Grok 4.20 Non-Reasoning",
-        2000000,
-        "xai",
-        "High-context Grok 4.20 model optimized for direct non-reasoning responses",
-        cost_per_1k_tokens={
-            "input": Decimal("0.00125"),
-            "output": Decimal("0.0025"),
-            "cached": Decimal("0.0002"),
-            "cache_write": None,
-        },
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-03-10",
-    ),
-    "xai/grok-4.20-0309-non-reasoning": ModelSpec(
-        "Grok 4.20 0309 Non-Reasoning",
-        2000000,
-        "xai",
-        "High-context Grok 4.20 non-reasoning model pinned to the 0309 release",
-        cost_per_1k_tokens={
-            "input": Decimal("0.00125"),
-            "output": Decimal("0.0025"),
-            "cached": Decimal("0.0002"),
-            "cache_write": None,
-        },
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-03-09",
-    ),
-    "xai/grok-4.20-multi-agent": ModelSpec(
-        "Grok 4.20 Multi-Agent",
-        2000000,
-        "xai",
-        "Beta high-context Grok model that coordinates multiple agents for deeper research",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("low", "medium", "high", "xhigh"),
-            default_effort="low",
-            supports_enabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.00125"),
-            "output": Decimal("0.0025"),
-            "cached": Decimal("0.0002"),
-            "cache_write": None,
-        },
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-03-10",
-    ),
-    "xai/grok-4.20-multi-agent-0309": ModelSpec(
-        "Grok 4.20 Multi-Agent 0309",
-        2000000,
-        "xai",
-        "Beta high-context Grok multi-agent model pinned to the 0309 release",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("low", "medium", "high", "xhigh"),
-            default_effort="low",
-            supports_enabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.00125"),
-            "output": Decimal("0.0025"),
-            "cached": Decimal("0.0002"),
-            "cache_write": None,
-        },
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-03-09",
-    ),
-    "xai/grok-4-1-fast-reasoning": ModelSpec(
-        "Grok 4.1 Fast Reasoning",
-        2000000,
-        "xai",
-        "Fast reasoning model with chain-of-thought for complex problems",
-        cost_per_1k_tokens={
-            "input": Decimal("0.0002"),
-            "output": Decimal("0.0005"),
-            "cached": Decimal("0.00005"),
-            "cache_write": None,
-        },
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2025-11-19",
-    ),
-    "xai/grok-4-1-fast-non-reasoning": ModelSpec(
-        "Grok 4.1 Fast",
-        2000000,
-        "xai",
-        "Fast non-reasoning model optimized for speed and tool-calling",
-        cost_per_1k_tokens={
-            "input": Decimal("0.0002"),
-            "output": Decimal("0.0005"),
-            "cached": Decimal("0.00005"),
-            "cache_write": None,
-        },
-        max_tokens=8192,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2025-11-19",
-    ),
-    # === Google Gemini 2.5+ ===
-    "gemini/gemini-3.1-pro-preview": ModelSpec(
-        "Gemini 3.1 Pro Preview",
-        1048576,
-        "google",
-        "Google's advanced Gemini 3 model for multimodal reasoning and agentic coding",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high"),
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.002"),
-            "output": Decimal("0.012"),
-            "cached": Decimal("0.0002"),
-            "cache_write": None,
-        },
-        long_context_token_threshold=200000,
-        long_context_cost_per_1k_tokens={
-            "input": Decimal("0.004"),
-            "output": Decimal("0.018"),
-            "cached": Decimal("0.0004"),
-            "cache_write": None,
-        },
-        max_tokens=65536,
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-02-19",
-    ),
-    "gemini/gemini-3-flash-preview": ModelSpec(
-        "Gemini 3 Flash Preview",
-        1048576,
-        "google",
-        "Fast Gemini 3 with superior search and grounding",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high"),
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.0005"),
-            "output": Decimal("0.003"),
-            "cached": Decimal("0.00005"),
-            "cache_write": None,
-        },
-        max_tokens=65535,
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2025-12-17",
-    ),
-    "gemini/gemini-3.5-flash": ModelSpec(
-        "Gemini 3.5 Flash",
-        1048576,
-        "google",
-        "Google's most intelligent Flash model for sustained agentic and coding workflows",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high"),
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.0015"),
-            "output": Decimal("0.009"),
-            "cached": Decimal("0.00015"),
-            "cache_write": None,
-        },
-        max_tokens=65535,
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-05-19",
-    ),
-    "gemini/gemini-3.1-flash-lite": ModelSpec(
-        "Gemini 3.1 Flash-Lite",
-        1048576,
-        "google",
-        "Cost-efficient Gemini 3.1 model for high-volume agentic tasks",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high"),
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.00025"),
-            "output": Decimal("0.0015"),
-            "cached": Decimal("0.000025"),
-            "cache_write": None,
-        },
-        max_tokens=65536,
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-03-03",
-    ),
-    "gemini/gemini-2.5-pro": ModelSpec(
-        "Gemini 2.5 Pro",
-        1048576,
-        "google",
-        "Google's state-of-the-art multipurpose model",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high"),
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.00125"),
-            "output": Decimal("0.01"),
-            "cached": Decimal("0.000125"),
-            "cache_write": None,
-        },
-        long_context_token_threshold=200000,
-        long_context_cost_per_1k_tokens={
-            "input": Decimal("0.0025"),
-            "output": Decimal("0.015"),
-            "cached": Decimal("0.00025"),
-            "cache_write": None,
-        },
-        max_tokens=65535,
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2025-06-17",
-    ),
-    "gemini/gemini-2.5-flash": ModelSpec(
-        "Gemini 2.5 Flash",
-        1048576,
-        "google",
-        "Hybrid reasoning model with 1M context and thinking budgets",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high"),
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.0003"),
-            "output": Decimal("0.0025"),
-            "cached": Decimal("0.00003"),
-            "cache_write": None,
-        },
-        max_tokens=65535,
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2025-06-17",
-    ),
-    "gemini/gemini-2.5-flash-lite": ModelSpec(
-        "Gemini 2.5 Flash-Lite",
-        1048576,
-        "google",
-        "Most cost-effective Gemini model for scale",
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="allowlist",
-            supported_efforts=("none", "low", "medium", "high"),
-            default_effort="low",
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        cost_per_1k_tokens={
-            "input": Decimal("0.0001"),
-            "output": Decimal("0.0004"),
-            "cached": Decimal("0.00001"),
-            "cache_write": None,
-        },
-        max_tokens=65535,
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2025-07-22",
-    ),
-    # === OpenRouter curated chat routes ===
-    # OpenRouter is a router provider: the nested slug after openrouter/ names
-    # the upstream model route, but the credential and billing provider remains
-    # "openrouter". These v1 specs intentionally do not declare reasoning
-    # efforts or Anthropic thinking mechanisms until each route has explicit
-    # compatibility coverage.
-    "openrouter/openai/gpt-5.4": ModelSpec(
-        "OpenAI GPT-5.4",
-        1050000,
+    "openrouter/openai/text-embedding-3-small": ModelSpec(
+        "Text Embedding 3 Small (OpenRouter)",
+        8191,
         OPENROUTER_PROVIDER_ID,
-        "GPT-5.4 routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": Decimal("0.0025"),
-            "output": Decimal("0.015"),
-            "cached": Decimal("0.00025"),
-            "cache_write": None,
-        },
-        max_tokens=128000,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-03-05",
-    ),
-    "openrouter/openai/gpt-5.4-mini": ModelSpec(
-        "OpenAI GPT-5.4 mini",
-        400000,
-        OPENROUTER_PROVIDER_ID,
-        "GPT-5.4 mini routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": Decimal("0.00075"),
-            "output": Decimal("0.0045"),
-            "cached": Decimal("0.000075"),
-            "cache_write": None,
-        },
-        max_tokens=128000,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-03-17",
-    ),
-    "openrouter/openai/gpt-5.4-nano": ModelSpec(
-        "OpenAI GPT-5.4 nano",
-        400000,
-        OPENROUTER_PROVIDER_ID,
-        "GPT-5.4 nano routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": Decimal("0.0002"),
-            "output": Decimal("0.00125"),
-            "cached": Decimal("0.00002"),
-            "cache_write": None,
-        },
-        max_tokens=128000,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-03-17",
-    ),
-    "openrouter/anthropic/claude-opus-4.8": ModelSpec(
-        "Anthropic Claude Opus 4.8",
-        1000000,
-        OPENROUTER_PROVIDER_ID,
-        "Claude Opus 4.8 routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": Decimal("0.005"),
-            "output": Decimal("0.025"),
-            "cached": Decimal("0.0005"),
-            "cache_write": Decimal("0.00625"),
-        },
-        max_tokens=128000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=NO_SAMPLING_PARAMS,
-        released_at="2026-05-28",
-    ),
-    "openrouter/anthropic/claude-sonnet-4.6": ModelSpec(
-        "Anthropic Claude Sonnet 4.6",
-        1000000,
-        OPENROUTER_PROVIDER_ID,
-        "Claude Sonnet 4.6 routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": Decimal("0.003"),
-            "output": Decimal("0.015"),
-            "cached": Decimal("0.0003"),
-            "cache_write": Decimal("0.00375"),
-        },
-        max_tokens=128000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-02-17",
-    ),
-    "openrouter/anthropic/claude-haiku-4.5": ModelSpec(
-        "Anthropic Claude Haiku 4.5",
-        200000,
-        OPENROUTER_PROVIDER_ID,
-        "Claude Haiku 4.5 routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": Decimal("0.001"),
-            "output": Decimal("0.005"),
-            "cached": Decimal("0.0001"),
-            "cache_write": Decimal("0.00125"),
-        },
-        max_tokens=64000,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2025-10-15",
-    ),
-    "openrouter/google/gemini-3.1-pro-preview": ModelSpec(
-        "Google Gemini 3.1 Pro Preview",
-        1048576,
-        OPENROUTER_PROVIDER_ID,
-        "Gemini 3.1 Pro Preview routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": Decimal("0.002"),
-            "output": Decimal("0.012"),
-            "cached": Decimal("0.0002"),
-            "cache_write": Decimal("0.000375"),
-        },
-        max_tokens=65536,
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-02-19",
-    ),
-    "openrouter/google/gemini-3.5-flash": ModelSpec(
-        "Google Gemini 3.5 Flash",
-        1048576,
-        OPENROUTER_PROVIDER_ID,
-        "Gemini 3.5 Flash routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": Decimal("0.0015"),
-            "output": Decimal("0.009"),
-            "cached": Decimal("0.00015"),
-            "cache_write": Decimal("0.000083333333"),
-        },
-        max_tokens=65536,
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-05-19",
-    ),
-    "openrouter/x-ai/grok-4.3": ModelSpec(
-        "xAI Grok 4.3",
-        1000000,
-        OPENROUTER_PROVIDER_ID,
-        "Grok 4.3 routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": Decimal("0.00125"),
-            "output": Decimal("0.0025"),
-            "cached": Decimal("0.0002"),
-            "cache_write": None,
-        },
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-05-15",
-    ),
-    "openrouter/poolside/laguna-s-2.1": ModelSpec(
-        "Poolside Laguna S 2.1",
-        1048576,
-        OPENROUTER_PROVIDER_ID,
-        "Poolside's coding model routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": Decimal("0.00009"),
-            "output": Decimal("0.00018"),
-            "cached": Decimal("0.000009"),
-            "cache_write": None,
-        },
-        max_tokens=131072,
-        default_temperature=0.7,
-        supports_tools=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-07-21",
-    ),
-    "openrouter/thinkingmachines/inkling": ModelSpec(
-        "Thinking Machines Inkling",
-        1048576,
-        OPENROUTER_PROVIDER_ID,
-        "Thinking Machines' multimodal model routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": Decimal("0.00095"),
-            "output": Decimal("0.00405"),
-            "cached": Decimal("0.00016"),
-            "cache_write": None,
-        },
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-07-17",
-    ),
-    "openrouter/moonshotai/kimi-k3": ModelSpec(
-        "MoonshotAI Kimi K3",
-        1048576,
-        OPENROUTER_PROVIDER_ID,
-        "MoonshotAI's multimodal model routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": Decimal("0.003"),
-            "output": Decimal("0.015"),
-            "cached": Decimal("0.0003"),
-            "cache_write": None,
-        },
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-07-16",
-    ),
-    "openrouter/meta/muse-spark-1.1": ModelSpec(
-        "Meta Muse Spark 1.1",
-        1048576,
-        OPENROUTER_PROVIDER_ID,
-        "Meta's multimodal model routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": Decimal("0.00125"),
-            "output": Decimal("0.00425"),
-            "cached": Decimal("0.00015"),
-            "cache_write": None,
-        },
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-07-16",
-    ),
-    "openrouter/cohere/north-mini-code:free": ModelSpec(
-        "Cohere North Mini Code (free)",
-        256000,
-        OPENROUTER_PROVIDER_ID,
-        "Cohere's code model routed through OpenRouter's free tier",
-        cost_per_1k_tokens={"input": Decimal("0.0"), "output": Decimal("0.0"), "cached": None, "cache_write": None},
-        max_tokens=64000,
-        default_temperature=0.7,
-        supports_tools=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-06-17",
-    ),
-    "openrouter/z-ai/glm-5.2": ModelSpec(
-        "Z.ai GLM 5.2",
-        1048576,
-        OPENROUTER_PROVIDER_ID,
-        "Z.ai's GLM 5.2 model routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": Decimal("0.000966"),
-            "output": Decimal("0.003036"),
-            "cached": Decimal("0.0001932"),
-            "cache_write": None,
-        },
-        max_tokens=131072,
-        default_temperature=0.7,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-06-16",
-    ),
-    "openrouter/minimax/minimax-m3": ModelSpec(
-        "MiniMax M3",
-        1048576,
-        OPENROUTER_PROVIDER_ID,
-        "MiniMax's multimodal model routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": Decimal("0.0003"),
-            "output": Decimal("0.0012"),
-            "cached": Decimal("0.00006"),
-            "cache_write": None,
-        },
-        max_tokens=512000,
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-05-31",
-    ),
-    "openrouter/qwen/qwen3.7-max": ModelSpec(
-        "Qwen3.7 Max",
-        1000000,
-        OPENROUTER_PROVIDER_ID,
-        "Qwen's Qwen3.7 Max model routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": Decimal("0.001475"),
-            "output": Decimal("0.004425"),
-            "cached": Decimal("0.000295"),
-            "cache_write": Decimal("0.00184375"),
-        },
-        max_tokens=65536,
-        default_temperature=0.7,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-05-21",
-    ),
-    "openrouter/deepseek/deepseek-v4-pro": ModelSpec(
-        "DeepSeek V4 Pro",
-        1048576,
-        OPENROUTER_PROVIDER_ID,
-        "DeepSeek's V4 Pro model routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": Decimal("0.000413772"),
-            "output": Decimal("0.000827544"),
-            "cached": Decimal("0.000034481"),
-            "cache_write": None,
-        },
-        max_tokens=384000,
-        default_temperature=0.7,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-04-24",
-    ),
-    "openrouter/deepseek/deepseek-v4-flash": ModelSpec(
-        "DeepSeek V4 Flash",
-        1048576,
-        OPENROUTER_PROVIDER_ID,
-        "DeepSeek's V4 Flash model routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": Decimal("0.00005866"),
-            "output": Decimal("0.00011732"),
-            "cached": Decimal("0.000011732"),
-            "cache_write": None,
-        },
-        default_temperature=0.7,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2026-04-24",
-    ),
-    "openrouter/nvidia/nemotron-3-nano-30b-a3b:free": ModelSpec(
-        "NVIDIA Nemotron 3 Nano 30B A3B (free)",
-        256000,
-        OPENROUTER_PROVIDER_ID,
-        "NVIDIA's Nemotron 3 Nano model routed through OpenRouter's free tier",
-        cost_per_1k_tokens={"input": Decimal("0.0"), "output": Decimal("0.0"), "cached": None, "cache_write": None},
-        default_temperature=0.7,
-        supports_tools=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2025-12-14",
-    ),
-    "openrouter/mistralai/mistral-large-2512": ModelSpec(
-        "Mistral Large 3 2512",
-        262144,
-        OPENROUTER_PROVIDER_ID,
-        "Mistral Large 3 routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": Decimal("0.0005"),
-            "output": Decimal("0.0015"),
-            "cached": Decimal("0.00005"),
-            "cache_write": None,
-        },
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2025-12-01",
-    ),
-    "openrouter/mistralai/codestral-2508": ModelSpec(
-        "Mistral Codestral 2508",
-        256000,
-        OPENROUTER_PROVIDER_ID,
-        "Mistral's Codestral model routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": Decimal("0.0003"),
-            "output": Decimal("0.0009"),
-            "cached": Decimal("0.00003"),
-            "cache_write": None,
-        },
-        default_temperature=0.7,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2025-08-01",
-    ),
-    "openrouter/qwen/qwen3-235b-a22b-thinking-2507": ModelSpec(
-        "Qwen3 235B A22B Thinking 2507",
-        262144,
-        OPENROUTER_PROVIDER_ID,
-        "Qwen's Qwen3 thinking model routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": Decimal("0.00023"),
-            "output": Decimal("0.0023"),
-            "cached": None,
-            "cache_write": None,
-        },
-        max_tokens=32768,
-        default_temperature=0.7,
-        supports_tools=True,
-        # OpenRouter documents this as a thinking model with the provider
-        # reasoning object; its effort selector is gateway-normalized rather
-        # than a route-specific allowlist.
-        reasoning=ReasoningCapabilities(
-            state="supported",
-            effort_support="all",
-            supports_max_tokens=True,
-            supports_enabled=True,
-            supports_disabled=True,
-        ),
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2025-07-25",
-    ),
-    "openrouter/google/gemma-3-27b-it": ModelSpec(
-        "Google Gemma 3 27B",
-        262144,
-        OPENROUTER_PROVIDER_ID,
-        "Google's Gemma 3 model routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": Decimal("0.00008"),
-            "output": Decimal("0.00045"),
-            "cached": Decimal("0.00004"),
-            "cache_write": None,
-        },
-        max_tokens=131072,
-        default_temperature=0.7,
-        supports_vision=True,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2025-03-12",
-    ),
-    "openrouter/meta-llama/llama-3.3-70b-instruct": ModelSpec(
-        "Meta Llama 3.3 70B Instruct",
-        131072,
-        OPENROUTER_PROVIDER_ID,
-        "Llama 3.3 70B Instruct routed through OpenRouter",
-        cost_per_1k_tokens={
-            "input": Decimal("0.0001"),
-            "output": Decimal("0.00032"),
-            "cached": None,
-            "cache_write": None,
-        },
-        max_tokens=16384,
-        default_temperature=0.7,
-        max_temperature=1.0,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2024-12-06",
-    ),
-    "openrouter/openai/gpt-oss-safeguard-20b": ModelSpec(
-        "OpenAI gpt-oss-safeguard 20B",
-        131072,
-        OPENROUTER_PROVIDER_ID,
-        "OpenAI gpt-oss-safeguard 20B routed through OpenRouter for policy-native safety classification",
-        cost_per_1k_tokens={
-            "input": Decimal("0.000075"),
-            "output": Decimal("0.0003"),
-            "cached": Decimal("0.0000375"),
-            "cache_write": None,
-        },
-        max_tokens=4096,
-        default_temperature=0.1,
-        min_temperature=0.0,
-        max_temperature=1.0,
-        supports_tools=True,
-        supports_json_schema_response_format=True,
-        supported_sampling_params=ALL_SAMPLING_PARAMS,
-        released_at="2025-10-29",
+        "OpenAI text embedding model routed through OpenRouter",
+        released_at="2024-01-25",
     ),
 }
 
@@ -2576,8 +1111,10 @@ for _key, _spec in _CANONICAL_REGISTRY.items():
 _SPEC_OVERRIDES: dict[str, ModelSpec] = {}
 _CATALOG_REGISTRY: dict[str, ModelSpec] = {}
 _CATALOG_AVAILABLE_MODEL_IDS: frozenset[str] | None = None
-# Fail closed: no user-facing catalog list is served until a live or persisted
-# snapshot is applied. Only the ASGI lifespan and the catalog service flip this.
+# Dynamic overlays remain optional enrichment. The validated static JSON is the
+# process-ready candidate catalog, so a control-database or refresh outage must
+# not erase code-owned candidates. Discovered models still require an applied
+# live/persisted snapshot.
 _CATALOG_READY = False
 _INITIAL_CATALOG_REFRESH_COMPLETE = True
 _OVERRIDE_SNAPSHOT_ID: str | None = None
@@ -2716,7 +1253,7 @@ def clear_spec_overrides() -> None:
 
 
 def set_model_catalog_ready(ready: bool) -> None:
-    """Gate user-facing catalog lists until a live or persisted snapshot is applied."""
+    """Record whether dynamic catalog enrichment has been applied."""
     global _CATALOG_READY
     _CATALOG_READY = ready
 
@@ -2732,13 +1269,28 @@ def is_initial_catalog_refresh_complete() -> bool:
 
 
 def is_model_catalog_ready() -> bool:
-    """Return whether the live model catalog is available for policy checks."""
-    return _CATALOG_READY
+    """Return whether the validated code-owned candidate catalog is ready."""
+    return bool(_CANONICAL_REGISTRY)
 
 
 def get_active_catalog_snapshot_id() -> str | None:
     """Return the snapshot id of the installed catalog overlay, if any."""
     return _OVERRIDE_SNAPSHOT_ID
+
+
+def get_code_catalog_digest() -> str:
+    """Return the stable SHA-256 identity of normalized code-owned model definitions."""
+    return _CODE_CATALOG_DIGEST
+
+
+def get_code_catalog_metadata() -> Mapping[str, Any]:
+    """Return non-secret provenance for the checked-in static catalog."""
+    return {
+        "catalog_id": _CODE_CATALOG_METADATA["catalog_id"],
+        "captured_at": _CODE_CATALOG_METADATA["captured_at"],
+        "content_sha256": _CODE_CATALOG_DIGEST,
+        "source": dict(_CODE_CATALOG_METADATA["source"]),
+    }
 
 
 def get_code_model_spec(canonical_id: str) -> ModelSpec:
@@ -2823,6 +1375,11 @@ def get_supported_model_ids() -> list[str]:
     return [*_SUPPORTED_MODEL_ID_VALUES, *sorted(_extension_model_specs())]
 
 
+def get_supported_embedding_model_ids() -> tuple[str, ...]:
+    """Return the exact embedding model IDs supported by knowledge bases."""
+    return tuple(_EMBEDDING_MODEL_SPECS)
+
+
 def get_catalog_model_ids() -> list[str]:
     """Return live-catalog discovered model IDs, excluding the static allowlist."""
     return list(_CATALOG_REGISTRY.keys())
@@ -2849,10 +1406,11 @@ def get_agentflow_model_catalog_ids() -> list[str]:
     Provider catalogs may describe models that cannot satisfy AgentFlow's
     runtime contract. Keep that eligibility decision here so admin clients and
     the user-facing model picker consume the same catalog instead of
-    re-implementing capability filters. Return no models until the live catalog
-    has been applied so startup cannot expose an unverified static list.
+    re-implementing capability filters. Static presence is only candidacy;
+    tenant configuration, pricing scope, provider access, and exact Bedrock
+    inventory remain independent dispatch gates.
     """
-    if not _CATALOG_READY:
+    if not is_model_catalog_ready():
         return []
     eligible_ids = (model_id for model_id in get_known_model_ids() if is_agentflow_model_catalog_id(model_id))
     replaced_ids = _apply_platform_model_replacements(eligible_ids)
@@ -2864,9 +1422,16 @@ def _apply_platform_model_replacements(model_ids: Iterable[str]) -> tuple[str, .
     return tuple(dict.fromkeys(replacements.get(model_id, model_id) for model_id in model_ids))
 
 
-def is_model_currently_available(model_id: str) -> bool:
-    """Return whether an exact model ID is in the applied live catalog set."""
+def is_model_catalog_candidate(model_id: str) -> bool:
+    """Return whether an exact ID is a static or live-discovered catalog candidate.
+
+    This is deliberately tenant-independent. Callers must still intersect the
+    candidate with tenant policy, credentials, pricing scope, and provider
+    access before treating it as selectable or dispatchable.
+    """
     canonical_model_id = get_canonical_model_id(model_id)
+    if canonical_model_id == model_id and model_id in _code_model_specs():
+        return True
     return (
         _CATALOG_READY
         and is_provider_qualified_catalog_model_id(model_id)
@@ -2879,7 +1444,7 @@ def is_agentflow_model_catalog_id(model_id: str) -> bool:
     """Return whether a model satisfies AgentFlow's interactive-agent contract."""
     spec = get_model_spec(model_id)
     return (
-        is_model_currently_available(model_id)
+        is_model_catalog_candidate(model_id)
         and get_model_category(model_id) == "chat"
         and spec is not None
         and spec.supports_tools is True
@@ -2888,18 +1453,18 @@ def is_agentflow_model_catalog_id(model_id: str) -> bool:
 
 def get_model_access_catalog_ids() -> list[str]:
     """Return visible chat models, including models not yet proven invocable."""
-    if not _CATALOG_READY:
+    if not is_model_catalog_ready():
         return []
     eligible_ids = (
         model_id
         for model_id in get_known_model_ids()
-        if is_model_currently_available(model_id) and get_model_category(model_id) == "chat"
+        if is_model_catalog_candidate(model_id) and get_model_category(model_id) == "chat"
     )
     replaced_ids = _apply_platform_model_replacements(eligible_ids)
     return sort_model_ids_for_display(
         model_id
         for model_id in replaced_ids
-        if is_model_currently_available(model_id) and get_model_category(model_id) == "chat"
+        if is_model_catalog_candidate(model_id) and get_model_category(model_id) == "chat"
     )
 
 
@@ -3260,6 +1825,9 @@ def get_model_spec(model: str) -> ModelSpec | None:
     Returns:
         ModelSpec object or None if model not found
     """
+    embedding_spec = _EMBEDDING_MODEL_SPECS.get(model)
+    if embedding_spec is not None:
+        return embedding_spec
     # Resolve canonical/bare/snapshot-alias forms to the canonical id, then
     # serve the catalog override when one is installed for that model.
     canonical_model = get_canonical_model_id(model)

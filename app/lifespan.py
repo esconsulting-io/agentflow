@@ -101,7 +101,7 @@ async def _initialize_model_catalog_readiness() -> None:
     """Load a usable catalog before a configured global store can serve traffic."""
     from framework.llm.model_catalog import get_model_catalog_service
     from framework.llm.model_catalog_store import database_catalog_persistence_configured
-    from framework.llm.model_registry import set_model_catalog_ready
+    from framework.llm.model_registry import is_model_catalog_ready, set_model_catalog_ready
 
     service = get_model_catalog_service()
 
@@ -112,12 +112,22 @@ async def _initialize_model_catalog_readiness() -> None:
     async def bootstrap_catalog() -> None:
         try:
             await service.refresh()
-        except Exception as exc:  # noqa: BLE001 - fresh-install bootstrap must fail closed
-            raise RuntimeError(
-                "Configured model catalog database has no usable head and its initial catalog refresh failed"
-            ) from exc
+        except Exception:  # noqa: BLE001 - the code-owned catalog is the startup fallback
+            if not is_model_catalog_ready():
+                raise
+            logger.warning(
+                "Dynamic model catalog refresh failed; serving the static code-owned catalog",
+                event="model_catalog.startup_static_fallback",
+                exc_info=True,
+            )
+            return
         if active_snapshot_id() is None:
-            raise RuntimeError("Initial model catalog refresh completed without activating a validated snapshot")
+            if not is_model_catalog_ready():
+                raise RuntimeError("Initial model catalog refresh completed without activating a validated snapshot")
+            logger.warning(
+                "Dynamic model catalog refresh produced no active snapshot; serving the static code-owned catalog",
+                event="model_catalog.startup_static_fallback",
+            )
 
     set_model_catalog_ready(False)
     try:
@@ -146,11 +156,18 @@ async def _initialize_model_catalog_readiness() -> None:
             if await health_check_control_database():
                 await bootstrap_catalog()
                 return
-            raise RuntimeError(
-                "Configured model catalog database is unavailable and no validated catalog snapshot can be served"
-            ) from exc
+            if not is_model_catalog_ready():
+                raise RuntimeError(
+                    "Configured model catalog database is unavailable and no validated catalog snapshot can be served"
+                ) from exc
+            logger.warning(
+                "Configured model catalog database is unavailable; serving the static code-owned catalog",
+                event="model_catalog.startup_static_fallback",
+                exc_info=True,
+            )
+            return
         logger.warning(
-            "Persisted model catalog snapshot load failed unexpectedly; catalog endpoints stay empty until refresh",
+            "Persisted model catalog snapshot load failed unexpectedly; serving static candidates until refresh",
             event="model_catalog.snapshot_load_unexpected_error",
             exc_info=True,
         )
@@ -268,16 +285,22 @@ async def lifespan(app: FastAPI):
             get_model_catalog_service().load_persisted_snapshot()
         except Exception:  # noqa: BLE001
             logger.warning(
-                "Persisted model catalog snapshot load failed unexpectedly; catalog endpoints stay empty until refresh",
+                "Persisted model catalog snapshot load failed unexpectedly; serving static candidates until refresh",
                 event="model_catalog.snapshot_load_unexpected_error",
                 exc_info=True,
             )
         app.state.worker_tasks.append(asyncio.create_task(_run_model_catalog_refresh()))
         logger.info("Model catalog refresh task started")
     else:
-        set_model_catalog_ready(False)
+        from framework.llm.model_catalog import get_model_catalog_service
+
+        catalog_ready = get_model_catalog_service().active_snapshot_id is not None
+        set_model_catalog_ready(catalog_ready)
         set_initial_catalog_refresh_complete(True)
-        logger.info("Model catalog auto-refresh disabled; catalog lists stay gated")
+        if catalog_ready:
+            logger.info("Model catalog auto-refresh disabled; serving the restored validated snapshot")
+        else:
+            logger.info("Model catalog auto-refresh disabled; serving static code-owned candidates")
 
     if database_catalog_persistence_configured():
         app.state.worker_tasks.append(asyncio.create_task(_run_model_catalog_replica_sync()))
@@ -301,6 +324,14 @@ async def lifespan(app: FastAPI):
 
         app.state.worker_tasks.append(asyncio.create_task(_run_scheduled_job_worker()))
         logger.info("Scheduled job worker started")
+
+        if REDIS_URL:
+            from framework.workers.funder_recovery_worker import run_funder_recovery_worker
+
+            app.state.worker_tasks.append(
+                asyncio.create_task(run_funder_recovery_worker(REDIS_URL, _get_all_tenant_names))
+            )
+            logger.info("Dedicated funder reconciliation lane started; saved primary budgets initialize automatically")
 
         app.state.worker_tasks.append(asyncio.create_task(_run_outbox_worker()))
         logger.info("Persistence outbox worker started")
@@ -328,6 +359,9 @@ async def lifespan(app: FastAPI):
     logger.info(f"Application startup complete (WORKER_MODE={worker_mode})")
 
     try:
+        from framework.budget.funder_runtime import start_funder_runtime
+
+        await start_funder_runtime()
         yield
     finally:
         logger.info("Starting application shutdown cleanup...")
@@ -393,8 +427,10 @@ async def lifespan(app: FastAPI):
             )
 
         try:
+            from framework.budget.funder_runtime import close_funder_runtime
             from framework.llm.litellm_service import close_litellm_request_cache, close_llm_counter_redis
 
+            await close_funder_runtime()
             await close_litellm_request_cache()
             await close_llm_counter_redis()
         except Exception as redis_close_error:  # noqa: BLE001 — shutdown must not raise

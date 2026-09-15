@@ -69,7 +69,7 @@ dependencies = [
     "redis[hiredis]>=5.0.0",
     "reportlab>=4.4.0",
     "requests",
-    "restrictedpython>=8.0",
+    "restrictedpython>=8.5",
     "slack-bolt>=1.23.0",
     "sqlalchemy[asyncio]>=2.0.0",
     "sqlglot>=25.0.0",
@@ -137,7 +137,7 @@ exclude = ["tests*", "scripts*"]
 [tool.setuptools.package-data]
 artifacts = ["**/*.md", "**/*.py"]
 knowledge_bases = ["**/*.md", "**/*.txt", "**/*.yaml", "**/*.yml"]
-framework = ["mcp/catalog_manifests/*.yaml"]
+framework = ["mcp/catalog_manifests/*.yaml", "llm/catalog/*.json", "llm/catalog/*.md", "llm/catalog/PI_LICENSE"]
 migrations = ["**/*.py"]
 prompts = ["**/*.md", "**/*.py"]
 skills = ["**/*.md", "**/*.html", "**/*.json", "**/*.js", "**/*.css", "**/*.gz", "**/*.gz.b64"]

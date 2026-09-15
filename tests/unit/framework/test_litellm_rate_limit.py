@@ -155,7 +155,8 @@ async def test_preflight_uses_authenticated_user_id(monkeypatch):
     await check_and_reserve_tenant_capacity("tenant-a", context=SimpleNamespace(user_id="stale-user"))
 
     expected = canonical_test_user_id("auth0|subject-user")
-    assert captured == {"user_id": expected, "rate_limit_user_id": expected}
+    # Monetary admission now happens at dispatch arming, not RPM preflight.
+    assert captured == {"rate_limit_user_id": expected}
 
 
 async def test_rate_limit_blocks_and_rolls_back_user_capacity(monkeypatch):
@@ -173,7 +174,7 @@ async def test_rate_limit_blocks_and_rolls_back_user_capacity(monkeypatch):
         await check_llm_rate_limit("tenant-a", context=SimpleNamespace(user_id="auth0|bob"))
 
 
-async def test_tenant_budget_rejection_does_not_consume_rate_limit(monkeypatch):
+async def test_legacy_budget_helper_rejection_does_not_consume_rate_limit(monkeypatch):
     redis = _StatefulBudgetRedis()
     monkeypatch.setattr(litellm_service, "_get_budget_redis", lambda: redis)
     monkeypatch.setattr(litellm_service, "LLM_RATE_LIMIT_RPM_PER_TENANT", 5)
@@ -191,7 +192,7 @@ async def test_tenant_budget_rejection_does_not_consume_rate_limit(monkeypatch):
 
     monkeypatch.setattr(litellm_service, "_tenant_budget_cap", cap)
     with pytest.raises(TenantBudgetExceeded):
-        await check_and_reserve_tenant_capacity("tenant-a")
+        await litellm_service._reserve_tenant_and_user_budget("tenant-a", None)
 
     rate_limit.assert_not_awaited()
 

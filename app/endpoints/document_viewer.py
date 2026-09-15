@@ -19,6 +19,7 @@ from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentV
 from app.endpoints.shared import _resolve_agent_db_id, get_agent_by_id
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.attachments import get_attachment_content
+from framework.attachments.policy import AttachmentProcessingStatus
 from framework.execution.scoped_runtime import runtime_managed_file_is_enabled
 from framework.knowledge.document_source import resolve_document_source_type
 from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
@@ -54,6 +55,10 @@ class DocumentViewerResponse(BaseModel):
     viewer_locator: KnowledgeBaseDocumentViewerLocator | None = None
     encoding: str = "utf-8"
     summary: str | None = None
+    processing_status: AttachmentProcessingStatus | None = None
+    processing_error_code: str | None = None
+    processing_error: str | None = None
+    content_preview_truncated: bool = False
 
 
 def _required_query_value(value: str | None, name: str) -> str:
@@ -113,6 +118,10 @@ def _document_payload(
     viewer_locator: KnowledgeBaseDocumentViewerLocator | None = None,
     summary: str | None = None,
     include_summary: bool = False,
+    processing_status: AttachmentProcessingStatus | None = None,
+    processing_error_code: str | None = None,
+    processing_error: str | None = None,
+    content_preview_truncated: bool = False,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "filename": filename,
@@ -137,6 +146,14 @@ def _document_payload(
         payload["viewer_locator"] = viewer_locator.model_dump()
     if include_summary or summary is not None:
         payload["summary"] = summary
+    if processing_status is not None:
+        payload["processing_status"] = processing_status
+    if processing_error_code is not None:
+        payload["processing_error_code"] = processing_error_code
+    if processing_error is not None:
+        payload["processing_error"] = processing_error
+    if content_preview_truncated:
+        payload["content_preview_truncated"] = True
     return payload
 
 
@@ -279,7 +296,11 @@ async def get_attachment_document_view(
     if agent_scope_id and metadata.get("agent_id") != agent_scope_id:
         raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
 
-    file_content = await get_attachment_content(normalized_file_id, tenant=current_user.tenant_name)
+    file_content = await get_attachment_content(
+        normalized_file_id,
+        tenant=current_user.tenant_name,
+        metadata=metadata,
+    )
     if not file_content:
         raise HTTPException(status_code=404, detail=f"Attachment not found: {normalized_file_id}")
     content = file_content["content"]
@@ -293,6 +314,10 @@ async def get_attachment_document_view(
         file_type=metadata["file_type"].replace(".", ""),
         summary=content["summary"],
         include_summary=True,
+        processing_status=metadata.get("processing_status", "ready"),
+        processing_error_code=metadata.get("processing_error_code"),
+        processing_error=metadata.get("processing_error"),
+        content_preview_truncated=bool(metadata.get("content_preview_truncated", False)),
     )
 
 

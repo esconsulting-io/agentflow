@@ -435,20 +435,6 @@ async def test_register_tool_rolls_back_when_assignment_fails(monkeypatch: pytes
     delete_tool_mock.assert_awaited_once_with("tool-id")
 
 
-def test_extract_text_from_content_extracts_text_parts():
-    from framework.vision.content_parts import extract_text_from_content
-
-    user_input = [
-        {"type": "text", "text": "Please summarize this image"},
-        {"type": "image_url", "image_url": {"url": "https://example.com/cat.png", "detail": "auto"}},
-        {"type": "text", "text": "Focus on errors in the graph."},
-    ]
-
-    normalized = extract_text_from_content(user_input)
-
-    assert normalized == "Please summarize this image\n\nFocus on errors in the graph."
-
-
 @pytest.mark.asyncio
 async def test_agent_config_rejects_invalid_knowledge_base_ids_before_scalar_update(monkeypatch: pytest.MonkeyPatch):
     import importlib

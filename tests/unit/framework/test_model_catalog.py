@@ -13,7 +13,8 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 from pathlib import Path
-from unittest.mock import AsyncMock
+from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import litellm
@@ -32,9 +33,11 @@ from framework.llm.model_catalog import (
     ModelCatalogDisabledError,
     ModelCatalogRefreshError,
     ModelCatalogService,
+    ModelCatalogSnapshotLoadError,
 )
 from framework.llm.model_registry import (
     ModelSpec,
+    ReasoningCapabilities,
     SupportedModelId,
     clear_spec_overrides,
     get_active_catalog_snapshot_id,
@@ -94,6 +97,7 @@ _OPENROUTER_MODELS = {
     },
 }
 _UNSET = object()
+_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS = frozenset({"openai", "anthropic", "google", "xai", "openrouter"})
 _BEDROCK_SOURCE_VERSION = (
     "AmazonBedrockFoundationModels@2026-08-22T00:00:00Z;"
     "pricing-page-extended-access@2025-12-01;sha256:0123456789abcdef01234567"
@@ -184,6 +188,11 @@ def _patch_sources(
     the snapshot-rejection tests keep the production defaults.
     """
     effective_map = dict(_LITELLM_MAP) if raw_map is None else raw_map
+    monkeypatch.setattr(
+        config_settings,
+        "AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS",
+        _PLATFORM_CATALOG_CREDENTIAL_PROVIDERS,
+    )
 
     async def fake_litellm(client):
         return effective_map, ref
@@ -221,15 +230,40 @@ def _refresh(service: ModelCatalogService) -> CatalogSnapshot:
     return asyncio.run(service.refresh())
 
 
-def test_catalog_refresh_uses_platform_secret_authority_for_every_http_provider(monkeypatch):
+def test_catalog_refresh_does_not_resolve_unconfigured_credentials_and_keeps_public_sources(monkeypatch):
+    _patch_sources(monkeypatch, models_dev=_MODELS_DEV)
+    monkeypatch.setattr(config_settings, "AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS", frozenset())
+    resolve_key = AsyncMock(side_effect=AssertionError("unconfigured provider credential resolved"))
+    fetch_xai = AsyncMock(side_effect=AssertionError("unconfigured xAI inventory fetched"))
+    fetch_direct_provider_inventories = Mock(
+        side_effect=AssertionError("unconfigured direct-provider inventory fetched")
+    )
+    received_openrouter_key: list[str | None] = []
+
+    async def fetch_openrouter(_client, *, api_key: str | None):
+        received_openrouter_key.append(api_key)
+        return _OPENROUTER_MODELS
+
+    monkeypatch.setattr(model_catalog, "resolve_platform_provider_api_key", resolve_key)
+    monkeypatch.setattr(model_catalog, "_fetch_xai_models", fetch_xai)
+    monkeypatch.setattr(model_catalog, "_fetch_openrouter_models", fetch_openrouter)
+    monkeypatch.setattr(model_catalog, "_fetch_direct_provider_inventories", fetch_direct_provider_inventories)
+
+    snapshot = _refresh(ModelCatalogService())
+
+    resolve_key.assert_not_awaited()
+    fetch_xai.assert_not_awaited()
+    fetch_direct_provider_inventories.assert_not_called()
+    assert received_openrouter_key == [None]
+    assert snapshot.source_versions["litellm"] != "unavailable"
+    assert snapshot.source_versions["aws_bedrock_price_list"] == _BEDROCK_SOURCE_VERSION
+    assert snapshot.source_versions["openrouter"] != "unavailable"
+    assert snapshot.source_versions["models_dev"] != "unavailable"
+
+
+def test_catalog_refresh_resolves_and_fetches_only_opted_in_authenticated_inventory(monkeypatch):
     _patch_sources(monkeypatch)
-    secret_keys = {
-        "openai": "secret-openai",
-        "anthropic": "secret-anthropic",
-        "google": "secret-google",
-        "xai": "secret-xai",
-        "openrouter": "secret-openrouter",
-    }
+    monkeypatch.setattr(config_settings, "AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS", frozenset({"openai"}))
     resolved_providers: list[str] = []
     secret_managers: list[object] = []
     received_keys: dict[str, str | None] = {}
@@ -237,11 +271,9 @@ def test_catalog_refresh_uses_platform_secret_authority_for_every_http_provider(
     async def resolve_key(provider: str, *, secrets_manager) -> str:
         resolved_providers.append(provider)
         secret_managers.append(secrets_manager)
-        return secret_keys[provider]
+        return "secret-openai"
 
-    async def fetch_xai(_client, *, api_key: str | None):
-        received_keys["xai"] = api_key
-        return _XAI_MODELS
+    fetch_xai = AsyncMock(side_effect=AssertionError("unconfigured xAI inventory fetched"))
 
     async def fetch_openrouter(_client, *, api_key: str | None):
         received_keys["openrouter"] = api_key
@@ -269,9 +301,15 @@ def test_catalog_refresh_uses_platform_secret_authority_for_every_http_provider(
 
     _refresh(ModelCatalogService())
 
-    assert resolved_providers == ["openai", "anthropic", "google", "xai", "openrouter"]
-    assert secret_managers == [secret_managers[0]] * len(secret_keys)
-    assert received_keys == secret_keys
+    assert resolved_providers == ["openai"]
+    assert secret_managers == [secret_managers[0]]
+    fetch_xai.assert_not_awaited()
+    assert received_keys == {
+        "openai": "secret-openai",
+        "anthropic": None,
+        "google": None,
+        "openrouter": None,
+    }
 
 
 @asynccontextmanager
@@ -928,7 +966,8 @@ async def test_reviewed_provider_cards_commit_without_any_vendor_page_fetch(monk
     assert service.status()["snapshot_stale"] is False
     assert {"openai", "anthropic", "google"} <= {card.provider for card in committed_cards}
     assert {card.source_version for card in committed_cards if card.provider in {"openai", "anthropic", "google"}} == {
-        f"reviewed@{model_catalog.PRICING_VERSION}"
+        f"reviewed@{model_catalog.PRICING_VERSION}",
+        "reviewed@2026-09-08-1",
     }
 
 
@@ -1198,10 +1237,16 @@ def test_catalog_snapshot_builds_exact_provider_global_rate_cards_for_direct_pro
     assert reviewed_cards["openai"].source == model_catalog.OPENAI_MODEL_PRICING_URL
     assert reviewed_cards["anthropic"].source == model_catalog.ANTHROPIC_PRICING_URL
     assert reviewed_cards["google"].source == model_catalog.GOOGLE_PRICING_URL
-    assert all(card.source_version == f"reviewed@{model_catalog.PRICING_VERSION}" for card in reviewed_cards.values())
+    assert reviewed_cards["openai"].source_version == "reviewed@2026-09-08-1"
+    assert reviewed_cards["openai"].effective_from == datetime(2026, 9, 8, tzinfo=timezone.utc)
     assert all(
-        card.effective_from == datetime.fromisoformat(model_catalog.PRICING_VERSION[:10]).replace(tzinfo=timezone.utc)
-        for card in reviewed_cards.values()
+        reviewed_cards[provider].source_version == f"reviewed@{model_catalog.PRICING_VERSION}"
+        for provider in ("anthropic", "google")
+    )
+    assert all(
+        reviewed_cards[provider].effective_from
+        == datetime.fromisoformat(model_catalog.PRICING_VERSION[:10]).replace(tzinfo=timezone.utc)
+        for provider in ("anthropic", "google")
     )
     xai_card = next(card for card in cards if card.provider == "xai")
     assert xai_card.source_version == (
@@ -1211,6 +1256,22 @@ def test_catalog_snapshot_builds_exact_provider_global_rate_cards_for_direct_pro
     assert not any(entry.model == unpriced_model_id for card in cards for entry in card.entries)
     assert partial_rate_model_id in snapshot.available_model_ids
     assert not any(entry.model == partial_rate_model_id for card in cards for entry in card.entries)
+
+    embedding_card = next(card for card in cards if card.provider == "openai")
+    embedding_input = next(
+        entry
+        for entry in embedding_card.entries
+        if entry.model == "openai/text-embedding-3-small"
+        and entry.operation == "embedding"
+        and entry.meter == "input_tokens"
+    )
+    assert embedding_input.unit == "token"
+    assert embedding_input.unit_size == Decimal("1000")
+    assert embedding_input.unit_price == Decimal("0.00002")
+    assert not any(
+        entry.model == "openai/text-embedding-3-small" and entry.meter == "output_tokens"
+        for entry in embedding_card.entries
+    )
 
     bedrock_input = next(
         entry
@@ -1287,6 +1348,7 @@ def test_catalog_snapshot_builds_exact_provider_global_rate_cards_for_direct_pro
 
 
 def test_generated_cards_are_satisfiable_by_canonical_runtime_dimensions(monkeypatch):
+    from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
     from framework.billing.provider_rate_cards import price_provider_rate_card
     from framework.llm.litellm_service import ProviderChargePlan, _captured_rate_card_dimensions
 
@@ -1303,6 +1365,18 @@ def test_generated_cards_are_satisfiable_by_canonical_runtime_dimensions(monkeyp
     assert service.has_catalog_rate_card_pricing("bedrock/not-priced") is False
 
     openai_card = next(card for card in cards if card.provider == "openai")
+    openai_pre_dispatch_snapshot = snapshot_provider_rate_card(
+        rate_card=openai_card,
+        model_name="openai/gpt-5.5",
+        operation="chat_completion",
+        request_dimensions={"service_tier": "default"},
+        ceiling_usd=Decimal("10"),
+        conservative=True,
+    )
+    assert {rate.dimensions["long_context_tier"] for rate in openai_pre_dispatch_snapshot.rates} >= {
+        "standard",
+        "above_272000_tokens",
+    }
     openai_plan = ProviderChargePlan(
         installation_id="installation-test",
         billing_scope_id="billing-openai",
@@ -1334,8 +1408,18 @@ def test_generated_cards_are_satisfiable_by_canonical_runtime_dimensions(monkeyp
         meter_quantities={"input_tokens": Decimal("1000")},
     )
     assert long_context_charge.total == get_code_model_spec("openai/gpt-5.5").long_context_cost_per_1k_tokens["input"]
+    assert all(openai_pre_dispatch_snapshot.contains_charge_line(line) for line in long_context_charge.lines)
 
     anthropic_card = next(card for card in cards if card.provider == "anthropic")
+    pre_dispatch_snapshot = snapshot_provider_rate_card(
+        rate_card=anthropic_card,
+        model_name="anthropic/claude-sonnet-4-20250514",
+        operation="chat_completion",
+        request_dimensions={"service_tier": "default"},
+        ceiling_usd=Decimal("10"),
+        conservative=True,
+    )
+    assert {rate.dimensions.get("cache_ttl") for rate in pre_dispatch_snapshot.rates} >= {"5m", "1h"}
     anthropic_plan = ProviderChargePlan(
         installation_id="installation-test",
         billing_scope_id="billing-anthropic",
@@ -1370,6 +1454,7 @@ def test_generated_cards_are_satisfiable_by_canonical_runtime_dimensions(monkeyp
     expected_one_hour_rate = get_code_model_spec("anthropic/claude-sonnet-4-20250514").cost_per_1k_tokens["input"] * 2
     assert one_hour_charge.lines[0].unit_price == expected_one_hour_rate
     assert one_hour_charge.lines[0].dimensions["cache_ttl"] == "1h"
+    assert all(pre_dispatch_snapshot.contains_charge_line(line) for line in one_hour_charge.lines)
 
     no_cache_dimensions = _captured_rate_card_dimensions(
         charge_plan=anthropic_plan,
@@ -1608,13 +1693,15 @@ async def test_rollback_cas_loser_converges_to_winner_and_returns_false(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_committed_global_database_snapshot_loads_and_serves_public_catalog(monkeypatch):
+async def test_cold_replica_loads_schema_eight_database_head_and_serves_public_catalog(monkeypatch):
+    """Fails when a replica without an LKG cannot install the additive schema-8 head."""
     from framework.llm import model_catalog_store
 
     _patch_sources(monkeypatch, ref="global-db-ref0002")
     source_service = ModelCatalogService()
     snapshot = await source_service.refresh()
-    payload = model_catalog._catalog_snapshot_to_payload(snapshot)
+    payload = _schema_eight_payload(snapshot)
+    Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH).unlink()
     clear_spec_overrides()
     monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://catalog/catalog")
 
@@ -1625,9 +1712,14 @@ async def test_committed_global_database_snapshot_loads_and_serves_public_catalo
     restored = ModelCatalogService()
 
     assert await restored.load_persisted_snapshot_from_database() is True
-    assert restored.active_snapshot_id == snapshot.snapshot_id
+    assert restored.active_snapshot_id == payload["snapshot"]["snapshot_id"]
     assert restored.status()["persisted_snapshot_path"] == "database:model_catalog_snapshots"
     assert "openai/gpt-5.5" in get_agentflow_model_catalog_ids()
+    restored_spec = get_model_spec("openrouter/positive/model")
+    assert restored_spec is not None
+    assert restored_spec.top_p_min == 0.99
+    assert restored_spec.top_p_max_inclusive is False
+    assert restored_spec.reasoning.provider_default_effort == "none"
 
 
 @pytest.mark.asyncio
@@ -1753,6 +1845,34 @@ async def test_registry_incompatible_database_head_uses_local_lkg_and_preserves_
     assert status["snapshot_stale"] is True
     assert "duplicate code-owned canonical model" in status["catalog_degraded_reason"]
     assert "duplicate code-owned canonical model" in status["persisted_snapshot_last_error"]
+
+
+@pytest.mark.asyncio
+async def test_warm_replica_keeps_local_lkg_for_unsupported_future_schema(monkeypatch):
+    """Fails when an unreadable database head replaces or withdraws a validated local LKG."""
+    from framework.llm import model_catalog_store
+
+    _patch_sources(monkeypatch, ref="local-before-future-schema")
+    local_snapshot = await ModelCatalogService().refresh()
+    database_payload = model_catalog._catalog_snapshot_to_payload(local_snapshot)
+    database_payload["schema_version"] = 9
+    clear_spec_overrides()
+    monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://catalog/catalog")
+
+    async def unsupported_head():
+        return model_catalog_store.CatalogStoreState(database_payload, 24, datetime.now(timezone.utc))
+
+    monkeypatch.setattr(model_catalog_store, "load_model_catalog_state", unsupported_head)
+    restored = ModelCatalogService()
+
+    assert await restored.load_persisted_snapshot_from_database() is True
+    assert restored.active_snapshot_id == local_snapshot.snapshot_id
+    status = restored.status()
+    assert status["catalog_ready"] is True
+    assert status["database_revision"] == 24
+    assert status["snapshot_stale"] is True
+    assert "schema version is unsupported" in status["catalog_degraded_reason"]
+    assert "schema version is unsupported" in status["persisted_snapshot_last_error"]
 
 
 @pytest.mark.asyncio
@@ -2255,18 +2375,6 @@ def test_openrouter_source_keeps_model_when_litellm_has_no_entry(monkeypatch):
         "cached": None,
         "cache_write": None,
     }
-
-
-def test_openrouter_laguna_fixture_matches_current_provider_catalog_shape():
-    assert set(_OPENROUTER_LAGUNA_MODELS) == {
-        "poolside/laguna-s-2.1",
-        "poolside/laguna-s-2.1:free",
-        "poolside/laguna-xs-2.1",
-        "poolside/laguna-xs-2.1:free",
-    }
-    assert all(model["architecture"]["input_modalities"] == ["text"] for model in _OPENROUTER_LAGUNA_MODELS.values())
-    assert all(model["architecture"]["output_modalities"] == ["text"] for model in _OPENROUTER_LAGUNA_MODELS.values())
-    assert all("tools" in model["supported_parameters"] for model in _OPENROUTER_LAGUNA_MODELS.values())
 
 
 def test_openrouter_source_keeps_model_when_provider_has_no_token_rates(monkeypatch):
@@ -2948,7 +3056,7 @@ def test_clear_spec_overrides_restores_code_values(monkeypatch):
     service.clear()
     assert get_model_spec("openai/gpt-5.5").context_window == code_context_window
     assert get_active_catalog_snapshot_id() is None
-    assert get_agentflow_model_catalog_ids() == []
+    assert set(get_agentflow_model_catalog_ids()) == set(get_supported_model_ids())
     assert service.status()["snapshot_active"] is False
 
 
@@ -2986,6 +3094,136 @@ def test_refresh_persists_snapshot_and_startup_load_restores_it(monkeypatch):
     assert status["snapshot_stale"] is True
     restored.clear()
     assert restored.status()["persisted_snapshot_loaded"] is False
+
+
+def _schema_eight_payload(snapshot: CatalogSnapshot) -> dict[str, Any]:
+    payload = model_catalog._catalog_snapshot_to_payload(snapshot)
+    payload["schema_version"] = model_catalog._PERSISTED_SNAPSHOT_EXTENDED_CAPABILITIES_SCHEMA_VERSION
+    snapshot_payload = payload["snapshot"]
+    snapshot_payload["snapshot_id"] = model_catalog._catalog_snapshot_id(
+        snapshot.source_versions,
+        snapshot.fetched_at,
+        schema_version=model_catalog._PERSISTED_SNAPSHOT_EXTENDED_CAPABILITIES_SCHEMA_VERSION,
+    )
+    discovered = snapshot_payload["discovered"]["openrouter/positive/model"]
+    discovered["top_p_min"] = 0.99
+    discovered["top_p_max"] = 1.0
+    discovered["top_p_max_inclusive"] = False
+    discovered["reasoning"] = {
+        "state": "supported",
+        "effort_support": "allowlist",
+        "supported_efforts": ["low", "none"],
+        "supports_max_tokens": False,
+        "default_effort": "low",
+        "provider_default_effort": "none",
+        "supports_enabled": True,
+        "supports_disabled": True,
+    }
+    return payload
+
+
+def test_schema_seven_writer_omits_schema_eight_capability_fields(monkeypatch):
+    monkeypatch.setattr(config_settings, "MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION", 7)
+    _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
+    snapshot = _refresh(ModelCatalogService())
+    capabilities = ReasoningCapabilities(
+        state="supported",
+        effort_support="allowlist",
+        supported_efforts=("low", "none"),
+        default_effort="low",
+        provider_default_effort="none",
+        supports_enabled=True,
+        supports_disabled=True,
+    )
+    discovered = dict(snapshot.discovered)
+    discovered["openrouter/positive/model"] = replace(
+        discovered["openrouter/positive/model"],
+        reasoning=capabilities,
+        top_p_min=0.99,
+        top_p_max=1.0,
+        top_p_max_inclusive=False,
+    )
+    facts = dict(snapshot.facts)
+    facts_model_id = next(iter(facts))
+    facts[facts_model_id] = replace(facts[facts_model_id], reasoning=capabilities)
+
+    payload = model_catalog._catalog_snapshot_to_payload(replace(snapshot, facts=facts, discovered=discovered))
+
+    assert payload["schema_version"] == 7
+    persisted_spec = payload["snapshot"]["discovered"]["openrouter/positive/model"]
+    assert "top_p_min" not in persisted_spec
+    assert "top_p_max" not in persisted_spec
+    assert "top_p_max_inclusive" not in persisted_spec
+    assert "provider_default_effort" not in persisted_spec["reasoning"]
+    assert "provider_default_effort" not in payload["snapshot"]["facts"][facts_model_id]["reasoning"]
+
+
+def test_schema_eight_writer_emits_extended_capabilities_only_when_activated(monkeypatch):
+    """Fails when the explicit schema-8 activation does not publish the reviewed fields."""
+    monkeypatch.setattr(config_settings, "MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION", 8)
+    _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
+    snapshot = _refresh(ModelCatalogService())
+    capabilities = ReasoningCapabilities(
+        state="supported",
+        effort_support="allowlist",
+        supported_efforts=("low", "none"),
+        default_effort="low",
+        provider_default_effort="none",
+        supports_enabled=True,
+        supports_disabled=True,
+    )
+    discovered = dict(snapshot.discovered)
+    discovered["openrouter/positive/model"] = replace(
+        discovered["openrouter/positive/model"],
+        reasoning=capabilities,
+        top_p_min=0.99,
+        top_p_max=1.0,
+        top_p_max_inclusive=False,
+    )
+
+    payload = model_catalog._catalog_snapshot_to_payload(replace(snapshot, discovered=discovered))
+
+    assert payload["schema_version"] == 8
+    persisted_spec = payload["snapshot"]["discovered"]["openrouter/positive/model"]
+    assert persisted_spec["top_p_min"] == 0.99
+    assert persisted_spec["top_p_max"] == 1.0
+    assert persisted_spec["top_p_max_inclusive"] is False
+    assert persisted_spec["reasoning"]["provider_default_effort"] == "none"
+    assert model_catalog._catalog_snapshot_from_payload(payload).snapshot_id == snapshot.snapshot_id
+
+
+def test_reader_preserves_recognized_schema_eight_capability_fields(monkeypatch):
+    _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
+    snapshot = _refresh(ModelCatalogService())
+
+    restored = model_catalog._catalog_snapshot_from_payload(_schema_eight_payload(snapshot))
+
+    spec = restored.discovered["openrouter/positive/model"]
+    assert spec.top_p_min == 0.99
+    assert spec.top_p_max == 1.0
+    assert spec.top_p_max_inclusive is False
+    assert spec.reasoning.default_effort == "low"
+    assert spec.reasoning.provider_default_effort == "none"
+
+
+def test_schema_eight_reader_rejects_unknown_model_spec_fields(monkeypatch):
+    _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
+    snapshot = _refresh(ModelCatalogService())
+    payload = _schema_eight_payload(snapshot)
+    payload["snapshot"]["discovered"]["openrouter/positive/model"]["unreviewed_capability"] = True
+
+    with pytest.raises(ModelCatalogSnapshotLoadError, match="is invalid"):
+        model_catalog._catalog_snapshot_from_payload(payload)
+
+
+def test_schema_eight_reader_rejects_invalid_top_p_interval(monkeypatch):
+    _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
+    snapshot = _refresh(ModelCatalogService())
+    payload = _schema_eight_payload(snapshot)
+    payload["snapshot"]["discovered"]["openrouter/positive/model"]["top_p_min"] = 1.0
+
+    with pytest.raises(ModelCatalogSnapshotLoadError, match="invalid rate metadata"):
+        model_catalog._catalog_snapshot_from_payload(payload)
 
 
 def test_snapshot_identity_changes_when_openrouter_payload_changes(monkeypatch):
@@ -3333,6 +3571,25 @@ def test_catalog_refresh_interval_env_requires_positive_integer(monkeypatch):
 def test_catalog_refresh_interval_env_accepts_positive_integer(monkeypatch):
     monkeypatch.setenv("MODEL_CATALOG_REFRESH_INTERVAL_SECONDS", "60")
     assert config_settings._positive_int_env("MODEL_CATALOG_REFRESH_INTERVAL_SECONDS", "21600") == 60
+
+
+def test_catalog_snapshot_writer_schema_defaults_to_seven_and_rejects_unreviewed_values(monkeypatch):
+    monkeypatch.delenv("MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION", raising=False)
+    assert config_settings._model_catalog_snapshot_write_schema_version_env() == 7
+
+    for invalid in ("", "07", "9", " 8"):
+        monkeypatch.setenv("MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION", invalid)
+        with pytest.raises(ValueError, match="must be exactly 7 or 8"):
+            config_settings._model_catalog_snapshot_write_schema_version_env()
+
+
+def test_catalog_status_exposes_reader_fleet_and_writer_activation_versions(monkeypatch):
+    monkeypatch.setattr(config_settings, "MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION", 7)
+
+    status = ModelCatalogService().status()
+
+    assert status["persisted_snapshot_readable_schema_versions"] == [7, 8]
+    assert status["persisted_snapshot_write_schema_version"] == 7
 
 
 def test_status_reports_drift_with_provenance(monkeypatch):

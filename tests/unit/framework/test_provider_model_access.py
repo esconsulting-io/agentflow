@@ -311,6 +311,55 @@ async def test_resolve_provider_model_access_survives_single_provider_probe_fail
 
 
 @pytest.mark.asyncio
+async def test_resolve_provider_model_access_preserves_fast_provider_when_another_times_out() -> None:
+    slow_probe_started = asyncio.Event()
+    release_slow_probe = asyncio.Event()
+
+    async def fake_fetch(*, provider: str, **_kwargs):
+        if provider == "openai":
+            return {"gpt-5.5"}
+        if provider == "google":
+            slow_probe_started.set()
+            await release_slow_probe.wait()
+            return {"models/gemini-3.5-flash"}
+        return None
+
+    with (
+        patch(
+            "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
+            new=AsyncMock(return_value=_credentials("credential-v1")),
+        ),
+        patch(
+            "framework.llm.provider_model_access._fetch_provider_model_ids",
+            side_effect=fake_fetch,
+        ),
+    ):
+        access = await resolve_provider_model_access(
+            tenant_id="tenant-partial-timeout",
+            model_ids=["openai/gpt-5.5", "gemini/gemini-3.5-flash"],
+            deadline_s=0.05,
+        )
+
+        assert slow_probe_started.is_set()
+        assert access["openai/gpt-5.5"].accessible is True
+        assert access["gemini/gemini-3.5-flash"].accessible is None
+
+        release_slow_probe.set()
+        for _ in range(10):
+            if not _provider_model_access_inflight:
+                break
+            await asyncio.sleep(0)
+
+        warmed_access = await resolve_provider_model_access(
+            tenant_id="tenant-partial-timeout",
+            model_ids=["openai/gpt-5.5", "gemini/gemini-3.5-flash"],
+            deadline_s=0.05,
+        )
+        assert warmed_access["openai/gpt-5.5"].accessible is True
+        assert warmed_access["gemini/gemini-3.5-flash"].accessible is True
+
+
+@pytest.mark.asyncio
 async def test_resolve_provider_model_access_fetches_once_per_provider() -> None:
     fetch = AsyncMock(return_value={"gpt-5.5", "gpt-5.5-mini"})
 

@@ -16,8 +16,6 @@ import requests
 
 from framework.security.redaction import redact_value
 
-# from framework.models import ToolResponse
-
 
 # Define log event types for filtering
 class LogEventType:

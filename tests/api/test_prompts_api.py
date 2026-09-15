@@ -45,6 +45,9 @@ from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio, pytest.mark.sub_agents]
 
+TEST_ATTACHMENT_ID = "11111111-1111-4111-8111-111111111111"
+TEST_IMAGE_ATTACHMENT_ID = "22222222-2222-4222-8222-222222222222"
+
 PRIMARY_AGENT_ID = "agent-1"
 PRIMARY_SUBAGENT_ID = "subagent-1"
 MISSING_AGENT_ID = "agent-missing"
@@ -1383,7 +1386,7 @@ async def test_full_prompt_preview_is_deterministic(prompt_api_harness):
         f"/api/v1/agent/{agent_id}/prompts/full-preview",
         json={
             "message": "Hello there",
-            "attachment_ids": ["file-1"],
+            "attachment_ids": [TEST_ATTACHMENT_ID],
             "knowledge_bases": ["kb-1"],
         },
     )
@@ -1402,7 +1405,7 @@ async def test_full_prompt_preview_is_deterministic(prompt_api_harness):
     assert "Hello there [kb=1] [files=1] [entities=0]" in data["messages"][-1]["content"]
     assert "<turn_context>" in data["messages"][-1]["content"]
 
-    assert captures["attachment_calls"][0] == {"file_id": "file-1", "tenant": "test-tenant"}
+    assert captures["attachment_calls"][0] == {"file_id": TEST_ATTACHMENT_ID, "tenant": "test-tenant"}
     assert captures["kb_calls"][0]["kb_ids"] == ["kb-1"]
     assert captures["vision_calls"][0]["text"] == "Hello there [kb=1] [files=1] [entities=0]"
     assert captures["context_calls"][0]["message"] == "Hello there"
@@ -1825,7 +1828,7 @@ async def test_full_prompt_preview_loads_configs_before_pre_gather_tasks(prompt_
             f"/api/v1/agent/{agent_id}/prompts/full-preview",
             json={
                 "message": "Hello there",
-                "attachment_ids": ["file-1"],
+                "attachment_ids": [TEST_ATTACHMENT_ID],
                 "knowledge_bases": ["kb-1"],
             },
             headers={"X-Request-ID": request_id},
@@ -1876,7 +1879,7 @@ async def test_full_prompt_preview_image_attachment_overrides_text_only_model(pr
         f"/api/v1/agent/{agent_id}/prompts/full-preview",
         json={
             "message": "Describe this",
-            "attachment_ids": ["image-1"],
+            "attachment_ids": [TEST_IMAGE_ATTACHMENT_ID],
             "model": "xai/grok-4.20",
         },
     )

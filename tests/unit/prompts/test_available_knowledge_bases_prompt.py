@@ -5,7 +5,7 @@ import pytest
 from framework.context.tool_context import clear_context, set_knowledge_bases, set_tools
 from framework.evals.context import fixture_prompt_catalog_scope
 from framework.knowledge_bases import KnowledgeBase
-from framework.prompts.block_registry import wrap_prompt_block
+from framework.prompts.block_registry import PromptBlockEmpty, wrap_prompt_block
 from framework.prompts.catalog_block import tools_enabled
 from framework.prompts.resource_catalogs import render_knowledge_base_catalog
 from prompts.dynamic.available_knowledge_bases.PROMPT import (
@@ -13,6 +13,7 @@ from prompts.dynamic.available_knowledge_bases.PROMPT import (
     _knowledge_base_scope_key,
     render,
 )
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -107,3 +108,32 @@ async def test_fixture_eval_catalog_renders_fixture_kbs_without_live_database(_c
     assert "Legal and Compliance" not in rendered
     assert "kb://&lt;kb_id&gt;/&lt;document_id&gt;" not in rendered
     assert "kb://<kb_id>/<document_id>" in rendered
+
+
+@pytest.mark.asyncio
+async def test_prompt_catalog_omits_all_kbs_for_signed_empty_projection(_clean_context) -> None:
+    principal = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|admin"),
+        tenant_name="syncly",
+        runtime_provider="external",
+        runtime_scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],
+        runtime_effective_config={},
+        runtime_context={
+            "effectiveConfigDetail": {
+                "effectiveResourceBindings": [],
+                "governedResourceTypes": ["knowledge_base"],
+                "resourceDecisions": [],
+            }
+        },
+    )
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id="syncly",
+        user_id=principal.user_id,
+        is_tenant_admin=True,
+        agent_id="agent-with-kbs",
+        auth_principal=principal,
+    )
+
+    with fixture_prompt_catalog_scope("core"), pytest.raises(PromptBlockEmpty):
+        await render()

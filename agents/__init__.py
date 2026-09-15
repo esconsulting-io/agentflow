@@ -11,20 +11,10 @@ from framework.logging.enhanced_logger import get_logger
 logger = get_logger()
 
 
-def _decorated_agent_name(agent_class: type) -> str:
-    """Return the name stamped on the class by @agent / @sub_agent.
-
-    Callers gate on ``_agent_config is not None`` first, and the decorator
-    pipes through ``AgentConfig`` (Pydantic-validated, ``name: str`` required),
-    so the attribute is guaranteed by the type contract.
-    """
-    return agent_class._agent_config.name
-
-
 def register_agent_implementations() -> None:
     """Register all agent implementations with the factory from decorator config."""
     for agent_class in _discover_agent_implementations():
-        agent_name = _decorated_agent_name(agent_class)
+        agent_name = agent_class._agent_config.name
         AgentFactory.register_implementation(agent_name, agent_class)
 
 
@@ -56,7 +46,7 @@ def _discover_agent_implementations() -> tuple[type, ...]:
                 continue
             if getattr(candidate, "_agent_config", None) is None:
                 continue
-            agent_name = _decorated_agent_name(candidate)
+            agent_name = candidate._agent_config.name
             existing = implementations.get(agent_name)
             if existing is not None and existing is not candidate:
                 raise ValueError(
@@ -70,8 +60,8 @@ def _discover_agent_implementations() -> tuple[type, ...]:
             implementations.values(),
             key=lambda cls: (
                 issubclass(cls, SubAgent),
-                _decorated_agent_name(cls) != "MainAgent",
-                _decorated_agent_name(cls),
+                cls._agent_config.name != "MainAgent",
+                cls._agent_config.name,
             ),
         )
     )

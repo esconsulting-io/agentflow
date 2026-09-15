@@ -5,7 +5,7 @@ from fastapi import FastAPI
 import pytest
 
 from app import lifespan as lifespan_module
-from framework.llm.model_registry import set_model_catalog_ready
+from framework.llm.model_registry import is_model_catalog_ready, set_model_catalog_ready
 
 
 @pytest.mark.parametrize("environment", ["dev", "development", "test", "testing", "local"])
@@ -57,8 +57,10 @@ def test_control_database_is_optional_only_in_local_development(monkeypatch, env
     lifespan_module._validate_control_database_configured()
 
 
-@pytest.mark.parametrize("environment", ["dev-next", "qa", "stage", "production"])
-@pytest.mark.parametrize("local_development", [False, True])
+@pytest.mark.parametrize(
+    ("environment", "local_development"),
+    [("dev-next", True), ("qa", True), ("stage", True), ("production", True), ("production", False)],
+)
 def test_control_database_is_required_for_every_deployed_agentflow(monkeypatch, environment, local_development):
     monkeypatch.setattr(lifespan_module.settings, "ENVIRONMENT", environment)
     monkeypatch.setattr(lifespan_module.settings, "LOCAL_DEVELOPMENT", local_development)
@@ -162,6 +164,10 @@ def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI,
     monkeypatch.setattr(lifespan_module, "_enable_llmobs", lambda: None)
     monkeypatch.setattr(lifespan_module, "_check_customer_toolkit_sandbox", lambda _app: None)
     monkeypatch.setattr(lifespan_module, "_prewarm_llm_providers", no_async_work)
+    # Infrastructure connections are tested by test_funder_runtime_lifecycle;
+    # this fixture tests process-role scheduling and catalog initialization.
+    monkeypatch.setattr("framework.budget.funder_runtime.start_funder_runtime", no_async_work)
+    monkeypatch.setattr("framework.budget.funder_runtime.close_funder_runtime", no_async_work)
     monkeypatch.setattr(lifespan_module, "resolve_worker_mode", lambda: worker_mode)
     monkeypatch.setattr(lifespan_module, "_initialize_worker_tenant_names", initialize_worker_tenants)
     for name, worker_loop in zip(
@@ -217,6 +223,21 @@ async def test_web_lifespan_skips_background_workers(monkeypatch):
         assert app.state.worker_tasks == []
         for worker_loop in worker_loops:
             worker_loop.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_web_lifespan_keeps_restored_catalog_ready_when_auto_refresh_is_disabled(monkeypatch):
+    app, _initialize_worker_tenants, _worker_loops = _configure_lifespan_test(monkeypatch, worker_mode="web")
+    service = MagicMock(active_snapshot_id="catalog:restored")
+    monkeypatch.setattr(lifespan_module, "_initialize_model_catalog_readiness", AsyncMock())
+    monkeypatch.setattr("framework.llm.model_catalog.get_model_catalog_service", lambda: service)
+    monkeypatch.setattr("framework.llm.model_catalog_store.database_catalog_persistence_configured", lambda: False)
+    set_model_catalog_ready(False)
+
+    async with lifespan_module.lifespan(app):
+        assert is_model_catalog_ready() is True
+
+    set_model_catalog_ready(True)
 
 
 @pytest.mark.asyncio
@@ -285,7 +306,7 @@ async def test_replica_sync_runs_when_auto_refresh_is_disabled(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_catalog_startup_fails_closed_when_configured_store_has_no_validated_snapshot(monkeypatch):
+async def test_catalog_startup_uses_static_catalog_when_configured_store_is_unavailable(monkeypatch):
     from framework.llm import model_catalog, model_catalog_store
 
     class EmptyCatalogService:
@@ -300,12 +321,15 @@ async def test_catalog_startup_fails_closed_when_configured_store_has_no_validat
     monkeypatch.setattr(model_catalog, "get_model_catalog_service", EmptyCatalogService)
     monkeypatch.setattr(model_catalog_store, "database_catalog_persistence_configured", lambda: True)
     monkeypatch.setattr("framework.control_database.health_check_control_database", AsyncMock(return_value=False))
+    warning = MagicMock()
+    monkeypatch.setattr(lifespan_module.logger, "warning", warning)
 
     try:
-        with pytest.raises(RuntimeError, match="no validated catalog snapshot"):
-            await lifespan_module._initialize_model_catalog_readiness()
+        await lifespan_module._initialize_model_catalog_readiness()
     finally:
         set_model_catalog_ready(True)
+
+    assert warning.call_args.kwargs["event"] == "model_catalog.startup_static_fallback"
 
 
 @pytest.mark.asyncio
@@ -396,7 +420,7 @@ async def test_fresh_control_database_bootstraps_when_empty_head_is_reported_as_
 
 
 @pytest.mark.asyncio
-async def test_fresh_control_database_fails_startup_when_initial_refresh_fails(monkeypatch):
+async def test_fresh_control_database_uses_static_catalog_when_initial_refresh_fails(monkeypatch):
     from framework.llm import model_catalog, model_catalog_store
 
     class FreshCatalogService:
@@ -413,9 +437,12 @@ async def test_fresh_control_database_fails_startup_when_initial_refresh_fails(m
 
     monkeypatch.setattr(model_catalog, "get_model_catalog_service", FreshCatalogService)
     monkeypatch.setattr(model_catalog_store, "database_catalog_persistence_configured", lambda: True)
+    warning = MagicMock()
+    monkeypatch.setattr(lifespan_module.logger, "warning", warning)
 
     try:
-        with pytest.raises(RuntimeError, match="initial catalog refresh failed"):
-            await lifespan_module._initialize_model_catalog_readiness()
+        await lifespan_module._initialize_model_catalog_readiness()
     finally:
         set_model_catalog_ready(True)
+
+    assert warning.call_args.kwargs["event"] == "model_catalog.startup_static_fallback"

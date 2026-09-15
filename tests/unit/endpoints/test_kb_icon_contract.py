@@ -24,11 +24,6 @@ def test_update_icon_validation_rejects_legacy_key() -> None:
         UpdateKnowledgeBaseRequest(icon="book-open")
 
 
-def test_create_and_update_icon_validation_accepts_canonical_key() -> None:
-    validate_kb_icon_request("book")
-    assert UpdateKnowledgeBaseRequest(icon="circle_stack").icon == "circle_stack"
-
-
 @pytest.mark.parametrize("icon", _MIGRATION_CANONICAL_ICON_KEYS)
 def test_create_and_update_accept_every_canonical_migration_target(icon: str) -> None:
     validate_kb_icon_request(icon)

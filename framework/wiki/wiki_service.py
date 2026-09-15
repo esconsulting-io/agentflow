@@ -14,7 +14,7 @@ from datetime import datetime
 import hashlib
 import json
 import re
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from framework.database.base import (
     WikiDirectorySummaryData,
@@ -27,6 +27,9 @@ from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 
 MAX_WIKI_PATH_CHARS = 500
+
+if TYPE_CHECKING:
+    from framework.memory.maintenance_progress import MaintenanceClaim
 MAX_WIKI_CURSOR_CHARS = 1024
 MAX_WIKI_PAGE_CHARS = 64_000
 MAX_WIKI_SEARCH_QUERY_CHARS = 500
@@ -630,16 +633,19 @@ async def upsert_wiki_page(
     content: str,
     *,
     expected_updated_at: datetime | None = None,
+    maintenance_claim: MaintenanceClaim | None = None,
 ) -> WikiPageData:
     validated_path = validate_wiki_page_path(path)
     validated_content = validate_wiki_page_content(content)
     db = await get_database()
+    maintenance_kwargs = {"maintenance_claim": maintenance_claim} if maintenance_claim is not None else {}
     result = await db.upsert_wiki_page(
         user_id,
         validated_path,
         validated_content,
         expected_updated_at=expected_updated_at,
         check_cas=True,
+        **maintenance_kwargs,
     )
     page = _require_saved_wiki_page(result, validated_path)
     _invalidate_prompt_cache(user_id)
@@ -653,6 +659,7 @@ async def edit_wiki_page(
     new_text: str,
     *,
     expected_updated_at: datetime,
+    maintenance_claim: MaintenanceClaim | None = None,
 ) -> WikiPageData:
     if not isinstance(old_text, str) or not old_text:
         raise ValueError("old_text is required")
@@ -677,12 +684,14 @@ async def edit_wiki_page(
 
     updated_content = current.content.replace(old_text, new_text, 1)
     validate_wiki_page_content(updated_content)
+    maintenance_kwargs = {"maintenance_claim": maintenance_claim} if maintenance_claim is not None else {}
     result = await db.upsert_wiki_page(
         user_id,
         validated_path,
         updated_content,
         expected_updated_at=expected_updated_at,
         check_cas=True,
+        **maintenance_kwargs,
     )
     page = _require_saved_wiki_page(result, validated_path)
     _invalidate_prompt_cache(user_id)

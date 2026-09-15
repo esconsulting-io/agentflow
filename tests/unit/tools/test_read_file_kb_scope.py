@@ -6,7 +6,7 @@ import pytest
 from framework.context.tool_context import clear_context, set_knowledge_bases
 from framework.exceptions import ToolError
 from framework.knowledge.kb_source_objects import KBSourceObjectIntegrityError
-from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tools.basic import file_operations
 
 pytestmark = pytest.mark.unit
@@ -34,6 +34,42 @@ async def test_read_file_empty_run_scope_disables_kb_documents():
 
     assert "KB document not found" in str(exc_info.value)
     assert exc_info.value.error_type == "NOT_FOUND"
+
+
+@pytest.mark.asyncio
+async def test_read_kb_document_denies_empty_signed_projection_before_database_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_id = canonical_test_user_id("auth0|reader")
+    principal = authenticated_principal_fixture(
+        user_id=user_id,
+        tenant_name="syncly",
+        runtime_provider="external",
+        runtime_scope_path=({"provider": "external", "scopeType": "account", "scopeId": "account-1"},),
+        runtime_context={
+            "effectiveConfigDetail": {
+                "provider": "external",
+                "effectiveResourceBindings": [],
+                "governedResourceTypes": ["knowledge_base"],
+                "resourceDecisions": [],
+            }
+        },
+    )
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id="syncly",
+        user_id=user_id,
+        agent_id="agent-with-kbs",
+        auth_principal=principal,
+    )
+    database_lookup = AsyncMock(side_effect=AssertionError("must not query outside signed KB scope"))
+    monkeypatch.setattr(file_operations, "get_database", database_lookup)
+
+    with pytest.raises(ToolError) as exc_info:
+        await file_operations.read_kb_document("kb://kb-denied/doc-1")
+
+    assert exc_info.value.error_type == "NOT_FOUND"
+    database_lookup.assert_not_awaited()
 
 
 @pytest.mark.asyncio

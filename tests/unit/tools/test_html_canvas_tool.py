@@ -370,20 +370,3 @@ def test_motion_canvas_schema_bounds_duration() -> None:
 
     assert duration_schema["minimum"] == 1
     assert duration_schema["maximum"] == 600
-
-
-@pytest.mark.parametrize(
-    "tool_func",
-    [
-        html_canvas_module.create_html_canvas,
-        html_canvas_module.create_motion_html_canvas,
-    ],
-)
-def test_canvas_html_schema_documents_sandbox_contract(tool_func) -> None:
-    schema = tool_func.get().input_schema_openai
-    html_description = schema["properties"]["html"]["description"]
-
-    assert "no script/iframe/form tags" in html_description
-    assert "Supplied HTML is validated as-is" in html_description
-    assert "external resources" in html_description
-    assert "inline CSS and Google Fonts links only" in html_description

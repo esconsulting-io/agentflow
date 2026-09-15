@@ -821,7 +821,7 @@ def test_extension_platform_model_policy_replaces_platform_ids_without_removing_
     assert profile_model_id in _ExtensionModelRequest.model_json_schema()["properties"]["model"]["enum"]
 
 
-def test_extension_platform_model_policy_rejects_unknown_targets_and_duplicate_ownership() -> None:
+def test_extension_platform_model_policy_rejects_duplicate_ownership_after_composition() -> None:
     direct_model_id = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
     profile_model_id = "bedrock/us.customer-profile"
     profile_spec = ModelSpec(
@@ -833,24 +833,145 @@ def test_extension_platform_model_policy_rejects_unknown_targets_and_duplicate_o
         released_at="2026-01-01",
     )
 
-    with pytest.raises(ExtensionContributionError, match="unknown_targets"):
-        register_extension_platform_model_policy(
-            "unknown-target",
-            model_specs={},
-            platform_model_replacements={direct_model_id: profile_model_id},
-        )
-
     register_extension_platform_model_policy(
         "customer-bedrock",
         model_specs={profile_model_id: profile_spec},
         platform_model_replacements={direct_model_id: profile_model_id},
     )
+    register_extension_platform_model_policy(
+        "other-customer-bedrock",
+        model_specs={"bedrock/us.other-profile": profile_spec},
+        platform_model_replacements={direct_model_id: "bedrock/us.other-profile"},
+    )
     with pytest.raises(ExtensionContributionError, match="replacement sources already have an owner"):
+        extension_contribution_registry.validate_platform_model_policies()
+
+
+def test_extension_platform_model_policy_rejects_duplicate_spec_ownership_after_composition() -> None:
+    profile_model_id = "bedrock/us.customer-profile"
+    profile_spec = ModelSpec(
+        name="Customer profile",
+        context_window=200_000,
+        provider="bedrock",
+        max_tokens=64_000,
+        supports_tools=True,
+        supported_sampling_params=frozenset(),
+        released_at="2026-01-01",
+    )
+
+    for policy_id in ("first-customer", "second-customer"):
         register_extension_platform_model_policy(
-            "other-customer-bedrock",
-            model_specs={"bedrock/us.other-profile": profile_spec},
-            platform_model_replacements={direct_model_id: "bedrock/us.other-profile"},
+            policy_id,
+            model_specs={profile_model_id: profile_spec},
+            platform_model_replacements={},
         )
+
+    with pytest.raises(ExtensionContributionError, match="model specs already have an owner"):
+        extension_contribution_registry.validate_platform_model_policies()
+
+
+def test_extension_platform_model_policy_rejects_invalid_targets_after_composition() -> None:
+    direct_model_id = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+    profile_model_id = "bedrock/us.customer-profile"
+    register_extension_platform_model_policy(
+        "customer-bedrock",
+        model_specs={
+            profile_model_id: ModelSpec(
+                name="Customer profile",
+                context_window=200_000,
+                provider="bedrock",
+                max_tokens=64_000,
+                supports_tools=False,
+                supported_sampling_params=frozenset(),
+                released_at="2026-01-01",
+            )
+        },
+        platform_model_replacements={direct_model_id: profile_model_id},
+    )
+
+    with pytest.raises(ExtensionContributionError, match="tool-capable chat models"):
+        extension_contribution_registry.validate_platform_model_policies()
+
+
+@pytest.mark.parametrize(
+    "module_names",
+    [
+        ["replacement_policy_extension", "model_spec_extension"],
+        ["model_spec_extension", "replacement_policy_extension"],
+    ],
+)
+def test_extension_model_policy_validation_uses_the_completed_union_in_any_load_order(module_names) -> None:
+    direct_model_id = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+    profile_model_id = "bedrock/us.customer-profile"
+    profile_spec = ModelSpec(
+        name="Customer profile",
+        context_window=200_000,
+        provider="bedrock",
+        max_tokens=64_000,
+        supports_tools=True,
+        supported_sampling_params=frozenset(),
+        released_at="2026-01-01",
+    )
+
+    replacement_module = ModuleType("replacement_policy_extension")
+    replacement_module.extension = AgentFlowExtension(
+        id="replacement-policy",
+        version="1.0.0",
+        register=lambda: register_extension_platform_model_policy(
+            "replacement-policy",
+            model_specs={},
+            platform_model_replacements={direct_model_id: profile_model_id},
+        ),
+    )
+    model_module = ModuleType("model_spec_extension")
+    model_module.extension = AgentFlowExtension(
+        id="model-spec",
+        version="1.0.0",
+        register=lambda: register_extension_platform_model_policy(
+            "model-spec",
+            model_specs={profile_model_id: profile_spec},
+            platform_model_replacements={},
+        ),
+    )
+    sys.modules[replacement_module.__name__] = replacement_module
+    sys.modules[model_module.__name__] = model_module
+    try:
+        result = load_extensions(module_names, registry=ExtensionRegistry())
+    finally:
+        _remove_modules(replacement_module.__name__)
+        _remove_modules(model_module.__name__)
+
+    assert [loaded.descriptor.id for loaded in result.loaded_extensions] == [
+        "replacement-policy" if name == replacement_module.__name__ else "model-spec" for name in module_names
+    ]
+    assert extension_contribution_registry.platform_model_replacements() == {direct_model_id: profile_model_id}
+    assert extension_contribution_registry.platform_model_specs() == {profile_model_id: profile_spec}
+
+
+def test_extension_model_policy_validation_rejects_targets_missing_from_the_completed_union() -> None:
+    registry = ExtensionRegistry()
+    direct_model_id = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+    profile_model_id = "bedrock/us.customer-profile"
+    module = ModuleType("missing_model_target_extension")
+    module.extension = AgentFlowExtension(
+        id="missing-model-target",
+        version="1.0.0",
+        register=lambda: register_extension_platform_model_policy(
+            "missing-model-target",
+            model_specs={},
+            platform_model_replacements={direct_model_id: profile_model_id},
+        ),
+    )
+    sys.modules[module.__name__] = module
+    try:
+        with pytest.raises(ExtensionLoadError, match="unknown_targets") as exc_info:
+            load_extensions([module.__name__], registry=registry)
+    finally:
+        _remove_modules(module.__name__)
+
+    assert registry.list() == ()
+    assert extension_contribution_registry.platform_model_replacements() == {}
+    assert isinstance(exc_info.value.__cause__, ExtensionContributionError)
 
 
 def test_extension_api_router_rejects_implicit_or_malformed_registration() -> None:

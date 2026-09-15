@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from typing import Any
 import uuid
 
@@ -462,11 +463,18 @@ async def test_runtime_exchange_issues_scoped_session_for_existing_principal(con
     assert len(claims["context_digest"]) == 64
     persisted_snapshot = configured_runtime.snapshot_service.snapshots[uuid.UUID(claims["snapshot_id"])]
     persisted_context = persisted_snapshot.context_document["runtime"]
-    assert persisted_context["budgetContext"]["primarySubject"] == {
+    assert persisted_context["budgetContext"]["funderSubject"] == {
         "provider": "default",
         "subjectType": "tenant",
         "subjectId": "runtime_tenant",
         "displayName": "runtime_tenant",
+    }
+    assert "primarySubject" not in persisted_context["budgetContext"]
+    assert persisted_context["budgetContext"]["actorSubject"] == {
+        "provider": "fake",
+        "subjectType": "user",
+        "subjectId": "plugin-mapped-user-99",
+        "displayName": "Runtime User",
     }
     assert "budgetContext" not in body["scopedContext"]
     assert "principal" not in body["scopedContext"]
@@ -528,6 +536,59 @@ async def test_runtime_exchange_rotation_invalidates_old_token_in_same_session_f
     assert stale.json()["detail"] == "Runtime session is stale or invalid."
     assert current.status_code == 200
     claims = jwt.decode(second.json()["accessToken"], options={"verify_signature": False})
+    assert claims["generation"] == 2
+
+
+@pytest.mark.asyncio
+async def test_runtime_refresh_requires_live_session(configured_runtime, monkeypatch):
+    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", False)
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post("/api/v1/auth/runtime/refresh")
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Authentication required"}
+    assert configured_runtime.calls == []
+
+
+@pytest.mark.asyncio
+async def test_runtime_refresh_rotates_live_session_without_reusing_external_assertion(configured_runtime):
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post(
+            "/api/v1/auth/runtime/exchange",
+            json={"token": "external-runtime-token"},
+        )
+        refreshed = await client.post(
+            "/api/v1/auth/runtime/refresh",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+        assert refreshed.status_code == 200, refreshed.text
+        stale = await client.get(
+            "/api/v1/probe",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+        stale_refresh = await client.post(
+            "/api/v1/auth/runtime/refresh",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+        current = await client.get(
+            "/api/v1/probe",
+            headers={"Authorization": f"Bearer {refreshed.json()['accessToken']}"},
+        )
+
+    assert exchanged.status_code == 200
+    assert refreshed.json()["sessionFamily"] == exchanged.json()["sessionFamily"]
+    assert len(configured_runtime.calls) == 1
+    assert configured_runtime.calls[0]["token"] == "external-runtime-token"
+    assert stale.status_code == 401
+    assert stale.json() == {"detail": "Runtime session is stale or invalid."}
+    assert stale_refresh.status_code == 401
+    assert stale_refresh.json() == {"detail": "Runtime session is stale or invalid."}
+    assert current.status_code == 200
+    claims = jwt.decode(refreshed.json()["accessToken"], options={"verify_signature": False})
     assert claims["generation"] == 2
 
 
@@ -622,7 +683,7 @@ async def test_runtime_exchange_projects_effective_resource_policy_into_chat_req
         "remove",
         "override",
     ]
-    assert detail["effectiveResourceBindings"] == [
+    expected_effective_bindings = [
         {
             "resource_type": "skill",
             "resource_id": "skill-bound",
@@ -632,22 +693,28 @@ async def test_runtime_exchange_projects_effective_resource_policy_into_chat_req
             "scope_type": "account",
             "scope_id": "demo-account",
             "binding_id": "binding-skill-account",
-        },
-        {
-            "resource_type": "knowledge_base",
-            "resource_id": "kb-legacy-unbound",
-            "binding_document": {},
-            "source_type": "inherited",
-            "provider": "fake",
-            "scope_type": "product",
-            "scope_id": "demo-product",
-            "binding_id": None,
-        },
+        }
     ]
+    if os.getenv("AGENTFLOW_KB_STRICT_OWNER_MIGRATION_TESTS") != "true":
+        expected_effective_bindings.append(
+            {
+                "resource_type": "knowledge_base",
+                "resource_id": "kb-legacy-unbound",
+                "binding_document": {},
+                "source_type": "inherited",
+                "provider": "fake",
+                "scope_type": "product",
+                "scope_id": "demo-product",
+                "binding_id": None,
+            }
+        )
+    assert detail["effectiveResourceBindings"] == expected_effective_bindings
     assert detail["governedResourceTypes"] == ["knowledge_base", "skill"]
     assert chat_probe.status_code == 200, chat_probe.text
     assert chat_probe.json() == {
-        "knowledgeBases": ["kb-legacy-unbound"],
+        "knowledgeBases": (
+            [] if os.getenv("AGENTFLOW_KB_STRICT_OWNER_MIGRATION_TESTS") == "true" else ["kb-legacy-unbound"]
+        ),
         "skills": ["skill-bound"],
         "artifacts": ["artifact-from-config"],
     }

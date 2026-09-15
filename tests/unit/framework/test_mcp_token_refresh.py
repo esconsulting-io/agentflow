@@ -43,6 +43,55 @@ TOKEN_ENDPOINT = "https://auth.example.com/token"
 ENDPOINT_URL = "https://mcpdemo.tools/mcp"
 
 
+@pytest.mark.parametrize(
+    ("body", "expected_code"),
+    [
+        ({"error": "invalid_client", "error_description": "secret-refresh-token"}, "invalid_client"),
+        ({"error": "invalid_request", "access_token": "secret-access-token"}, "invalid_request"),
+        ({"error": "secret-refresh-token"}, "unrecognized"),
+        ({"error": {"token": "secret-access-token"}}, "unrecognized"),
+        ({"error": ["secret-access-token"]}, "unrecognized"),
+        (["secret-access-token"], "unrecognized"),
+        ({}, "unrecognized"),
+        (b"<html>secret-refresh-token</html>", "unrecognized"),
+    ],
+)
+async def test_refresh_rejection_exposes_only_allowlisted_provider_error(
+    monkeypatch: pytest.MonkeyPatch, body: Any, expected_code: str
+) -> None:
+    server = _server()
+    credential = _credential(server_id=server.id)
+    store = _FakeStore()
+    store.put(credential)
+    store.install(monkeypatch)
+    events: list[dict[str, Any]] = []
+    monkeypatch.setattr(token_refresh.logger, "warning", lambda _message, **kwargs: events.append(kwargs))
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, content=body) if isinstance(body, bytes) else _token_response(body, status_code=400)
+
+    async with _client_from_handler(handler) as http:
+        with pytest.raises(McpTokenRefreshError) as caught:
+            await refresh_oauth_credential(server=server, credential=credential, reason="test", http=http)
+
+    assert str(caught.value) == f"OAuth token refresh failed: HTTP 400 (oauth_error={expected_code})"
+    assert events == [
+        {
+            "event": "mcp.oauth.refresh_rejected",
+            "data": {
+                "server_id": server.id,
+                "credential_scope": credential.credential_scope,
+                "http_status": 400,
+                "oauth_error": expected_code,
+                "reason": "test",
+            },
+        }
+    ]
+    assert "secret-" not in str(events) + str(caught.value)
+    assert store.needs_reauth_calls == []
+    assert store.upserts == []
+
+
 @pytest.fixture(autouse=True)
 def _encryption_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
@@ -108,6 +157,7 @@ def _oauth_payload(
         "authorization_server": "https://auth.example.com",
         "resource": ENDPOINT_URL,
         "token_endpoint": TOKEN_ENDPOINT,
+        "grant_types_supported": ["authorization_code", "refresh_token"],
     }
 
 
@@ -390,6 +440,98 @@ async def test_refresh_short_circuits_when_reread_is_already_fresh(monkeypatch: 
 # --------------------------------------------------------------------------- #
 # single-flight
 # --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("seconds,should_reauth", [(30, False), (-1, True)])
+async def test_nonrefreshable_grant_expires_without_post_or_early_reauth(monkeypatch, seconds, should_reauth):
+    server = _server()
+    credential = _credential(server_id=server.id, expires_in_seconds=seconds, refreshable=False)
+    store = _FakeStore()
+    store.put(credential)
+    store.install(monkeypatch)
+
+    def handler(_request):
+        raise AssertionError("Nonrefreshable grants must not call token or metadata endpoints")
+
+    async with _client_from_handler(handler) as http:
+        if should_reauth:
+            with pytest.raises(McpReauthRequiredError):
+                await refresh_oauth_credential(server=server, credential=credential, reason="test", http=http)
+            assert store.needs_reauth_calls == [credential.id]
+        else:
+            assert (
+                await refresh_oauth_credential(server=server, credential=credential, reason="test", http=http)
+                == credential
+            )
+            assert store.needs_reauth_calls == []
+
+
+@pytest.mark.parametrize(
+    "grants", [["authorization_code"], ["authorization_code", "refresh_token"], None, "unavailable"]
+)
+async def test_legacy_grant_resolves_metadata_once_before_refresh(monkeypatch, grants):
+    server = _server()
+    payload = _oauth_payload(expires_at=(utc_now_naive() - timedelta(seconds=10)).isoformat() + "+00:00")
+    payload.pop("grant_types_supported")
+    credential = _credential(server_id=server.id, payload=payload)
+    store = _FakeStore()
+    store.put(credential)
+    store.install(monkeypatch)
+    from framework.mcp import oauth_flow
+
+    async def guard(url):
+        return url
+
+    monkeypatch.setattr(oauth_flow, "assert_url_fetch_allowed", guard)
+    calls = []
+
+    def handler(request):
+        calls.append(request.method)
+        if request.method == "GET":
+            if grants == "unavailable":
+                return httpx.Response(503)
+            metadata = {
+                "issuer": "https://auth.example.com",
+                "authorization_endpoint": "https://auth.example.com/authorize",
+                "token_endpoint": TOKEN_ENDPOINT,
+                "response_types_supported": ["code"],
+            }
+            if grants is not None:
+                metadata["grant_types_supported"] = grants
+            return _token_response(metadata)
+        return _token_response({"access_token": "new", "token_type": "Bearer", "expires_in": 3600})
+
+    async with _client_from_handler(handler) as http:
+        if grants == ["authorization_code"]:
+            with pytest.raises(McpReauthRequiredError):
+                await refresh_oauth_credential(server=server, credential=credential, reason="test", http=http)
+            assert calls == ["GET"]
+        else:
+            result = await refresh_oauth_credential(server=server, credential=credential, reason="test", http=http)
+            await refresh_oauth_credential(server=server, credential=result, reason="test", http=http)
+            assert calls[-1] == "POST"
+            assert calls.count("POST") == 1
+            if grants != "unavailable":
+                assert calls == ["GET", "POST"]
+    persisted = store.by_key[(credential.credential_scope, credential.user_id)]
+    if grants == "unavailable":
+        assert "grant_types_supported" not in persisted.plaintext_payload()
+    else:
+        assert persisted.plaintext_payload()["grant_types_supported"] == grants
+
+
+async def test_distributed_refresh_waiter_accepts_unexpired_nonrefreshable_grant(monkeypatch):
+    server = _server()
+    credential = _credential(server_id=server.id, refreshable=False, expires_in_seconds=30)
+    store = _FakeStore()
+    store.put(credential)
+    store.install(monkeypatch)
+
+    async def no_wait(_seconds):
+        raise AssertionError("A valid nonrefreshable grant must not wait for impossible refresh")
+
+    monkeypatch.setattr(token_refresh.asyncio, "sleep", no_wait)
+    assert await token_refresh._await_other_refresh(server=server, credential=credential, session=None) == credential
 
 
 async def test_single_flight_second_caller_skips_refresh(monkeypatch: pytest.MonkeyPatch) -> None:

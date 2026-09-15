@@ -6,12 +6,13 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
-import hashlib
 import json
 import math
 from typing import Any, Literal, Mapping, cast
 import uuid
 
+from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
+from framework.billing.canonical_json import canonical_json_digest
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 
 UsagePrincipalType = Literal["human", "service", "system"]
@@ -82,6 +83,8 @@ _PAYLOAD_KEYS = frozenset(
         "served_model_name",
         "operation_name",
         "service_tier",
+        "price_snapshot",
+        "price_snapshot_digest",
         "usage_event_digest",
         "accounting_contract_version",
         *_CHARGE_PAYLOAD_FIELDS,
@@ -184,6 +187,21 @@ def _decode_created_at(value: Any) -> datetime | None:
     except ValueError as exc:
         raise ValueError("record_llm_usage payload 'created_at' must be an ISO timestamp") from exc
     return created_at
+
+
+def _decode_price_snapshot(payload: Mapping[str, Any]) -> AttemptPriceSnapshot | None:
+    raw_snapshot = payload.get("price_snapshot")
+    raw_digest = payload.get("price_snapshot_digest")
+    if raw_snapshot is None:
+        if raw_digest is not None:
+            raise ValueError("record_llm_usage payload cannot contain price_snapshot_digest without price_snapshot")
+        return None
+    if type(raw_snapshot) is not dict:
+        raise ValueError("record_llm_usage payload 'price_snapshot' must be an object")
+    snapshot = AttemptPriceSnapshot.from_payload(raw_snapshot)
+    if raw_digest != snapshot.digest:
+        raise ValueError("record_llm_usage payload price_snapshot_digest does not match price_snapshot")
+    return snapshot
 
 
 def _charge_decimal(value: Any, field_name: str) -> Decimal:
@@ -325,6 +343,7 @@ class LlmUsageOutboxPayload:
     billing_scope_id: str | None = None
     credential_version_id: str | None = None
     rate_card_id: str | None = None
+    price_snapshot: AttemptPriceSnapshot | None = None
     accounting_contract_version: int = CURRENT_ACCOUNTING_CONTRACT_VERSION
     usage_event_digest: str = field(init=False)
 
@@ -375,6 +394,8 @@ class LlmUsageOutboxPayload:
                 raise ValueError("record_llm_usage payload execution charge total must equal total_cost_usd")
             if self.execution_charge.source_reference is None:
                 raise ValueError("record_llm_usage payload execution charge requires charge_source_reference")
+        if self.price_snapshot is not None and not isinstance(self.price_snapshot, AttemptPriceSnapshot):
+            raise TypeError("record_llm_usage payload 'price_snapshot' must be an AttemptPriceSnapshot")
         if self.created_at is not None:
             if not isinstance(self.created_at, datetime) or self.created_at.tzinfo is None:
                 raise ValueError("record_llm_usage payload 'created_at' must be timezone-aware")
@@ -399,6 +420,11 @@ class LlmUsageOutboxPayload:
             *_CHARGE_IDENTITY_FIELDS,
         ):
             object.__setattr__(self, field_name, _optional_unpadded_string(getattr(self, field_name), field_name))
+        if self.price_snapshot is not None:
+            if self.price_snapshot.provider != self.provider:
+                raise ValueError("record_llm_usage price snapshot provider must match the usage event")
+            if self.price_snapshot.model_name != self.model_name:
+                raise ValueError("record_llm_usage price snapshot model_name must match the usage event")
         charge_identity = {field_name: getattr(self, field_name) for field_name in _CHARGE_IDENTITY_FIELDS}
         if self.execution_charge is None:
             if any(value is not None for value in charge_identity.values()):
@@ -408,10 +434,30 @@ class LlmUsageOutboxPayload:
                 if charge_identity[field_name] is None:
                     raise ValueError(f"record_llm_usage payload execution charge requires {field_name}")
             if self._has_rate_card_allocation:
-                if self.rate_card_id is None or self.rate_card_id != self.execution_charge.source_reference:
+                if self.price_snapshot is None and self.rate_card_id is None:
+                    raise ValueError(
+                        "record_llm_usage payload rate_card_id must equal the execution charge source_reference "
+                        "unless an immutable price snapshot is present"
+                    )
+                if self.rate_card_id is not None and self.rate_card_id != self.execution_charge.source_reference:
                     raise ValueError(
                         "record_llm_usage payload rate_card_id must equal the execution charge source_reference"
                     )
+                if self.price_snapshot is not None and any(
+                    not self.price_snapshot.contains_charge_line(line)
+                    and not (
+                        self.execution_charge.source == "estimated_ceiling"
+                        and not self.price_snapshot.contains_meter(line.meter)
+                        and self.price_snapshot.contains_conservative_cache_ceiling_line(line)
+                    )
+                    for line in self.execution_charge.lines
+                ):
+                    raise ValueError("record_llm_usage execution charge contains a rate absent from its price snapshot")
+                if (
+                    self.price_snapshot is not None
+                    and self.price_snapshot.source_reference != self.execution_charge.source_reference
+                ):
+                    raise ValueError("record_llm_usage execution charge source does not match its price snapshot")
             elif self.rate_card_id is not None:
                 raise ValueError("record_llm_usage payload rate_card_id must be absent for a request-total charge")
         if self.accounting_contract_version == LEGACY_ACCOUNTING_CONTRACT_VERSION:
@@ -447,6 +493,17 @@ class LlmUsageOutboxPayload:
             )
         ):
             raise ValueError("record_llm_usage request-total charge cannot invent allocated component costs")
+        if (
+            self.price_snapshot is not None
+            and self.execution_charge is not None
+            and self.execution_charge.source == "estimated_ceiling"
+            and not self._has_rate_card_allocation
+        ):
+            if self.total_cost_usd != self.price_snapshot.ceiling_usd:
+                raise ValueError("record_llm_usage request-total charge must equal its price snapshot ceiling")
+            expected_reference = f"attempt_price_snapshot:{self.price_snapshot.digest}"
+            if self.execution_charge.source_reference != expected_reference:
+                raise ValueError("record_llm_usage request-total charge must reference its price snapshot digest")
         if self.budget_period_start is not None:
             date.fromisoformat(_require_unpadded_string(self.budget_period_start, "budget_period_start"))
         if self.budget_operation_id is not None:
@@ -489,14 +546,7 @@ class LlmUsageOutboxPayload:
             ),
             "event": digest_event,
         }
-        encoded = json.dumps(
-            canonical_event,
-            allow_nan=False,
-            ensure_ascii=True,
-            separators=(",", ":"),
-            sort_keys=True,
-        ).encode("utf-8")
-        object.__setattr__(self, "usage_event_digest", hashlib.sha256(encoded).hexdigest())
+        object.__setattr__(self, "usage_event_digest", canonical_json_digest(canonical_event))
 
     @property
     def _has_rate_card_allocation(self) -> bool:
@@ -560,6 +610,7 @@ class LlmUsageOutboxPayload:
             accounting_contract_version=payload.get("accounting_contract_version", LEGACY_ACCOUNTING_CONTRACT_VERSION),
             **{field_name: payload.get(field_name) for field_name in _CHARGE_IDENTITY_FIELDS},
             **{field_name: payload.get(field_name) for field_name in _BUDGET_PAYLOAD_FIELDS},
+            price_snapshot=_decode_price_snapshot(payload),
         )
         supplied_digest = payload.get("usage_event_digest")
         if supplied_digest is not None and supplied_digest != usage_event.usage_event_digest:
@@ -621,6 +672,9 @@ class LlmUsageOutboxPayload:
             value = getattr(self, field_name)
             if value is not None:
                 payload[field_name] = value
+        if self.price_snapshot is not None:
+            payload["price_snapshot"] = self.price_snapshot.to_payload()
+            payload["price_snapshot_digest"] = self.price_snapshot.digest
         return payload
 
     def to_payload(self) -> dict[str, Any]:
@@ -698,6 +752,9 @@ class LlmUsageOutboxPayload:
                     "charge_source_reference": charge_payload["source_reference"],
                 }
             )
+        if self.price_snapshot is not None:
+            params["price_snapshot"] = json.dumps(self.price_snapshot.to_payload())
+            params["price_snapshot_digest"] = self.price_snapshot.digest
         for field_name in _CHARGE_IDENTITY_FIELDS:
             value = getattr(self, field_name)
             if value is not None:

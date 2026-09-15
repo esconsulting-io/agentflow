@@ -17,8 +17,19 @@ import uuid
 import litellm
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL
-from framework.attachments.parsers import get_parser
+from framework.attachments.parsers import FileParser, get_parser
+from framework.attachments.policy import (
+    ATTACHMENT_ERROR_IMAGE_TOO_LARGE_FOR_VISION,
+    ATTACHMENT_ERROR_PARSE_FAILED,
+    ATTACHMENT_ERROR_PROCESSING_FAILED,
+    ATTACHMENT_STATUS_PROCESSING,
+    ATTACHMENT_STATUS_READY,
+    ATTACHMENT_STATUS_UNAVAILABLE,
+    MAX_ATTACHMENT_CONTEXT_TOKENS,
+    MAX_ATTACHMENT_FILE_SIZE_BYTES,
+)
 from framework.context.tool_context import get_tenant_id
+from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.llm.litellm_errors import is_litellm_exception
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
@@ -30,14 +41,13 @@ from framework.vision.image_utils import (
     get_image_mime_type,
     validate_image_file,
 )
-from framework.vision.types import VISION_FILE_TYPES
+from framework.vision.types import MAX_IMAGE_SIZE, VISION_FILE_TYPES
 
 logger = get_logger()
 
 # Configuration constants
-MAX_FILE_SIZE = 5 * 1024 * 1024  # 5MB
-MAX_CONTEXT_TOKENS = 50_000  # Reasonable context limit
 ATTACHMENT_EXCERPT_MAX_CHARS = 280
+ATTACHMENT_CLEANUP_BATCH_SIZE = 100
 
 
 def build_attachment_excerpt(text: str) -> tuple[str, bool]:
@@ -155,12 +165,26 @@ async def _save_metadata_or_rollback_s3(
     """Persist attachment metadata; delete the S3 object if the DB write fails."""
     try:
         await save_attachment_metadata(metadata, tenant=tenant)
-    except Exception:
+    except asyncio.CancelledError:
+        # Cancellation can arrive after the database committed but before the
+        # await resumed. Preserve the object when the commit state is unknown;
+        # a later reconciliation can remove an untracked object safely.
+        try:
+            persisted = await get_attachment_metadata(metadata["file_id"], tenant=tenant)
+        except BaseException:  # noqa: BLE001 - unknown commit state requires preservation
+            persisted = True
+        if persisted is None:
+            try:
+                await s3_service.delete_file(s3_key)
+            except Exception:  # noqa: BLE001 - cleanup must not mask cancellation
+                logger.warning(f"Failed to clean up S3 object {s3_key} after cancelled DB write", exc_info=True)
+        raise
+    except BaseException:  # noqa: BLE001 - cleanup must run before cancellation propagates
         file_id = metadata.get("file_id")
-        logger.error(f"DB metadata insert failed for {file_id}; deleting orphaned S3 object {s3_key}")
+        logger.error(f"Attachment metadata insert failed for {file_id}; deleting orphaned S3 object {s3_key}")
         try:
             await s3_service.delete_file(s3_key)
-        except (ValueError, TypeError, RuntimeError):
+        except Exception:  # noqa: BLE001 - cleanup must not mask the primary DB failure
             logger.warning(f"Failed to clean up S3 object {s3_key} after DB failure", exc_info=True)
         raise
 
@@ -170,17 +194,32 @@ async def count_attachment_tokens(text: str, model: str = "gpt-5.4") -> int:
     Count parsed attachment text tokens with LiteLLM's local tokenizer.
 
     This is a preflight context-budget guard, not provider usage from a model
-    call. ``litellm.token_counter`` is CPU-bound and runs on text up to
-    ``MAX_TEXT_LENGTH`` chars, so it is offloaded to a worker thread to keep the
-    request event loop responsive.
+    call. ``litellm.token_counter`` is CPU-bound, so it is offloaded to a worker
+    thread to keep the request event loop responsive.
     """
     target_model = model or DEFAULT_AGENT_LLM_MODEL
     try:
         return await asyncio.to_thread(litellm.token_counter, model=target_model, text=text)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - preserve provider exception classification
         if is_litellm_exception(e):
             raise
         raise RuntimeError(f"Token counting failed for model '{target_model}': {e}") from e
+
+
+async def _parse_attachment(parser: FileParser, file_path: str, *, full: bool = False) -> dict[str, Any]:
+    """Parse an attachment through the parser's explicit preview/full contract."""
+    return await (parser.parse_full(file_path) if full else parser.parse(file_path))
+
+
+def _parser_returned_error(parsed_content: dict[str, Any]) -> bool:
+    """Recognize legacy parsers that return an error-shaped result."""
+    summary = str(parsed_content.get("summary") or "")
+    return summary.startswith("Error reading ")
+
+
+def _conservative_attachment_token_estimate(text: str) -> int:
+    """Return a safe upper bound when local token counting is unavailable."""
+    return max(1, len(text.encode("utf-8")))
 
 
 async def ingest_file(
@@ -222,10 +261,14 @@ async def ingest_file(
     if not os.path.exists(file_path):
         raise ValueError(f"File not found: {file_path}")
 
-    # Validate file size
+    # Validate file size before allocating parser/S3 work. This is the one
+    # upload rejection boundary; parsed-content limits are represented on the
+    # persisted attachment instead of rejecting the original.
     file_size = os.path.getsize(file_path)
-    if file_size > MAX_FILE_SIZE:
-        raise ValueError(f"File too large: {file_size / 1024 / 1024:.1f}MB (max: {MAX_FILE_SIZE / 1024 / 1024}MB)")
+    if file_size > MAX_ATTACHMENT_FILE_SIZE_BYTES:
+        raise ValueError(
+            f"File too large: {file_size / 1024 / 1024:.1f}MB (max: {MAX_ATTACHMENT_FILE_SIZE_BYTES / 1024 / 1024}MB)"
+        )
 
     # Detect file type
     ext = Path(original_filename).suffix.lower()
@@ -233,6 +276,51 @@ async def ingest_file(
         raise ValueError(f"Unsupported file type: {ext}")
 
     file_type = FileType(ext)
+
+    file_id = str(uuid.uuid4())
+    s3_service = get_s3_service(normalized_tenant)
+    s3_key = await _upload_to_attachment_s3(
+        s3_service,
+        file_path,
+        file_id=file_id,
+        agent_id=agent_id,
+        conversation_id=conversation_id,
+        original_filename=original_filename,
+    )
+
+    base_metadata = {
+        "file_id": file_id,
+        "original_name": original_filename,
+        "file_type": file_type.value,
+        "file_size": file_size,
+        "agent_id": agent_id,
+        "conversation_id": conversation_id,
+        "uploaded_by_user_id": uploaded_by_user_id,
+        "uploaded_at": datetime.now(timezone.utc).isoformat(),
+        "estimated_tokens": 0,
+        "summary": "",
+        "text_excerpt": "",
+        "text_excerpt_truncated": False,
+        "content_preview_truncated": False,
+        "file_path": file_path,
+        "s3_key": s3_key,
+        "source": source,
+        "source_metadata": source_metadata,
+        "processing_status": ATTACHMENT_STATUS_PROCESSING,
+        "processing_error_code": None,
+        "processing_error": None,
+    }
+
+    # Make the original, UUID, title, and processing state durable before any
+    # parser or tokenizer work. The endpoint still returns after processing,
+    # but a worker cancellation or process failure cannot leave an untracked
+    # S3 object and a later retry can observe that processing is incomplete.
+    await _save_metadata_or_rollback_s3(
+        base_metadata,
+        s3_service=s3_service,
+        s3_key=s3_key,
+        tenant=normalized_tenant,
+    )
 
     try:
         # Parse file using appropriate parser. Chart-PNG uploads are storage-only
@@ -247,71 +335,132 @@ async def ingest_file(
             parsed_content = ImageParser().parse_metadata_only(file_path, original_filename)
         else:
             parser = get_parser(file_path)
-            parsed_content = await parser.parse(file_path)
+            parsed_content = await _parse_attachment(parser, file_path)
 
-        # Count parsed text before storing so oversized attachments cannot
-        # later blow the chat context budget. The persisted API field remains
-        # ``estimated_tokens`` because final prompt usage depends on future
-        # model/context assembly.
-        token_count = await count_attachment_tokens(parsed_content["text"])
-        if token_count > MAX_CONTEXT_TOKENS:
-            raise ValueError(f"File content too large: {token_count:,} tokens (max: {MAX_CONTEXT_TOKENS:,})")
+        if _parser_returned_error(parsed_content):
+            raise ValueError(str(parsed_content.get("summary") or "Attachment parsing failed"))
 
-        # Generate unique file ID
-        file_id = str(uuid.uuid4())
-
-        # Upload to S3 (required for attachment retrieval)
-        s3_service = get_s3_service(normalized_tenant)
-        s3_key = await _upload_to_attachment_s3(
-            s3_service,
-            file_path,
-            file_id=file_id,
-            agent_id=agent_id,
-            conversation_id=conversation_id,
-            original_filename=original_filename,
-        )
-
-        logger.info(f"Uploaded file to S3: {s3_key}")
-
+        # Count parsed text for prompt budgeting. A document over the per-file
+        # inline limit remains a valid stored original; the prompt formatter
+        # bounds its inline body and read_file provides full paginated access.
+        parsed_text = parsed_content["text"]
+        try:
+            token_count = await count_attachment_tokens(parsed_text)
+        except Exception as token_error:  # noqa: BLE001 - preserve parsed content on tokenizer outages
+            is_token_count_failure = (
+                isinstance(token_error, RuntimeError) and str(token_error).startswith("Token counting failed")
+            ) or is_litellm_exception(token_error)
+            if not is_token_count_failure or not isinstance(parsed_text, str):
+                raise
+            token_count = _conservative_attachment_token_estimate(parsed_text)
+            logger.warning(
+                f"Attachment token counting failed for {file_id}; using a conservative character estimate",
+                event="attachment.ingest.token_count_fallback",
+                data={"error_type": type(token_error).__name__},
+            )
         text_excerpt, text_excerpt_truncated = build_attachment_excerpt(parsed_content["text"])
-
-        # Create file metadata
+        processing_status = ATTACHMENT_STATUS_READY
+        processing_error_code = None
+        processing_error = None
+        if source != "chart_png" and file_type.value in VISION_FILE_TYPES and file_size > MAX_IMAGE_SIZE:
+            processing_status = ATTACHMENT_STATUS_UNAVAILABLE
+            processing_error_code = ATTACHMENT_ERROR_IMAGE_TOO_LARGE_FOR_VISION
+            processing_error = (
+                f"This image is larger than the {MAX_IMAGE_SIZE / 1024 / 1024:.0f}MB vision limit, "
+                "so its contents were not prepared for the agent. The original remains available by "
+                "attachment UUID and can still be downloaded."
+            )
         metadata = {
-            "file_id": file_id,
-            "original_name": original_filename,
-            "file_type": file_type.value,
-            "file_size": file_size,
-            "agent_id": agent_id,
-            "conversation_id": conversation_id,
-            "uploaded_by_user_id": uploaded_by_user_id,
-            "uploaded_at": datetime.now(timezone.utc).isoformat(),
+            **base_metadata,
             "estimated_tokens": token_count,
-            "summary": parsed_content["summary"],
+            "summary": parsed_content.get("summary", ""),
             "text_excerpt": text_excerpt,
             "text_excerpt_truncated": text_excerpt_truncated,
-            "file_path": file_path,
-            "s3_key": s3_key,  # Store S3 key if available
-            "source": source,
-            "source_metadata": source_metadata,
+            "content_preview_truncated": bool(
+                parsed_content.get("content_preview_truncated", False) or token_count > MAX_ATTACHMENT_CONTEXT_TOKENS
+            ),
+            "processing_status": processing_status,
+            "processing_error_code": processing_error_code,
+            "processing_error": processing_error,
         }
-
-        await _save_metadata_or_rollback_s3(
-            metadata,
-            s3_service=s3_service,
-            s3_key=s3_key,
-            tenant=normalized_tenant,
+        response_content = parsed_content
+    except asyncio.CancelledError:
+        cancellation_error = (
+            "Processing was cancelled before this file could be prepared for the agent. The original remains "
+            "available by attachment UUID and can still be downloaded."
+        )
+        try:
+            await update_attachment_metadata(
+                {
+                    **base_metadata,
+                    "processing_status": ATTACHMENT_STATUS_UNAVAILABLE,
+                    "processing_error_code": ATTACHMENT_ERROR_PROCESSING_FAILED,
+                    "processing_error": cancellation_error,
+                },
+                tenant=normalized_tenant,
+            )
+        except Exception:  # noqa: BLE001 - cancellation must remain the primary outcome
+            logger.error(
+                f"Could not mark cancelled attachment {file_id} unavailable",
+                event="attachment.ingest.cancellation_recovery_failed",
+                exc_info=True,
+            )
+        raise
+    except Exception:  # noqa: BLE001 - preserve the original for every parser failure
+        # The original is already durable. Persist a safe, user-actionable
+        # unavailable state so the UUID remains visible and retrievable.
+        error_code = ATTACHMENT_ERROR_PARSE_FAILED
+        error_message = (
+            "We couldn't extract text from this file. The original remains available by attachment UUID "
+            "and can still be downloaded."
+        )
+        metadata = {
+            **base_metadata,
+            "processing_status": ATTACHMENT_STATUS_UNAVAILABLE,
+            "processing_error_code": error_code,
+            "processing_error": error_message,
+        }
+        response_content = {"text": "", "summary": error_message}
+        logger.warning(
+            f"Attachment {file_id} stored but parsing was unavailable",
+            event="attachment.ingest.parse_unavailable",
+            data={"error_code": error_code},
         )
 
+    # Persistence is deliberately outside the parser exception boundary. A DB
+    # failure is a failed upload, but the original row and S3 object already
+    # exist. Make a best-effort terminal state visible before returning the
+    # persistence error so a transient second write does not strand the file as
+    # permanently processing.
+    try:
+        await update_attachment_metadata(metadata, tenant=normalized_tenant)
+    except BaseException:  # noqa: BLE001 - terminal recovery must run before cancellation propagates
+        recovery_metadata = {
+            **base_metadata,
+            "processing_status": ATTACHMENT_STATUS_UNAVAILABLE,
+            "processing_error_code": ATTACHMENT_ERROR_PROCESSING_FAILED,
+            "processing_error": (
+                "We couldn't finish processing this file. The original remains available by attachment UUID "
+                "and can still be downloaded."
+            ),
+        }
+        try:
+            await update_attachment_metadata(recovery_metadata, tenant=normalized_tenant)
+        except Exception:
+            logger.error(
+                f"Could not mark attachment {file_id} unavailable after metadata persistence failed",
+                event="attachment.ingest.recovery_failed",
+                exc_info=True,
+            )
+        raise
+
+    if metadata.get("processing_status") == ATTACHMENT_STATUS_READY:
         logger.info(
             f"Ingested file: {original_filename} ({file_type.value}) "
-            f"-> {token_count:,} tokens for {agent_id}/{conversation_id}"
+            f"-> {metadata['estimated_tokens']:,} tokens for {agent_id}/{conversation_id}"
         )
 
-        return {"file_id": file_id, "metadata": metadata, "content": parsed_content}
-
-    except Exception as e:
-        logger.error(f"Error ingesting file {original_filename}: {e}")
-        raise
+    return {"file_id": file_id, "metadata": metadata, "content": response_content}
 
 
 async def save_attachment_metadata(metadata: dict[str, Any], tenant: str | None = None) -> None:
@@ -341,24 +490,45 @@ async def save_attachment_metadata(metadata: dict[str, Any], tenant: str | None 
             file_size=metadata["file_size"],
             content_type=metadata.get("content_type"),
             file_path=metadata.get("file_path", ""),
-            metadata={
-                "agent_id": metadata.get("agent_id"),
-                "conversation_id": metadata.get("conversation_id"),
-                "uploaded_by_user_id": metadata.get("uploaded_by_user_id"),
-                "estimated_tokens": metadata.get("estimated_tokens"),
-                "summary": metadata.get("summary"),
-                "text_excerpt": metadata.get("text_excerpt"),
-                "text_excerpt_truncated": metadata.get("text_excerpt_truncated"),
-                "s3_key": metadata.get("s3_key"),
-                "source": metadata.get("source"),
-                "source_metadata": metadata.get("source_metadata"),
-                "content_hash": metadata.get("content_hash"),
-            },
+            metadata=_attachment_extra_metadata(metadata),
             uploaded_at=uploaded_at,
         )
 
         await db.create_attachment(attachment_data)
     logger.debug(f"Saved attachment {metadata['file_id']} to database")
+
+
+def _attachment_extra_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
+    """Build the JSON metadata shared by attachment create and update paths."""
+    return {
+        "agent_id": metadata.get("agent_id"),
+        "conversation_id": metadata.get("conversation_id"),
+        "uploaded_by_user_id": metadata.get("uploaded_by_user_id"),
+        "estimated_tokens": metadata.get("estimated_tokens"),
+        "summary": metadata.get("summary"),
+        "text_excerpt": metadata.get("text_excerpt"),
+        "text_excerpt_truncated": metadata.get("text_excerpt_truncated"),
+        "content_preview_truncated": metadata.get("content_preview_truncated", False),
+        "s3_key": metadata.get("s3_key"),
+        "source": metadata.get("source"),
+        "source_metadata": metadata.get("source_metadata"),
+        "content_hash": metadata.get("content_hash"),
+        "processing_status": metadata.get("processing_status", ATTACHMENT_STATUS_READY),
+        "processing_error_code": metadata.get("processing_error_code"),
+        "processing_error": metadata.get("processing_error"),
+    }
+
+
+async def update_attachment_metadata(metadata: dict[str, Any], tenant: str | None = None) -> None:
+    """Persist processing results without replacing the original attachment row."""
+    from framework.database.connection import get_database
+
+    async with _optional_tenant_context(tenant):
+        db = await get_database()
+        updated = await db.update_attachment_metadata(metadata["file_id"], _attachment_extra_metadata(metadata))
+        if not updated:
+            raise RuntimeError(f"Attachment metadata row not found: {metadata['file_id']}")
+    logger.debug(f"Updated attachment {metadata['file_id']} metadata")
 
 
 async def find_existing_attachment_by_hash(
@@ -373,9 +543,9 @@ async def find_existing_attachment_by_hash(
     within the same conversation. Returns the compact ``{file_id, name, size,
     content_type}`` shape so callers can drop straight into a draft attachment.
 
-    A small per-conversation scan is sufficient — drafts typically carry under
-    ten attachments and the conversation-id column is indexed. Returns ``None``
-    when no row matches.
+    The database applies the exact metadata filters before the result limit so
+    duplicate detection is not dependent on how many attachments the
+    conversation already contains.
     """
     from framework.database.connection import get_database
 
@@ -396,25 +566,28 @@ async def find_existing_attachment_by_hash(
 
     async with _optional_tenant_context(normalized_tenant):
         db = await get_database()
-        rows = await db.search_attachments(conversation_id=conversation_id, limit=1000)
+        rows = await db.search_attachments(
+            conversation_id=conversation_id,
+            source=normalized_source,
+            content_hash=normalized_hash,
+            limit=1,
+        )
 
-        for row in rows:
-            row_meta = row.metadata or {}
-            if row_meta.get("source") != normalized_source:
-                continue
-            if row_meta.get("content_hash") != normalized_hash:
-                continue
-            if not row.content_type:
-                # Dedup matches rely on ingest_bytes-written rows, which always
-                # persist content_type — a missing value means the row was
-                # written through a path that shouldn't be reachable here.
-                raise RuntimeError(f"Dedup hit for attachment {row.id} but content_type is missing; refusing to return")
-            return {
-                "file_id": row.id,
-                "name": row.filename,
-                "size": row.file_size,
-                "content_type": row.content_type,
-            }
+        if not rows:
+            return None
+
+        row = rows[0]
+        if not row.content_type:
+            # Dedup matches rely on ingest_bytes-written rows, which always
+            # persist content_type — a missing value means the row was
+            # written through a path that should not be reachable here.
+            raise RuntimeError(f"Dedup hit for attachment {row.id} but content_type is missing; refusing to return")
+        return {
+            "file_id": row.id,
+            "name": row.filename,
+            "size": row.file_size,
+            "content_type": row.content_type,
+        }
 
     return None
 
@@ -475,7 +648,7 @@ async def ingest_bytes(
     file_size = len(content_bytes)
     if file_size == 0:
         raise ValueError("content_bytes is empty")
-    size_limit = max_size_bytes or MAX_FILE_SIZE
+    size_limit = MAX_ATTACHMENT_FILE_SIZE_BYTES if max_size_bytes is None else max_size_bytes
     if size_limit <= 0:
         raise ValueError("max_size_bytes must be positive when provided")
     if file_size > size_limit:
@@ -602,8 +775,18 @@ async def get_attachment_metadata(file_id: str, tenant: str | None = None) -> di
             "text_excerpt_truncated": (
                 attachment.metadata.get("text_excerpt_truncated") if attachment.metadata else None
             ),
+            "content_preview_truncated": (
+                attachment.metadata.get("content_preview_truncated", False) if attachment.metadata else False
+            ),
             "s3_key": attachment.metadata.get("s3_key") if attachment.metadata else None,
             "source": attachment.metadata.get("source") if attachment.metadata else None,
+            "processing_status": (
+                attachment.metadata.get("processing_status", "ready") if attachment.metadata else "ready"
+            ),
+            "processing_error_code": (
+                attachment.metadata.get("processing_error_code") if attachment.metadata else None
+            ),
+            "processing_error": attachment.metadata.get("processing_error") if attachment.metadata else None,
         }
 
 
@@ -611,6 +794,7 @@ async def get_attachment_content(
     file_id: str,
     tenant: str | None = None,
     *,
+    full: bool = False,
     include_vision_image: bool = False,
     metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
@@ -620,6 +804,8 @@ async def get_attachment_content(
     Args:
         file_id: The attachment file ID
         tenant: Tenant name for S3 bucket scoping (required for S3 access)
+        full: Parse the complete original instead of the bounded preview used
+            for chat context and document previews.
         include_vision_image: Include transient base64 image content for
             vision model requests. The regular attachment content response
             omits this large payload unless explicitly requested.
@@ -647,6 +833,17 @@ async def get_attachment_content(
         if not resolved_metadata:
             return None
 
+        processing_status = resolved_metadata.get("processing_status", ATTACHMENT_STATUS_READY)
+        if processing_status != ATTACHMENT_STATUS_READY:
+            return {
+                "metadata": resolved_metadata,
+                "content": {
+                    "text": "",
+                    "structured": None,
+                    "summary": resolved_metadata.get("processing_error") or "",
+                },
+            }
+
         s3_key = resolved_metadata.get("s3_key")
 
         # Get file from S3 (no local fallback)
@@ -662,7 +859,7 @@ async def get_attachment_content(
             try:
                 # Parse the downloaded file
                 parser = get_parser(temp_file_path)
-                content = await parser.parse(temp_file_path)
+                content = await _parse_attachment(parser, temp_file_path, full=full)
                 vision_image = (
                     _build_vision_image_payload(temp_file_path, resolved_metadata) if include_vision_image else None
                 )
@@ -739,9 +936,13 @@ async def fetch_attachment_bytes(file_id: str, tenant: str | None = None) -> byt
 async def search_attachment_files(
     query: str = "",
     file_type: str = "",
+    file_types: list[str] | None = None,
+    size_category: str | None = None,
     conversation_id: str = "",
     agent_id: str = "",
     limit: int = 10,
+    offset: int = 0,
+    viewer_user_id: str | None = None,
     tenant: str | None = None,
 ) -> list[dict[str, Any]]:
     """
@@ -765,19 +966,19 @@ async def search_attachment_files(
         attachments = await db.search_attachments(
             query=query,
             file_type=file_type if file_type else None,
+            file_types=file_types,
+            size_category=size_category,
             conversation_id=conversation_id if conversation_id else None,
+            agent_id=agent_id if agent_id else None,
+            viewer_user_id=viewer_user_id,
+            scope_partition_key=current_runtime_scope_partition(),
             limit=limit,
+            offset=offset,
         )
 
-        # Convert to dict format and optionally filter by agent_id (stored in metadata)
+        # Convert database rows to the public attachment metadata shape.
         results = []
         for att in attachments:
-            att_agent_id = att.metadata.get("agent_id") if att.metadata else None
-
-            # Skip if agent_id filter is provided and doesn't match
-            if agent_id and att_agent_id != agent_id:
-                continue
-
             results.append(
                 {
                     "file_id": att.id,
@@ -787,14 +988,75 @@ async def search_attachment_files(
                     "conversation_id": att.conversation_id,
                     "uploaded_at": att.uploaded_at.isoformat() if att.uploaded_at else None,
                     "file_path": att.file_path,
-                    "agent_id": att_agent_id,
+                    "agent_id": att.metadata.get("agent_id") if att.metadata else None,
                     "uploaded_by_user_id": att.metadata.get("uploaded_by_user_id") if att.metadata else None,
                     "estimated_tokens": att.metadata.get("estimated_tokens") if att.metadata else None,
                     "summary": att.metadata.get("summary") if att.metadata else None,
+                    "processing_status": (att.metadata.get("processing_status", "ready") if att.metadata else "ready"),
+                    "processing_error_code": (att.metadata.get("processing_error_code") if att.metadata else None),
+                    "processing_error": att.metadata.get("processing_error") if att.metadata else None,
+                    "content_preview_truncated": (
+                        att.metadata.get("content_preview_truncated", False) if att.metadata else False
+                    ),
                 }
             )
 
-        return results[:limit]
+        return results
+
+
+async def count_attachment_files(
+    query: str = "",
+    file_type: str = "",
+    file_types: list[str] | None = None,
+    size_category: str | None = None,
+    conversation_id: str = "",
+    agent_id: str = "",
+    viewer_user_id: str | None = None,
+    tenant: str | None = None,
+) -> int:
+    """Count attachments using the same search and visibility filters."""
+    from framework.database.connection import get_database
+
+    async with _optional_tenant_context(tenant):
+        db = await get_database()
+        return await db.count_attachments(
+            query=query,
+            file_type=file_type if file_type else None,
+            file_types=file_types,
+            size_category=size_category,
+            conversation_id=conversation_id if conversation_id else None,
+            agent_id=agent_id if agent_id else None,
+            viewer_user_id=viewer_user_id,
+            scope_partition_key=current_runtime_scope_partition(),
+        )
+
+
+async def _delete_attachment_data(
+    file_id: str,
+    metadata: dict[str, Any],
+    *,
+    db: Any,
+    tenant: str,
+) -> None:
+    file_path = metadata.get("file_path")
+    if file_path and Path(file_path).exists():
+        try:
+            os.remove(file_path)
+            logger.debug(f"Deleted local file: {file_path}")
+        except OSError as e:
+            raise RuntimeError(f"Failed to delete local attachment file for {file_id}") from e
+
+    s3_key = metadata.get("s3_key")
+    if s3_key:
+        try:
+            s3_service = get_s3_service(tenant)
+            await s3_service.delete_file(s3_key)
+            logger.debug(f"Deleted S3 file: {s3_key}")
+        except Exception as e:
+            raise RuntimeError(f"Failed to delete S3 object for attachment {file_id}") from e
+
+    if not await db.delete_attachment(file_id):
+        raise RuntimeError(f"Attachment deletion failed after metadata lookup: {file_id}")
 
 
 async def delete_attachment(file_id: str, tenant: str | None = None) -> bool:
@@ -822,30 +1084,13 @@ async def delete_attachment(file_id: str, tenant: str | None = None) -> bool:
         if not metadata:
             return False
 
-        # Delete local file if it exists
-        file_path = metadata.get("file_path")
-        if file_path and Path(file_path).exists():
-            try:
-                os.remove(file_path)
-                logger.debug(f"Deleted local file: {file_path}")
-            except OSError as e:
-                raise RuntimeError(f"Failed to delete local attachment file for {normalized_file_id}") from e
-
-        # Delete from S3 when key exists
-        s3_key = metadata.get("s3_key")
-        if s3_key:
-            try:
-                s3_service = get_s3_service(normalized_tenant)
-                await s3_service.delete_file(s3_key)
-                logger.debug(f"Deleted S3 file: {s3_key}")
-            except Exception as e:
-                raise RuntimeError(f"Failed to delete S3 object for attachment {normalized_file_id}") from e
-
-        # Delete from database
         db = await get_database()
-        deleted = await db.delete_attachment(normalized_file_id)
-        if not deleted:
-            raise RuntimeError(f"Attachment deletion failed after metadata lookup: {normalized_file_id}")
+        await _delete_attachment_data(
+            normalized_file_id,
+            metadata,
+            db=db,
+            tenant=normalized_tenant,
+        )
 
     logger.info(f"Deleted attachment: {normalized_file_id}")
     return True
@@ -874,25 +1119,22 @@ async def cleanup_old_attachments(days: int = 30, tenant: str | None = None) -> 
 
     async with _optional_tenant_context(normalized_tenant):
         db = await get_database()
-        # Use naive datetime for comparison with DB (TIMESTAMP WITHOUT TIME ZONE)
         cutoff_date = utc_now_naive() - timedelta(days=days)
-
-        # Get all attachments and filter by date
-        # Note: In production, this should be a database query with date filter
-        all_attachments = await db.search_attachments(limit=10000)
-
-        to_delete = []
-        for att in all_attachments:
-            if not hasattr(att, "id"):
-                raise ValueError("Invalid attachment row: missing id")
-            if not hasattr(att, "uploaded_at"):
-                raise ValueError(f"Invalid attachment row: missing uploaded_at for {att.id}")
-            if att.uploaded_at and att.uploaded_at < cutoff_date:
-                to_delete.append(att.id)
-
         deleted_count = 0
-        for file_id in to_delete:
-            if await delete_attachment(file_id, tenant=normalized_tenant):
+        while attachments := await db.search_attachments(
+            uploaded_before=cutoff_date,
+            limit=ATTACHMENT_CLEANUP_BATCH_SIZE,
+        ):
+            for attachment in attachments:
+                await _delete_attachment_data(
+                    attachment.id,
+                    {
+                        "file_path": attachment.file_path,
+                        "s3_key": (attachment.metadata or {}).get("s3_key"),
+                    },
+                    db=db,
+                    tenant=normalized_tenant,
+                )
                 deleted_count += 1
 
     if deleted_count > 0:

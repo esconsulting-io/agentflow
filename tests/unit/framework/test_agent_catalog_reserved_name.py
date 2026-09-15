@@ -1,23 +1,26 @@
-"""The by-agent usage rollup reserves the name ``System`` for platform/background
-LLM work. Nothing in the schema enforces that reservation, so the user-facing
-agent-creation path (``create_agent``, reached via ``SubAgentService``) must
-reject a tenant agent named ``System`` (case-insensitive) — otherwise that
-agent would absorb platform cost into its own bar through the rollup's
-case-insensitive name join.
+"""Protect current and historical platform attribution names from agent collisions.
 
-System bootstrap creates real system agents through ``upsert_agent``, a separate
-method this guard does not touch.
+``Maintenance`` remains reserved because deployed usage rows keep that name
+after the workload feature is reverted.
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from framework.bootstrap.tenant_bootstrap import _report_reserved_attribution_name_collisions
 from framework.database._agent_catalog_mixin import _AgentCatalogMixin
+from framework.database.migration_models import Agent
 from framework.models.agent_models import AgentConfig
-from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
+from framework.observability.usage_context import (
+    LEGACY_MAINTENANCE_USAGE_AGENT_NAME,
+    RESERVED_USAGE_AGENT_NAMES,
+    SYSTEM_USAGE_AGENT_NAME,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -25,9 +28,10 @@ pytestmark = pytest.mark.unit
 class _RecordingSession:
     """Async-context session that records whether any row was staged/committed."""
 
-    def __init__(self) -> None:
+    def __init__(self, existing: Agent | None = None) -> None:
         self.added: list[object] = []
         self.committed = False
+        self.existing = existing
 
     async def __aenter__(self) -> _RecordingSession:
         return self
@@ -38,13 +42,19 @@ class _RecordingSession:
     def add(self, obj: object) -> None:
         self.added.append(obj)
 
+    async def get(self, _model, _agent_id: str) -> Agent | None:
+        return self.existing
+
+    async def execute(self, _stmt):
+        raise AssertionError("reserved names must be rejected before querying")
+
     async def commit(self) -> None:
         self.committed = True
 
 
 class _Catalog(_AgentCatalogMixin):
-    def __init__(self) -> None:
-        self.session = _RecordingSession()
+    def __init__(self, existing: Agent | None = None) -> None:
+        self.session = _RecordingSession(existing)
 
     def async_session_factory(self) -> _RecordingSession:
         return self.session
@@ -67,8 +77,11 @@ def _config(name: str) -> AgentConfig:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reserved", ["System", "system", "SYSTEM", "sYsTeM"])
-async def test_create_agent_rejects_reserved_system_name(reserved):
+@pytest.mark.parametrize(
+    "reserved",
+    ["System", "system", "SYSTEM", "sYsTeM", "Maintenance", "maintenance", "MAINTENANCE"],
+)
+async def test_create_agent_rejects_reserved_usage_name(reserved):
     """A tenant cannot create an agent named ``System`` in any casing, and no
     row is staged or committed when the name is rejected."""
     catalog = _Catalog()
@@ -79,7 +92,88 @@ async def test_create_agent_rejects_reserved_system_name(reserved):
 
 
 @pytest.mark.asyncio
-async def test_reserved_name_matches_system_usage_bucket():
+async def test_reserved_names_match_usage_buckets():
     """Pin the guard to the rollup's reserved bucket name so the two can't drift
     apart (the guard exists precisely to protect that bucket)."""
     assert SYSTEM_USAGE_AGENT_NAME == "System"
+    assert LEGACY_MAINTENANCE_USAGE_AGENT_NAME == "Maintenance"
+    assert {"System", "Maintenance"} == RESERVED_USAGE_AGENT_NAMES
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reserved", ["System", "system", "Maintenance", "maintenance"])
+async def test_update_agent_rejects_renaming_to_reserved_usage_name(monkeypatch, reserved):
+    """Renaming cannot bypass the reservation enforced during creation."""
+    monkeypatch.setattr("framework.database._agent_catalog_mixin.acquire_locks", AsyncMock())
+    existing = Agent(id="00000000-0000-4000-8000-000000000abc", name="Helper")
+    catalog = _Catalog(existing)
+
+    with pytest.raises(ValueError, match="reserved"):
+        await catalog.update_agent(existing.id, {"name": reserved})
+
+    assert catalog.session.committed is False
+
+
+class _CollisionSession:
+    def __init__(self, rows: list[SimpleNamespace]) -> None:
+        self.rows = rows
+        self.statements: list[str] = []
+        self.params: dict[str, object] = {}
+        self.committed = False
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc) -> bool:
+        return False
+
+    async def execute(self, statement, params):
+        self.statements.append(" ".join(str(statement).split()))
+        self.params = params
+        return SimpleNamespace(all=lambda: self.rows)
+
+    async def commit(self) -> None:
+        self.committed = True
+
+
+class _CollisionDb:
+    def __init__(self, rows: list[SimpleNamespace]) -> None:
+        self.session = _CollisionSession(rows)
+
+    def async_session_factory(self) -> _CollisionSession:
+        return self.session
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_reports_existing_legacy_maintenance_name(monkeypatch):
+    row = SimpleNamespace(id="agent-a", name="maintenance", is_active=True)
+    db = _CollisionDb([row])
+    increment = Mock()
+    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.safe_increment", increment)
+    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.logger.warning", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("framework.database.connection.get_current_tenant", lambda: "tenant-a")
+
+    assert await _report_reserved_attribution_name_collisions(db) == 1
+    assert db.session.params == {"reserved_lookup_keys": ["maintenance", "system"]}
+    assert db.session.statements == [
+        "SELECT id, name, is_active FROM agents WHERE lower(name) = ANY(:reserved_lookup_keys) ORDER BY name"
+    ]
+    assert db.session.committed is False
+    increment.assert_called_once_with(
+        "usage_attribution.reserved_name_collision",
+        tags=["tenant:tenant-a", "reserved_name:Maintenance"],
+    )
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_is_silent_without_reserved_name_collisions(monkeypatch):
+    db = _CollisionDb([])
+    increment = Mock()
+    warning = Mock()
+    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.safe_increment", increment)
+    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.logger.warning", warning)
+
+    assert await _report_reserved_attribution_name_collisions(db) == 0
+    assert db.session.committed is False
+    increment.assert_not_called()
+    warning.assert_not_called()

@@ -31,6 +31,15 @@ def _positive_int_env(name: str, default: str) -> int:
     return value
 
 
+def _model_catalog_snapshot_write_schema_version_env() -> int:
+    """Select the reviewed persisted-catalog writer without implicit coercion."""
+    name = "MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION"
+    raw = os.getenv(name, "7")
+    if raw not in {"7", "8"}:
+        raise ValueError(f"{name} must be exactly 7 or 8")
+    return int(raw)
+
+
 def _bounded_positive_int_env(name: str, default: str, *, maximum: int) -> int:
     """Read a positive integer capped by a code-owned operational safety limit."""
     value = _positive_int_env(name, default)
@@ -69,6 +78,7 @@ def _installation_id_env(control_database_url: str) -> str:
 
 
 _STANDARD_LIST_DIRECT_PROVIDER_IDS = frozenset({"anthropic", "bedrock", "google", "openai", "xai"})
+_PLATFORM_CATALOG_CREDENTIAL_PROVIDER_IDS = frozenset({"anthropic", "google", "openai", "openrouter", "xai"})
 
 
 def _platform_standard_list_pricing_providers() -> frozenset[str]:
@@ -93,6 +103,40 @@ def _platform_standard_list_pricing_providers() -> frozenset[str]:
 def platform_provider_pricing_authorization(provider: str) -> Literal["standard_list", "scope_bound"]:
     """Return the operator-authorized pricing policy for one platform provider account."""
     return "standard_list" if provider in AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS else "scope_bound"
+
+
+def platform_provider_defaults_to_code_prices(provider: str) -> bool:
+    """Use JSON for ordinary platform chats without rewriting legacy scope facts.
+
+    The old authorization marker was persisted as scope_bound when the allowlist
+    was absent. It is not evidence of an operator-selected custom rate contract.
+    An explicit allowlist (including an empty one) retains its existing policy.
+    BYO authorization is independently owned by the tenant configuration.
+    """
+    return (
+        provider in _STANDARD_LIST_DIRECT_PROVIDER_IDS
+        and os.getenv("AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS") is None
+    )
+
+
+def _platform_catalog_credential_providers() -> frozenset[str]:
+    """Read providers whose platform credentials may enrich the global model catalog."""
+    name = "AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS"
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return frozenset()
+    providers = raw.split(",")
+    if any(not provider or provider != provider.strip() or provider != provider.lower() for provider in providers):
+        raise ValueError(f"{name} must be a comma-separated list of exact lowercase provider IDs")
+    if len(set(providers)) != len(providers):
+        raise ValueError(f"{name} cannot contain duplicate provider IDs")
+    unsupported = sorted(set(providers) - _PLATFORM_CATALOG_CREDENTIAL_PROVIDER_IDS)
+    if unsupported:
+        raise ValueError(
+            f"{name} supports only authenticated catalog providers "
+            f"{sorted(_PLATFORM_CATALOG_CREDENTIAL_PROVIDER_IDS)}; got {unsupported}"
+        )
+    return frozenset(providers)
 
 
 def _positive_finite_float_env(name: str, default: str) -> float:
@@ -327,6 +371,10 @@ LLM_RATE_LIMIT_RPM_PER_USER = int(os.getenv("LLM_RATE_LIMIT_RPM_PER_USER", "0"))
 HEAVY_ROUTE_RATE_LIMIT_RPM = int(os.getenv("AGENTFLOW_HEAVY_ROUTE_RPM", "30"))
 
 # ============ PER-TENANT LLM BUDGET ============
+_chat_budget_enforcement = os.getenv("AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", "false")
+if _chat_budget_enforcement not in {"true", "false"}:
+    raise ValueError("AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED must be true or false")
+AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED = _chat_budget_enforcement == "true"
 LLM_BUDGET_PER_TENANT = _positive_finite_float_env("LLM_BUDGET_PER_TENANT", "100.0")
 LLM_BUDGET_PER_USER = _positive_finite_float_env("LLM_BUDGET_PER_USER", str(LLM_BUDGET_PER_TENANT))
 LLM_BUDGET_PER_USER_ENABLED_DEFAULT = os.getenv("LLM_BUDGET_PER_USER_ENABLED_DEFAULT", "true").strip().lower() in {
@@ -372,6 +420,10 @@ MODEL_CATALOG_AUTO_REFRESH = os.getenv("MODEL_CATALOG_AUTO_REFRESH", "true").str
 }
 MODEL_CATALOG_REFRESH_INTERVAL_SECONDS = _positive_int_env("MODEL_CATALOG_REFRESH_INTERVAL_SECONDS", "21600")
 MODEL_CATALOG_REPLICA_SYNC_INTERVAL_SECONDS = _positive_int_env("MODEL_CATALOG_REPLICA_SYNC_INTERVAL_SECONDS", "30")
+# Expand/contract activation boundary. Keep every deployment on schema 7 until
+# all serving replicas report schema-8 reader support; setting this to 8 is a
+# separately authorized rollout action.
+MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION = _model_catalog_snapshot_write_schema_version_env()
 # LiteLLM is a compatibility adapter for provider-rate-card facts, not the
 # accounting authority. Keep this enabled so unsupported LiteLLM model IDs can
 # still be priced by code paths that consume ``litellm.model_cost``.
@@ -383,6 +435,7 @@ MODEL_CATALOG_LITELLM_PROJECTION_ENABLED = os.getenv(
 AGENTFLOW_CONTROL_DATABASE_URL = os.getenv("AGENTFLOW_CONTROL_DATABASE_URL", "").strip()
 AGENTFLOW_INSTALLATION_ID = _installation_id_env(AGENTFLOW_CONTROL_DATABASE_URL)
 AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS = _platform_standard_list_pricing_providers()
+AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS = _platform_catalog_credential_providers()
 AGENTFLOW_RUNTIME_DIR = os.getenv("AGENTFLOW_RUNTIME_DIR", "/tmp/agentflow").strip() or "/tmp/agentflow"
 MODEL_CATALOG_SNAPSHOT_PATH = os.getenv(
     "MODEL_CATALOG_SNAPSHOT_PATH", os.path.join(AGENTFLOW_RUNTIME_DIR, "model_catalog_snapshot.json")
@@ -461,6 +514,25 @@ AGENT_LAB_TRACE_PHASE_RETENTION_DAYS = _positive_int_env("AGENT_LAB_TRACE_PHASE_
 # last status write is older than this threshold.
 KB_PROCESSING_STALE_THRESHOLD_SECONDS = _positive_int_env("KB_PROCESSING_STALE_THRESHOLD_SECONDS", "1800")
 DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-small"
+
+
+# Operational containment for both memory and Wiki maintenance. This does not
+# disable interactive memory reads/writes or provider accounting settlement.
+def _sleep_time_switch(name: str) -> bool:
+    value = os.getenv(name, "false")
+    if value not in {"true", "false"}:
+        raise ValueError(f"{name} must be exactly true or false")
+    return value == "true"
+
+
+AGENTFLOW_SLEEP_TIME_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME_ENABLED")
+# Resume newly active conversations separately from the historical recovery scan.
+AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED")
+# Evidence-based reconciliation of interrupted maintenance claims. It makes no
+# provider call and can never complete an interval whose call is not shown to
+# have settled, so it is independent of the two spend switches above; it still
+# fails closed so a rollout can enable claim repair deliberately.
+AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED")
 DEFAULT_CHUNK_CONTEXT_MODEL = None
 DEFAULT_ENABLE_SEMANTIC_CACHE = True
 REDIS_URL: str | None = os.getenv("REDIS_URL")
@@ -707,7 +779,6 @@ class Settings(BaseSettings):
     SLACK_SOCKET_MODE_CONCURRENCY: int = 8
     SLACK_SOCKET_MODE_RECONNECT_DELAY_SECONDS: int = 30
     SLACK_SOCKET_MODE_TENANT_DISCOVERY_INTERVAL_SECONDS: int = 60
-    SLACK_FILE_MAX_BYTES: int = 5 * 1024 * 1024
     SLACK_BROAD_MENTION_POLICY: str = "block"
     SLACK_BOT_SCOPES: str = (
         "app_mentions:read,assistant:write,channels:history,channels:read,chat:write,files:read,"
@@ -861,6 +932,7 @@ __all__ = [
     "LLM_RATE_LIMIT_RPM_PER_USER",
     "LLM_BUDGET_RESERVATION_USD",
     "LLM_BUDGET_PER_USER_ENABLED_DEFAULT",
+    "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED",
     "AGENTFLOW_BUDGET_STATEMENT_TIMEOUT_MS",
     "AGENTFLOW_BUDGET_GRANT_RETENTION_DAYS",
     "AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS",
@@ -954,8 +1026,10 @@ __all__ = [
     "AGENTFLOW_RUNTIME_DIR",
     "AGENTFLOW_CONTROL_DATABASE_URL",
     "AGENTFLOW_INSTALLATION_ID",
+    "AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS",
     "AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS",
     "MODEL_CATALOG_SNAPSHOT_PATH",
+    "MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION",
     "MODEL_CATALOG_LITELLM_PROJECTION_ENABLED",
     "MODEL_CATALOG_REPLICA_SYNC_INTERVAL_SECONDS",
     "AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED",
@@ -982,6 +1056,7 @@ __all__ = [
     # Settings instance
     "local_development_features_enabled",
     "platform_provider_pricing_authorization",
+    "platform_provider_defaults_to_code_prices",
     "production_like_environment",
     "settings",
 ]
