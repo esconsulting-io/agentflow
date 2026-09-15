@@ -1092,6 +1092,83 @@ async def test_prepare_request_context_applies_sub_agent_static_prompt_overrides
 
 
 @pytest.mark.asyncio
+async def test_delegated_child_rebuilds_only_its_own_and_targeted_static_overrides():
+    from framework.agents.sub_agent import SubAgent
+    from framework.prompts.block_registry import prompt_block_registry, static_block
+
+    snapshot = dict(prompt_block_registry._blocks)
+    try:
+        prompt_block_registry._blocks = {}
+        static_block("parent_private", "Code parent default.")
+        static_block("child_private", "Code child default.")
+        static_block("child_targeted", "Code targeted default.")
+        parent_row = {
+            "name": "parent_private",
+            "type": "static",
+            "enabled": True,
+            "owner_agent_id": "parent-agent-id",
+            "agents": [],
+            "body": "PARENT_PRIVATE_SENTINEL",
+            "message": "system",
+            "scope": "conversation",
+            "tags": [],
+        }
+        child_row = {
+            "name": "child_private",
+            "type": "static",
+            "enabled": True,
+            "owner_agent_id": "child-agent-id",
+            "agents": [],
+            "body": "CHILD_PRIVATE_SENTINEL",
+            "message": "system",
+            "scope": "conversation",
+            "tags": [],
+        }
+        child_targeted_row = {
+            "name": "child_targeted",
+            "type": "static",
+            "enabled": True,
+            "owner_agent_id": None,
+            "agents": ["ChildAgent"],
+            "body": "CHILD_TARGETED_SENTINEL",
+            "message": "system",
+            "scope": "conversation",
+            "tags": [],
+        }
+        parent_context = RuntimeContext(
+            agent_invocation_mode=AgentInvocationMode.DIRECT,
+            prompt_configs={
+                "child-agent-id": {
+                    "block_ids": ["parent_private", "child_private", "child_targeted"],
+                }
+            },
+            prompt_block_overrides={
+                "parent_private": {**parent_row, "content": parent_row["body"]},
+            },
+            db_prompt_block_rows=[parent_row, child_row, child_targeted_row],
+        )
+
+        delegated_context = parent_context.for_child_agent()
+        assert delegated_context.prompt_block_overrides == {}
+
+        child = SubAgent(name="ChildAgent")
+        child._db_agent_id = "child-agent-id"
+        prepared = await child._prepare_request_context(
+            delegated_context,
+            ExecutionContext(call_id="child-call", parent_call_id="parent-call"),
+        )
+        content = child._build_system_messages(request_context=prepared)[0]["content"]
+    finally:
+        prompt_block_registry._blocks = snapshot
+
+    assert "CHILD_PRIVATE_SENTINEL" in content
+    assert "CHILD_TARGETED_SENTINEL" in content
+    assert "PARENT_PRIVATE_SENTINEL" not in content
+    assert "Code child default." not in content
+    assert "Code targeted default." not in content
+
+
+@pytest.mark.asyncio
 async def test_prepare_request_context_applies_disabled_sub_agent_static_prompt_override(monkeypatch):
     from framework.prompts.block_registry import prompt_block_registry, static_block
 
