@@ -1,6 +1,8 @@
 """Process-owned admission pool and read-only resolution of enrolled authority."""
 
+import asyncio
 from datetime import datetime
+import time
 from typing import Any
 
 import sqlalchemy as sa
@@ -11,9 +13,29 @@ from framework.budget.funder_authority import AuthorityUnavailable, FunderFence,
 from framework.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row, require_tenant
 from framework.budget.identity import BudgetPeriod, TenantShardIdentity, canonical_budget_subject_key
 from framework.database.connection import get_current_tenant
+from framework.logging.enhanced_logger import get_logger
 
 _authority: FunderRedisAuthority | None = None
 _pool_owner: Any = None
+_reconnect_lock = asyncio.Lock()
+_reconnect_after = 0.0
+
+
+async def recover_runtime_authority() -> FunderRedisAuthority:
+    """Bound reconnect attempts after a non-enforcing startup failure.
+
+    Requests do not queue behind a slow connection attempt. The next request
+    after cooldown retries; normal initialized calls do no network I/O here.
+    """
+    global _reconnect_after
+    if _authority is not None:
+        return _authority
+    if _reconnect_lock.locked() or time.monotonic() < _reconnect_after:
+        return runtime_authority()
+    async with _reconnect_lock:
+        _reconnect_after = time.monotonic() + 30
+        await start_funder_runtime()
+    return runtime_authority()
 
 
 class AuthorityNotEnrolled(AuthorityUnavailable):
@@ -30,13 +52,33 @@ async def start_funder_runtime() -> None:
     global _authority, _pool_owner
     if _authority is not None or _pool_owner is not None:
         raise RuntimeError("Funder admission pool already has a lifecycle owner")
-    if not config.REDIS_URL:
-        raise AuthorityUnavailable("Redis admission requires REDIS_URL")
-    owner = FunderRedisAuthority.connect(
-        config.REDIS_URL, max_connections=config.AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS
+    log_data = {"chat_budget_enforcement_enabled": config.AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED}
+    get_logger().info(
+        "Chat budget enforcement configuration loaded; budget readiness is checked separately",
+        event="chat_budget_enforcement_configured",
+        data=log_data,
     )
-    _authority = await owner.__aenter__()
-    _pool_owner = owner
+    try:
+        if not config.REDIS_URL:
+            raise AuthorityUnavailable("Redis admission requires REDIS_URL")
+        owner = FunderRedisAuthority.connect(
+            config.REDIS_URL, max_connections=config.AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS
+        )
+        _authority = await owner.__aenter__()
+        _pool_owner = owner
+        get_logger().info(
+            "Budget Redis connection ready; tenant enrollment is checked separately",
+            event="chat_budget_runtime_ready",
+            data={**log_data, "redis_ready": True},
+        )
+    except AuthorityUnavailable:
+        get_logger().warning(
+            "Budget Redis startup unavailable",
+            event="chat_budget_runtime_unavailable",
+            data={**log_data, "redis_ready": False},
+        )
+        if config.AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED:
+            raise
 
 
 async def close_funder_runtime() -> None:

@@ -105,6 +105,12 @@ before provider I/O and is distinct from both the authenticated actor and the bu
 accounts use their HQ pool by default; an account uses its own fund only when independent mode is explicitly set for
 that account.
 
+## User budget limit
+
+An additional monthly admission limit for the initiating human. Both the funder's available budget and the user's
+limit must admit the request. A user limit does not create another funder or duplicate a provider charge; historical
+user spend and outstanding attempts count toward it even when the user's calls have different attribution scopes.
+
 ## Budget actor
 
 The authenticated human, machine, service, or administrator that initiated an operation. Actor identity comes from

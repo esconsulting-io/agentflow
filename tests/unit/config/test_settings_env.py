@@ -13,6 +13,29 @@ _SLEEP_TIME_SETTINGS = (
 )
 
 
+@pytest.mark.parametrize("value, expected", [(None, "False"), ("false", "False"), ("true", "True"), ("invalid", None)])
+def test_chat_budget_enforcement_requires_explicit_opt_in(value, expected):
+    environment = os.environ.copy()
+    name = "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED"
+    environment.pop(name, None)
+    if value is not None:
+        environment[name] = value
+    result = subprocess.run(
+        [sys.executable, "-c", f"from config import settings; print(settings.{name})"],
+        cwd=Path(__file__).parents[3],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if expected is None:
+        assert result.returncode != 0
+        assert f"{name} must be true or false" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip().splitlines()[-1] == expected
+
+
 def _read_sleep_time_settings(**overrides: str) -> subprocess.CompletedProcess[str]:
     environment = os.environ.copy()
     for setting_name in _SLEEP_TIME_SETTINGS:

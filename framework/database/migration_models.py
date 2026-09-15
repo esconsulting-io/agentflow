@@ -90,6 +90,13 @@ provider_attempt_evidence = sa.Table(
         "budget_period_start",
         "attempt_id",
     ),
+    Index(
+        "provider_attempt_human_budget_idx",
+        "tenant_name",
+        "budget_period_start",
+        sa.text("(evidence #>> '{dispatch_evidence,funding,user_id}')"),
+        postgresql_where=sa.text("evidence #>> '{dispatch_evidence,funding,principal_type}'='human'"),
+    ),
 )
 provider_attempt_transitions = sa.Table(
     "provider_attempt_transitions",
@@ -3748,6 +3755,26 @@ class LLMUsageEvent(Base):
     price_snapshot_digest = Column(Text, nullable=True)
 
     __table_args__ = (
+        Index(
+            "llm_usage_events_attempt_idx",
+            "provider_attempt_id",
+            postgresql_where=sa.text("provider_attempt_id IS NOT NULL"),
+        ),
+        Index(
+            "llm_usage_events_legacy_month_idx",
+            "tenant_name",
+            sa.text("(coalesce(budget_period_start, date_trunc('month', created_at AT TIME ZONE 'UTC')::date))"),
+            "budget_subject_key",
+            postgresql_include=[
+                "id",
+                "total_cost_usd",
+                "provider_attempt_id",
+                "budget_period_start",
+                "created_at",
+                "user_id",
+                "principal_type",
+            ],
+        ),
         ForeignKeyConstraint(
             ["budget_period_start", "budget_operation_id"],
             ["budget_operations.period_start", "budget_operations.operation_id"],
@@ -4005,6 +4032,27 @@ class TenantMonthSpend(Base):
             name="check_tenant_month_spend_total_cost_non_negative",
         ),
     )
+
+
+class LegacyUsageOutboxArchive(Base):
+    """Historical receipts excluded from accounting by migration 0230, not replayable jobs."""
+
+    __tablename__ = "legacy_usage_outbox_archive"
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
+    archived_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    source_row = Column(JSONB, nullable=False)
+
+
+class LegacyEstimateConflictArchive(Base):
+    """Fixed historical synthetic-estimate conflicts; evidence only, never replayed."""
+
+    __tablename__ = "legacy_estimate_conflict_archive"
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
+    archived_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    source_row = Column(JSONB, nullable=False)
+    durable_row = Column(JSONB, nullable=False)
 
 
 class PersistenceOutbox(Base):

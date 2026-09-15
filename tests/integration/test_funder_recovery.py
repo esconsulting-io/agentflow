@@ -192,8 +192,28 @@ async def test_committed_outcome_reaches_redis_once_and_rebuild_preserves_unknow
 
 
 @asynccontextmanager
-async def recovery_stack(monkeypatch):
-    async with isolated_attempts(monkeypatch, pool_size=2) as (sessions, database):
+async def recovery_stack(monkeypatch, *, user_cap=None, legacy_cutoff=True):
+    async with isolated_attempts(monkeypatch, pool_size=2, legacy_cutoff=legacy_cutoff) as (sessions, database):
+        from framework.budget.policy import BudgetPolicyDocument
+        from framework.budget.policy_store import ensure_budget_policy_in_session
+        from framework.database.migration_models import BudgetPolicyActive, BudgetPolicyVersion, UserBudgetConfig
+
+        async with database.begin() as connection:
+            for table in (BudgetPolicyVersion.__table__, BudgetPolicyActive.__table__, UserBudgetConfig.__table__):
+                await connection.run_sync(lambda sync, table=table: table.create(sync))
+        async with sessions() as session:
+            await ensure_budget_policy_in_session(
+                session,
+                policy_id="default",
+                default_document=BudgetPolicyDocument(
+                    monthly_cap_usd=Decimal("1000"),
+                    user_budget_enabled=user_cap is not None,
+                    user_monthly_cap_usd=Decimal("100") if user_cap is not None else None,
+                ),
+            )
+            if user_cap is not None:
+                await session.execute(sa.insert(UserBudgetConfig).values(user_id="qa", monthly_budget_usd=user_cap))
+            await session.commit()
         context = scope(uuid.uuid4().hex, independent=True)
         fence = FunderFence(
             TenantShardIdentity.from_tenant_database(environment="test", tenant_database="es268-disposable"),

@@ -21,8 +21,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 @asynccontextmanager
-async def cutover_stack(monkeypatch):
-    async with isolated_attempts(monkeypatch) as (sessions, database):
+async def cutover_stack(monkeypatch, *, user_cap=None, legacy_cutoff=True):
+    async with isolated_attempts(monkeypatch, legacy_cutoff=legacy_cutoff) as (sessions, database):
         from framework.budget.policy import BudgetPolicyDocument
         from framework.budget.policy_store import ensure_budget_policy_in_session
 
@@ -31,7 +31,13 @@ async def cutover_stack(monkeypatch):
                 await conn.run_sync(lambda sync, table=table: table.create(sync))
         async with sessions() as session:
             await ensure_budget_policy_in_session(
-                session, policy_id="default", default_document=BudgetPolicyDocument(monthly_cap_usd=Decimal("100"))
+                session,
+                policy_id="default",
+                default_document=BudgetPolicyDocument(
+                    monthly_cap_usd=Decimal("100"),
+                    user_budget_enabled=user_cap is not None,
+                    user_monthly_cap_usd=user_cap,
+                ),
             )
             await session.commit()
         context = scope(uuid.uuid4().hex, independent=True)
@@ -52,7 +58,7 @@ async def cutover_stack(monkeypatch):
                     await authority.redis.delete(*keys)
 
 
-async def historical_event(sessions, fence, amount):
+async def historical_event(sessions, fence, amount, *, user_id=None):
     from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 
     charge = ExecutionCharge(
@@ -75,7 +81,8 @@ async def historical_event(sessions, fence, amount):
             sa.insert(LLMUsageEvent)
             .values(
                 tenant_name="es268-disposable",
-                principal_type="system",
+                principal_type="human" if user_id is not None else "system",
+                user_id=user_id,
                 provider="openai",
                 model_name="old-model",
                 pricing_version="historical",
@@ -102,7 +109,6 @@ async def historical_event(sessions, fence, amount):
 @pytest.mark.parametrize(
     "guardrails",
     [
-        {"user_budget_enabled": True, "user_monthly_cap_usd": "10"},
         {"counter_rules": {"team": {"counter_kind": "team", "selector": {"team_id": "qa"}, "monthly_cap_usd": "10"}}},
     ],
 )

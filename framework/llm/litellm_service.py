@@ -2154,8 +2154,8 @@ def _user_budget_key(tenant_id: str, user_id: str) -> str:
 class BudgetEnforcementUnavailable(RuntimeError):
     """Raised when budget enforcement cannot run because Redis is not configured.
 
-    Budget enforcement is fail-closed by design: without the shared Redis
-    reservation store, no LLM or embedding request may dispatch. Inherits from
+    Enabled budget enforcement is fail-closed: without the shared Redis
+    reservation store, enforced LLM and embedding requests cannot dispatch. Inherits from
     :class:`RuntimeError` so call sites that catch ``RuntimeError`` keep
     working. The FastAPI handler in ``app/asgi.py`` maps this to an actionable
     503 instead of a generic 500.
@@ -4366,19 +4366,40 @@ async def arm_provider_dispatch_accounting(
     )
     admission_fence = None
     admission_authority = None
+    enforce_budget = operation != "chat_completion" or config_settings.AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED
+    budget_log_data = {
+        "tenant_id": tenant_id,
+        "usage_event_key": usage_event_key,
+        "operation": operation,
+        "chat_budget_enforcement_enabled": config_settings.AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED,
+        "enforced": enforce_budget,
+    }
+    logger.info(
+        "Provider budget admission started",
+        event="chat_budget_admission_started",
+        data=budget_log_data,
+    )
+    from framework.budget.funder_admission import log_unenforced_budget
     from framework.budget.funder_authority import AuthorityUnavailable
-    from framework.budget.funder_runtime import load_runtime_fence, runtime_authority
+    from framework.budget.funder_runtime import load_runtime_fence, recover_runtime_authority, runtime_authority
     from framework.database.connection import get_async_session
 
     try:
-        admission_authority = runtime_authority()
+        admission_authority = runtime_authority() if enforce_budget else await recover_runtime_authority()
         if funding.context is None:
             raise AuthorityUnavailable("Redis admission requires a trusted funding context")
         admission_fence = await load_runtime_fence(
             get_async_session, context=funding.context, instant=funding.captured_at
         )
     except AuthorityUnavailable as exc:
-        raise BudgetEnforcementUnavailable(str(exc)) from exc
+        if enforce_budget:
+            logger.warning(
+                "Provider budget admission blocked",
+                event="chat_budget_admission_blocked",
+                data={**budget_log_data, "reason": str(exc)},
+            )
+            raise BudgetEnforcementUnavailable(str(exc)) from exc
+        log_unenforced_budget(tenant_id=tenant_id, reason=str(exc))
     reservations = _budget_reservation_identities(budget_reservations)
     if config_settings.AGENTFLOW_CONTROL_DATABASE_URL and charge_plan is None:
         raise LLMUsageAccountingError("Provider dispatch evidence requires a captured charge plan")
@@ -4464,7 +4485,15 @@ async def arm_provider_dispatch_accounting(
             )
             reservation_ceiling = canonical_decimal(price_snapshot.ceiling_usd)
         except AuthorityUnavailable as exc:
-            raise BudgetEnforcementUnavailable(str(exc)) from exc
+            if enforce_budget:
+                logger.warning(
+                    "Provider budget admission blocked",
+                    event="chat_budget_admission_blocked",
+                    data={**budget_log_data, "reason": str(exc)},
+                )
+                raise BudgetEnforcementUnavailable(str(exc)) from exc
+            log_unenforced_budget(tenant_id=tenant_id, reason=str(exc))
+            admission_fence = None
     release_payload = (
         {
             "usage_event_key": usage_event_key,
@@ -4479,9 +4508,10 @@ async def arm_provider_dispatch_accounting(
         tenant_id=tenant_id,
         usage_event_key=usage_event_key,
         budget_reservation_release=release_payload,
-        dispatchable=admission_fence is None,
+        dispatchable=False,
         dispatch_evidence={
             "funding": funding.model_dump(mode="json", by_alias=True),
+            "budget_enforcement_enabled": enforce_budget,
             "provider": provider,
             "model_name": canonical_model,
             "requested_model_name": canonical_requested_model or canonical_model,
@@ -4511,11 +4541,37 @@ async def arm_provider_dispatch_accounting(
         if attempt is None or admission_authority is None:
             raise BudgetEnforcementUnavailable("Provider attempt was not durably prepared for admission")
         try:
-            await admit_prepared_attempt(get_async_session, admission_authority, attempt, admission_fence)
+            if enforce_budget:
+                await admit_prepared_attempt(get_async_session, admission_authority, attempt, admission_fence)
+            else:
+                await admit_prepared_attempt(
+                    get_async_session, admission_authority, attempt, admission_fence, enforce=False
+                )
         except ReservationDenied as exc:
+            logger.warning(
+                "Provider budget admission blocked",
+                event="chat_budget_admission_blocked",
+                data={**budget_log_data, "attempt_id": attempt.attempt_id, "reason": str(exc)},
+            )
             raise BudgetLimitReached() from exc
         except AuthorityUnavailable as exc:
+            logger.warning(
+                "Provider budget admission blocked",
+                event="chat_budget_admission_blocked",
+                data={**budget_log_data, "attempt_id": attempt.attempt_id, "reason": str(exc)},
+            )
             raise BudgetEnforcementUnavailable(str(exc)) from exc
+    elif not enforce_budget:
+        from framework.budget.funder_admission import claim_unenforced_attempt
+
+        if attempt is None:
+            raise LLMUsageAccountingError("Provider attempt was not durably prepared")
+        await claim_unenforced_attempt(get_async_session, attempt)
+    logger.info(
+        "Provider budget admission permitted dispatch; provider completion is not yet confirmed",
+        event="chat_budget_dispatch_permitted",
+        data={**budget_log_data, "attempt_id": attempt.attempt_id if attempt else None},
+    )
     if attempt is not None and budget_reservations is not None:
         budget_reservations.release_delegated = True
     return attempt

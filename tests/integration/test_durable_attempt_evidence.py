@@ -32,7 +32,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 @asynccontextmanager
-async def isolated_attempts(monkeypatch, *, link=True, pool_size=3):
+async def isolated_attempts(monkeypatch, *, link=True, pool_size=3, legacy_cutoff=True):
     url = (os.environ.get("BUDGET_TEST_DATABASE_URL") or os.environ["DATABASE_URL"]).replace(
         "postgresql://", "postgresql+asyncpg://", 1
     )
@@ -44,6 +44,7 @@ async def isolated_attempts(monkeypatch, *, link=True, pool_size=3):
     )
     async with engine.begin() as conn:
         await conn.execute(sa.text(f'CREATE SCHEMA "{schema}"'))
+        await conn.execute(sa.text("CREATE TABLE tenant_config(id UUID PRIMARY KEY, monthly_budget_usd NUMERIC(10,2))"))
         await conn.execute(
             sa.text(
                 "CREATE TABLE budget_operations(period_start DATE, operation_id UUID, "
@@ -88,6 +89,14 @@ async def isolated_attempts(monkeypatch, *, link=True, pool_size=3):
                 cutover_migration.upgrade()
 
         await conn.run_sync(upgrade_cutover)
+        if legacy_cutoff:
+            cutoff_migration = importlib.import_module("migrations.versions.0231_legacy_attempt_cutoff")
+
+            def upgrade_cutoff(sync):
+                with Operations.context(MigrationContext.configure(sync)):
+                    cutoff_migration.upgrade()
+
+            await conn.run_sync(upgrade_cutoff)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
 
     original_get_or_create = connection._tenant_database_registry.get_or_create
