@@ -9,16 +9,42 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+import os
 from typing import Any, Literal, cast
 
 from framework.plugins.contracts import ScopeRef
 
 KnowledgeBaseScopeRelation = Literal["unknown", "local", "inherited", "out_of_scope"]
 KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY = "knowledge_base_scope"
+KNOWLEDGE_BASE_SCOPE_ENFORCEMENT_ENV = "AGENTFLOW_KB_SCOPE_ENFORCEMENT"
+KnowledgeBaseScopeEnforcementMode = Literal["compatible", "strict_creation", "strict"]
+_SCOPE_ENFORCEMENT_MODES = frozenset({"compatible", "strict_creation", "strict"})
 
 
 class KnowledgeBaseOwnerError(ValueError):
     """Persisted or resolved ownership data is incomplete or inconsistent."""
+
+
+class KnowledgeBaseScopeEnforcementError(RuntimeError):
+    """The configured KB rollout phase is invalid and access must fail closed."""
+
+
+def knowledge_base_scope_enforcement_mode() -> KnowledgeBaseScopeEnforcementMode:
+    """Return the rollout phase shared by HTTP requests and background workers."""
+    mode = os.getenv(KNOWLEDGE_BASE_SCOPE_ENFORCEMENT_ENV, "compatible").strip().lower()
+    if mode not in _SCOPE_ENFORCEMENT_MODES:
+        raise KnowledgeBaseScopeEnforcementError(
+            f"{KNOWLEDGE_BASE_SCOPE_ENFORCEMENT_ENV} must be compatible, strict_creation, or strict"
+        )
+    return cast(KnowledgeBaseScopeEnforcementMode, mode)
+
+
+def strict_knowledge_base_creation_enabled() -> bool:
+    return knowledge_base_scope_enforcement_mode() in {"strict_creation", "strict"}
+
+
+def strict_knowledge_base_reads_enabled() -> bool:
+    return knowledge_base_scope_enforcement_mode() == "strict"
 
 
 def owner_scope_from_columns(
@@ -217,10 +243,16 @@ def _optional_exact_id_set(value: object, field_name: str) -> frozenset[str] | N
 
 __all__ = [
     "KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY",
+    "KNOWLEDGE_BASE_SCOPE_ENFORCEMENT_ENV",
     "KnowledgeBaseOwnerError",
     "KnowledgeBaseScopeAuthority",
+    "KnowledgeBaseScopeEnforcementError",
+    "KnowledgeBaseScopeEnforcementMode",
     "KnowledgeBaseScopeProjection",
     "KnowledgeBaseScopeRelation",
+    "knowledge_base_scope_enforcement_mode",
     "owner_scope_from_columns",
     "scope_refs_from_runtime_path",
+    "strict_knowledge_base_creation_enabled",
+    "strict_knowledge_base_reads_enabled",
 ]

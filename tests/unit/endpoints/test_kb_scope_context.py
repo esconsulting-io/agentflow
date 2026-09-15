@@ -266,6 +266,43 @@ async def test_runtime_scope_can_become_creation_owner_without_admin_check(
     require_admin.assert_not_awaited()
 
 
+async def test_strict_mode_rejects_missing_scope_for_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", "strict")
+    monkeypatch.setattr(scope_context_module, "has_runtime_scope_context", lambda _principal: False)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await resolve_knowledge_base_scope_context(_request(), SimpleNamespace())
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == "Knowledge-base scope selection is required."
+
+
+async def test_strict_creation_mode_rejects_only_missing_creation_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", "strict_creation")
+    monkeypatch.setattr(scope_context_module, "has_runtime_scope_context", lambda _principal: False)
+    principal = SimpleNamespace()
+
+    read_context = await resolve_knowledge_base_scope_context(_request(), principal)
+    assert read_context.authority is None
+
+    with pytest.raises(HTTPException) as exc_info:
+        await knowledge_base_creation_scope_path(_request(), principal)
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == "Knowledge-base scope selection is required."
+
+
+async def test_invalid_scope_enforcement_mode_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", "strcit")
+    monkeypatch.setattr(scope_context_module, "has_runtime_scope_context", lambda _principal: False)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await resolve_knowledge_base_scope_context(_request(), SimpleNamespace())
+
+    assert exc_info.value.status_code == 503
+    assert "is invalid" in exc_info.value.detail
+
+
 def _binding(resource_id: str, scope: ScopeRef | None = None) -> ScopedResourceBinding:
     owner = scope or _path()[2]
     return ScopedResourceBinding(

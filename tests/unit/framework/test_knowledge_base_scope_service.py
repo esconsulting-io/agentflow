@@ -5,7 +5,10 @@ import pytest
 from framework.context.tool_context import clear_context, set_knowledge_base_scope
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.plugins.contracts import ScopeRef
-from framework.services.knowledge_base_scope_service import runtime_knowledge_base_assignment_authorizer
+from framework.services.knowledge_base_scope_service import (
+    runtime_knowledge_base_assignment_authorizer,
+    runtime_visible_knowledge_base_scope,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -59,3 +62,17 @@ async def test_delegated_agent_assignments_use_shared_authority_not_root_agent_s
 
     assert authorization.readable_ids == frozenset({HQ_KB, ACCOUNT_KB})
     assert authorization.manageable_ids == frozenset({ACCOUNT_KB})
+
+
+@pytest.mark.asyncio
+async def test_strict_worker_without_saved_scope_denies_every_knowledge_base(monkeypatch) -> None:
+    monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", "strict")
+    clear_context()
+
+    authorizer = await runtime_knowledge_base_assignment_authorizer()
+    assert authorizer is not None
+    authorization = await authorizer([HQ_KB, ACCOUNT_KB])
+
+    assert authorization.readable_ids == frozenset()
+    assert authorization.manageable_ids == frozenset()
+    assert await runtime_visible_knowledge_base_scope([HQ_KB, ACCOUNT_KB]) == []

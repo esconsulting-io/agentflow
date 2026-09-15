@@ -10,7 +10,7 @@ import sqlalchemy as sa
 from framework.context.tool_context import get_knowledge_base_scope
 from framework.database.connection import get_database
 from framework.database.migration_models import KnowledgeBaseModel
-from framework.knowledge.scope_policy import owner_scope_from_columns
+from framework.knowledge.scope_policy import owner_scope_from_columns, strict_knowledge_base_reads_enabled
 from framework.services.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorization,
     KnowledgeBaseAssignmentAuthorizer,
@@ -21,7 +21,17 @@ async def runtime_knowledge_base_assignment_authorizer() -> KnowledgeBaseAssignm
     """Build an authorizer only when an explicit execution authority exists."""
     projection = get_knowledge_base_scope()
     if projection is None:
-        return None
+        if not strict_knowledge_base_reads_enabled():
+            return None
+
+        async def deny_all(
+            kb_ids: list[str],
+            session: Any | None = None,
+        ) -> KnowledgeBaseAssignmentAuthorization:
+            del kb_ids, session
+            return KnowledgeBaseAssignmentAuthorization(frozenset(), frozenset())
+
+        return deny_all
 
     async def authorize(
         kb_ids: list[str],

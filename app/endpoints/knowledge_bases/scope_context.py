@@ -18,9 +18,13 @@ from framework.execution.scoped_runtime import (
     runtime_resource_type_is_governed,
 )
 from framework.knowledge.scope_policy import (
+    KNOWLEDGE_BASE_SCOPE_ENFORCEMENT_ENV,
     KnowledgeBaseScopeAuthority,
+    KnowledgeBaseScopeEnforcementError,
     KnowledgeBaseScopeProjection,
     scope_refs_from_runtime_path,
+    strict_knowledge_base_creation_enabled,
+    strict_knowledge_base_reads_enabled,
 )
 from framework.plugins.contracts import ScopeRef
 from framework.services.scoped_config_effective_service import compute_effective_resource_bindings
@@ -29,6 +33,18 @@ from framework.services.scoped_resource_binding_service import ScopedResourceBin
 _REQUEST_STATE_KEY = "_knowledge_base_scope_context"
 _REQUEST_STATE_LOCK_KEY = "_knowledge_base_scope_context_lock"
 _SCOPE_PATH_HEADER = "x-agentflow-scope-path"
+
+
+def _require_selected_scope(*, creation: bool) -> None:
+    try:
+        required = strict_knowledge_base_creation_enabled() if creation else strict_knowledge_base_reads_enabled()
+    except KnowledgeBaseScopeEnforcementError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"{KNOWLEDGE_BASE_SCOPE_ENFORCEMENT_ENV} is invalid; knowledge-base access is unavailable.",
+        ) from exc
+    if required:
+        raise HTTPException(status_code=403, detail="Knowledge-base scope selection is required.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +142,7 @@ async def knowledge_base_creation_scope_path(
         return await selected_knowledge_base_scope_path(request, current_user)
     selected = selected_scope_from_headers(request)
     if selected is None:
+        _require_selected_scope(creation=True)
         return None
     await require_tenant_admin_principal(
         current_user,
@@ -176,8 +193,9 @@ async def resolve_knowledge_base_scope_context(
         else:
             path = await selected_knowledge_base_scope_path(request, current_user)
             if path is None:
-                # Compatibility mode for unscoped callers. Strict rollout later
-                # requires an explicit product selection as well.
+                _require_selected_scope(creation=False)
+                # Explicit compatibility phase for clients released before
+                # scope selection became mandatory.
                 context = KnowledgeBaseScopeContext(authority=None)
             else:
                 path_bindings = await ScopedResourceBindingService().list_bindings_for_path(

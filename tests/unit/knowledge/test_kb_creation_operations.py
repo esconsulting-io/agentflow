@@ -240,6 +240,30 @@ async def test_retry_respects_tenant_active_operation_budget(monkeypatch) -> Non
     assert session.added == []
 
 
+async def test_strict_creation_rejects_retry_of_ownerless_legacy_operation(monkeypatch) -> None:
+    operation = _operation(status="failed_clean", terminal_intent="failed")
+    operation.runtime_context = {"version": 1}
+    operation.retention_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    attempt = _attempt(status="failed_clean")
+    session = _Session()
+    monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", "strict_creation")
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+    monkeypatch.setattr(creation, "_load_operation", AsyncMock(return_value=operation))
+    monkeypatch.setattr(creation, "_latest_attempt", AsyncMock(return_value=attempt))
+    monkeypatch.setattr(creation, "_action_was_replayed", AsyncMock(return_value=False))
+
+    with pytest.raises(creation.CreationConflictError, match="Retry requires a scoped"):
+        await creation.retry_operation(
+            str(operation.id),
+            "tenant-1",
+            "user-1",
+            operation.version,
+            "retry-strict-ownerless",
+        )
+
+    assert session.added == []
+
+
 async def test_successful_finalization_releases_retained_inputs_without_failing_on_delayed_cleanup(monkeypatch) -> None:
     from framework.knowledge import creation_runtime, knowledge_base
     from framework.prompts import block_registry

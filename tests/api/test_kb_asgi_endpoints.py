@@ -1542,6 +1542,37 @@ async def test_selected_account_catalog_excludes_ownerless_legacy_knowledge_base
         app.dependency_overrides.pop(get_current_user, None)
 
 
+async def test_strict_scope_catalog_cannot_be_bypassed_by_omitting_headers(
+    monkeypatch: pytest.MonkeyPatch,
+    admin_user: AuthenticatedPrincipal,
+) -> None:
+    """Dropping the browser selection must not restore tenant-wide KB reads."""
+    sibling = FakeKnowledgeBaseRecord(
+        id=str(uuid4()),
+        name="Airport-only policy",
+        description="SIBLING_SCOPE_SECRET",
+        is_public=True,
+        owner_provider="xplor",
+        owner_scope_type="account",
+        owner_scope_id="airport",
+    )
+    fake_db = FakeDatabase(records=[sibling], agent_rows=[])
+    monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", "strict")
+    monkeypatch.setattr(list_get_endpoints, "get_database", AsyncMock(return_value=fake_db))
+
+    try:
+        _set_dependency_override(get_current_user, admin_user)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.get("/api/v1/knowledge-bases")
+
+        assert response.status_code == 403
+        assert response.json()["detail"] == "Knowledge-base scope selection is required."
+        assert fake_db.session.statements == []
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
 @pytest.mark.parametrize(
     ("kb_key", "expected_file_count", "expected_chunk_count"),
     [

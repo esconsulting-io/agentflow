@@ -2772,11 +2772,12 @@ async def _chat_with_agent_impl(
         )
         stamp_preflight("tool_preflight_sync", step_at)
 
-        if not request.knowledge_bases and not request.stream:
-            allowed_kb_ids = await allowed_kb_ids_task
+        if not request.knowledge_bases:
             await bind_knowledge_base_scope_authority(http_request, current_user)
-            if allowed_kb_ids is not None:
-                set_knowledge_bases(allowed_kb_ids)
+            if not request.stream:
+                allowed_kb_ids = await allowed_kb_ids_task
+                if allowed_kb_ids is not None:
+                    set_knowledge_bases(allowed_kb_ids)
 
         validate_applied_chat_configuration_changes(
             request=request,
@@ -2853,7 +2854,6 @@ async def _chat_with_agent_impl(
                     background_allowed_kb_ids = allowed_kb_ids
                     if not request.knowledge_bases:
                         background_allowed_kb_ids = await allowed_kb_ids_task
-                        await bind_knowledge_base_scope_authority(http_request, current_user)
                         if background_allowed_kb_ids is not None:
                             set_knowledge_bases(background_allowed_kb_ids)
                     prepared_run = await _prepare_agent_chat_run(

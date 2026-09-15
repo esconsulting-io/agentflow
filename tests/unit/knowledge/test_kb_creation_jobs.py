@@ -273,6 +273,36 @@ def _patch_worker_happy_path(monkeypatch, tmp_path, settings: dict) -> tuple[str
     return operation_id, target_kb_id, kb, create_kwargs
 
 
+async def test_strict_creation_worker_rejects_ownerless_legacy_job(monkeypatch, tmp_path) -> None:
+    settings = {
+        "name": "Legacy KB",
+        "description": "",
+        "source_type": "file",
+        "vector_db_type": "pgvector",
+    }
+    operation_id, _target_kb_id, _kb, create_kwargs = _patch_worker_happy_path(monkeypatch, tmp_path, settings)
+    monkeypatch.setenv("AGENTFLOW_KB_SCOPE_ENFORCEMENT", "strict_creation")
+    monkeypatch.setattr(
+        creation,
+        "get_operation",
+        AsyncMock(side_effect=[{"status": "queued"}, {"status": "processing"}]),
+    )
+    monkeypatch.setattr(creation, "fail_operation", AsyncMock())
+    monkeypatch.setattr(creation, "compensate_operation", AsyncMock())
+
+    await creation.process_kb_creation_job(
+        job_id="job-ownerless-after-cutover",
+        operation_id=operation_id,
+        tenant_id="tenant-1",
+    )
+
+    assert create_kwargs == {}
+    creation.fail_operation.assert_awaited_once()
+    creation.compensate_operation.assert_awaited_once()
+    job_store.mark_failed.assert_awaited_once()
+    job_store.mark_completed.assert_not_awaited()
+
+
 async def test_worker_generates_description_for_published_kb_from_original_filenames(monkeypatch, tmp_path) -> None:
     settings = {
         "name": "Enterprise KB",

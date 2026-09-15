@@ -38,6 +38,7 @@ from framework.database.migration_models import (
     KBCreationTransitionModel,
     KnowledgeBaseModel,
 )
+from framework.knowledge.scope_policy import strict_knowledge_base_creation_enabled
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.plugins.contracts import ScopeRef
@@ -713,6 +714,11 @@ async def retry_operation(
         if await _action_was_replayed(session, operation.id, idempotency_key):
             return serialize_operation(operation, prior)
         _require_expected_version(operation, expected_version)
+        if (
+            strict_knowledge_base_creation_enabled()
+            and _knowledge_base_binding_scope(getattr(operation, "runtime_context", None)) is None
+        ):
+            raise CreationConflictError("Retry requires a scoped knowledge-base creation operation")
         if prior.status != "failed_clean" or operation.terminal_intent != "failed":
             raise CreationConflictError("Retry is not allowed until cleanup is verified")
         if operation.retention_expires_at is None or operation.retention_expires_at <= _now():
@@ -1614,6 +1620,9 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
         operation_response, settings = await lease_operation(operation_id, tenant_id, lease_token)
         lease_acquired = True
         operation, manifests = await operation_execution_context(operation_id, tenant_id)
+        owner_scope = _knowledge_base_binding_scope(getattr(operation, "runtime_context", None))
+        if strict_knowledge_base_creation_enabled() and owner_scope is None:
+            raise CreationConflictError("Creation requires a scoped knowledge-base operation")
         from framework.budget.context import BudgetContext, budget_context_scope
 
         raw_budget_context = (getattr(operation, "runtime_context", None) or {}).get("budget_context")
@@ -1673,7 +1682,7 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
         enable_llm_enrichment = create_settings.pop("enable_llm_enrichment", True)
         create_settings["source_paths"] = source_paths
         create_settings["tenant"] = tenant_id
-        create_settings["owner_scope"] = _knowledge_base_binding_scope(operation.runtime_context)
+        create_settings["owner_scope"] = owner_scope
         kb = create_kb_instance(**create_settings)
         kb._id = str(operation.target_kb_id)
         await _register_provisional_ledger(operation.id, operation_response["attempt"]["id"], operation.target_kb_id)

@@ -852,6 +852,8 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         return event_generator
 
     monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_authenticated_request)
+    bind_kb_scope = AsyncMock()
+    monkeypatch.setattr(exec_mod, "bind_knowledge_base_scope_authority", bind_kb_scope)
     monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
     monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
     monkeypatch.setattr(prep_mod, "_fetch_user_profile", _fake_fetch_user_profile)
@@ -903,6 +905,8 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     )
     event_generator = await exec_mod.chat_with_agent(request, id="AnyAgent", current_user=TEST_USER, credentials=None)
 
+    # Scope enforcement completes before the SSE generator can emit stream_accepted.
+    bind_kb_scope.assert_awaited_once()
     # Lock should be held while the stream is still in flight.
     assert release_calls == []
     assert acquire_kwargs is not None
