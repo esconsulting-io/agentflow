@@ -27,6 +27,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 async def test_admin_cap_edit_changes_real_admission_and_never_resets_existing_holds(monkeypatch):
+    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     async with recovery_stack(monkeypatch) as (sessions, database, context, _, authority):
         monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
         async with database.begin() as conn:
