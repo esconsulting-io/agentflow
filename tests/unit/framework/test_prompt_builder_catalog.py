@@ -361,7 +361,7 @@ def test_named_dynamic_block_is_available_without_inheriting_another_agents_meta
 
 
 @pytest.mark.parametrize("role", [ExecutionType.AGENT, ExecutionType.SUB_AGENT])
-def test_prospective_agent_defaults_are_the_exact_neutral_composition(role: ExecutionType) -> None:
+def test_prospective_agent_defaults_include_user_created_agent_context(role: ExecutionType) -> None:
     catalog = build_prompt_block_catalog(
         agent_name="__prospective_agent__",
         role=role,
@@ -372,7 +372,7 @@ def test_prospective_agent_defaults_are_the_exact_neutral_composition(role: Exec
     assert optional_context <= available_ids
     assert "about_user" not in available_ids
     # ``default_enabled: false`` blocks stay catalog-visible but are excluded
-    # from the neutral composition.
+    # from the default composition.
     assert "error_handling" in available_ids
     assert next(item.label for item in catalog if item.id == "data_provenance") == "Data Provenance"
     assert default_prompt_block_ids(catalog, agent_name="__prospective_agent__") == [
@@ -388,6 +388,7 @@ def test_prospective_agent_defaults_are_the_exact_neutral_composition(role: Exec
         "available_artifacts",
         "available_skills",
         "available_wiki",
+        "company_context",
     ]
     assert {"role", "instructions", "sub_agent_context", "error_handling"}.isdisjoint(
         default_prompt_block_ids(catalog, agent_name="__prospective_agent__")
@@ -558,6 +559,185 @@ def test_default_prompt_block_ids_includes_agent_scoped_configurable_dynamic_blo
 
         assert "agentx_dynamic_context" in block_ids
         assert project_prompt_block_ids(catalog, block_ids)
+    finally:
+        prompt_block_registry._blocks = prompt_block_snapshot
+
+
+def test_default_prompt_block_ids_follow_effective_tenant_agent_targets() -> None:
+    prompt_block_snapshot = dict(prompt_block_registry._blocks)
+    prompt_block_registry._register(
+        PromptBlockRegistration(
+            name="tenant_retargeted_default",
+            content="Tenant-retargeted default.",
+            agents=["AgentX"],
+            configurable=True,
+            order=20,
+        )
+    )
+    override = {
+        "name": "tenant_retargeted_default",
+        "type": "static",
+        "body": "Retargeted to AgentY.",
+        "enabled": True,
+        "agents": ["AgentY"],
+        "message": "system",
+        "mode": "cached",
+        "scope": "conversation",
+        "tags": [],
+        "order": 20,
+        "ttl": None,
+        "owner_agent_id": None,
+    }
+    try:
+        agent_y_catalog = build_prompt_block_catalog(
+            agent_name="AgentY",
+            role=ExecutionType.SUB_AGENT,
+            prompt_block_overrides={"tenant_retargeted_default": override},
+        )
+        agent_x_catalog = build_prompt_block_catalog(
+            agent_name="AgentX",
+            role=ExecutionType.SUB_AGENT,
+            prompt_block_overrides={"tenant_retargeted_default": override},
+        )
+
+        assert "tenant_retargeted_default" in default_prompt_block_ids(agent_y_catalog, agent_name="AgentY")
+        assert next(item.body for item in agent_y_catalog if item.id == "tenant_retargeted_default") == (
+            "Retargeted to AgentY."
+        )
+        # A nonmatching tenant override is absent for the original code target,
+        # so AgentX deliberately keeps its code-defined baseline assignment.
+        assert "tenant_retargeted_default" in default_prompt_block_ids(agent_x_catalog, agent_name="AgentX")
+        assert next(item.body for item in agent_x_catalog if item.id == "tenant_retargeted_default") == (
+            "Tenant-retargeted default."
+        )
+    finally:
+        prompt_block_registry._blocks = prompt_block_snapshot
+
+
+def test_configurable_dynamic_code_target_is_default_for_user_created_agent_only() -> None:
+    prompt_block_snapshot = dict(prompt_block_registry._blocks)
+    prompt_block_registry._register(
+        PromptBlockRegistration(
+            name="user_agent_company_context",
+            builder=lambda: None,
+            agents=["MainAgent"],
+            configurable=True,
+        )
+    )
+    try:
+        user_agent_catalog = build_prompt_block_catalog(
+            agent_name="TenantCustomAgent",
+            role=ExecutionType.SUB_AGENT,
+        )
+        code_agent_catalog = build_prompt_block_catalog(
+            agent_name="ResearchAgent",
+            role=ExecutionType.SUB_AGENT,
+        )
+
+        assert "user_agent_company_context" in default_prompt_block_ids(
+            user_agent_catalog,
+            agent_name="TenantCustomAgent",
+        )
+        assert "user_agent_company_context" not in default_prompt_block_ids(
+            code_agent_catalog,
+            agent_name="ResearchAgent",
+        )
+    finally:
+        prompt_block_registry._blocks = prompt_block_snapshot
+
+
+def test_tenant_all_agent_override_widens_default_assignment() -> None:
+    prompt_block_snapshot = dict(prompt_block_registry._blocks)
+    prompt_block_registry._register(
+        PromptBlockRegistration(
+            name="tenant_widened_default",
+            content="Code-targeted default.",
+            agents=["AgentX"],
+            configurable=True,
+        )
+    )
+    override = {
+        "name": "tenant_widened_default",
+        "type": "static",
+        "body": "All-agent tenant default.",
+        "enabled": True,
+        "agents": [],
+        "message": "system",
+        "mode": "cached",
+        "scope": "conversation",
+        "tags": [],
+        "order": None,
+        "ttl": None,
+        "owner_agent_id": None,
+    }
+    try:
+        catalog = build_prompt_block_catalog(
+            agent_name="AgentY",
+            role=ExecutionType.SUB_AGENT,
+            prompt_block_overrides={"tenant_widened_default": override},
+        )
+
+        assert "tenant_widened_default" in default_prompt_block_ids(catalog, agent_name="AgentY")
+    finally:
+        prompt_block_registry._blocks = prompt_block_snapshot
+
+
+def test_non_targeting_edits_do_not_add_optional_all_agent_blocks_to_defaults() -> None:
+    prompt_block_snapshot = dict(prompt_block_registry._blocks)
+    prompt_block_registry._register(
+        PromptBlockRegistration(
+            name="edited_global_static",
+            content="Global static baseline.",
+            configurable=True,
+        )
+    )
+    prompt_block_registry._register(
+        PromptBlockRegistration(
+            name="edited_global_dynamic",
+            builder=lambda: None,
+            configurable=True,
+        )
+    )
+    overrides = {
+        "edited_global_static": {
+            "name": "edited_global_static",
+            "type": "static",
+            "body": "Edited body only.",
+            "enabled": True,
+            "agents": [],
+            "message": "system",
+            "mode": "cached",
+            "scope": "conversation",
+            "tags": [],
+            "order": None,
+            "ttl": None,
+            "owner_agent_id": None,
+        },
+        "edited_global_dynamic": {
+            "name": "edited_global_dynamic",
+            "type": "dynamic",
+            "body": None,
+            "enabled": True,
+            "agents": [],
+            "message": "system",
+            "mode": "cached",
+            "scope": "conversation",
+            "tags": [],
+            "order": None,
+            "ttl": 900,
+            "owner_agent_id": None,
+        },
+    }
+    try:
+        catalog = build_prompt_block_catalog(
+            agent_name="AgentX",
+            role=ExecutionType.SUB_AGENT,
+            prompt_block_overrides=overrides,
+        )
+        defaults = default_prompt_block_ids(catalog, agent_name="AgentX")
+
+        assert "edited_global_static" not in defaults
+        assert "edited_global_dynamic" not in defaults
     finally:
         prompt_block_registry._blocks = prompt_block_snapshot
 

@@ -10,6 +10,7 @@ from typing import Any, Literal, TypedDict
 from pydantic import BaseModel, ConfigDict, Field
 
 from framework.logging.enhanced_logger import get_logger
+from framework.prompts.agent_targets import prompt_block_targets_runtime_agent
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry, prompt_block_registry
 from framework.prompts.configuration import project_prompt_composition
 from framework.prompts.errors import PromptBlockContractError
@@ -91,6 +92,9 @@ class PromptBlockCatalogItem(BaseModel):
     slot_index: int = Field(ge=0)
     used_inputs: list[str]
     capabilities: PromptBlockCapabilities
+    # Internal projection used when deriving a new/reset composition. It is
+    # excluded from API payloads and catalog revision hashes.
+    default_assigned: bool = Field(default=False, exclude=True)
 
 
 class PromptBlockSnapshot(TypedDict):
@@ -132,6 +136,7 @@ def prompt_block_catalog_item(
     registration: PromptBlockRegistration | None,
     row: Mapping[str, Any] | None,
     shared_block_enabled: Mapping[str, bool] | None = None,
+    default_assigned: bool = False,
 ) -> PromptBlockCatalogItem:
     if registration is None and row is None:
         raise ValueError("A prompt catalog item requires a registration or DB row")
@@ -196,6 +201,7 @@ def prompt_block_catalog_item(
             can_duplicate=configurable and not managed_runtime,
             can_change_placement=configurable and not managed_runtime,
         ),
+        default_assigned=default_assigned,
     )
 
 
@@ -232,6 +238,25 @@ def build_prompt_block_catalog(
             registration=registration,
             row=override if overrides else rows_by_name.get(registration.name),
             shared_block_enabled=shared_block_enabled,
+            default_assigned=(
+                registration.default_enabled
+                and registration.configurable
+                and (
+                    (
+                        isinstance(override, Mapping)
+                        and "agents" in override
+                        and list(override["agents"]) != list(registration.agents)
+                    )
+                    or (
+                        bool(registration.agents)
+                        and prompt_block_targets_runtime_agent(
+                            registration,
+                            agent_name=agent_name,
+                            role=role,
+                        )
+                    )
+                )
+            ),
         )
         for registration, override in registrations
     ]
@@ -355,6 +380,8 @@ def default_prompt_block_ids(
     ``(lane, order, id)`` position without reordering the global defaults or
     crossing a lane boundary.
     """
+    if not isinstance(agent_name, str) or not agent_name or agent_name != agent_name.strip():
+        raise PromptBlockContractError("agent_name must be a canonical non-empty string")
     by_id = {item.id: item for item in items}
     default_ids = [
         block_id
@@ -373,8 +400,7 @@ def default_prompt_block_ids(
         # in a seeded selection — see ``project_prompt_composition``).
         if item.id in seen or not item.enabled or not item.capabilities.can_remove:
             continue
-        reg = prompt_block_registry.get_block(item.id)
-        if reg is None or not reg.default_enabled or not reg.agents or agent_name not in reg.agents:
+        if not item.default_assigned:
             continue
         agent_scoped_ids.append(item.id)
         seen.add(item.id)
