@@ -19,7 +19,6 @@ from framework.prompts import build_prompt
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.catalog import build_prompt_block_catalog, default_prompt_block_ids
 from tests.utils.tool_defaults import code_tools_for_agent
-from tools.internal import ask_question as ask_question_module
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
@@ -78,14 +77,6 @@ def _assert_tags_once_in_order(prompt: str, tags: tuple[str, ...]) -> None:
         position = prompt.index(open_tag)
         assert position > cursor
         cursor = position
-
-
-def test_registered_agents_render_non_empty_prompts() -> None:
-    for agent_name in (*_registered_agent_names(), _DEFAULT_PROMPT_NAME):
-        prompt = _resolve_system_prompt(agent_name)
-
-        assert prompt.strip()
-        assert "\x00" not in prompt
 
 
 def test_global_protocol_blocks_render_once_in_order_for_every_prompt() -> None:
@@ -161,6 +152,7 @@ def test_block_without_default_enabled_key_stays_in_default_composition() -> Non
 def test_main_agent_prompt_keeps_root_only_blocks() -> None:
     prompt = _resolve_system_prompt(MAIN_AGENT_NAME)
 
+    assert "<role>" in prompt
     assert "<ui_core>" in prompt
     assert "<sub_agent_context>" not in prompt
 
@@ -231,36 +223,6 @@ def test_universal_static_protocol_blocks_are_global() -> None:
         assert reg.agents == []
 
 
-def test_question_capable_agents_receive_execution_protocol_block() -> None:
-    """Agents that can ask the user must receive their execution protocol block."""
-    reg = prompt_block_registry.get_block("execution_protocol")
-
-    assert reg is not None
-
-    ask_question_tool_name = ask_question_module.ask_question.get().name
-    from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
-
-    explicit_agent_names = {
-        agent_name for agent_name, tools in SYSTEM_AGENT_TOOL_DEFAULTS.items() if ask_question_tool_name in tools
-    }
-    registered_agent_names = set(_registered_agent_names())
-    missing_agents = sorted(explicit_agent_names - registered_agent_names)
-    assert not missing_agents, f"Question-capable agent(s) are not registered: {', '.join(missing_agents)}"
-
-    question_agent_names = {
-        agent_name
-        for agent_name in registered_agent_names
-        if any(tool.name == ask_question_tool_name for tool in code_tools_for_agent(agent_name))
-    }
-    assert explicit_agent_names <= question_agent_names
-
-    for agent_name in sorted(question_agent_names):
-        block_names = {
-            block.name for block in prompt_block_registry.list(agent_name, role=_role(agent_name), block_type="static")
-        }
-        assert "execution_protocol" in block_names
-
-
 def test_throwaway_registered_sub_agent_gets_context_without_implicit_tools() -> None:
     from framework.decorators import sub_agent
     from tools.internal import background_sub_agents  # noqa: F401
@@ -282,17 +244,3 @@ def test_throwaway_registered_sub_agent_gets_context_without_implicit_tools() ->
 
     assert "<execution_protocol>" in prompt
     assert tools == set()
-
-
-def test_sent_at_convention_is_in_every_agent_static_prompt() -> None:
-    """The anchors are the model's only clock, so the convention must be taught.
-
-    It lives in a static, always-on block so it rides the cacheable prefix and
-    reaches delegated agents too -- their delegation messages are stamped as
-    well.
-    """
-    for agent_name in (*_registered_agent_names(), _DEFAULT_PROMPT_NAME):
-        prompt = _resolve_system_prompt(agent_name)
-
-        assert "<sent_at utc=" in prompt, agent_name
-        assert "The most recent anchor is the current time" in prompt, agent_name

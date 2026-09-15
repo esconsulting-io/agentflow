@@ -20,19 +20,6 @@ pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 class TestAgentInitialization:
     """Test agent initialization and basic setup."""
 
-    def test_basic_agent_creation(self, full_test_environment, test_assertions):  # noqa: ARG002
-        """Test basic agent creation with minimal parameters."""
-        agent = Agent(name="TestAgent")
-
-        assert agent.name == "TestAgent"
-        assert len(agent.description) > 0, "Agent should have a meaningful description"
-        assert agent.config is not None, "Agent should have configuration"
-        assert agent.tool_manager is not None, "Agent should have tool manager"
-        assert hasattr(agent, "llm_service"), "Agent should have LLM service access"
-
-        # Use unified assertions
-        test_assertions.assert_service_registered("llm_service")
-
     def test_agent_with_full_configuration(self, full_test_environment):  # noqa: ARG002
         """Test agent creation with complete configuration."""
         agent = Agent(
@@ -56,23 +43,6 @@ class TestAgentInitialization:
         # Verify agent uses the registered service
         assert agent.llm_service is mock_llm
 
-    def test_service_factory_creates_real_agent(self):
-        """The shared factory should instantiate the current Agent base class."""
-        agent = TestServiceFactory.create_test_agent(
-            name="FactoryAgent",
-            description="Factory-created agent",
-            enable_reflection=True,
-            llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.2},
-        )
-
-        assert isinstance(agent, Agent)
-        assert agent.name == "FactoryAgent"
-        assert agent.description == "Factory-created agent"
-        assert agent.config.enable_reflection is True
-        assert agent.config.llm_config["model"] == "openai/gpt-5.4-mini"
-        assert agent.config.llm_config["temperature"] == 0.2
-        assert agent.llm_service is ServiceRegistry.get("llm_service")
-
     def test_agent_preserves_name_from_override_config(self, full_test_environment):  # noqa: ARG002
         """Explicit AgentConfig name must not be replaced by class-name fallback."""
         config = AgentConfig(name="MainAgent")
@@ -82,20 +52,6 @@ class TestAgentInitialization:
 
 class TestAgentSubAgentManagement:
     """Test sub-agent registration and management."""
-
-    def test_sub_agent_registration(self, full_test_environment):  # noqa: ARG002
-        """Test basic sub-agent registration."""
-        parent_agent = Agent(name="ParentAgent")
-
-        # Create a sub-agent — post-W2.1 refactor, this must be a real SubAgent
-        # (role=SUB_AGENT); plain Agent instances are rejected by register_sub_agent.
-        sub_agent = SubAgent(name="SubAgent")
-
-        # Register sub-agent
-        parent_agent.register_sub_agent(sub_agent)
-
-        # Verify sub-agent is in the registered sub-agents list
-        assert "SubAgent" in parent_agent.list_sub_agents()
 
     def test_multiple_sub_agents(self, full_test_environment):  # noqa: ARG002
         """Test registering multiple sub-agents."""

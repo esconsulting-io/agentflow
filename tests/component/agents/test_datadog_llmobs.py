@@ -14,18 +14,20 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import ExecutionType
 from framework.models.executable import (
     Event,
+    EventMetadata,
     EventType,
     Executable,
     ExecutionContext,
 )
 from framework.observability.llmobs import _llmobs_enabled, sanitize_llmobs_value
-from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
+from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 
 class _FakeSpan:
     def __init__(self):
+        self.error = 0
         self.tags: dict[str, object] = {}
         self.metrics: dict[str, float] = {}
 
@@ -59,14 +61,19 @@ class _FakeLLMObsHandle:
         self.kwargs = kwargs
         self.span = _FakeSpan()
         self.closed = False
+        self.closed_snapshot: dict[str, object] | None = None
 
     def close(self, _exc_info=None):  # noqa: ANN001
-        self.closed = True
+        if not self.closed:
+            self.closed = True
+            self.closed_snapshot = {"error": self.span.error, "tags": dict(self.span.tags)}
 
 
 class _FailingCloseLLMObsHandle(_FakeLLMObsHandle):
     def close(self, _exc_info=None):  # noqa: ANN001
-        self.closed = True
+        if not self.closed:
+            self.closed = True
+            self.closed_snapshot = {"error": self.span.error, "tags": dict(self.span.tags)}
         raise RuntimeError("llmobs close failed")
 
 
@@ -98,6 +105,18 @@ class _FakeTool:
                 "secret_value": "top-secret-value",
                 "nested": {"password": "hunter2", "payload": "x" * 5000},
             },
+        )
+
+
+class _FailingTool(_FakeTool):
+    name = "failing_tool"
+    label = "failing_tool"
+
+    async def run(self, **kwargs):  # noqa: ANN003
+        yield Event.error(
+            call_id=kwargs["call_id"],
+            error_type="ToolError",
+            error_message="authorization=Bearer super-secret",
         )
 
 
@@ -154,6 +173,23 @@ class _RootExecutable(Executable):
 
     async def _do(self, input: str, context: ExecutionContext, **kwargs):  # noqa: ARG002
         yield Event.delta(call_id=context.call_id, content="root-result")
+
+
+class _FailedTerminalExecutable(Executable):
+    _role = ExecutionType.AGENT
+
+    def __init__(self):
+        super().__init__(name="FailedTerminalAgent")
+
+    async def _do(self, input: str, context: ExecutionContext, **kwargs):  # noqa: ARG002
+        yield Event.end(
+            call_id=context.call_id,
+            result={"terminal_outcome": TERMINAL_OUTCOME_INCOMPLETE},
+            metadata=EventMetadata(content_type="json").with_terminal_outcome(
+                TERMINAL_OUTCOME_INCOMPLETE,
+                execution_status="failed",
+            ),
+        )
 
 
 class _DummyMetrics:
@@ -265,6 +301,34 @@ async def test_root_execution_attaches_context_tags_and_starts_llmobs_workflow()
 
 
 @pytest.mark.asyncio
+async def test_executable_failed_terminal_marks_native_workflow_span_error():
+    """A failed END contract marks the owned workflow span before it closes."""
+    executable = _FailedTerminalExecutable()
+    handles: list[_FakeLLMObsHandle] = []
+    fake_apm_span = _FakeSpan()
+
+    def fake_start_span(name, service=None, resource=None, span_type=None, tags=None):  # noqa: ANN001
+        return _FakeSpanCM(fake_apm_span)
+
+    def fake_start_llmobs_span(kind, **kwargs):  # noqa: ANN001
+        handle = _FakeLLMObsHandle(kind, dict(kwargs))
+        handles.append(handle)
+        return handle
+
+    with (
+        patch("framework.observability.tracing.start_span", new=fake_start_span),
+        patch("framework.observability.llmobs.start_llmobs_span", new=fake_start_llmobs_span),
+        patch("framework.observability.llmobs.annotate_llmobs_span"),
+        patch("framework.observability.metrics.MetricsClient.get", new=lambda: _DummyMetrics()),
+    ):
+        events = [event async for event in executable.run("hello")]
+
+    assert any(event.type == EventType.END for event in events)
+    assert handles and handles[0].closed_snapshot == {"error": 1, "tags": {}}
+    assert handles[0].closed
+
+
+@pytest.mark.asyncio
 async def test_tool_executor_sanitizes_tool_annotations_on_success():
     executor = ToolExecutor(
         tool_manager=_FakeToolManager({"search_web": _FakeTool()}),
@@ -291,10 +355,13 @@ async def test_tool_executor_sanitizes_tool_annotations_on_success():
     llmobs_calls: list[tuple[str, dict[str, object]]] = []
     annotate_calls: list[dict[str, object]] = []
     background_tasks: list[asyncio.Task[object]] = []
+    handles: list[_FakeLLMObsHandle] = []
 
     def fake_start_llmobs_span(kind, **kwargs):  # noqa: ANN001
         llmobs_calls.append((kind, dict(kwargs)))
-        return _FakeLLMObsHandle(kind, dict(kwargs))
+        handle = _FakeLLMObsHandle(kind, dict(kwargs))
+        handles.append(handle)
+        return handle
 
     def fake_annotate_llmobs_span(**kwargs):  # noqa: ANN003
         annotate_calls.append(dict(kwargs))
@@ -324,6 +391,7 @@ async def test_tool_executor_sanitizes_tool_annotations_on_success():
 
     assert llmobs_calls[0][0] == "tool"
     assert llmobs_calls[0][1]["session_id"] == "conv-789"
+    assert handles and handles[0].closed_snapshot == {"error": 0, "tags": {}}
 
     input_call = next(call for call in annotate_calls if "input_data" in call)
     assert input_call["input_data"]["arguments"]["secret_value"] == "[REDACTED]"
@@ -335,6 +403,122 @@ async def test_tool_executor_sanitizes_tool_annotations_on_success():
     assert output_data["result"]["secret_value"] == "[REDACTED]"
     assert output_data["result"]["nested"]["password"] == "[REDACTED]"
     assert len(output_data["result"]["nested"]["payload"]) < 5000
+
+
+@pytest.mark.asyncio
+async def test_tool_executor_failure_marks_native_span_and_redacts_diagnostics():
+    """A caught tool ERROR marks only the tool span with bounded diagnostics."""
+    executor = ToolExecutor(
+        tool_manager=_FakeToolManager({"failing_tool": _FailingTool()}),
+        memory_manager=_FakeMemoryManager(),
+        agent_name="MainAgent",
+    )
+    execution_context = ExecutionContext(
+        call_id="agent-root-failure",
+        root_call_id="agent-root-failure",
+        verbose=True,
+        conversation_id="conv-failure",
+        message_id="msg-failure",
+    )
+    tool_calls = [
+        {
+            "id": "tool-call-failure",
+            "type": "function",
+            "function": {"name": "failing_tool", "arguments": '{"query":"test"}'},
+        }
+    ]
+    handles: list[_FakeLLMObsHandle] = []
+
+    def fake_start_llmobs_span(kind, **kwargs):  # noqa: ANN001
+        handle = _FakeLLMObsHandle(kind, dict(kwargs))
+        handles.append(handle)
+        return handle
+
+    with (
+        patch("framework.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
+        patch("framework.agents.tool_executor.annotate_llmobs_span"),
+        patch("framework.agents.tool_executor.create_job", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_executor.cache_large_result", new=AsyncMock(return_value=None)),
+        patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch(
+            "framework.agents.tool_executor.enqueue_outbox",
+            new=AsyncMock(return_value="outbox-row-failure"),
+        ),
+    ):
+        events = [
+            event async for event in executor.execute(tool_calls=tool_calls, context=execution_context, content="hi")
+        ]
+
+    assert any(event.type == EventType.ERROR for event in events)
+    assert handles and handles[0].closed_snapshot == {
+        "error": 1,
+        "tags": {
+            "error.type": "ToolError",
+            "error.message": "authorization=[REDACTED]",
+        },
+    }
+    assert handles[0].closed
+
+
+@pytest.mark.asyncio
+async def test_tool_executor_keeps_failed_native_status_when_persistence_is_cancelled():
+    """Cleanup cancellation cannot erase a failure already owned by the tool."""
+    executor = ToolExecutor(
+        tool_manager=_FakeToolManager({"failing_tool": _FailingTool()}),
+        memory_manager=_FakeMemoryManager(),
+        agent_name="MainAgent",
+    )
+    execution_context = ExecutionContext(
+        call_id="agent-root-failure-cancelled-persistence",
+        root_call_id="agent-root-failure-cancelled-persistence",
+        verbose=True,
+        conversation_id="conv-failure-cancelled-persistence",
+        message_id="msg-failure-cancelled-persistence",
+    )
+    tool_calls = [
+        {
+            "id": "tool-call-failure-cancelled-persistence",
+            "type": "function",
+            "function": {"name": "failing_tool", "arguments": '{"query":"test"}'},
+        }
+    ]
+    handles: list[_FakeLLMObsHandle] = []
+
+    def fake_start_llmobs_span(kind, **kwargs):  # noqa: ANN001
+        handle = _FakeLLMObsHandle(kind, dict(kwargs))
+        handles.append(handle)
+        return handle
+
+    with (
+        patch("framework.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
+        patch("framework.agents.tool_executor.annotate_llmobs_span"),
+        patch("framework.agents.tool_executor.create_job", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_executor.cache_large_result", new=AsyncMock(return_value=None)),
+        patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch(
+            "framework.agents.tool_executor.enqueue_outbox",
+            new=AsyncMock(side_effect=asyncio.CancelledError()),
+        ) as enqueue_mock,
+    ):
+        _ = [
+            event
+            async for event in executor.execute(
+                tool_calls=tool_calls,
+                context=execution_context,
+                content="hi",
+            )
+        ]
+
+    enqueue_mock.assert_awaited_once()
+    assert handles and handles[0].closed_snapshot == {
+        "error": 1,
+        "tags": {
+            "error.type": "ToolError",
+            "error.message": "authorization=[REDACTED]",
+        },
+    }
 
 
 @pytest.mark.asyncio
@@ -420,10 +604,13 @@ async def test_tool_executor_annotations_cancelled_tools_safely():
     llmobs_calls: list[tuple[str, dict[str, object]]] = []
     annotate_calls: list[dict[str, object]] = []
     background_tasks: list[asyncio.Task[object]] = []
+    handles: list[_FakeLLMObsHandle] = []
 
     def fake_start_llmobs_span(kind, **kwargs):  # noqa: ANN001
         llmobs_calls.append((kind, dict(kwargs)))
-        return _FakeLLMObsHandle(kind, dict(kwargs))
+        handle = _FakeLLMObsHandle(kind, dict(kwargs))
+        handles.append(handle)
+        return handle
 
     def fake_annotate_llmobs_span(**kwargs):  # noqa: ANN003
         annotate_calls.append(dict(kwargs))
@@ -460,6 +647,7 @@ async def test_tool_executor_annotations_cancelled_tools_safely():
         for event in events
     )
     assert llmobs_calls[0][0] == "tool"
+    assert handles and handles[0].closed_snapshot == {"error": 0, "tags": {}}
     output_call = next(call for call in annotate_calls if "output_data" in call)
     output_data = output_call["output_data"]
     assert output_data["status"] == "cancelled"
@@ -701,6 +889,20 @@ class _FakeCapabilityTool:
         yield Event.end(call_id=kwargs.get("call_id", "test"), result={"status": "ok"})
 
 
+class _FailingCapabilityTool(_FakeCapabilityTool):
+    error_type = "ReflectionToolError"
+    metadata = None
+
+    async def run(self, **kwargs):  # noqa: ANN003
+        self.calls.append(kwargs)
+        yield Event.error(
+            call_id=kwargs.get("call_id", "test"),
+            error_type=self.error_type,
+            error_message="authorization=Bearer super-secret",
+            metadata=self.metadata,
+        )
+
+
 class _FakeCapabilityToolManager:
     """ToolManager stub that returns capability tools by name."""
 
@@ -778,6 +980,53 @@ async def test_reflect_creates_task_llmobs_span():
     completed_annotations = [c for c in annotate_calls if c.get("tags", {}).get("status") == "completed"]
     assert completed_annotations, "Expected a completion annotation with status=completed"
     assert completed_annotations[0]["tags"]["capability"] == "reflection"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error_type", "failed_metadata", "expected_error"),
+    [("ReflectionToolError", False, 1), ("CancelledError", True, 1), ("CancelledError", False, 0)],
+)
+async def test_reflect_error_event_marks_native_task_span_error(error_type, failed_metadata, expected_error):
+    host = _CapabilityMixinHost()
+    host.reflection_tool = _FailingCapabilityTool("reflection")
+    host.reflection_tool.error_type = error_type
+    if failed_metadata:
+        host.reflection_tool.metadata = EventMetadata(content_type="json").with_terminal_outcome(
+            TERMINAL_OUTCOME_INCOMPLETE, execution_status="failed"
+        )
+    host.tool_manager = _FakeCapabilityToolManager({"reflection": host.reflection_tool})
+    handles: list[_FakeLLMObsHandle] = []
+
+    def fake_start_llmobs_span(kind, **kwargs):  # noqa: ANN001
+        handle = _FakeLLMObsHandle(kind, dict(kwargs))
+        handles.append(handle)
+        return handle
+
+    with (
+        patch("framework.agents.agent.start_llmobs_span", new=fake_start_llmobs_span),
+        patch("framework.agents.agent.annotate_llmobs_span"),
+        patch("tools.internal.reflection.get_reflection_tool", return_value=host.reflection_tool),
+    ):
+        events = [
+            event
+            async for event in host.reflect(
+                response="Here is my answer",
+                original_query="What is the meaning of life?",
+                conversation_id="conv-refl-error",
+            )
+        ]
+
+    assert events and events[0].type == EventType.ERROR
+    assert handles and handles[0].closed_snapshot == {
+        "error": expected_error,
+        "tags": {
+            "error.type": error_type,
+            "error.message": "authorization=[REDACTED]",
+        }
+        if expected_error
+        else {},
+    }
 
 
 # ---------------------------------------------------------------------------

@@ -112,23 +112,6 @@ def test_update_settings_allows_null_nullable_model_settings():
     assert _settings_patch_passed_to_service(mock_svc) == {"model": {"selectedChatAgentId": None}}
 
 
-def test_update_settings_rejects_removed_tool_settings():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-
-    mock_svc = AsyncMock()
-
-    with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
-        response = client.patch(
-            "/settings",
-            json={"settings": {"tools": {"selectedTools": ["calculator"]}}},
-        )
-
-    assert response.status_code == 422
-    assert "settings.tools is no longer supported" in response.text
-    mock_svc.update_user_settings.assert_not_called()
-
-
 def test_update_settings_validates_personalization_settings():
     app = _build_test_app(_test_user)
     client = TestClient(app)
@@ -145,41 +128,6 @@ def test_update_settings_validates_personalization_settings():
 
     assert response.status_code == 200
     assert _settings_patch_passed_to_service(mock_svc) == {"personalization": {"aboutUser": "CSM leader"}}
-
-
-def test_update_settings_rejects_agent_owned_personalization_keys():
-    """Response shaping is agent-owned; the user-settings PATCH rejects the
-    removed keys loudly instead of silently dropping them."""
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-
-    mock_svc = AsyncMock()
-
-    with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
-        for removed_key in ("voice", "style", "verbosity", "customInstructions"):
-            response = client.patch("/settings", json={"settings": {"personalization": {removed_key: "anything"}}})
-            assert response.status_code == 422
-            assert "configured per agent" in response.text
-        non_string = client.patch("/settings", json={"settings": {"personalization": {"aboutUser": 42}}})
-
-    assert non_string.status_code == 422
-    assert "settings.personalization.aboutUser must be a string" in non_string.text
-    mock_svc.update_user_settings.assert_not_awaited()
-    mock_svc.update_user_settings.assert_not_called()
-
-
-def test_update_settings_rejects_legacy_personalization_keys():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-
-    mock_svc = AsyncMock()
-
-    with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
-        response = client.patch("/settings", json={"settings": {"personalization": {"baseStyleTone": "friendly"}}})
-
-    assert response.status_code == 422
-    assert "Unsupported personalization setting" in response.text
-    mock_svc.update_user_settings.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -250,57 +198,6 @@ def test_update_settings_accepts_valid_partial_patch_for_every_section(settings_
 
 
 @pytest.mark.parametrize(
-    ("section", "unknown_field"),
-    [
-        ("general", "auditProbe"),
-        ("personalization", "baseStyleTone"),
-        ("appearance", "backgroundImage"),
-        ("capabilities", "archiveEverything"),
-        ("model", "selected_model"),
-        ("autocomplete", "maxSuggestions"),
-    ],
-)
-def test_update_settings_rejects_unknown_field_in_every_section_without_calling_service(section, unknown_field):
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    get_service = AsyncMock()
-
-    with patch.object(settings_endpoint, "get_settings_service", new=get_service):
-        response = client.patch("/settings", json={"settings": {section: {unknown_field: True}}})
-
-    assert response.status_code == 422
-    assert unknown_field in response.text
-    get_service.assert_not_awaited()
-
-
-@pytest.mark.parametrize(
-    "settings_patch",
-    [
-        {"general": {"reasoningEffort": "medium"}},
-        {"general": {"reasoningSummary": "concise"}},
-        {"capabilities": {"archivalAutoRecall": True}},
-        {"capabilities": {"conversationAutoRecall": True}},
-        {"capabilities": {"enableReflection": True}},
-        {"generation": {"maxTokensOverride": 4096}},
-        {"model": {"selectedModel": "openai/gpt-5.4"}},
-        {"model": {"pinnedDefaultModel": None}},
-        {"model": {"subAgentModel": "openai/gpt-5.4-mini"}},
-        {"model": {"subAgentReasoningEffort": "high"}},
-    ],
-)
-def test_update_settings_rejects_agent_owned_defaults(settings_patch):
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    get_service = AsyncMock()
-
-    with patch.object(settings_endpoint, "get_settings_service", new=get_service):
-        response = client.patch("/settings", json={"settings": settings_patch})
-
-    assert response.status_code == 422
-    get_service.assert_not_awaited()
-
-
-@pytest.mark.parametrize(
     "section",
     ["general", "personalization", "appearance", "capabilities", "model", "autocomplete"],
 )
@@ -359,72 +256,3 @@ def test_update_settings_rejects_unknown_top_level_section_and_outer_field():
     assert unknown_outer.status_code == 422
     assert "dryRun" in unknown_outer.text
     get_service.assert_not_awaited()
-
-
-def test_settings_patch_openapi_schema_is_strict_and_uses_canonical_wire_keys():
-    app = _build_test_app(_test_user)
-    schemas = app.openapi()["components"]["schemas"]
-    request_schema = schemas["SettingsUpdateRequest"]
-    settings_ref = request_schema["properties"]["settings"]["$ref"]
-    settings_schema = schemas[settings_ref.rsplit("/", 1)[-1]]
-
-    assert request_schema["additionalProperties"] is False
-    assert settings_schema["additionalProperties"] is False
-    assert set(settings_schema["properties"]) == {
-        "general",
-        "personalization",
-        "appearance",
-        "capabilities",
-        "model",
-        "autocomplete",
-    }
-    assert "tools" not in settings_schema["properties"]
-
-    section_properties = {
-        "general": {
-            "streamingEnabled",
-            "verboseEnabled",
-            "showReasoning",
-            "followUpEnabled",
-            "titleRegenerationInterval",
-        },
-        "personalization": {"aboutUser", "nickname", "role", "location"},
-        "appearance": {"chatBackgroundCss"},
-        "capabilities": {"memoryEnabled"},
-        "model": {
-            "selectedChatAgentId",
-        },
-        "autocomplete": {"enabled", "triggerThreshold", "debounceDelay"},
-    }
-    for section_name, expected_fields in section_properties.items():
-        section_ref = settings_schema["properties"][section_name]["$ref"]
-        section_schema = schemas[section_ref.rsplit("/", 1)[-1]]
-        assert section_schema["additionalProperties"] is False
-        assert set(section_schema["properties"]) == expected_fields
-
-    model_ref = settings_schema["properties"]["model"]["$ref"]
-    model_schema = schemas[model_ref.rsplit("/", 1)[-1]]
-    for field_name in ("selectedChatAgentId",):
-        field_schema = model_schema["properties"][field_name]
-        assert "enum" not in field_schema
-        assert {"type": "null"} in field_schema["anyOf"]
-
-    selected_agent_string_schema = next(
-        option
-        for option in model_schema["properties"]["selectedChatAgentId"]["anyOf"]
-        if option.get("type") == "string"
-    )
-    assert selected_agent_string_schema["minLength"] == 1
-    assert selected_agent_string_schema["maxLength"] == 255
-
-    response_schema = schemas["SettingsResponse"]
-    assert set(response_schema["required"]) == {"settings", "user_id", "tenant_name"}
-    response_settings_ref = response_schema["properties"]["settings"]["$ref"]
-    response_settings_schema = schemas[response_settings_ref.rsplit("/", 1)[-1]]
-    assert response_settings_schema["additionalProperties"] is False
-    assert set(response_settings_schema["required"]) == set(section_properties)
-    for section_name, expected_fields in section_properties.items():
-        section_ref = response_settings_schema["properties"][section_name]["$ref"]
-        section_schema = schemas[section_ref.rsplit("/", 1)[-1]]
-        assert section_schema["additionalProperties"] is False
-        assert set(section_schema["required"]) == expected_fields

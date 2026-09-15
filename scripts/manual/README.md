@@ -31,5 +31,6 @@ Probe prerequisites:
   network access to the public MCP endpoints.
 - `memory_semantic_recall.py`: `DATABASE_URL`, `TENANT`, and a configured embedding provider.
 - `responses_api_integration.py`: one or more of `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`.
+- `gemini_prompt_cache.py`: `GEMINI_API_KEY` or `GOOGLE_API_KEY` for two direct synthetic Gemini requests that report implicit-cache usage.
 
 Do not move a manual probe into `tests/` merely to make it visible in a test report. Extract each deterministic contract into a focused pytest test with controlled dependencies; keep provider and live-environment diagnostics here.

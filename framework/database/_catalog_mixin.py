@@ -10,6 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -21,6 +22,18 @@ _DB_ARTIFACT_COLUMNS = (
     "available, is_active, "
     "created_by_user_id, created_at, updated_at"
 )
+
+
+def _database_constraint_name(exc: BaseException) -> str | None:
+    candidate: object | None = exc
+    seen: set[int] = set()
+    while isinstance(candidate, BaseException) and id(candidate) not in seen:
+        seen.add(id(candidate))
+        constraint_name = getattr(candidate, "constraint_name", None)
+        if isinstance(constraint_name, str):
+            return constraint_name
+        candidate = getattr(candidate, "orig", None) or candidate.__cause__ or candidate.__context__
+    return None
 
 
 def _json_object_config(value: dict[str, Any] | None, field_name: str) -> dict[str, Any]:
@@ -66,6 +79,10 @@ class _ContentCatalogMixin:
                 return dict(row) if row else None
         except SQLAlchemyError as e:
             logger.error(f"Failed to set knowledge base {knowledge_base_id!r} available={available}: {e}")
+            if available and _database_constraint_name(e) == "knowledge_base_quarantine_enablement":
+                raise KnowledgeBaseQuarantinedError(
+                    "Ownerless quarantined knowledge bases require reviewed ownership recovery before enablement"
+                ) from e
             raise
 
     async def _delete_by_id(self, model: type, row_id: str, label: str) -> bool:

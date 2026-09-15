@@ -28,6 +28,7 @@ async def test_user_projection_refresh_merges_catalog_and_projection_in_one_tran
         status="active",
         oauth_grant_id="grant-a",
         refreshable=False,
+        token_expires_at=None,
     )
     server = SimpleNamespace(
         id="server-a",
@@ -115,6 +116,7 @@ async def test_user_projection_refresh_fences_provider_401_to_the_exact_grant(
         status="active",
         oauth_grant_id="grant-a",
         refreshable=False,
+        token_expires_at=None,
     )
     server = SimpleNamespace(
         id="server-a",

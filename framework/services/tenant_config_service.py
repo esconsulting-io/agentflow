@@ -273,19 +273,13 @@ def invalidate_tenant_cache(tenant: str | None = None) -> None:
 
 
 async def get_tenant_monthly_cap() -> float:
-    """Return the resolved monthly cap shared by the tenant.
+    """Read the same saved policy cap used by admission and budget settings."""
+    from framework.budget.policy_store import get_active_budget_policy_in_session
 
-    Single source of truth for the tenant cap so the admin dashboard and the
-    enforcement path cannot drift apart.
-    Equal to the per-tenant override when set, else
-    :data:`config.settings.LLM_BUDGET_PER_TENANT` when no override is set.
-    """
-    # Local import to keep this module decoupled from config at module-load
-    # time (config.settings is initialised before the framework package).
-    from config.settings import LLM_BUDGET_PER_TENANT
-
-    override = await get_tenant_monthly_budget()
-    return override if override is not None else LLM_BUDGET_PER_TENANT
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        policy = await get_active_budget_policy_in_session(session, policy_id="default")
+    return float(policy.document.monthly_cap_usd)
 
 
 async def get_tenant_monthly_budget() -> float | None:
@@ -446,7 +440,8 @@ async def update_brand_assets(
     db = await get_database()
     async with db.async_session_factory() as session:
         await session.execute(
-            sa_text(f"UPDATE tenant_config SET {', '.join(set_clauses)} WHERE id = CAST(:id AS UUID)"),
+            # Columns are restricted to _BRAND_ASSET_FIELDS above; values stay bound.
+            sa_text(f"UPDATE tenant_config SET {', '.join(set_clauses)} WHERE id = CAST(:id AS UUID)"),  # nosec B608
             {**validated, "id": _SINGLETON_ID, "updated_by": updated_by},
         )
         await session.commit()
@@ -1003,6 +998,13 @@ async def set_tenant_monthly_budget(value: float | None, *, updated_by: str) -> 
     Returns the value that was stored. Busts the cache entry for the
     current tenant so the next read reflects the change.
     """
+    from framework.budget.policy import BudgetPolicyDocument
+    from framework.budget.policy_store import (
+        ensure_budget_policy_in_session,
+        merge_budget_policy_in_session,
+        registered_budget_policy_default,
+    )
+
     db = await get_database()
     async with db.async_session_factory() as session:
         result = await session.execute(
@@ -1020,6 +1022,16 @@ async def set_tenant_monthly_budget(value: float | None, *, updated_by: str) -> 
             {"id": _SINGLETON_ID, "value": value, "updated_by": updated_by},
         )
         stored_value = result.scalar_one()
+        default = registered_budget_policy_default("default")
+        await ensure_budget_policy_in_session(session, policy_id="default", default_document=default)
+        await merge_budget_policy_in_session(
+            session,
+            policy_id="default",
+            update=lambda document: BudgetPolicyDocument.model_validate(
+                {**document.model_dump(), "monthly_cap_usd": value if value is not None else default.monthly_cap_usd}
+            ),
+            updated_by_user_id=updated_by,
+        )
         await session.commit()
     stored_budget = float(stored_value) if stored_value is not None else None
     invalidate_tenant_cache()

@@ -556,6 +556,7 @@ async def test_embed_query_blocks_unpriced_model_before_provider_dispatch():
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="custom/unpriced-embedder")
 
+    dispatches = []
     with (
         patch(
             "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
@@ -573,11 +574,12 @@ async def test_embed_query_blocks_unpriced_model_before_provider_dispatch():
         patch("litellm.aembedding", new_callable=AsyncMock) as aembedding,
         pytest.raises(ModelPricingMissingError),
     ):
-        await embedder.embed_query("hello")
+        await embedder.embed_query("hello", on_provider_dispatch=lambda: dispatches.append(None))
 
     budget.assert_awaited_once_with("usage-tenant")
     release.assert_awaited_once()
     aembedding.assert_not_awaited()
+    assert dispatches == []
 
 
 async def test_embedding_usage_recorder_rejects_positive_usage_without_captured_charge_plan():
@@ -635,6 +637,7 @@ async def test_embed_query_releases_budget_when_api_key_resolution_fails():
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
 
+    dispatches = []
     with (
         patch(
             "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
@@ -655,13 +658,35 @@ async def test_embed_query_releases_budget_when_api_key_resolution_fails():
         ) as usage_event,
         pytest.raises(RuntimeError, match="tenant key missing"),
     ):
-        await embedder.embed_query("hello")
+        await embedder.embed_query("hello", on_provider_dispatch=lambda: dispatches.append(None))
 
     budget.assert_awaited_once_with("usage-tenant")
     release.assert_awaited_once()
     aembedding.assert_not_awaited()
     usage_event.assert_awaited_once()
     assert usage_event.await_args.kwargs["success"] is False
+    assert dispatches == []
+
+
+async def test_embed_query_budget_rejection_does_not_report_provider_dispatch():
+    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+
+    current_tenant_id.set("usage-tenant")
+    embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
+    dispatches = []
+
+    with (
+        patch(
+            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
+            new=AsyncMock(side_effect=RuntimeError("tenant budget exceeded")),
+        ),
+        patch("litellm.aembedding", new_callable=AsyncMock) as aembedding,
+        pytest.raises(RuntimeError, match="tenant budget exceeded"),
+    ):
+        await embedder.embed_query("hello", on_provider_dispatch=lambda: dispatches.append(None))
+
+    aembedding.assert_not_awaited()
+    assert dispatches == []
 
 
 async def test_embed_documents_fails_closed_when_successful_usage_cannot_be_recorded():
@@ -731,6 +756,7 @@ async def test_uncertain_embedding_failure_does_not_manufacture_spend():
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
     reservations = _BudgetReservationBundle()
     arm_dispatch = AsyncMock(return_value=None)
+    dispatches = []
 
     with (
         patch(
@@ -752,7 +778,7 @@ async def test_uncertain_embedding_failure_does_not_manufacture_spend():
         ) as settlement,
         pytest.raises(RuntimeError, match="Failed to embed query"),
     ):
-        await embedder.embed_query("hello")
+        await embedder.embed_query("hello", on_provider_dispatch=lambda: dispatches.append(None))
 
     payload = settlement.await_args.kwargs
     assert payload["operation"] == "embedding"
@@ -766,6 +792,7 @@ async def test_uncertain_embedding_failure_does_not_manufacture_spend():
     dispatch_evidence = arm_dispatch.await_args.kwargs
     assert dispatch_evidence["requested_model_name"] == "openai/text-embedding-3-small"
     assert dispatch_evidence["resolved_model_name"] == "openai/text-embedding-3-large"
+    assert dispatches == [None]
 
 
 async def test_receipt_settled_document_embeddings_preserve_requested_batch_size():

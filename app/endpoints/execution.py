@@ -41,6 +41,7 @@ from app.endpoints.detached_stream import (
     _recover_duplicate_detached_stream,
     _start_detached_sse_response,
 )
+from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
 from app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
@@ -2324,6 +2325,7 @@ async def chat_with_agent(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> Any:
     """Execute an agent with the given message (tenant-scoped, user or machine auth)."""
+    current_user = await get_execution_principal(http_request, current_user)
     return await _chat_with_agent_impl(
         request=request,
         id=id,
@@ -2347,6 +2349,8 @@ _OPENAI_PREWARM_MAX_OUTPUT_TOKENS = 16
 async def _build_prewarm_request_context(
     *,
     user_id: str,
+    agent_name: str,
+    owner_agent_id: str | None,
     budget_context: BudgetContext | None,
 ) -> RuntimeContext:
     """Build the request context that produces the agent-static cacheable prefix.
@@ -2370,8 +2374,13 @@ async def _build_prewarm_request_context(
     prompt_configs = await _load_prompt_configs(user_id)
     if prompt_configs:
         request_context.prompt_configs = prompt_configs
-    all_db_prompt_blocks = await load_db_prompt_blocks(None, include_disabled=True, include_all_dynamic_overrides=False)
-    prompt_block_overrides = registered_prompt_block_overrides(all_db_prompt_blocks)
+    db_prompt_blocks = await load_db_prompt_blocks(
+        agent_name,
+        owner_agent_id=owner_agent_id,
+        include_disabled=True,
+        include_all_dynamic_overrides=False,
+    )
+    prompt_block_overrides = registered_prompt_block_overrides(db_prompt_blocks)
     if prompt_block_overrides:
         request_context.set_prompt_block_overrides(prompt_block_overrides)
     return request_context
@@ -2379,6 +2388,7 @@ async def _build_prewarm_request_context(
 
 @router.post("/{id}/prewarm", status_code=202)
 async def prewarm_agent_cache(
+    http_request: StarletteRequest = None,  # type: ignore[assignment]
     id: str = Path(..., description="The agent ID"),
     current_user: AuthenticatedPrincipal = Security(
         get_current_principal,
@@ -2409,6 +2419,7 @@ async def prewarm_agent_cache(
         required_scopes=(MACHINE_AGENT_CHAT_SCOPE,),
         detail="Machine token is missing required scope for agent chat execution.",
     )
+    current_user = await get_execution_principal(http_request, current_user)
     user_settings, agent = await _init_authenticated_request(
         current_user=current_user,
         credentials=credentials,
@@ -2430,6 +2441,8 @@ async def prewarm_agent_cache(
 
     request_context = await _build_prewarm_request_context(
         user_id=current_user.user_id,
+        agent_name=agent.name,
+        owner_agent_id=agent._db_agent_id,
         budget_context=current_user.runtime_budget_context,
     )
     system_messages = agent._build_system_messages(request_context=request_context)

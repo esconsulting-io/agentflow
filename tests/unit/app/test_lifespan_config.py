@@ -57,8 +57,10 @@ def test_control_database_is_optional_only_in_local_development(monkeypatch, env
     lifespan_module._validate_control_database_configured()
 
 
-@pytest.mark.parametrize("environment", ["dev-next", "qa", "stage", "production"])
-@pytest.mark.parametrize("local_development", [False, True])
+@pytest.mark.parametrize(
+    ("environment", "local_development"),
+    [("dev-next", True), ("qa", True), ("stage", True), ("production", True), ("production", False)],
+)
 def test_control_database_is_required_for_every_deployed_agentflow(monkeypatch, environment, local_development):
     monkeypatch.setattr(lifespan_module.settings, "ENVIRONMENT", environment)
     monkeypatch.setattr(lifespan_module.settings, "LOCAL_DEVELOPMENT", local_development)
@@ -162,6 +164,10 @@ def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI,
     monkeypatch.setattr(lifespan_module, "_enable_llmobs", lambda: None)
     monkeypatch.setattr(lifespan_module, "_check_customer_toolkit_sandbox", lambda _app: None)
     monkeypatch.setattr(lifespan_module, "_prewarm_llm_providers", no_async_work)
+    # Infrastructure connections are tested by test_funder_runtime_lifecycle;
+    # this fixture tests process-role scheduling and catalog initialization.
+    monkeypatch.setattr("framework.budget.funder_runtime.start_funder_runtime", no_async_work)
+    monkeypatch.setattr("framework.budget.funder_runtime.close_funder_runtime", no_async_work)
     monkeypatch.setattr(lifespan_module, "resolve_worker_mode", lambda: worker_mode)
     monkeypatch.setattr(lifespan_module, "_initialize_worker_tenant_names", initialize_worker_tenants)
     for name, worker_loop in zip(

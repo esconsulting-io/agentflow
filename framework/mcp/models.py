@@ -413,6 +413,7 @@ def validate_oauth_credential_payload(payload: Any) -> None:
           "authorization_server": https URL str | None,
           "resource": str | None,
           "token_endpoint": https URL str | None,
+          "grant_types_supported": list[str] | None,  # optional legacy capability snapshot
         }
 
     ``token_endpoint`` is optional and persisted at exchange time so the runtime
@@ -420,7 +421,14 @@ def validate_oauth_credential_payload(payload: Any) -> None:
     """
     if not isinstance(payload, dict):
         raise ValueError("oauth payload must be an object")
-    allowed_keys = {"tokens", "client_info", "authorization_server", "resource", "token_endpoint"}
+    allowed_keys = {
+        "tokens",
+        "client_info",
+        "authorization_server",
+        "resource",
+        "token_endpoint",
+        "grant_types_supported",
+    }
     extras = sorted(set(payload) - allowed_keys)
     if extras:
         raise ValueError(f"oauth payload has unsupported keys: {extras}")
@@ -429,6 +437,11 @@ def validate_oauth_credential_payload(payload: Any) -> None:
 
     _validate_oauth_tokens(payload["tokens"])
     _validate_oauth_client_info(payload.get("client_info"))
+    grants = payload.get("grant_types_supported")
+    if grants is not None and (
+        not isinstance(grants, list) or any(not isinstance(value, str) or not value for value in grants)
+    ):
+        raise ValueError("oauth payload grant_types_supported must be a list of non-empty strings or null")
 
     authorization_server = payload.get("authorization_server")
     if authorization_server is not None:

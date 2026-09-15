@@ -54,6 +54,7 @@ from framework.llm.model_registry import (
     get_model_category,
     get_model_provider,
     get_model_spec,
+    get_supported_embedding_model_ids,
     get_supported_model_ids,
     is_agentflow_model_catalog_id,
     is_catalog_model,
@@ -126,16 +127,7 @@ LLM_KEY_MODES = {"platform", "byo"}
 SUPPORTED_PROVIDER_IDS = frozenset(
     {"openai", "anthropic", "google", "xai", BEDROCK_PROVIDER_ID, OPENROUTER_PROVIDER_ID}
 )
-_OPENAI_EMBEDDING_MODEL_IDS = (
-    DEFAULT_EMBEDDING_MODEL,
-    "openai/text-embedding-3-large",
-    "openai/text-embedding-ada-002",
-)
-SUPPORTED_EMBEDDING_MODEL_IDS = (
-    *_OPENAI_EMBEDDING_MODEL_IDS,
-    "bedrock/amazon.titan-embed-text-v2:0",
-    "openrouter/openai/text-embedding-3-small",
-)
+SUPPORTED_EMBEDDING_MODEL_IDS = get_supported_embedding_model_ids()
 
 
 def _platform_bedrock_default_chain_components(region: str) -> dict[str, str]:
@@ -176,9 +168,11 @@ def _platform_bedrock_default_chain_components(region: str) -> dict[str, str]:
 
 
 EXTRA_BYO_MODELS_BY_PROVIDER: dict[str, frozenset[str]] = {
-    "openai": frozenset(_OPENAI_EMBEDDING_MODEL_IDS),
-    "bedrock": frozenset({"bedrock/amazon.titan-embed-text-v2:0"}),
-    "openrouter": frozenset({"openrouter/openai/text-embedding-3-small"}),
+    "openai": frozenset(model_id for model_id in SUPPORTED_EMBEDDING_MODEL_IDS if model_id.startswith("openai/")),
+    "bedrock": frozenset(model_id for model_id in SUPPORTED_EMBEDDING_MODEL_IDS if model_id.startswith("bedrock/")),
+    "openrouter": frozenset(
+        model_id for model_id in SUPPORTED_EMBEDDING_MODEL_IDS if model_id.startswith("openrouter/")
+    ),
 }
 _PLATFORM_NON_CHAT_MODEL_IDS = frozenset(
     model
@@ -194,7 +188,7 @@ __all__ = [
     "BEDROCK_REGION_KEY",
     "BedrockCredentialPayload",
     "BedrockDiscoveredModel",
-    "ModelDispatchAvailability",
+    "ModelAccessAvailability",
     "ModelPricingMode",
     "ResolvedLiteLLMCredentials",
     "ResolvedModelPricing",
@@ -213,7 +207,7 @@ __all__ = [
     "is_supported_provider_id",
     "openrouter_litellm_params",
     "provider_entitlement_reason",
-    "resolve_model_dispatch_availability",
+    "resolve_model_access_availability",
     "resolve_reflection_model",
     "resolve_reflection_model_from_policy",
     "resolve_guardrail_model_from_policy",
@@ -301,7 +295,6 @@ class ResolvedModelPricing:
 
 ModelPricingMode = Literal["provider_receipt", "rate_card", "unavailable"]
 _UNVERIFIED_TOOL_SUPPORT_REASON = "AgentFlow has not verified tool-calling support for this provider model."
-_NO_RESOLVED_PRICING_REASON = "Exact pricing metadata is unavailable; this model is retained for visibility."
 _UNVERIFIED_PROVIDER_ACCESS_REASON = "Provider access could not be verified for this model."
 
 
@@ -316,41 +309,26 @@ def provider_entitlement_reason(model_id: str) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class ModelDispatchAvailability:
-    """Whether a model can be dispatched right now, and why not when it cannot."""
+class ModelAccessAvailability:
+    """Selection eligibility, independent of the billing control plane."""
 
     available: bool
     reason: str | None
     pricing_mode: ModelPricingMode
 
 
-def resolve_model_dispatch_availability(
+def resolve_model_access_availability(
     model_id: str,
     *,
-    pricing: ResolvedModelPricing | None,
-    credential_mode: Literal["platform", "byo"],
     provider_access: "ProviderModelAccess | None" = None,
     require_provider_access: bool = False,
-) -> ModelDispatchAvailability:
-    """Return the verdict the dispatch gate will enforce for one model.
-
-    Dispatch authorizes a direct-provider call from the immutable rate card
-    resolved for the credential's billing scope, never from the catalog's
-    flattened ``cost_per_1k_tokens``. Every read surface calls this so the
-    model picker and the gate cannot disagree about what is dispatchable.
-
-    ``provider_access`` folds the per-credential provider model list into the
-    same verdict. Broad configuration surfaces may retain unknown probe state,
-    while execution-qualified selectors set ``require_provider_access`` and
-    fail closed for providers Core knows how to verify.
-    """
+) -> ModelAccessAvailability:
+    """Check agent capability and credential access, never price readiness."""
     if get_model_category(model_id) == "chat" and not supports_tools(model_id):
-        return ModelDispatchAvailability(False, _UNVERIFIED_TOOL_SUPPORT_REASON, "unavailable")
+        return ModelAccessAvailability(False, _UNVERIFIED_TOOL_SUPPORT_REASON, "unavailable")
     if provider_access is not None and provider_access.accessible is False:
-        return ModelDispatchAvailability(
-            False,
-            provider_access.reason or provider_entitlement_reason(model_id),
-            "unavailable",
+        return ModelAccessAvailability(
+            False, provider_access.reason or provider_entitlement_reason(model_id), "unavailable"
         )
     if require_provider_access:
         from framework.llm.provider_model_access import is_provider_model_access_probe_supported
@@ -358,33 +336,17 @@ def resolve_model_dispatch_availability(
         if is_provider_model_access_probe_supported(model_id) and (
             provider_access is None or provider_access.accessible is not True
         ):
-            return ModelDispatchAvailability(
+            return ModelAccessAvailability(
                 False,
                 provider_access.reason
                 if provider_access is not None and provider_access.reason
                 else _UNVERIFIED_PROVIDER_ACCESS_REASON,
                 "unavailable",
             )
-    if requires_exact_provider_cost_receipt(model_id):
-        return ModelDispatchAvailability(True, None, "provider_receipt")
-    spec = get_model_spec(model_id)
-    has_catalog_rate_table = spec is not None and spec.cost_per_1k_tokens is not None
-    if pricing is None:
-        # No credential scope was resolved (tenant-independent catalog listing):
-        # the catalog rate table is all the evidence there is.
-        if has_catalog_rate_table:
-            return ModelDispatchAvailability(True, None, "rate_card")
-        return ModelDispatchAvailability(False, _NO_RESOLVED_PRICING_REASON, "unavailable")
-    if pricing.priceable:
-        return ModelDispatchAvailability(True, None, "rate_card")
-    if pricing.unavailable_reason is not None:
-        return ModelDispatchAvailability(False, pricing.unavailable_reason, "unavailable")
-    if not has_catalog_rate_table:
-        return ModelDispatchAvailability(False, _NO_RESOLVED_PRICING_REASON, "unavailable")
-    return ModelDispatchAvailability(
-        False,
-        f"Exact pricing is unavailable for the resolved {credential_mode} credential billing scope.",
-        "unavailable",
+    # This wire field names the accounting method, not a successful lookup or
+    # authorization to spend. Financial preflight remains a dispatch concern.
+    return ModelAccessAvailability(
+        True, None, "provider_receipt" if requires_exact_provider_cost_receipt(model_id) else "rate_card"
     )
 
 

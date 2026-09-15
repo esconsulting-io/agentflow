@@ -18,29 +18,6 @@ from framework.models.prompt_chips import (
     effective_prompt_chips,
 )
 
-EXPECTED_DEFAULTS = [
-    PromptChip(
-        icon="calendar",
-        label="Upcoming meetings",
-        prompt="Can you show me my upcoming meetings for the week?",
-    ),
-    PromptChip(
-        icon="clipboard_document_check",
-        label="Outstanding tasks",
-        prompt="Which of my tasks are still outstanding?",
-    ),
-    PromptChip(
-        icon="email",
-        label="Recent Emails",
-        prompt="Can you summarize my recent emails?",
-    ),
-]
-
-
-def test_prompt_chip_defaults_preserve_the_existing_welcome_contract() -> None:
-    assert list(DEFAULT_PROMPT_CHIPS) == EXPECTED_DEFAULTS
-    assert effective_prompt_chips(None) == EXPECTED_DEFAULTS
-
 
 def test_prompt_chip_inheritance_persists_as_sql_null() -> None:
     assert Agent.prompt_chips.type.none_as_null is True
@@ -50,7 +27,7 @@ def test_prompt_chip_resolution_distinguishes_inherited_empty_and_overridden() -
     custom = [PromptChip(icon="chat", label="Prepare me", prompt="Summarize my next meeting.")]
 
     inherited = effective_prompt_chips(None)
-    assert inherited == EXPECTED_DEFAULTS
+    assert inherited == list(DEFAULT_PROMPT_CHIPS)
     assert inherited is not DEFAULT_PROMPT_CHIPS
     assert effective_prompt_chips([]) == []
     assert effective_prompt_chips(custom) == custom

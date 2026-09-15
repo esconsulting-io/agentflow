@@ -1,0 +1,426 @@
+"""Committed outcome delivery; short tenant transactions, bounded Redis work.
+
+Enrollment is explicit and precedes Redis reserve. ES-271 owns calling it from
+admission. Terminal hooks below run only for enrolled attempts, so deploying this
+module does not activate a new authority for existing chats.
+"""
+
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from decimal import Decimal
+import json
+import time
+from typing import Any
+import uuid
+
+import sqlalchemy as sa
+
+from framework.billing.canonical_json import canonical_json_digest
+from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
+from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority, usd_units
+from framework.budget.identity import TenantShardIdentity
+from framework.budget.policy import exact_usd
+from framework.database.connection import get_current_tenant
+from framework.logging.enhanced_logger import get_logger
+
+SessionFactory = Callable[[], AbstractAsyncContextManager[Any]]
+MAX_BATCH = 100
+STALE_AGE_SECONDS = 300
+logger = get_logger()
+
+
+@asynccontextmanager
+async def bounded_session(sessions: SessionFactory):
+    """Recovery never inherits an unbounded database statement/lock timeout."""
+    async with sessions() as session:
+        await session.execute(
+            sa.text("SELECT set_config('statement_timeout','10s',true), set_config('lock_timeout','2s',true)")
+        )
+        yield session
+
+
+def require_tenant(tenant_id: str | None) -> None:
+    if not tenant_id or tenant_id != get_current_tenant():
+        raise ValueError("Funder recovery does not belong to the active tenant")
+
+
+def require_batch(limit: int) -> None:
+    if type(limit) is not int or not 1 <= limit <= MAX_BATCH:
+        raise ValueError("Funder recovery batch must be an integer in 1..100")
+
+
+def fence_from_row(row: Any) -> FunderFence:
+    return FunderFence(
+        shard=TenantShardIdentity(environment=row["environment"], tenant_shard_key=row["shard_key"]),
+        subject_key=row["subject_key"],
+        period_start=row["period_start"],
+        generation=row["generation"],
+        policy_digest=row["policy_digest"],
+        cap_usd=row["cap_usd"],
+    )
+
+
+async def enroll_funder_attempt_in_session(
+    session: Any, *, tenant_id: str, attempt_id: uuid.UUID, fence: FunderFence
+) -> str:
+    """Commit before reserve; this is not permission to dispatch a provider.
+
+    Shared scope lock fences a rebuild cutoff without serializing unrelated attempt
+    writes. A replay must never become permission for a second provider dispatch.
+    """
+    require_tenant(tenant_id)
+    # Match terminal writers: attempt first, then scope. Taking these in the
+    # reverse order can deadlock with a queued exclusive rebuild scope lock.
+    evidence = (
+        (
+            await session.execute(
+                sa.text("""
+        SELECT budget_subject_key, budget_period_start, evidence_digest, reserved_ceiling_usd, phase
+        FROM provider_attempt_evidence WHERE attempt_id=:attempt AND tenant_name=:tenant FOR UPDATE
+    """),
+                {"attempt": attempt_id, "tenant": tenant_id},
+            )
+        )
+        .mappings()
+        .one()
+    )
+    authority = (
+        (
+            await session.execute(
+                sa.text("""
+        SELECT tenant_name, environment, shard_key, subject_key, period_start,
+               generation, policy_digest, cap_usd, status
+        FROM funder_authorities WHERE subject_key=:subject AND period_start=:period FOR SHARE
+    """),
+                {"subject": fence.subject_key, "period": fence.period_start},
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if authority is None or authority["status"] != "active" or authority["tenant_name"] != tenant_id:
+        raise AuthorityUnavailable("Funder enrollment requires an active durable generation")
+    if fence_from_row(authority) != fence:
+        raise AuthorityUnavailable("Funder enrollment generation or policy changed")
+    if evidence["budget_subject_key"] != fence.subject_key or evidence["budget_period_start"] != fence.period_start:
+        raise ValueError("Funder enrollment differs from captured attempt identity")
+    if evidence["phase"] not in {"pre_dispatch", "dispatchable"}:
+        raise ValueError("Cannot enroll a terminal or uncertain attempt")
+    ceiling = evidence["reserved_ceiling_usd"]
+    if ceiling is None or usd_units(ceiling) == 0:
+        raise ValueError("Funder enrollment requires an exact positive captured ceiling")
+    await session.execute(
+        sa.text("""
+        INSERT INTO funder_attempt_bindings
+            (attempt_id, subject_key, period_start, generation, evidence_digest, ceiling_usd)
+        VALUES (:attempt, :subject, :period, :generation, :digest, :ceiling)
+        ON CONFLICT(attempt_id) DO NOTHING
+    """),
+        {
+            "attempt": attempt_id,
+            "subject": fence.subject_key,
+            "period": fence.period_start,
+            "generation": fence.generation,
+            "digest": evidence["evidence_digest"],
+            "ceiling": ceiling,
+        },
+    )
+    stored = (
+        (
+            await session.execute(
+                sa.text(
+                    "SELECT generation, evidence_digest, ceiling_usd FROM funder_attempt_bindings WHERE attempt_id=:id"
+                ),
+                {"id": attempt_id},
+            )
+        )
+        .mappings()
+        .one()
+    )
+    if (stored["generation"], stored["evidence_digest"], stored["ceiling_usd"]) != (
+        fence.generation,
+        evidence["evidence_digest"],
+        ceiling,
+    ):
+        raise AuthorityUnavailable("Attempt enrollment belongs to a different generation or evidence")
+    return evidence["evidence_digest"]
+
+
+async def append_funder_outcome_in_session(
+    session: Any, *, attempt_id: uuid.UUID, phase: str, payload: dict[str, Any]
+) -> None:
+    """Same transaction as the validated ES-268 transition; no Redis I/O.
+
+    Capture the measured execution total at budget-counter precision, rounding up
+    by less than one counter unit. The full-precision receipt stays in the usage
+    payload; delivery never recalculates a charge from a model catalog.
+    """
+    if phase not in {"settled", "rejected"}:
+        return
+    binding = (
+        (
+            await session.execute(
+                sa.text("""
+        SELECT b.attempt_id, a.tenant_name FROM funder_attempt_bindings b
+        JOIN funder_authorities a USING(subject_key, period_start)
+        WHERE b.attempt_id=:id FOR SHARE OF a
+    """),
+                {"id": attempt_id},
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if binding is None:
+        return
+    require_tenant(binding["tenant_name"])
+    if phase == "settled":
+        event = LlmUsageOutboxPayload.decode(payload)
+        if event.execution_charge is None or event.execution_charge.source == "estimated_ceiling":
+            raise ValueError("Funder settlement requires measured execution charge")
+        amount = exact_usd(event.execution_charge.total)
+        usd_units(amount)
+    else:
+        amount = Decimal(0)
+    digest = canonical_json_digest({"phase": phase, "payload": payload, "budget_charge_usd": str(amount)})
+    await session.execute(
+        sa.text("""
+        INSERT INTO funder_delivery_events
+            (event_id, attempt_id, kind, transition_phase, outcome_digest, budget_charge_usd)
+        VALUES (:id, :attempt, :kind, :phase, :digest, :amount)
+        ON CONFLICT(attempt_id, transition_phase) DO NOTHING
+    """),
+        {
+            "id": uuid.uuid4(),
+            "attempt": attempt_id,
+            "kind": "settle" if phase == "settled" else "release",
+            "phase": phase,
+            "digest": digest,
+            "amount": amount,
+        },
+    )
+
+
+async def append_funder_adjustment_in_session(session: Any, adjustment: Any) -> None:
+    """Link the existing signed USD correction to an absolute at-par charge.
+
+    The binding lock serializes only corrections to the same attempt. The scope
+    share lock makes cutoff capture wait for every earlier writer to commit.
+    """
+    binding = (
+        (
+            await session.execute(
+                sa.text("""
+        SELECT b.attempt_id, a.tenant_name FROM funder_attempt_bindings b
+        JOIN llm_usage_events u ON u.provider_attempt_id=b.attempt_id
+        JOIN funder_authorities a USING(subject_key, period_start)
+        WHERE u.id=:usage FOR SHARE OF a FOR UPDATE OF b
+    """),
+                {"usage": uuid.UUID(adjustment.usage_event_id)},
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if binding is None:
+        return
+    require_tenant(binding["tenant_name"])
+    previous = (
+        (
+            await session.execute(
+                sa.text("""
+        SELECT outcome_digest, budget_charge_usd, kind FROM funder_delivery_events
+        WHERE attempt_id=:id ORDER BY sequence DESC LIMIT 1
+    """),
+                {"id": binding["attempt_id"]},
+            )
+        )
+        .mappings()
+        .one()
+    )
+    if previous["kind"] == "release":
+        raise ValueError("A no-spend release cannot receive a paid correction")
+    # Recompute from exact ledger evidence, including the just-inserted
+    # correction, rather than adding to a previously rounded counter value.
+    effective_total = await session.scalar(
+        sa.text("""
+        SELECT u.total_cost_usd + COALESCE((
+            SELECT sum(c.amount_usd) FROM llm_usage_adjustments c WHERE c.usage_event_id=u.id
+        ), 0)
+        FROM llm_usage_events u WHERE u.id=:usage
+    """),
+        {"usage": uuid.UUID(adjustment.usage_event_id)},
+    )
+    amount = exact_usd(effective_total)
+    usd_units(amount)
+    digest = canonical_json_digest(
+        {
+            "adjustment_digest": adjustment.digest,
+            "previous_digest": previous["outcome_digest"],
+            "budget_charge_usd": str(amount),
+        }
+    )
+    await session.execute(
+        sa.text("""
+        INSERT INTO funder_delivery_events(event_id, attempt_id, kind, adjustment_key,
+            previous_digest, outcome_digest, budget_charge_usd)
+        VALUES (:id, :attempt, 'correct', :key, :previous, :digest, :amount)
+    """),
+        {
+            "id": uuid.uuid4(),
+            "attempt": binding["attempt_id"],
+            "key": adjustment.adjustment_key,
+            "previous": previous["outcome_digest"],
+            "digest": digest,
+            "amount": amount,
+        },
+    )
+
+
+async def deliver_funder_events(
+    sessions: SessionFactory, authority: FunderRedisAuthority, *, tenant_id: str, limit: int = MAX_BATCH
+) -> int:
+    """At most 100 Redis calls, two short DB transactions, one connection each.
+
+    Claims expire after 30 seconds; lost replies retry with the same event identity.
+    Only one predecessor per attempt is claimed, preventing correction reordering.
+    No generic outbox row is ever claimed.
+    """
+    require_tenant(tenant_id)
+    require_batch(limit)
+    token = uuid.uuid4()
+    async with bounded_session(sessions) as session:
+        rows = (
+            (
+                await session.execute(
+                    sa.text("""
+            WITH due AS (
+                SELECT e.event_id FROM funder_delivery_events e
+                JOIN funder_attempt_bindings b USING(attempt_id)
+                JOIN funder_authorities a USING(subject_key, period_start)
+                WHERE a.tenant_name=:tenant AND a.status='active'
+                  AND e.delivered_generation IS NULL AND e.next_retry_at <= now()
+                  AND e.sequence > a.replay_cutoff
+                  AND (e.claim_until IS NULL OR e.claim_until <= now())
+                  AND NOT EXISTS (SELECT 1 FROM funder_delivery_events p WHERE p.attempt_id=e.attempt_id
+                      AND p.sequence < e.sequence AND p.sequence > a.replay_cutoff
+                      AND p.delivered_generation IS NULL)
+                ORDER BY e.next_retry_at, e.sequence LIMIT :limit FOR UPDATE OF e SKIP LOCKED
+            ), claimed AS (
+                UPDATE funder_delivery_events e SET claim_token=:token, claim_until=now()+interval '30 seconds'
+                FROM due WHERE e.event_id=due.event_id RETURNING e.*
+            )
+            SELECT e.event_id, e.attempt_id, e.kind, e.outcome_digest, e.previous_digest, e.budget_charge_usd,
+                   b.evidence_digest, a.environment, a.shard_key, a.subject_key, a.period_start,
+                   a.generation, a.policy_digest, a.cap_usd
+            FROM claimed e JOIN funder_attempt_bindings b USING(attempt_id)
+            JOIN funder_authorities a USING(subject_key, period_start) ORDER BY e.sequence
+        """),
+                    {"tenant": tenant_id, "limit": limit, "token": token},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        await session.commit()
+    if not rows:
+        return 0
+    succeeded = []
+    deadline = time.monotonic() + 20
+    for row in rows:
+        if time.monotonic() >= deadline:
+            break
+        fence = fence_from_row(row)
+        try:
+            if row["kind"] == "correct":
+                await authority.correct(
+                    fence,
+                    row["attempt_id"],
+                    row["event_id"],
+                    row["previous_digest"],
+                    row["outcome_digest"],
+                    row["budget_charge_usd"],
+                )
+            elif row["kind"] == "settle":
+                await authority.settle(
+                    fence, row["attempt_id"], row["evidence_digest"], row["outcome_digest"], row["budget_charge_usd"]
+                )
+            else:
+                await authority.release(fence, row["attempt_id"], row["evidence_digest"], row["outcome_digest"])
+            succeeded.append(row["event_id"])
+            logger.info(
+                "Funder outcome applied to Redis; durable delivery acknowledgement follows",
+                event="funder_redis_outcome_applied",
+                data={
+                    "tenant_id": tenant_id,
+                    "attempt_id": str(row["attempt_id"]),
+                    "event_id": str(row["event_id"]),
+                    "generation": str(fence.generation),
+                    "kind": row["kind"],
+                    "budget_charge_usd": str(row["budget_charge_usd"]),
+                },
+            )
+        except AuthorityUnavailable as exc:
+            # Preserve the immutable event and its reservation on any outage or
+            # conflict. Operators see the retained backlog; never invent zero.
+            logger.warning(
+                "Funder delivery retained for retry",
+                event="funder_redis_outcome_unavailable",
+                data={"tenant": tenant_id, "event_id": str(row["event_id"]), "reason": str(exc)},
+            )
+    async with bounded_session(sessions) as session:
+        await session.execute(
+            sa.text("""
+            UPDATE funder_delivery_events e SET
+                delivered_generation=CASE WHEN e.event_id=ANY(CAST(:success AS uuid[])) THEN a.generation ELSE NULL END,
+                failures=CASE WHEN e.event_id=ANY(CAST(:success AS uuid[])) THEN e.failures ELSE e.failures+1 END,
+                next_retry_at=now()+ make_interval(secs => LEAST(300, 5 * power(2, LEAST(e.failures, 6)))::int),
+                claim_token=NULL, claim_until=NULL
+            FROM funder_attempt_bindings b, funder_authorities a,
+                 jsonb_to_recordset(CAST(:claims AS jsonb)) AS c(event_id uuid, generation uuid)
+            WHERE e.attempt_id=b.attempt_id AND a.subject_key=b.subject_key AND a.period_start=b.period_start
+              AND a.status='active' AND e.claim_token=:token
+              AND e.event_id=c.event_id AND a.generation=c.generation
+        """),
+            {
+                "success": succeeded,
+                "token": token,
+                "claims": json.dumps(
+                    [{"event_id": str(row["event_id"]), "generation": str(row["generation"])} for row in rows]
+                ),
+            },
+        )
+        await session.commit()
+    return len(succeeded)
+
+
+async def recover_funder_reservations(sessions: SessionFactory, *, tenant_id: str, limit: int = MAX_BATCH) -> int:
+    """Park interrupted dispatches as unknown. Age alone never releases funds.
+
+    Pre-dispatch attempts are also retained: a paused owner could still dispatch.
+    Known no-spend transitions use the ordinary terminal hook and delivery lane.
+    """
+    require_tenant(tenant_id)
+    require_batch(limit)
+    async with bounded_session(sessions) as session:
+        result = await session.execute(
+            sa.text("""
+            WITH candidates AS (
+                SELECT p.attempt_id FROM provider_attempt_evidence p
+                JOIN funder_attempt_bindings b USING(attempt_id)
+                WHERE p.tenant_name=:tenant AND p.phase='dispatchable'
+                  AND p.created_at < now()-make_interval(secs => :grace)
+                ORDER BY p.created_at, p.attempt_id LIMIT :limit FOR UPDATE OF p SKIP LOCKED
+            ), evidence AS (
+                INSERT INTO provider_attempt_transitions(attempt_id, phase, payload)
+                SELECT attempt_id, 'unknown', '{"reason":"interrupted_dispatch_requires_outcome"}'::jsonb
+                FROM candidates RETURNING attempt_id
+            )
+            UPDATE provider_attempt_evidence p SET phase='unknown' FROM evidence WHERE p.attempt_id=evidence.attempt_id
+            RETURNING p.attempt_id
+        """),
+            {"tenant": tenant_id, "limit": limit, "grace": STALE_AGE_SECONDS},
+        )
+        count = len(result.all())
+        await session.commit()
+    return count

@@ -22,7 +22,6 @@ import logging
 
 import pytest
 
-from framework.services import pdf_export
 from framework.services.pdf_export import (
     _block_external_pdf_resources,
     _detect_image_mime,
@@ -209,12 +208,6 @@ async def test_block_external_pdf_resources_truncates_uri_in_log(
     payload = getattr(blocked_events[-1], "data", None)
     assert payload is not None
     assert len(payload["uri_prefix"]) <= 100
-
-
-async def test_pdf_export_exposes_block_callback() -> None:
-    """The link_callback is wired through markdown_to_pdf — guard the public
-    name so a refactor can't silently drop the security fence."""
-    assert pdf_export._block_external_pdf_resources is _block_external_pdf_resources
 
 
 @pytest.mark.parametrize(

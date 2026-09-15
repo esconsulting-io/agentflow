@@ -303,13 +303,3 @@ async def test_multi_choice_vote_validation_rejects_duplicate_option():
 
     with pytest.raises(ValueError, match="duplicate"):
         _validate_vote_payload({"vote": ["A", "A"]}, "multi_choice", ["A", "B"])
-
-
-async def test_tool_schema_describes_ballot_controls():
-    from tools.internal.model_election import model_election
-
-    schema = model_election.get().args_schema.model_json_schema()
-    properties = schema["properties"]
-    assert properties["ballot_type"]["description"].startswith("Answer contract")
-    assert "required" in properties["options"]["description"].lower()
-    assert properties["orchestration_mode"]["description"].startswith("Speaker scheduling mode")

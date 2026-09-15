@@ -1370,10 +1370,10 @@ class TestCreateResponse:
             assert call_kwargs["seed"] == 123
 
     @pytest.mark.asyncio
-    async def test_openrouter_routes_to_chat_completions_and_never_aresponses(self):
+    @pytest.mark.parametrize("model", ["openrouter/openai/gpt-5.4-nano", "openrouter/anthropic/claude-sonnet-4.6"])
+    async def test_openrouter_routes_to_chat_completions_and_never_aresponses(self, model):
         """OpenRouter is chat-only: create_response falls back to acompletion()."""
         service = LiteLLMService()
-        model = "openrouter/openai/gpt-5.4-nano"
         resolved_model = SimpleNamespace(model=model)
         resolve_tenant_model = AsyncMock(return_value=resolved_model)
 
@@ -1413,7 +1413,8 @@ class TestCreateResponse:
             mock_litellm.aresponses = AsyncMock()
 
             stream = await service.create_response(
-                messages=[{"role": "user", "content": "hi"}],
+                messages=[{"role": "system", "content": "Stable instructions."}, {"role": "user", "content": "hi"}],
+                tools=[SLACK_GET_MESSAGE_TOOL],
                 model=model,
                 temperature=0.7,
                 stream=True,
@@ -1438,6 +1439,21 @@ class TestCreateResponse:
             assert "previous_response_id" not in call_kwargs
             assert "response_id" not in meta
             assert content == "hello"
+            if model.startswith("openrouter/anthropic/"):
+                from litellm.llms.openrouter.chat.transformation import OpenrouterConfig
+
+                body = OpenrouterConfig().transform_request(
+                    model=model.removeprefix("openrouter/"),
+                    messages=call_kwargs["messages"],
+                    optional_params={"tools": call_kwargs["tools"]},
+                    litellm_params={},
+                    headers={},
+                )
+                assert body["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+                assert body["tools"][-1]["cache_control"] == {"type": "ephemeral"}
+            else:
+                assert call_kwargs["messages"][0]["content"] == "Stable instructions."
+                assert "cache_control" not in call_kwargs["tools"][-1]
 
     @pytest.mark.asyncio
     async def test_chat_completion_public_text_protocol_leak_fails_at_llm_boundary(self):
@@ -2806,20 +2822,6 @@ class TestCreateResponse:
             output=[],
             usage=SimpleNamespace(input_tokens=10, output_tokens=5, cost_in_usd_ticks=370_000_000),
         )
-        fallback_breakdown = {
-            "input_cost_usd": 0.01,
-            "output_cost_usd": 0.02,
-            "cached_cost_usd": 0.003,
-            "cache_write_cost_usd": 0.004,
-            "total_cost_usd": 0.037,
-            "pricing_version": "test-pricing",
-            "pricing_basis": {"model_name": "xai/grok-4", "pricing_version": "test-pricing"},
-        }
-
-        def _compute_cost(**kwargs):
-            if kwargs["model_name"] == "xai/grok-4":
-                return fallback_breakdown
-            raise KeyError("provider model drift")
 
         with (
             patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
@@ -2835,7 +2837,6 @@ class TestCreateResponse:
                 "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
                 new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
             ),
-            patch("framework.llm.litellm_service.compute_cost", side_effect=_compute_cost),
             patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
             patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
             patch("framework.llm.litellm_service.finish_llm_span"),

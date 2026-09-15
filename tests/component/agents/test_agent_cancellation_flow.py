@@ -479,3 +479,70 @@ async def test_cancelled_dispatch_forwards_sub_agent_terminal_end(monkeypatch):
         "sub-agent terminal END for the batch tool_call_id must be forwarded on cancel"
     )
     assert not any(event.call_id == "nested_chatter" for event in events), "nested chatter must be suppressed on cancel"
+
+
+@pytest.mark.asyncio
+async def test_silent_model_stop_survives_agent_trace_teardown_without_another_turn(monkeypatch):
+    from types import SimpleNamespace
+
+    from framework.llm.litellm_service import LiteLLMService
+    from framework.utils.async_tasks import drain_background_tasks
+
+    started = asyncio.Event()
+    receipt = asyncio.Event()
+    token = asyncio.Event()
+    service = LiteLLMService()
+    accounting = AsyncMock(return_value=SimpleNamespace(input_tokens=8, output_tokens=2, total_cost=0.01))
+    calls = []
+
+    async def provider():
+        started.set()
+        await receipt.wait()
+        yield SimpleNamespace(
+            id="receipt",
+            model="openai/gpt-5.4",
+            choices=[],
+            usage=SimpleNamespace(prompt_tokens=8, completion_tokens=2),
+        )
+
+    class SilentModelAgent(Agent):
+        async def chat(self, messages, context, **kwargs):
+            calls.append(context.call_id)
+            async for _ in service._wrap_stream_with_metrics(
+                provider(), [], "openai/gpt-5.4", context, True, provider_dispatch_attempt=SimpleNamespace()
+            ):
+                pass
+            yield (
+                None,
+                ChatTurnPayload(
+                    final_response="Unexpected completion",
+                    tool_calls=[],
+                    reasoning_summary=None,
+                    thinking_blocks=None,
+                    reasoning_items=None,
+                ),
+            )
+
+    agent = SilentModelAgent(name="SilentCancellationAgent", enable_reflection=False)
+    agent.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
+    monkeypatch.setattr(service, "_record_stream_usage_accounting", accounting)
+    monkeypatch.setattr(service, "_finalize_stream_observability", lambda **_kwargs: None)
+
+    async def collect():
+        return [event async for event in agent.run("test stop", call_id="silent-root", cancellation_token=token)]
+
+    task = asyncio.create_task(collect())
+    await asyncio.wait_for(started.wait(), 5)
+    token.set()
+    try:
+        events = await asyncio.wait_for(task, 1)
+        ends = [event for event in events if event.type == EventType.END and event.call_id == "silent-root"]
+        assert len(ends) == 1
+        _assert_user_stopped_result(ends[0].content["result"])
+        assert not [event for event in events if event.type == EventType.ERROR]
+        assert calls == ["silent-root"]
+        accounting.assert_not_awaited()
+    finally:
+        receipt.set()
+        await drain_background_tasks(timeout=2)
+    accounting.assert_awaited_once()

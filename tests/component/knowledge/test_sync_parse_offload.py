@@ -6,10 +6,9 @@ upload paths. The fix routes the sync extraction through
 ``run_with_timeout`` / ``asyncio.to_thread`` like the docx/pdf knowledge-source
 siblings.
 
-The tests build genuine documents on disk (no mocks) and assert two things:
-the extracted content is correct, and a 1ms heartbeat coroutine keeps ticking
-while a deliberately slow parse is in flight — which is only possible if the
-sync work executes in a worker thread instead of on the loop.
+The tests use real Excel/PPTX documents and the suite's PyMuPDF stub. They
+check extracted content, imports occurring in worker threads, and a 1ms
+heartbeat advancing while a deliberately slow parse is in flight.
 """
 
 import asyncio
@@ -111,6 +110,9 @@ async def test_pdf_parser_extracts_and_stays_off_loop(tmp_path, monkeypatch):
     fitz_stub = sys.modules["fitz"]
     monkeypatch.setattr(fitz_stub, "open", _slow_call(fitz_stub.open))
 
+    main_thread = threading.get_ident()
+    import_threads = _record_import_threads(monkeypatch, "fitz")
+
     result, ticks = await _heartbeat_ticks_during(PDFParser().parse(str(pdf_path)))
 
     # conftest's fitz stub yields a single "sample text" page.
@@ -119,17 +121,6 @@ async def test_pdf_parser_extracts_and_stays_off_loop(tmp_path, monkeypatch):
     assert result["summary"] == "PDF with 1 page"
     assert ticks > 0, "PDF parse blocked the event loop (no heartbeat ticks)"
 
-
-@pytest.mark.asyncio
-async def test_pdf_attachment_imports_pymupdf_in_worker_thread(tmp_path, monkeypatch):
-    pdf_path = tmp_path / "report.pdf"
-    _make_pdf(str(pdf_path))
-    main_thread = threading.get_ident()
-    import_threads = _record_import_threads(monkeypatch, "fitz")
-
-    result = await PDFParser().parse(str(pdf_path))
-
-    assert result["text"].strip() == "sample text"
     assert import_threads
     assert all(thread_id != main_thread for thread_id in import_threads)
 
@@ -199,6 +190,9 @@ async def test_excel_source_extracts_and_stays_off_loop(tmp_path, monkeypatch):
     _make_xlsx(str(xlsx_path))
     monkeypatch.setattr(pd, "read_excel", _slow_call(pd.read_excel))
 
+    main_thread = threading.get_ident()
+    import_threads = _record_import_threads(monkeypatch, "pandas")
+
     (content, metadata), ticks = await _heartbeat_ticks_during(read_excel(str(xlsx_path)))
 
     assert "SHEET: Summary" in content
@@ -206,18 +200,6 @@ async def test_excel_source_extracts_and_stays_off_loop(tmp_path, monkeypatch):
     assert metadata["sheet_count"] == 1
     assert ticks > 0, "Excel parse blocked the event loop (no heartbeat ticks)"
 
-
-@pytest.mark.asyncio
-async def test_excel_source_imports_pandas_in_worker_thread(tmp_path, monkeypatch):
-    xlsx_path = tmp_path / "data.xlsx"
-    _make_xlsx(str(xlsx_path))
-    main_thread = threading.get_ident()
-    import_threads = _record_import_threads(monkeypatch, "pandas")
-
-    content, metadata = await read_excel(str(xlsx_path))
-
-    assert "SHEET: Summary" in content
-    assert metadata["sheet_count"] == 1
     assert import_threads
     assert all(thread_id != main_thread for thread_id in import_threads)
 
@@ -230,6 +212,9 @@ async def test_pptx_source_extracts_and_stays_off_loop(tmp_path, monkeypatch):
     _make_pptx(str(pptx_path))
     monkeypatch.setattr(pptx, "Presentation", _slow_call(pptx.Presentation))
 
+    main_thread = threading.get_ident()
+    import_threads = _record_import_threads(monkeypatch, "pptx")
+
     (content, metadata), ticks = await _heartbeat_ticks_during(read_powerpoint(str(pptx_path)))
 
     assert "FY Outlook" in content
@@ -237,18 +222,6 @@ async def test_pptx_source_extracts_and_stays_off_loop(tmp_path, monkeypatch):
     assert metadata["slide_count"] == 1
     assert ticks > 0, "PPTX parse blocked the event loop (no heartbeat ticks)"
 
-
-@pytest.mark.asyncio
-async def test_pptx_source_imports_python_pptx_in_worker_thread(tmp_path, monkeypatch):
-    pptx_path = tmp_path / "deck.pptx"
-    _make_pptx(str(pptx_path))
-    main_thread = threading.get_ident()
-    import_threads = _record_import_threads(monkeypatch, "pptx")
-
-    content, metadata = await read_powerpoint(str(pptx_path))
-
-    assert "FY Outlook" in content
-    assert metadata["slide_count"] == 1
     assert import_threads
     assert all(thread_id != main_thread for thread_id in import_threads)
 

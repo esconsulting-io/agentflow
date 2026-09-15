@@ -283,7 +283,7 @@ def _assert_provider_request_setup(response_metadata: dict, *, chat_completions:
 
 
 @pytest.mark.asyncio
-async def test_responses_api_path_records_open_provider_stream_in_its_own_section():
+async def test_responses_api_path_records_open_provider_stream_in_its_own_section(admitted_budget_context):
     service = LiteLLMService()
 
     async def _fake_stream():
@@ -344,7 +344,7 @@ async def test_chat_fallback_closes_provider_request_setup_with_chat_route():
 
 
 @pytest.mark.asyncio
-async def test_chat_completions_path_records_open_provider_stream_in_its_own_section():
+async def test_chat_completions_path_records_open_provider_stream_in_its_own_section(admitted_budget_context):
     service = LiteLLMService()
 
     async def _fake_stream():

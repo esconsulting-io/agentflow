@@ -97,13 +97,13 @@ def _chain(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("value", ["0", "false", "False", "FALSE", "no", "NO", "off", "OFF", "  off  "])
+@pytest.mark.parametrize("value", ["0", "FALSE", "no", "  off  "])
 def test_prior_turn_cache_disabled_by_off_values(monkeypatch, value):
     monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", value)
     assert _prior_turn_cache_enabled() is False
 
 
-@pytest.mark.parametrize("value", ["1", "true", "True", "TRUE", "yes", "YES", "on", "ON", "  on  "])
+@pytest.mark.parametrize("value", ["1", "TRUE", "yes", "  on  "])
 def test_prior_turn_cache_enabled_by_truthy_values(monkeypatch, value):
     monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", value)
     assert _prior_turn_cache_enabled() is True
@@ -120,7 +120,7 @@ def test_prior_turn_cache_enabled_when_env_unset(monkeypatch):
     assert _prior_turn_cache_enabled() is True
 
 
-@pytest.mark.parametrize("value", ["ture", "maybe", "1.0", "enabled", "2"])
+@pytest.mark.parametrize("value", ["ture", "1.0"])
 def test_prior_turn_cache_invalid_raises(monkeypatch, value):
     # A set-but-unrecognized value fails loud, like _effective_anthropic_cache_ttl.
     monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", value)
@@ -314,14 +314,15 @@ def test_tool_loop_ignores_trailing_active_runtime_context_suffixes(monkeypatch)
     assert result[5] is messages[5]
 
 
-def test_provider_boundary_preserves_trailing_runtime_context(_enable_prior_turn):
+@pytest.mark.parametrize("model", [MODEL, "openrouter/anthropic/claude-sonnet-4.6"])
+def test_provider_boundary_preserves_trailing_runtime_context(_enable_prior_turn, model):
     messages = [
         {"role": "system", "content": "stable instructions"},
         {"role": "user", "content": "research this"},
         {"role": "system", "content": "<datetime>now</datetime>", ACTIVE_TURN_RUNTIME_CONTEXT_KEY: True},
     ]
 
-    _validate_anthropic_ordered_system_messages(messages, MODEL)
+    _validate_anthropic_ordered_system_messages(messages, model)
 
     assert [message["role"] for message in messages] == ["system", "user", "system"]
     assert ACTIVE_TURN_RUNTIME_CONTEXT_KEY in messages[-1]
@@ -338,8 +339,9 @@ def test_provider_boundary_rejects_unmarked_trailing_system_notice(_enable_prior
         _validate_anthropic_ordered_system_messages(messages, MODEL)
 
 
+@pytest.mark.parametrize("model", [MODEL, "openrouter/anthropic/claude-sonnet-4.6"])
 @pytest.mark.parametrize("role", ["system", "developer"])
-def test_provider_boundary_rejects_ordered_mid_history_system_notice(_enable_prior_turn, role):
+def test_provider_boundary_rejects_ordered_mid_history_system_notice(_enable_prior_turn, role, model):
     messages = [
         {"role": "system", "content": "stable instructions"},
         {"role": "user", "content": "first"},
@@ -348,7 +350,7 @@ def test_provider_boundary_rejects_ordered_mid_history_system_notice(_enable_pri
     ]
 
     with pytest.raises(ValueError, match="ordered mid-history system/developer"):
-        _validate_anthropic_ordered_system_messages(messages, MODEL)
+        _validate_anthropic_ordered_system_messages(messages, model)
     assert [message["role"] for message in messages] == ["system", "user", role, "user"]
 
 

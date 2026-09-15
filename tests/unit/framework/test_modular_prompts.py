@@ -24,15 +24,6 @@ pytestmark = [pytest.mark.mock_only, pytest.mark.smoke, pytest.mark.unit]
 class TestBuildPrompt:
     """Test the build_prompt function."""
 
-    def test_build_with_defaults(self):
-        """Test building with default blocks for a known agent."""
-        result = build_prompt(agent_name="MainAgent", role=ExecutionType.AGENT)
-
-        assert isinstance(result, PromptResult)
-        assert result.prompt
-        assert len(result.blocks_used) > 0
-        assert result.token_count > 0
-
     def test_build_with_overrides(self):
         """Test building with a specific block selection."""
         result = build_prompt(blocks=["role", "communication"])
@@ -61,6 +52,7 @@ class TestBuildPrompt:
         result = build_prompt(agent_name="MainAgent", role=ExecutionType.AGENT)
         assert "action_guidance" in result.blocks_used
         assert "<action_guidance>" in result.prompt
+        assert result.token_count > 0
 
     def test_ask_policy_renders_for_agents_with_ask_question(self):
         """The shared ask/proceed policy must reach every agent that can pause for user input."""

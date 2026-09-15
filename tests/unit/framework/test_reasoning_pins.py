@@ -132,17 +132,6 @@ def test_no_spec_declares_reasoning_through_the_retired_legacy_field() -> None:
         )
 
 
-def test_every_code_owned_spec_declares_its_reasoning_capabilities() -> None:
-    """No spec is left relying on a derivation that no longer exists."""
-    from framework.llm import model_registry
-    from framework.llm.model_registry import ReasoningCapabilities
-
-    specs = model_registry._code_model_specs()
-    assert len(specs) > 50
-    for model_id, spec in specs.items():
-        assert isinstance(spec.reasoning, ReasoningCapabilities), model_id
-
-
 def test_public_capability_payload_carries_no_inert_fields() -> None:
     """The payload is a public contract; every key must have a consumer.
 

@@ -5253,6 +5253,7 @@ class PostgreSQLDatabase(
         *,
         archival_dedup_threshold: float | None = None,
         scope_partition_key: str | None = None,
+        maintenance_claim: Any | None = None,
     ) -> list[MemoryData]:
         """Apply memory row mutations in one transaction."""
         try:
@@ -5527,6 +5528,10 @@ class PostgreSQLDatabase(
                     owner_user_id,
                     [(row.id, embedding) for row, embedding in embedding_writes],
                 )
+                if maintenance_claim is not None:
+                    from framework.memory.maintenance_progress import record_maintenance_application_in_session
+
+                    await record_maintenance_application_in_session(session, maintenance_claim, outcome="updated")
                 return [self._memory_to_data(row) for row in result_rows]
         except ValueError:
             raise

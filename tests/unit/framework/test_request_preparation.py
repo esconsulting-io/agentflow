@@ -231,7 +231,7 @@ def test_runtime_context_round_trips_budget_context_for_queued_and_child_work():
     restored = RuntimeContext.from_payload(payload)
     child = context.for_child_agent()
 
-    assert payload["budget_context"]["primarySubject"]["subjectId"] == "tenant-a"
+    assert payload["budget_context"]["funderSubject"]["subjectId"] == "tenant-a"
     assert restored.budget_context == budget_context
     assert child.budget_context == budget_context
 

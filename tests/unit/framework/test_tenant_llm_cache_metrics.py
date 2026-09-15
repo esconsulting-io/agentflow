@@ -9,7 +9,7 @@ from __future__ import annotations
 import contextlib
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
@@ -30,22 +30,6 @@ def _mock_metrics_client():
 # ---------------------------------------------------------------------------
 
 
-def test_emit_cache_metric_hit(_mock_metrics_client):
-    _emit_cache_metric("tenant_key", hit=True)
-    _mock_metrics_client.increment.assert_called_once_with(
-        "tenant_llm.cache",
-        tags=["cache:tenant_key", "outcome:hit"],
-    )
-
-
-def test_emit_cache_metric_miss(_mock_metrics_client):
-    _emit_cache_metric("tenant_key", hit=False)
-    _mock_metrics_client.increment.assert_called_once_with(
-        "tenant_llm.cache",
-        tags=["cache:tenant_key", "outcome:miss"],
-    )
-
-
 def test_emit_cache_metric_swallows_metrics_client_errors():
     """Broken DataDog client must not break tenant key resolution."""
     with patch(
@@ -59,48 +43,6 @@ def test_emit_cache_metric_swallows_metrics_client_errors():
 # ---------------------------------------------------------------------------
 # _key_cache hit/miss path
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_tenant_key_cache_hit_emits_hit_metric(_mock_metrics_client):
-    svc = TenantLLMService()
-    svc._key_cache[("tenant-a", "openai")] = ("sk-cached", time.monotonic() + 10)
-
-    result = await svc._get_tenant_key("tenant-a", "openai")
-    assert result == "sk-cached"
-
-    hit_calls = [
-        call
-        for call in _mock_metrics_client.increment.call_args_list
-        if call.args[0] == "tenant_llm.cache"
-        and "cache:tenant_key" in call.kwargs["tags"]
-        and "outcome:hit" in call.kwargs["tags"]
-    ]
-    assert len(hit_calls) == 1
-
-
-@pytest.mark.asyncio
-async def test_tenant_key_cache_miss_emits_miss_metric(_mock_metrics_client):
-    svc = TenantLLMService()
-
-    async def _fake_fetch(tenant_id, provider):
-        return "sk-fresh"
-
-    with patch.object(svc, "_fetch_and_decrypt_tenant_key", side_effect=_fake_fetch):
-        result = await svc._get_tenant_key("tenant-a", "openai")
-
-    assert result == "sk-fresh"
-    # Cache now populated.
-    assert svc._key_cache[("tenant-a", "openai")][0] == "sk-fresh"
-
-    miss_calls = [
-        call
-        for call in _mock_metrics_client.increment.call_args_list
-        if call.args[0] == "tenant_llm.cache"
-        and "cache:tenant_key" in call.kwargs["tags"]
-        and "outcome:miss" in call.kwargs["tags"]
-    ]
-    assert len(miss_calls) == 1
 
 
 @pytest.mark.asyncio
@@ -150,9 +92,10 @@ async def test_repeated_tenant_key_reads_hit_cache_after_first(_mock_metrics_cli
     with patch.object(svc, "_fetch_and_decrypt_tenant_key", side_effect=_fake_fetch):
         # First call: miss → DB fetch.
         result_1 = await svc._get_tenant_key("tenant-a", "openai")
+        assert svc._key_cache[("tenant-a", "openai")][0] == "sk-cached-value"
         # Next 4 calls: all hits.
         for _ in range(4):
-            await svc._get_tenant_key("tenant-a", "openai")
+            assert await svc._get_tenant_key("tenant-a", "openai") == "sk-cached-value"
 
     assert result_1 == "sk-cached-value"
     assert fetch_calls == 1, "Expected exactly one DB fetch across 5 calls"
@@ -162,11 +105,10 @@ async def test_repeated_tenant_key_reads_hit_cache_after_first(_mock_metrics_cli
         for call in _mock_metrics_client.increment.call_args_list
         if call.args[0] == "tenant_llm.cache" and "cache:tenant_key" in call.kwargs["tags"]
     ]
-    assert len(tenant_key_calls) == 5  # one per call
-    miss_count = sum(1 for c in tenant_key_calls if "outcome:miss" in c.kwargs["tags"])
-    hit_count = sum(1 for c in tenant_key_calls if "outcome:hit" in c.kwargs["tags"])
-    assert miss_count == 1
-    assert hit_count == 4
+    assert tenant_key_calls == [
+        call("tenant_llm.cache", tags=["cache:tenant_key", "outcome:miss"]),
+        *[call("tenant_llm.cache", tags=["cache:tenant_key", "outcome:hit"])] * 4,
+    ]
 
 
 @pytest.mark.asyncio

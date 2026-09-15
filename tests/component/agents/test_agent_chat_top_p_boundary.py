@@ -28,7 +28,7 @@ pytestmark = [pytest.mark.component, pytest.mark.regression]
 
 
 @pytest.mark.asyncio
-async def test_agent_chat_omits_top_p_for_remapped_effective_model() -> None:
+async def test_agent_chat_omits_top_p_for_remapped_effective_model(admitted_budget_context) -> None:
     """Agent Chat must validate the effective model at the provider boundary."""
     service = LiteLLMService(enable_cost_tracking=False)
     agent = Agent(

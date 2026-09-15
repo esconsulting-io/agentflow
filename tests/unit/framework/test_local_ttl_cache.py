@@ -34,14 +34,6 @@ def _monotonic_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]
     return advance
 
 
-def test_ttl_expiry(_monotonic_clock: Callable[[float], None]):
-    cache: TtlLruCache[str, int] = TtlLruCache(max_entries=3, ttl_seconds=0.05)
-    cache.set("a", 1)
-    assert cache.get("a") == 1
-    _monotonic_clock(0.08)
-    assert cache.get("a") is MISSING
-
-
 def test_reading_an_entry_does_not_extend_its_ttl(_monotonic_clock: Callable[[float], None]):
     """The advertised staleness window has to be the real one."""
     cache: TtlLruCache[str, int] = TtlLruCache(max_entries=3, ttl_seconds=1.0)

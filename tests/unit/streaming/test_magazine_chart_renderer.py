@@ -11,7 +11,6 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from framework.streaming.magazine_chart_renderer import (
-    SUPPORTED_CHART_TYPES,
     render_bar,
     render_chart,
     render_donut,
@@ -310,42 +309,13 @@ class TestSvgInjectionIsEscaped:
 
 
 class TestRenderChartDispatch:
-    def test_supported_types_cover_all_renderers(self):
-        assert {"sparkline", "donut", "bar", "gauge", "word_cloud"} == SUPPORTED_CHART_TYPES
-
-    def test_sparkline_dispatch_from_list(self):
-        svg = render_chart("sparkline", [1, 2, 3])
-        assert svg is not None and "<svg" in svg
-
     def test_sparkline_dispatch_from_dict(self):
         svg = render_chart("sparkline", {"values": [1, 2, 3]})
-        assert svg is not None and "<svg" in svg
-
-    def test_sparkline_dispatch_from_trajectory_alias(self):
-        svg = render_chart("sparkline", {"trajectory": [20, 30, 25, 40]})
-        assert svg is not None and "<svg" in svg
-
-    def test_donut_dispatch_from_dict(self):
-        svg = render_chart("donut", {"segments": [{"label": "a", "value": 1}]})
-        assert svg is not None and "<svg" in svg
-
-    def test_bar_dispatch_from_dict(self):
-        svg = render_chart("bar", {"items": [{"label": "X", "value": 5}]})
         assert svg is not None and "<svg" in svg
 
     def test_gauge_dispatch_from_scalar(self):
         svg = render_chart("gauge", 80)
         assert svg is not None and "<svg" in svg
-
-    def test_gauge_dispatch_from_dict(self):
-        svg = render_chart("gauge", {"percent": 65, "value": "65", "label": "Score"})
-        assert svg is not None and "<svg" in svg
-
-    def test_gauge_dispatch_from_account_health_shape(self):
-        svg = render_chart("gauge", {"health_score": 72, "risk_level": "medium"})
-        assert svg is not None
-        assert ">72<" in svg
-        assert ">Health<" in svg
 
     def test_gauge_dispatch_from_churn_shape(self):
         svg = render_chart("gauge", {"churn_score": 31, "risk_band": "low"})

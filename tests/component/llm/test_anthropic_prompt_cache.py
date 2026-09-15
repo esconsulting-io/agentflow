@@ -23,6 +23,9 @@ from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.goals.outbound_actions import GOAL_AUTONOMY_METADATA_KEY
 from framework.goals.turn_context import add_goal_prompt_blocks
 from framework.llm._prompt_cache import (
+    _HISTORY_ANTHROPIC_CACHE_TTL_ENV,
+    _STATIC_ANTHROPIC_CACHE_TTL_ENV,
+    AnthropicCacheTtls,
     _apply_anthropic_history_cache,
     _apply_anthropic_prompt_cache,
     _apply_anthropic_tool_cache,
@@ -86,14 +89,25 @@ def _short_ttl(monkeypatch):
 def test_supports_anthropic_prompt_cache_matches_provider_prefix():
     assert _supports_anthropic_prompt_cache("anthropic/claude-sonnet-4-5-20250929") is True
     assert _supports_anthropic_prompt_cache("anthropic/claude-haiku-4-5-20251001") is True
+    assert _supports_anthropic_prompt_cache("openrouter/anthropic/claude-sonnet-4.6") is True
 
 
 def test_supports_anthropic_prompt_cache_rejects_other_providers_and_non_strings():
     assert _supports_anthropic_prompt_cache("openai/gpt-5.4") is False
     assert _supports_anthropic_prompt_cache("xai/grok-4") is False
     assert _supports_anthropic_prompt_cache("gemini/gemini-2.5-pro") is False
+    assert _supports_anthropic_prompt_cache("openrouter/openai/gpt-5.4") is False
+    assert _supports_anthropic_prompt_cache("openrouter/google/gemini-2.5-pro") is False
     assert _supports_anthropic_prompt_cache(None) is False
     assert _supports_anthropic_prompt_cache(123) is False  # type: ignore[arg-type]
+
+
+def test_openrouter_claude_cache_defaults_to_five_minute_ttl(monkeypatch):
+    monkeypatch.delenv(_STATIC_ANTHROPIC_CACHE_TTL_ENV, raising=False)
+    monkeypatch.delenv(_HISTORY_ANTHROPIC_CACHE_TTL_ENV, raising=False)
+    assert resolve_anthropic_cache_ttls("openrouter/anthropic/claude-sonnet-4.6") == AnthropicCacheTtls(
+        static="5m", history="5m"
+    )
 
 
 def test_supports_anthropic_prompt_cache_gates_bedrock_on_registry_data():

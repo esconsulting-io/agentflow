@@ -123,6 +123,15 @@ async def test_sync_system_kbs_uses_insert_only_assignment_defaults():
         "UPDATE agent_knowledge_bases" in statement and params and params.get("kb_id") == spec.id
         for statement, params in db.session.executed
     )
+    kb_upsert = next(
+        statement
+        for statement, params in db.session.executed
+        if params and params.get("id") == spec.id and "INSERT INTO knowledge_bases" in statement
+    )
+    assert "COALESCE(knowledge_bases.extra_metadata, '{}'::jsonb)" in kb_upsert
+    assert "|| EXCLUDED.extra_metadata" in kb_upsert
+    assert "owner_provider" not in kb_upsert
+    assert "available =" not in kb_upsert
 
 
 @pytest.mark.asyncio

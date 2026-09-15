@@ -1271,7 +1271,11 @@ class McpService:
         async def fetch(read_session: AsyncSession) -> dict[str, list[McpCredentialSummaryRecord]]:
             result = await read_session.execute(
                 sa.text("""
-                    SELECT server_id, credential_scope, user_id, auth_type, status, background_safe, refreshable
+                    SELECT server_id, credential_scope, user_id, auth_type,
+                           CASE WHEN auth_type = 'oauth' AND status = 'active'
+                                     AND refreshable IS FALSE AND token_expires_at <= :now
+                                THEN 'needs_reauth' ELSE status END AS status,
+                           background_safe, refreshable
                     FROM mcp_credentials
                     WHERE server_id = ANY(CAST(:server_ids AS uuid[]))
                       AND (
@@ -1280,7 +1284,7 @@ class McpService:
                       )
                     ORDER BY server_id ASC, credential_scope ASC, created_at DESC
                 """),
-                {"server_ids": server_uuids, "user_id": user_id},
+                {"server_ids": server_uuids, "user_id": user_id, "now": utc_now_naive()},
             )
             summaries = {server_id: [] for server_id in server_uuids}
             for row in result.fetchall():
@@ -1559,11 +1563,11 @@ class McpService:
         within_seconds: int,
         session: AsyncSession | None = None,
     ) -> list[McpCredentialRecord]:
-        """Return active, refreshable oauth credentials expiring within the window.
+        """Return OAuth grants due for refresh or an expiry-state transition.
 
         Used by the background refresh worker. Filters to oauth rows that are
-        active, refreshable, have a recorded expiry, and whose expiry lands at or
-        before ``now + within_seconds`` (naive UTC comparison).
+        Active refreshable grants use the lead window; nonrefreshable grants
+        become candidates only at actual expiry (naive UTC comparison).
         """
         if not isinstance(within_seconds, int) or isinstance(within_seconds, bool) or within_seconds < 0:
             raise McpServiceError("within_seconds must be a non-negative integer")
@@ -1576,12 +1580,12 @@ class McpService:
                     FROM mcp_credentials
                     WHERE auth_type = 'oauth'
                       AND status = 'active'
-                      AND refreshable IS TRUE
                       AND token_expires_at IS NOT NULL
-                      AND token_expires_at <= :threshold
+                      AND ((refreshable IS TRUE AND token_expires_at <= :threshold)
+                           OR (refreshable IS FALSE AND token_expires_at <= :now))
                     ORDER BY token_expires_at ASC
                 """),
-                {"threshold": threshold},
+                {"threshold": threshold, "now": utc_now_naive()},
             )
             return [_row_to_credential(row) for row in result.fetchall()]
 

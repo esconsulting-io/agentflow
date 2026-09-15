@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-import time
 from typing import Any
 
 from sqlalchemy import text
@@ -35,14 +34,27 @@ from framework.workers.scheduled_job_worker import register_job_handler
 
 logger = get_logger()
 
+# Maximum conversations one sleep-time recovery tick may requeue. Selected rows
+# hold a cursor behind the conversation's part-sequence counter, so this is a
+# spend/concurrency ceiling far more than a scan budget; operators can lower it
+# per tenant with the job config key ``scan_limit`` while resuming a cohort. It
+# caps dispatch, not the tick's read cost — see docs/maintenance-progress.md.
+SLEEP_TIME_RECOVERY_SCAN_LIMIT = 100
+
 # Canonical per-tenant scheduled jobs. Seeded into each tenant's ``scheduled_jobs``
 # table during tenant bootstrap (idempotent, one row per (tenant, job_type)).
 # ``schedule`` is a standard 5-field cron expression evaluated in ``timezone``.
 # The provider-extensible budget jobs are deliberately absent: that subsystem is
 # reverted, and leaving them scheduled would keep activation, rollup projection
 # and Redis recovery running against a schema nothing else uses. Migration 0199
-# deletes the rows they already seeded into each tenant.
+# deactivates the rows they already seeded into each tenant.
 DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
+    {"job_type": "funder_reservation_recovery", "schedule": "* * * * *", "timezone": "UTC"},
+    {"job_type": "funder_settlement_delivery", "schedule": "* * * * *", "timezone": "UTC"},
+    # Bounded oldest-first polling; each healthy funder is checked once/hour.
+    # Checkpointed recovery resumes on the next minute, not the next hour.
+    {"job_type": "funder_hourly_reconciliation", "schedule": "* * * * *", "timezone": "UTC"},
+    {"job_type": "usage_summary_daily", "schedule": "* * * * *", "timezone": "UTC"},
     {"job_type": "kb_processing_reaper", "schedule": "*/10 * * * *", "timezone": "UTC"},
     {"job_type": "kb_creation_recovery", "schedule": "*/5 * * * *", "timezone": "UTC"},
     {"job_type": "system_kb_reindex", "schedule": "0 6 * * 0", "timezone": "UTC"},
@@ -50,6 +62,7 @@ DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
     {"job_type": "llm_request_snapshot_reaper", "schedule": "30 3 * * *", "timezone": "UTC"},
     {"job_type": "agent_lab_trace_phase_reaper", "schedule": "45 3 * * *", "timezone": "UTC"},
     {"job_type": "runtime_scope_policy_snapshot_reaper", "schedule": "15 4 * * *", "timezone": "UTC"},
+    {"job_type": "sleep_time_maintenance_reconciliation", "schedule": "*/15 * * * *", "timezone": "UTC"},
 )
 
 
@@ -84,6 +97,16 @@ def _resolve_kb_stale_threshold_seconds(config: dict[str, Any]) -> int:
     if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold <= 0:
         raise ValueError(f"stale_threshold_seconds must be a positive integer, got {threshold!r}")
     return threshold
+
+
+def _positive_job_int(config: dict[str, Any], key: str, default: int) -> int:
+    """Read a positive integer bound from job config, rejecting anything else."""
+    value = config.get(key)
+    if value is None:
+        return default
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise ValueError(f"{key} must be a positive integer, got {value!r}")
+    return value
 
 
 @dataclass(frozen=True)
@@ -493,275 +516,77 @@ async def handle_system_kb_reindex(tenant_id: str, config: dict[str, Any]) -> di
     }
 
 
-async def handle_sleep_time_memory_recovery(tenant_id: str, _config: dict[str, Any]) -> dict[str, int]:
-    """Requeue settled conversations after a worker or process interruption."""
-    from framework.memory.sleep_time import CREATION_DELAY_SECONDS, schedule_memory_creation
+async def handle_sleep_time_memory_recovery(tenant_id: str, config: dict[str, Any]) -> dict[str, int]:
+    """Requeue settled conversations that still have unclaimed maintenance work.
 
-    async with get_async_session() as session:
-        result = await session.execute(
-            text(
-                "SELECT id, owner_user_id, agent_id "
-                "FROM conversations "
-                "WHERE is_active = true "
-                "AND owner_user_id IS NOT NULL "
-                "AND updated_at <= now() - (:delay * interval '1 second') "
-                "ORDER BY updated_at ASC "
-                "LIMIT 100"
-            ),
-            {"delay": CREATION_DELAY_SECONDS},
-        )
-        conversations = result.mappings().all()
-
-    for row in conversations:
-        schedule_memory_creation(
-            str(row["id"]),
-            str(row["owner_user_id"]),
-            tenant_id,
-            str(row["agent_id"]) if row["agent_id"] is not None else None,
-        )
-    return {"scheduled": len(conversations)}
-
-
-async def handle_budget_usage_rollup(tenant_id: str, config: dict[str, Any]) -> dict[str, int]:
-    """Project bounded settled-event pages without sharing admission capacity."""
-
-    batch_size = config.get("batch_size", 500)
-    max_batches = config.get("max_batches", 10)
-    for name, value in (("batch_size", batch_size), ("max_batches", max_batches)):
-        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-            raise ValueError(f"{name} must be a positive integer, got {value!r}")
-    from framework.budget.rollups import (
-        MAX_ROLLUP_BATCH_SIZE,
-        project_next_usage_rollup_batch_in_session,
-    )
-
-    if batch_size > MAX_ROLLUP_BATCH_SIZE:
-        raise ValueError(f"batch_size cannot exceed {MAX_ROLLUP_BATCH_SIZE}")
-    scanned = 0
-    applied = 0
-    batches = 0
-    for _index in range(max_batches):
-        async with get_async_session() as session, session.begin():
-            result = await project_next_usage_rollup_batch_in_session(
-                session,
-                limit=batch_size,
-            )
-        if result.scanned_events == 0:
-            break
-        scanned += result.scanned_events
-        applied += result.applied_projections
-        batches += 1
-        if result.scanned_events < batch_size:
-            break
-    logger.info(
-        "Budget usage rollup completed",
-        event="budget_usage_rollup.completed",
-        data={
-            "tenant_id": tenant_id,
-            "batches": batches,
-            "scanned_events": scanned,
-            "applied_projections": applied,
-        },
-    )
-    return {
-        "batches": batches,
-        "scanned_events": scanned,
-        "applied_projections": applied,
-    }
-
-
-async def handle_budget_period_partitions(tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
-    """Keep the partitioned budget tables covering the current and next month.
-
-    Migration 0195 seeds only two months and there is deliberately no default
-    partition, so without this job every budget write would fail closed once the
-    seeded window elapsed.  ``CREATE TABLE IF NOT EXISTS`` makes the steady-state
-    run a no-op that takes no lock beyond the catalog lookup.
+    ES-291 left this handler inert because a scan ordered by conversation age
+    has no way to tell pending work from work that is complete or was never
+    enrolled. Selection is now driven by durable progress: a conversation is
+    offered only when it holds an enrolled row that ``claim_maintenance`` would
+    still accept, so an un-enrolled or already-complete conversation cannot
+    consume a scan slot, and a claimed operation is left to reconciliation
+    rather than stolen. One statement per tick, capped at ``scan_limit`` rows
+    regardless of tenant size.
     """
+    from config.settings import AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED
+    from framework.memory.maintenance_progress import select_pending_maintenance
+    from framework.memory.sleep_time import CREATION_DELAY_SECONDS, schedule_memory_creation, sleep_time_enabled
 
-    from framework.budget.partitions import ensure_current_budget_period_partitions_in_session
+    if not AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED or not sleep_time_enabled(tenant_id):
+        return {"scheduled": 0}
 
-    async with get_async_session() as session, session.begin():
-        months = await ensure_current_budget_period_partitions_in_session(session)
-    covered = [month.isoformat() for month in months]
-    logger.info(
-        "Budget period partitions ensured",
-        event="budget_period_partitions.ensured",
-        data={"tenant_id": tenant_id, "months": covered},
-    )
-    return {"months": covered}
-
-
-async def handle_budget_schema_activation(tenant_id: str, config: dict[str, Any]) -> dict[str, Any]:
-    """Advance the bounded legacy-attribution and writer-fenced cutover."""
-
-    batch_size = config.get("batch_size", 500)
-    # Admission is fail-closed until this completes, so every minute spent not
-    # backfilling is a minute of refused provider calls. The old ceiling of ten
-    # batches did about two seconds of work per minute-long tick; the bound that
-    # matters is wall clock, kept just under the tick so runs do not pile up.
-    max_batches = config.get("max_batches", 500)
-    max_seconds = config.get("max_seconds", 45)
-    for name, value in (("batch_size", batch_size), ("max_batches", max_batches)):
-        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-            raise ValueError(f"{name} must be a positive integer, got {value!r}")
-    if not isinstance(max_seconds, (int, float)) or isinstance(max_seconds, bool) or max_seconds <= 0:
-        raise ValueError(f"max_seconds must be a positive number, got {max_seconds!r}")
-    from framework.budget.activation import (
-        MAX_ACTIVATION_BATCH_SIZE,
-        advance_budget_schema_activation_in_session,
-    )
-
-    if batch_size > MAX_ACTIVATION_BATCH_SIZE:
-        raise ValueError(f"batch_size cannot exceed {MAX_ACTIVATION_BATCH_SIZE}")
-    totals = {
-        "rows_backfilled": 0,
-        "rollup_events_scanned": 0,
-        "waiting_on_legacy_outbox": 0,
-    }
-    state = "unknown"
-    activated = False
-    batches = 0
-    deadline = time.monotonic() + max_seconds
-    for _index in range(max_batches):
-        async with get_async_session() as session, session.begin():
-            result = await advance_budget_schema_activation_in_session(
-                session,
-                batch_size=batch_size,
-            )
-        batches += 1
-        state = result.state
-        activated = result.activated
-        totals["rows_backfilled"] += result.rows_backfilled
-        totals["rollup_events_scanned"] += result.rollup_events_scanned
-        totals["waiting_on_legacy_outbox"] = result.waiting_on_legacy_outbox
-        if activated or state in {"failed", "leased", "catching_up"}:
-            break
-        if result.rows_backfilled == 0 and result.rollup_events_scanned == 0:
-            break
-        if time.monotonic() >= deadline:
-            break
-    logger.info(
-        "Budget schema activation advanced",
-        event="budget_schema_activation.advanced",
-        data={"tenant_id": tenant_id, "state": state, "activated": activated, "batches": batches, **totals},
-    )
-    return {"state": state, "activated": activated, "batches": batches, **totals}
-
-
-async def handle_budget_counter_reconciliation(tenant_id: str, config: dict[str, Any]) -> dict[str, int]:
-    """Advance bounded monthly counter projections outside provider requests."""
-
-    batch_size = config.get("batch_size", 500)
-    max_batches = config.get("max_batches", 10)
-    for name, value in (("batch_size", batch_size), ("max_batches", max_batches)):
-        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-            raise ValueError(f"{name} must be a positive integer, got {value!r}")
-    from framework.budget.reconciliation import (
-        MAX_COUNTER_RECONCILIATION_BATCH,
-        fold_next_budget_counter_batch_in_session,
-    )
-
-    if batch_size > MAX_COUNTER_RECONCILIATION_BATCH:
-        raise ValueError(f"batch_size cannot exceed {MAX_COUNTER_RECONCILIATION_BATCH}")
-    folded = 0
-    batches = 0
-    for _index in range(max_batches):
-        async with get_async_session() as session, session.begin():
-            batch_folded = await fold_next_budget_counter_batch_in_session(
-                session,
-                limit=batch_size,
-            )
-        if batch_folded == 0:
-            break
-        folded += batch_folded
-        batches += 1
-    logger.info(
-        "Budget counter reconciliation completed",
-        event="budget_counter_reconciliation.completed",
-        data={"tenant_id": tenant_id, "batches": batches, "folded_events": folded},
-    )
-    return {"batches": batches, "folded_events": folded}
-
-
-async def handle_budget_redis_recovery(tenant_id: str, config: dict[str, Any]) -> dict[str, Any]:
-    """Publish/fence Redis epochs and reclaim old grants through bounded durable proof."""
-
-    batch_size = config.get("batch_size", 500)
-    max_batches = config.get("max_batches", 10)
-    for name, value in (("batch_size", batch_size), ("max_batches", max_batches)):
-        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-            raise ValueError(f"{name} must be a positive integer, got {value!r}")
-    from config.settings import (
-        AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS,
-        AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS,
-        REDIS_URL,
-        settings,
-    )
-    from framework.budget.escrow import create_budget_redis_client
-    from framework.budget.identity import TenantShardIdentity
-    from framework.budget.recovery import return_idle_budget_capacity, run_budget_redis_recovery
-    from framework.database.connection import get_database
-
-    if not REDIS_URL:
-        raise RuntimeError("Budget Redis recovery requires REDIS_URL")
-    database = await get_database()
-    redis_client = create_budget_redis_client(
-        REDIS_URL,
-        max_connections=4,
-        pool_wait_seconds=AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS / 1000,
-        socket_timeout_seconds=AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS / 1000,
-    )
-    shard = TenantShardIdentity.from_tenant_database(
-        environment=settings.ENVIRONMENT,
-        tenant_database=tenant_id,
-    )
-    try:
-        result = await run_budget_redis_recovery(
-            session_factory=database.async_session_factory,
-            redis_client=redis_client,
-            shard=shard,
-            batch_size=batch_size,
-            max_batches=max_batches,
+    scan_limit = _resolve_positive_int_config(config, "scan_limit", SLEEP_TIME_RECOVERY_SCAN_LIMIT)
+    pending = await select_pending_maintenance(settle_delay_seconds=CREATION_DELAY_SECONDS, limit=scan_limit)
+    for conversation in pending:
+        schedule_memory_creation(
+            conversation.conversation_id,
+            conversation.user_id,
+            tenant_id,
+            conversation.agent_id,
         )
-        # A reservation is charged the moment it is taken and given back only by
-        # a settle or a release, so an operation that dies in between holds it
-        # for the rest of the period. Release those before sweeping, so the
-        # capacity they were holding is visible to the sweep in the same pass.
-        from framework.budget.enforcement import release_expired_budget_operations_in_session
+    logger.info(
+        f"sleep_time_memory_recovery scheduled {len(pending)} pending conversation(s) for tenant {tenant_id}",
+        event="sleep_time.recovery_scan",
+        data={"tenant_id": tenant_id, "scheduled": len(pending), "scan_limit": scan_limit},
+    )
+    return {"scheduled": len(pending)}
 
-        async with database.async_session_factory() as session:
-            released_operations = await release_expired_budget_operations_in_session(session, limit=batch_size)
-            await session.commit()
 
-        # Capacity lent to Redis counts against the cap until it comes back, and
-        # nothing returns it once a counter goes quiet. Sweeping here keeps that
-        # remainder from holding a small cap for the rest of the period.
-        idle = await return_idle_budget_capacity(
-            session_factory=database.async_session_factory,
-            redis_client=redis_client,
-            shard=shard,
-            limit=batch_size,
-        )
-    finally:
-        await redis_client.aclose()
-    return {
-        "released_expired_operations": released_operations,
-        "idle_counters_examined": idle.counters_examined,
-        "idle_counters_returned": idle.counters_returned,
-        "idle_returned_usd": float(idle.returned_usd),
-        "published_namespaces": result.published_namespaces,
-        "retained_balances": result.retained_balances,
-        "fenced_grants": result.fenced_grants,
-        "folded_events": result.folded_events,
-        "reclaimed_balances": result.reclaimed_balances,
-        "activated": result.activated,
-        "state": result.progress.state,
-    }
+async def handle_sleep_time_maintenance_reconciliation(tenant_id: str, config: dict[str, Any]) -> dict[str, int]:
+    """Resolve interrupted maintenance claims from recorded provider evidence.
+
+    This is deliberately independent of the two ES-290 spend switches: it makes
+    no provider call, it can only release a claim proven never to have
+    dispatched, and it can only complete an interval whose provider call is
+    shown to have settled. Its own switch still defaults to false so claim
+    repair is enabled as a reviewed rollout step.
+    """
+    from config.settings import AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED
+    from framework.memory.maintenance_progress import MaintenanceReconciliation, reconcile_maintenance_claims
+
+    if not AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED:
+        return MaintenanceReconciliation().to_result()
+    report = await reconcile_maintenance_claims(
+        tenant_id,
+        batch_limit=_positive_job_int(config, "batch_limit", 100),
+        completion_limit=_positive_job_int(config, "completion_limit", 25),
+    )
+    logger.info(
+        "Sleep-time maintenance claim reconciliation completed",
+        event="sleep_time.maintenance_reconciliation_completed",
+        data={"tenant_id": tenant_id, **report.to_result()},
+    )
+    return report.to_result()
 
 
 def register_all_handlers() -> None:
+    from framework.workers.funder_recovery_worker import register_funder_handlers
+
+    register_funder_handlers()
     extension_jobs = _extension_scheduled_jobs()
+    from framework.billing.usage_summary import handle_usage_summary_daily
+
+    register_job_handler("usage_summary_daily", handle_usage_summary_daily)
     register_job_handler("kb_processing_reaper", handle_kb_processing_reaper)
     register_job_handler("kb_creation_recovery", handle_kb_creation_recovery)
     register_job_handler("system_kb_reindex", handle_system_kb_reindex)
@@ -769,5 +594,6 @@ def register_all_handlers() -> None:
     register_job_handler("llm_request_snapshot_reaper", handle_llm_request_snapshot_reaper)
     register_job_handler("agent_lab_trace_phase_reaper", handle_agent_lab_trace_phase_reaper)
     register_job_handler("runtime_scope_policy_snapshot_reaper", handle_runtime_scope_policy_snapshot_reaper)
+    register_job_handler("sleep_time_maintenance_reconciliation", handle_sleep_time_maintenance_reconciliation)
     for job in extension_jobs:
         register_job_handler(job.job_type, job.handler)

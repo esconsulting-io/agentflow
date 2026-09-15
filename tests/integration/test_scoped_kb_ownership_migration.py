@@ -1,0 +1,631 @@
+"""PostgreSQL proof for additive, immutable KB ownership persistence."""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+import json
+import os
+from pathlib import Path
+import sys
+from uuid import uuid4
+
+import pytest
+import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from framework.database._catalog_mixin import _ContentCatalogMixin
+from framework.database.connection import parse_database_url
+from framework.database.tenant_provisioning import TenantProvisioner
+from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
+from framework.knowledge.system_kbs import SystemKBSpec, sync_system_kb_catalog
+from scripts.kb_owner_inventory import (
+    ManifestApplyError,
+    _canonical_manifest,
+    apply_manifest,
+    inventory_tenant,
+    validate_manifest_coverage,
+)
+
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
+
+_PRE_OWNER_REVISION = "0227_funder_recovery_role"
+_OWNER_REVISION = "0224_scoped_knowledge_base_ownership"
+
+
+def _sync_url() -> str:
+    return parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
+
+
+@asynccontextmanager
+async def _disposable_migration_database():
+    database_name = f"migration-test-kb-owner-{uuid4().hex[:10]}"
+    provisioner = TenantProvisioner()
+    assert await provisioner.create_database(database_name)
+    database_url = sa.engine.make_url(_sync_url()).set(database=database_name).render_as_string(hide_password=False)
+    try:
+        yield database_url
+    finally:
+        await provisioner.deprovision_tenant(database_name, force=True, deprovision_s3_bucket=False)
+
+
+async def _alembic(
+    database_url: str,
+    command: str,
+    revision: str,
+    *,
+    expected_returncode: int = 0,
+    env_overrides: dict[str, str] | None = None,
+) -> str:
+    root = Path(__file__).parents[2]
+    env = os.environ.copy()
+    env["DATABASE_URL"] = database_url
+    env["PYTHON_DOTENV_DISABLED"] = "1"
+    env.update(env_overrides or {})
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "alembic",
+        "-c",
+        str(root / "alembic.ini"),
+        command,
+        revision,
+        cwd=root,
+        env=env,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stdout, stderr = await process.communicate()
+    output = (stdout + stderr).decode(errors="replace")
+    assert process.returncode == expected_returncode, output
+    return output
+
+
+def _insert_legacy_rows(connection: sa.Connection) -> tuple[str, str]:
+    knowledge_base_id = str(uuid4())
+    operation_id = str(uuid4())
+    connection.execute(
+        sa.text(
+            """
+            INSERT INTO knowledge_bases (id, name, config)
+            VALUES (CAST(:id AS uuid), :name, '{}'::jsonb)
+            """
+        ),
+        {"id": knowledge_base_id, "name": f"legacy-{knowledge_base_id}"},
+    )
+    connection.execute(
+        sa.text(
+            """
+            INSERT INTO kb_creation_operations (
+                id, tenant_id, target_kb_id, name, normalized_name, source_type,
+                created_by_user_id, idempotency_key, request_fingerprint, status
+            ) VALUES (
+                CAST(:id AS uuid), 'tenant-a', CAST(:target_kb_id AS uuid), :name,
+                :name, 'file', 'user-a', :idempotency_key, :fingerprint, 'ready'
+            )
+            """
+        ),
+        {
+            "id": operation_id,
+            "target_kb_id": str(uuid4()),
+            "name": f"operation-{operation_id}",
+            "idempotency_key": f"key-{operation_id}",
+            "fingerprint": "a" * 64,
+        },
+    )
+    return knowledge_base_id, operation_id
+
+
+@pytest.mark.asyncio
+async def test_owner_upgrade_preserves_unknowns_rejects_partial_tuples_and_locks_classification() -> None:
+    async with _disposable_migration_database() as database_url:
+        await _alembic(database_url, "upgrade", _PRE_OWNER_REVISION)
+        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+        with engine.begin() as connection:
+            knowledge_base_id, operation_id = _insert_legacy_rows(connection)
+
+        await _alembic(database_url, "upgrade", _OWNER_REVISION)
+
+        with engine.connect() as connection:
+            assert connection.execute(
+                sa.text(
+                    """
+                    SELECT owner_provider, owner_scope_type, owner_scope_id
+                    FROM knowledge_bases WHERE id = CAST(:id AS uuid)
+                    """
+                ),
+                {"id": knowledge_base_id},
+            ).one() == (None, None, None)
+            assert connection.execute(
+                sa.text(
+                    """
+                    SELECT owner_protocol_version, owner_provider, owner_scope_type, owner_scope_id
+                    FROM kb_creation_operations WHERE id = CAST(:id AS uuid)
+                    """
+                ),
+                {"id": operation_id},
+            ).one() == (None, None, None, None)
+
+        with pytest.raises(sa.exc.IntegrityError), engine.begin() as connection:
+            connection.execute(
+                sa.text("UPDATE knowledge_bases SET owner_provider = 'xplor' WHERE id = CAST(:id AS uuid)"),
+                {"id": knowledge_base_id},
+            )
+
+        owner = {"provider": "xplor", "scope_type": "account", "scope_id": "downtown"}
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text(
+                    """
+                    UPDATE knowledge_bases
+                    SET owner_provider = :provider,
+                        owner_scope_type = :scope_type,
+                        owner_scope_id = :scope_id
+                    WHERE id = CAST(:id AS uuid)
+                    """
+                ),
+                {"id": knowledge_base_id, **owner},
+            )
+
+        with pytest.raises(sa.exc.DBAPIError), engine.begin() as connection:
+            connection.execute(
+                sa.text(
+                    """
+                    UPDATE kb_creation_operations
+                    SET owner_protocol_version = 1,
+                        owner_provider = :provider,
+                        owner_scope_type = :scope_type,
+                        owner_scope_id = :scope_id
+                    WHERE id = CAST(:id AS uuid)
+                    """
+                ),
+                {"id": operation_id, **owner},
+            )
+
+        owned_operation_id = str(uuid4())
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text(
+                    """
+                    INSERT INTO kb_creation_operations (
+                        id, tenant_id, target_kb_id, name, normalized_name, source_type,
+                        created_by_user_id, idempotency_key, request_fingerprint, status,
+                        owner_protocol_version, owner_provider, owner_scope_type, owner_scope_id
+                    ) VALUES (
+                        CAST(:id AS uuid), 'tenant-a', CAST(:target_kb_id AS uuid), :name,
+                        :name, 'file', 'user-a', :idempotency_key, :fingerprint, 'ready',
+                        1, :provider, :scope_type, :scope_id
+                    )
+                    """
+                ),
+                {
+                    "id": owned_operation_id,
+                    "target_kb_id": str(uuid4()),
+                    "name": f"owned-operation-{owned_operation_id}",
+                    "idempotency_key": f"owned-key-{owned_operation_id}",
+                    "fingerprint": "b" * 64,
+                    **owner,
+                },
+            )
+
+        for table, row_id in (
+            ("knowledge_bases", knowledge_base_id),
+            ("kb_creation_operations", owned_operation_id),
+        ):
+            with pytest.raises(sa.exc.IntegrityError), engine.begin() as connection:
+                connection.execute(
+                    sa.text(
+                        f"UPDATE {table} SET owner_scope_id = 'airport' WHERE id = CAST(:id AS uuid)"  # noqa: S608
+                    ),
+                    {"id": row_id},
+                )
+
+        for table, row_id, assignments in (
+            (
+                "knowledge_bases",
+                knowledge_base_id,
+                "owner_provider = NULL, owner_scope_type = NULL, owner_scope_id = NULL",
+            ),
+            (
+                "kb_creation_operations",
+                owned_operation_id,
+                "owner_protocol_version = NULL, owner_provider = NULL, owner_scope_type = NULL, owner_scope_id = NULL",
+            ),
+        ):
+            with pytest.raises(sa.exc.IntegrityError), engine.begin() as connection:
+                connection.execute(
+                    sa.text(f"UPDATE {table} SET {assignments} WHERE id = CAST(:id AS uuid)"),  # noqa: S608
+                    {"id": row_id},
+                )
+
+        refusal = await _alembic(
+            database_url,
+            "downgrade",
+            _PRE_OWNER_REVISION,
+            expected_returncode=1,
+        )
+        assert "refusing to discard classified knowledge-base ownership" in refusal
+        await _alembic(
+            database_url,
+            "downgrade",
+            _PRE_OWNER_REVISION,
+            env_overrides={"ALLOW_DESTRUCTIVE_KB_OWNER_DOWNGRADE": "1"},
+        )
+        with engine.connect() as connection:
+            assert (
+                connection.scalar(
+                    sa.text("SELECT count(*) FROM knowledge_bases WHERE id = CAST(:id AS uuid)"),
+                    {"id": knowledge_base_id},
+                )
+                == 1
+            )
+            assert (
+                connection.scalar(
+                    sa.text("SELECT count(*) FROM kb_creation_operations WHERE id = CAST(:id AS uuid)"),
+                    {"id": operation_id},
+                )
+                == 1
+            )
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_reviewed_manifest_assigns_or_quarantines_every_unknown_without_inference() -> None:
+    import psycopg
+    from psycopg.rows import dict_row
+
+    async with _disposable_migration_database() as database_url:
+        await _alembic(database_url, "upgrade", _OWNER_REVISION)
+        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+        assigned_id = str(uuid4())
+        quarantined_id = str(uuid4())
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text(
+                    """
+                    INSERT INTO knowledge_bases (id, name, config, extra_metadata)
+                    VALUES
+                        (CAST(:assigned_id AS uuid), :assigned_name, '{}'::jsonb,
+                         '{"managed_by":"system_kb"}'::jsonb),
+                        (CAST(:quarantined_id AS uuid), :quarantined_name, '{}'::jsonb, '{}'::jsonb)
+                    """
+                ),
+                {
+                    "assigned_id": assigned_id,
+                    "assigned_name": f"system-{assigned_id}",
+                    "quarantined_id": quarantined_id,
+                    "quarantined_name": f"ambiguous-{quarantined_id}",
+                },
+            )
+
+        def connector(_tenant: str, _env: object, read_only: bool):
+            options = "-c default_transaction_read_only=on" if read_only else None
+            return psycopg.connect(
+                database_url.replace("postgresql+psycopg://", "postgresql://"),
+                options=options,
+                row_factory=dict_row,
+            )
+
+        with connector("demo_bms", {}, True) as connection:
+            before = inventory_tenant(
+                connection,
+                "demo_bms",
+                declared_system_kb_ids=frozenset({assigned_id}),
+            )
+        rows = {row["kb_id"]: row for row in before["knowledge_bases"]}
+        assert rows[assigned_id]["classification"] == "unknown"
+        assert rows[assigned_id]["evidence"]["system_managed"] is True
+        assert rows[assigned_id]["evidence"]["binding_scopes"] == []
+        assert rows[quarantined_id]["classification"] == "unknown"
+
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text(
+                    """
+                    UPDATE knowledge_bases
+                    SET available = false,
+                        extra_metadata = '{"ownership_quarantine":{"manifest_digest":"forged"}}'::jsonb
+                    WHERE id = CAST(:id AS uuid)
+                    """
+                ),
+                {"id": quarantined_id},
+            )
+        with connector("demo_bms", {}, True) as connection:
+            forged = inventory_tenant(connection, "demo_bms", declared_system_kb_ids=frozenset({assigned_id}))
+        assert (
+            next(row for row in forged["knowledge_bases"] if row["kb_id"] == quarantined_id)["classification"]
+            == "unknown"
+        )
+
+        manifest, digest = _canonical_manifest(
+            {
+                "version": 1,
+                "reviewed_by": "security@example.test",
+                "change_id": "SEC-123",
+                "classifications": [
+                    {
+                        "tenant": "demo_bms",
+                        "kb_id": assigned_id,
+                        "action": "assign",
+                        "owner": {
+                            "provider": "xplor",
+                            "scope_type": "product",
+                            "scope_id": "demo-bms",
+                        },
+                        "evidence": "Reviewed code declaration and deployment record",
+                        "expected_updated_at": rows[assigned_id]["updated_at"],
+                    },
+                    {
+                        "tenant": "demo_bms",
+                        "kb_id": quarantined_id,
+                        "action": "quarantine",
+                        "reason": "No trustworthy owner evidence",
+                        "evidence": "No creation or binding record",
+                        "expected_updated_at": rows[quarantined_id]["updated_at"],
+                    },
+                ],
+            }
+        )
+        validate_manifest_coverage(manifest, [before], digest)
+        system_ids = {"demo_bms": frozenset({assigned_id})}
+        assert apply_manifest(
+            manifest,
+            digest,
+            env={},
+            connector=connector,
+            batch_size=1,
+            declared_system_kb_ids_by_tenant=system_ids,
+        ) == [{"tenant": "demo_bms", "applied": 2, "already_applied": 0}]
+        assert apply_manifest(
+            manifest,
+            digest,
+            env={},
+            connector=connector,
+            batch_size=10,
+            declared_system_kb_ids_by_tenant=system_ids,
+        ) == [{"tenant": "demo_bms", "applied": 0, "already_applied": 2}]
+
+        with connector("demo_bms", {}, True) as connection:
+            after = inventory_tenant(connection, "demo_bms")
+        validate_manifest_coverage(manifest, [after], digest)
+        rows = {row["kb_id"]: row for row in after["knowledge_bases"]}
+        assert rows[assigned_id]["classification"] == "owned"
+        assert rows[quarantined_id]["classification"] == "quarantined"
+        assert rows[quarantined_id]["available"] is False
+        assert after["unclassified_kb_ids"] == []
+        assert after["ok_for_strict_read"] is True
+
+        async_engine = create_async_engine(database_url.replace("+psycopg", "+asyncpg"), poolclass=sa.pool.NullPool)
+
+        class AsyncDatabase(_ContentCatalogMixin):
+            async_session_factory = async_sessionmaker(async_engine, expire_on_commit=False)
+
+        async_database = AsyncDatabase()
+        await sync_system_kb_catalog(
+            async_database,
+            specs=[
+                SystemKBSpec(
+                    id=assigned_id,
+                    name=f"system-{assigned_id}",
+                    description="Owned system KB",
+                    agents=(),
+                ),
+                SystemKBSpec(
+                    id=quarantined_id,
+                    name=f"ambiguous-{quarantined_id}",
+                    description="Quarantined system KB",
+                    agents=(),
+                ),
+            ],
+        )
+        with pytest.raises(KnowledgeBaseQuarantinedError):
+            await async_database.set_db_knowledge_base_available(quarantined_id, True)
+        await async_engine.dispose()
+
+        with pytest.raises(sa.exc.DBAPIError), engine.begin() as connection:
+            connection.execute(
+                sa.text("UPDATE knowledge_bases SET available = true WHERE id = CAST(:id AS uuid)"),
+                {"id": quarantined_id},
+            )
+        with pytest.raises(sa.exc.IntegrityError), engine.begin() as connection:
+            connection.execute(
+                sa.text(
+                    """
+                    UPDATE knowledge_bases
+                    SET owner_quarantine_receipt = NULL
+                    WHERE id = CAST(:id AS uuid)
+                    """
+                ),
+                {"id": quarantined_id},
+            )
+
+        first_batch_id = "10000000-0000-4000-8000-000000000010"
+        stale_batch_id = "10000000-0000-4000-8000-000000000011"
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text(
+                    """
+                    INSERT INTO knowledge_bases (id, name, config, available, is_active)
+                    VALUES
+                        (CAST(:first_id AS uuid), :first_name, '{}'::jsonb, true, true),
+                        (CAST(:stale_id AS uuid), :stale_name, '{}'::jsonb, false, false)
+                    """
+                ),
+                {
+                    "first_id": first_batch_id,
+                    "first_name": f"first-batch-{first_batch_id}",
+                    "stale_id": stale_batch_id,
+                    "stale_name": f"stale-batch-{stale_batch_id}",
+                },
+            )
+            connection.execute(
+                sa.text(
+                    """
+                    INSERT INTO scoped_resource_bindings (
+                        provider, scope_type, scope_id, resource_type, resource_id
+                    ) VALUES ('xplor', 'account', 'downtown', 'knowledge_base', :resource_id)
+                    """
+                ),
+                {"resource_id": first_batch_id},
+            )
+        with connector("demo_bms", {}, True) as connection:
+            partial_before = inventory_tenant(connection, "demo_bms")
+        partial_rows = {row["kb_id"]: row for row in partial_before["knowledge_bases"]}
+        partial_manifest, partial_digest = _canonical_manifest(
+            {
+                "version": 1,
+                "reviewed_by": "security@example.test",
+                "change_id": "SEC-124",
+                "classifications": [
+                    {
+                        "tenant": "demo_bms",
+                        "kb_id": first_batch_id,
+                        "action": "assign",
+                        "owner": {
+                            "provider": "xplor",
+                            "scope_type": "account",
+                            "scope_id": "downtown",
+                        },
+                        "evidence": "Reviewed account creation record",
+                        "expected_updated_at": partial_rows[first_batch_id]["updated_at"],
+                    },
+                    {
+                        "tenant": "demo_bms",
+                        "kb_id": stale_batch_id,
+                        "action": "quarantine",
+                        "reason": "No trustworthy owner evidence",
+                        "evidence": "No creation record",
+                        "expected_updated_at": "2000-01-01T00:00:00+00:00",
+                    },
+                ],
+            }
+        )
+        with pytest.raises(ManifestApplyError) as failure:
+            apply_manifest(partial_manifest, partial_digest, env={}, connector=connector, batch_size=1)
+        assert failure.value.results == [{"tenant": "demo_bms", "applied": 1, "already_applied": 0}]
+        with connector("demo_bms", {}, True) as connection:
+            partial_after = inventory_tenant(connection, "demo_bms")
+        partial_rows = {row["kb_id"]: row for row in partial_after["knowledge_bases"]}
+        assert partial_rows[first_batch_id]["classification"] == "owned"
+        assert partial_rows[stale_batch_id]["classification"] == "unknown"
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_owner_upgrade_retries_after_pre_index_ddl_committed() -> None:
+    async with _disposable_migration_database() as database_url:
+        await _alembic(database_url, "upgrade", _OWNER_REVISION)
+        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text(
+                    """
+                    UPDATE pg_index
+                    SET indisvalid = false, indisready = false
+                    WHERE indexrelid = 'idx_knowledge_bases_owner_scope'::regclass
+                    """
+                )
+            )
+            connection.execute(sa.text("DROP INDEX idx_kb_creation_operations_owner_scope_feed"))
+            connection.execute(
+                sa.text("UPDATE alembic_version SET version_num = :revision"),
+                {"revision": _PRE_OWNER_REVISION},
+            )
+
+        await _alembic(database_url, "upgrade", _OWNER_REVISION)
+
+        with engine.connect() as connection:
+            assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == _OWNER_REVISION
+            indexes = connection.execute(
+                sa.text(
+                    """
+                    SELECT index_relation.relname, metadata.indisvalid, metadata.indisready
+                    FROM pg_index AS metadata
+                    JOIN pg_class AS index_relation ON index_relation.oid = metadata.indexrelid
+                    WHERE index_relation.relname IN (
+                        'idx_knowledge_bases_owner_scope',
+                        'idx_kb_creation_operations_owner_scope_feed'
+                    )
+                    ORDER BY index_relation.relname
+                    """
+                )
+            ).all()
+            assert indexes == [
+                ("idx_kb_creation_operations_owner_scope_feed", True, True),
+                ("idx_knowledge_bases_owner_scope", True, True),
+            ]
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_owner_downgrade_refuses_quarantine_only_and_creation_intent_only() -> None:
+    async with _disposable_migration_database() as database_url:
+        await _alembic(database_url, "upgrade", _OWNER_REVISION)
+        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+        quarantined_id = str(uuid4())
+        receipt = {
+            "manifest_digest": "a" * 64,
+            "reviewed_by": "security@example.test",
+            "change_id": "SEC-125",
+            "evidence": "Reviewed inventory",
+            "reason": "No trustworthy owner evidence",
+        }
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text(
+                    """
+                    INSERT INTO knowledge_bases (id, name, config, available, owner_quarantine_receipt)
+                    VALUES (
+                        CAST(:id AS uuid), :name, '{}'::jsonb, false,
+                        CAST(:receipt AS jsonb)
+                    )
+                    """
+                ),
+                {"id": quarantined_id, "name": f"quarantined-{quarantined_id}", "receipt": json.dumps(receipt)},
+            )
+
+        refusal = await _alembic(
+            database_url,
+            "downgrade",
+            _PRE_OWNER_REVISION,
+            expected_returncode=1,
+        )
+        assert "refusing to discard classified knowledge-base ownership" in refusal
+
+        operation_id = str(uuid4())
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text("DELETE FROM knowledge_bases WHERE id = CAST(:id AS uuid)"),
+                {"id": quarantined_id},
+            )
+            connection.execute(
+                sa.text(
+                    """
+                    INSERT INTO kb_creation_operations (
+                        id, tenant_id, target_kb_id, name, normalized_name, source_type,
+                        created_by_user_id, idempotency_key, request_fingerprint, status,
+                        owner_protocol_version, owner_provider, owner_scope_type, owner_scope_id
+                    ) VALUES (
+                        CAST(:id AS uuid), 'tenant-a', CAST(:target_kb_id AS uuid), :name,
+                        :name, 'file', 'user-a', :idempotency_key, :fingerprint, 'ready',
+                        1, 'xplor', 'account', 'downtown'
+                    )
+                    """
+                ),
+                {
+                    "id": operation_id,
+                    "target_kb_id": str(uuid4()),
+                    "name": f"intent-{operation_id}",
+                    "idempotency_key": f"intent-key-{operation_id}",
+                    "fingerprint": "c" * 64,
+                },
+            )
+
+        refusal = await _alembic(
+            database_url,
+            "downgrade",
+            _PRE_OWNER_REVISION,
+            expected_returncode=1,
+        )
+        assert "refusing to discard classified knowledge-base ownership" in refusal
+        engine.dispose()

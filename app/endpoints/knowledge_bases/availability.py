@@ -10,6 +10,7 @@ from app.endpoints.shared import invalidate_tenant_runtime_caches
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_database
 from framework.knowledge import kb_registry
+from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 
 
@@ -36,7 +37,13 @@ async def update_knowledge_base_availability(
         write=True,
     )
     db = await get_database()
-    row = await db.set_db_knowledge_base_available(knowledge_base_id, request.available)
+    try:
+        row = await db.set_db_knowledge_base_available(knowledge_base_id, request.available)
+    except KnowledgeBaseQuarantinedError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="Knowledge base is quarantined and requires reviewed ownership recovery before enablement.",
+        ) from exc
     if not row:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{knowledge_base_id}' not found")
 

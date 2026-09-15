@@ -166,6 +166,7 @@ async def synthesize_xai_tts_segment(
         raise ToolError("xAI TTS credentials changed before provider dispatch.", tool_name=_TOOL_NAME)
     effective_usage_event_key = usage_event_key or f"xai_tts:{uuid.uuid4().hex}"
     provider_dispatch_attempt = await arm_provider_dispatch_accounting(
+        context=usage_context,
         tenant_id=effective_tenant_id,
         model=XAI_TTS_MODEL,
         usage_event_key=effective_usage_event_key,

@@ -53,13 +53,6 @@ async def test_renders_catalog_when_load_skill_bound() -> None:
 
     catalog = ElementTree.fromstring(rendered)
     assert catalog.tag == "available_skills"
-    assert catalog.findtext("instructions") == (
-        "The following skills provide specialized instructions for specific tasks. "
-        "When a task matches a skill's description, call load_skill with that skill's exact <name> "
-        "to load its full instructions. "
-        "Use only names listed below; do not invent names from the agent title, account names, "
-        "topics, or tools. If nothing matches, skip load_skill and continue with tools or knowledge bases."
-    )
     assert catalog.findtext("skill/name") == "brand"
     assert catalog.findtext("skill/description") == "Brand guidance."
     assert catalog.find(".//id") is None

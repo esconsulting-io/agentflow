@@ -376,7 +376,7 @@ def _lineage_for(budget_context: BudgetContext) -> tuple[str, tuple[tuple[int, s
 def _subject_rows_for(budget_context: BudgetContext) -> tuple[tuple[str, str, str, str], ...]:
     """Describe the subjects an operation for this context will reference."""
 
-    primary = budget_context.primary_subject
+    primary = budget_context.funder_subject
     attribution = budget_context.effective_attribution_subject
     return (
         (

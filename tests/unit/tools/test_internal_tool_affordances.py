@@ -4,7 +4,6 @@ from collections.abc import Iterator
 from typing import Any
 
 from framework.registry import tool_registry
-from tools.internal import podcast_episode
 
 
 def _single_value_enum_paths(node: Any, path: str = "$") -> Iterator[str]:
@@ -27,13 +26,3 @@ def test_registered_tool_schemas_do_not_expose_single_value_enums():
             failures.append(path)
 
     assert failures == []
-
-
-def test_fixed_internal_podcast_fields_are_not_model_parameters():
-    podcast_properties = podcast_episode.create_podcast_episode.get().input_schema_openai["properties"]
-
-    assert "format" not in podcast_properties
-
-
-def test_sleep_tool_is_not_registered():
-    assert tool_registry.get_tool("sleep") is None

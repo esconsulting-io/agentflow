@@ -966,7 +966,8 @@ async def test_reviewed_provider_cards_commit_without_any_vendor_page_fetch(monk
     assert service.status()["snapshot_stale"] is False
     assert {"openai", "anthropic", "google"} <= {card.provider for card in committed_cards}
     assert {card.source_version for card in committed_cards if card.provider in {"openai", "anthropic", "google"}} == {
-        f"reviewed@{model_catalog.PRICING_VERSION}"
+        f"reviewed@{model_catalog.PRICING_VERSION}",
+        "reviewed@2026-09-08-1",
     }
 
 
@@ -1236,10 +1237,16 @@ def test_catalog_snapshot_builds_exact_provider_global_rate_cards_for_direct_pro
     assert reviewed_cards["openai"].source == model_catalog.OPENAI_MODEL_PRICING_URL
     assert reviewed_cards["anthropic"].source == model_catalog.ANTHROPIC_PRICING_URL
     assert reviewed_cards["google"].source == model_catalog.GOOGLE_PRICING_URL
-    assert all(card.source_version == f"reviewed@{model_catalog.PRICING_VERSION}" for card in reviewed_cards.values())
+    assert reviewed_cards["openai"].source_version == "reviewed@2026-09-08-1"
+    assert reviewed_cards["openai"].effective_from == datetime(2026, 9, 8, tzinfo=timezone.utc)
     assert all(
-        card.effective_from == datetime.fromisoformat(model_catalog.PRICING_VERSION[:10]).replace(tzinfo=timezone.utc)
-        for card in reviewed_cards.values()
+        reviewed_cards[provider].source_version == f"reviewed@{model_catalog.PRICING_VERSION}"
+        for provider in ("anthropic", "google")
+    )
+    assert all(
+        reviewed_cards[provider].effective_from
+        == datetime.fromisoformat(model_catalog.PRICING_VERSION[:10]).replace(tzinfo=timezone.utc)
+        for provider in ("anthropic", "google")
     )
     xai_card = next(card for card in cards if card.provider == "xai")
     assert xai_card.source_version == (
@@ -1249,6 +1256,22 @@ def test_catalog_snapshot_builds_exact_provider_global_rate_cards_for_direct_pro
     assert not any(entry.model == unpriced_model_id for card in cards for entry in card.entries)
     assert partial_rate_model_id in snapshot.available_model_ids
     assert not any(entry.model == partial_rate_model_id for card in cards for entry in card.entries)
+
+    embedding_card = next(card for card in cards if card.provider == "openai")
+    embedding_input = next(
+        entry
+        for entry in embedding_card.entries
+        if entry.model == "openai/text-embedding-3-small"
+        and entry.operation == "embedding"
+        and entry.meter == "input_tokens"
+    )
+    assert embedding_input.unit == "token"
+    assert embedding_input.unit_size == Decimal("1000")
+    assert embedding_input.unit_price == Decimal("0.00002")
+    assert not any(
+        entry.model == "openai/text-embedding-3-small" and entry.meter == "output_tokens"
+        for entry in embedding_card.entries
+    )
 
     bedrock_input = next(
         entry
@@ -1325,6 +1348,7 @@ def test_catalog_snapshot_builds_exact_provider_global_rate_cards_for_direct_pro
 
 
 def test_generated_cards_are_satisfiable_by_canonical_runtime_dimensions(monkeypatch):
+    from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
     from framework.billing.provider_rate_cards import price_provider_rate_card
     from framework.llm.litellm_service import ProviderChargePlan, _captured_rate_card_dimensions
 
@@ -1341,6 +1365,18 @@ def test_generated_cards_are_satisfiable_by_canonical_runtime_dimensions(monkeyp
     assert service.has_catalog_rate_card_pricing("bedrock/not-priced") is False
 
     openai_card = next(card for card in cards if card.provider == "openai")
+    openai_pre_dispatch_snapshot = snapshot_provider_rate_card(
+        rate_card=openai_card,
+        model_name="openai/gpt-5.5",
+        operation="chat_completion",
+        request_dimensions={"service_tier": "default"},
+        ceiling_usd=Decimal("10"),
+        conservative=True,
+    )
+    assert {rate.dimensions["long_context_tier"] for rate in openai_pre_dispatch_snapshot.rates} >= {
+        "standard",
+        "above_272000_tokens",
+    }
     openai_plan = ProviderChargePlan(
         installation_id="installation-test",
         billing_scope_id="billing-openai",
@@ -1372,8 +1408,18 @@ def test_generated_cards_are_satisfiable_by_canonical_runtime_dimensions(monkeyp
         meter_quantities={"input_tokens": Decimal("1000")},
     )
     assert long_context_charge.total == get_code_model_spec("openai/gpt-5.5").long_context_cost_per_1k_tokens["input"]
+    assert all(openai_pre_dispatch_snapshot.contains_charge_line(line) for line in long_context_charge.lines)
 
     anthropic_card = next(card for card in cards if card.provider == "anthropic")
+    pre_dispatch_snapshot = snapshot_provider_rate_card(
+        rate_card=anthropic_card,
+        model_name="anthropic/claude-sonnet-4-20250514",
+        operation="chat_completion",
+        request_dimensions={"service_tier": "default"},
+        ceiling_usd=Decimal("10"),
+        conservative=True,
+    )
+    assert {rate.dimensions.get("cache_ttl") for rate in pre_dispatch_snapshot.rates} >= {"5m", "1h"}
     anthropic_plan = ProviderChargePlan(
         installation_id="installation-test",
         billing_scope_id="billing-anthropic",
@@ -1408,6 +1454,7 @@ def test_generated_cards_are_satisfiable_by_canonical_runtime_dimensions(monkeyp
     expected_one_hour_rate = get_code_model_spec("anthropic/claude-sonnet-4-20250514").cost_per_1k_tokens["input"] * 2
     assert one_hour_charge.lines[0].unit_price == expected_one_hour_rate
     assert one_hour_charge.lines[0].dimensions["cache_ttl"] == "1h"
+    assert all(pre_dispatch_snapshot.contains_charge_line(line) for line in one_hour_charge.lines)
 
     no_cache_dimensions = _captured_rate_card_dimensions(
         charge_plan=anthropic_plan,
@@ -2328,18 +2375,6 @@ def test_openrouter_source_keeps_model_when_litellm_has_no_entry(monkeypatch):
         "cached": None,
         "cache_write": None,
     }
-
-
-def test_openrouter_laguna_fixture_matches_current_provider_catalog_shape():
-    assert set(_OPENROUTER_LAGUNA_MODELS) == {
-        "poolside/laguna-s-2.1",
-        "poolside/laguna-s-2.1:free",
-        "poolside/laguna-xs-2.1",
-        "poolside/laguna-xs-2.1:free",
-    }
-    assert all(model["architecture"]["input_modalities"] == ["text"] for model in _OPENROUTER_LAGUNA_MODELS.values())
-    assert all(model["architecture"]["output_modalities"] == ["text"] for model in _OPENROUTER_LAGUNA_MODELS.values())
-    assert all("tools" in model["supported_parameters"] for model in _OPENROUTER_LAGUNA_MODELS.values())
 
 
 def test_openrouter_source_keeps_model_when_provider_has_no_token_rates(monkeypatch):

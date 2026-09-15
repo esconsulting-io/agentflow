@@ -124,6 +124,20 @@ class BudgetPolicyDocument(BaseModel):
         return parse_budget_counter_rules(value)
 
 
+def require_single_funder_policy(document: BudgetPolicyDocument) -> None:
+    """User limits constrain the actor; they do not introduce another funder.
+
+    Admission verifies user exposure against the durable attempt journal before
+    granting provider permission. Additional dimension rules remain unsupported.
+    """
+
+    if document.counter_rules:
+        raise ValueError(
+            "Redis chat admission currently supports one primary funder only; "
+            "policies with additional counter rules cannot be activated"
+        )
+
+
 def registered_counter_rule_types() -> Sequence[dict[str, object]]:
     """Return the bounded server-advertised rule vocabulary for admin clients."""
 

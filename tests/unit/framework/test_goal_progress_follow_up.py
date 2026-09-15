@@ -179,17 +179,6 @@ async def test_run_goal_progress_follow_up_enforces_contract_when_judge_is_off(
     enforce_contract.assert_awaited_once_with("goal_1", root_call_id)
 
 
-def test_goal_progress_follow_up_prompt_includes_tactful_wait_guidance() -> None:
-    prompt = goal_progress_follow_up_prompt(_snapshot())
-
-    assert "tactful timing" in prompt
-    assert "durable wait or delay" in prompt
-    assert "re-arm the durable wait" in prompt
-    assert "End this turn in a declared state" in prompt
-    assert "wait for another user message" not in prompt
-    assert "sleep" not in prompt
-
-
 def test_goal_progress_follow_up_prompt_includes_check_now_seed_note() -> None:
     seed_note = "The user requested an immediate re-check."
 

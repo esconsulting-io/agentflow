@@ -580,25 +580,39 @@ async def test_get_cached_result_rejects_unknown_pending_request_part_type(monke
         await get_cached_result("call_pending_unknown", runtime=_runtime())
 
 
+@pytest.mark.parametrize("cache_id", ["cr_123456abcdef", "call_does_not_exist"])
 @pytest.mark.asyncio
-async def test_get_cached_result_rejects_unknown_tool_call_id(monkeypatch):
-    async def _missing_response(_conversation_id: str, _call_id: str):
-        return None
+async def test_get_cached_result_miss_recovery_does_not_blindly_replay_original_operation(monkeypatch, cache_id):
+    """A missing cached result must preserve safe recovery guidance for every source class."""
+    if cache_id.startswith("cr_"):
 
-    async def _missing_request(_conversation_id: str, _call_id: str):
-        return None
+        class _Cache:
+            async def get(self, _conversation_id: str, _cache_id: str):
+                return None
 
-    monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
-        _missing_response,
+        monkeypatch.setattr(cached_result_module, "get_result_cache", lambda: _Cache())
+    else:
+
+        async def _missing(_conversation_id: str, _call_id: str):
+            return None
+
+        monkeypatch.setattr(cached_result_module.ConversationService, "get_execution_response_by_call_id", _missing)
+        monkeypatch.setattr(cached_result_module.ConversationService, "get_execution_request_by_call_id", _missing)
+
+    with pytest.raises(ToolError) as exc_info:
+        await get_cached_result(cache_id, runtime=_runtime())
+
+    error = exc_info.value
+    assert cache_id in error.message
+    assert error.error_type == "CachedResultNotFound"
+    assert error.is_retryable is None
+    assert error.tool_name == "get_cached_result"
+    assert "durable state or request a narrower derived result." in error.message
+    assert (
+        "Do not replay the original operation unless it is separately known to be read-only or idempotent."
+        in error.message
     )
-    monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_request_by_call_id",
-        _missing_request,
-    )
-
-    with pytest.raises(ToolError, match="call_does_not_exist"):
-        await get_cached_result("call_does_not_exist", runtime=_runtime())
+    assert "re-run the original tool" not in error.message.lower()
 
 
 @pytest.mark.asyncio

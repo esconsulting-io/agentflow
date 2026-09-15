@@ -5,6 +5,7 @@ import pytest
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.prompts.errors import PromptBlockContractError
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -73,6 +74,55 @@ def test_current_user_is_direct_only_and_child_context_drops_personalization() -
     ):
         assert marker not in delegated
     assert "About: I lead enterprise renewals." not in delegated
+
+
+def test_delegated_child_does_not_render_parent_owned_prompt_override() -> None:
+    parent_context = RuntimeContext(
+        agent_invocation_mode=AgentInvocationMode.DIRECT,
+        prompt_block_overrides={
+            "communication": {
+                "type": "static",
+                "content": "PARENT_OWNED_PROMPT_SENTINEL",
+                "owner_agent_id": "parent-agent-id",
+            },
+            "data_provenance": {
+                "type": "static",
+                "content": "SHARED_PROMPT_SENTINEL",
+            },
+        },
+    )
+
+    delegated_context = parent_context.for_child_agent()
+    delegated = Agent(name="DelegatedPromptAgent")._build_system_messages(request_context=delegated_context)[0][
+        "content"
+    ]
+
+    assert "PARENT_OWNED_PROMPT_SENTINEL" not in delegated
+    assert "SHARED_PROMPT_SENTINEL" in delegated
+
+
+def test_delegated_child_rejects_parent_targeted_shared_prompt_override() -> None:
+    parent_targeted = {
+        "name": "parent_notes",
+        "type": "static",
+        "content": "PARENT_TARGETED_PROMPT_SENTINEL",
+        "body": "PARENT_TARGETED_PROMPT_SENTINEL",
+        "owner_agent_id": None,
+        "agents": ["ParentAgent"],
+        "enabled": True,
+    }
+    parent_context = RuntimeContext(
+        agent_invocation_mode=AgentInvocationMode.DIRECT,
+        prompt_configs={"child-agent-id": {"block_ids": ["parent_notes"]}},
+        prompt_block_overrides={"parent_notes": parent_targeted},
+        db_prompt_block_rows=[parent_targeted],
+    )
+    delegated_context = parent_context.for_child_agent()
+    child = Agent(name="DelegatedPromptAgent")
+    child._db_agent_id = "child-agent-id"
+
+    with pytest.raises(PromptBlockContractError, match="unavailable blocks"):
+        child._build_system_messages(request_context=delegated_context)
 
 
 def test_same_agent_renders_mutually_exclusive_invocation_overlays_without_leakage() -> None:

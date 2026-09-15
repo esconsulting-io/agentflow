@@ -739,15 +739,6 @@ async def test_streaming_usage_event_persists_provider_reported_total(service):
         response_metadata,
         model="openrouter/openai/gpt-5.4-nano",
     )
-    computed_breakdown = {
-        "input_cost_usd": 0.001,
-        "output_cost_usd": 0.002,
-        "cached_cost_usd": 0.0005,
-        "cache_write_cost_usd": 0.00025,
-        "total_cost_usd": 0.00375,
-        "pricing_version": "test-pricing",
-        "pricing_basis": {"model_name": "openrouter/openai/gpt-5.4-nano"},
-    }
     wrapped = service._wrap_stream_with_metrics(
         stream_generator=_fake_stream(),
         messages=[],
@@ -760,7 +751,6 @@ async def test_streaming_usage_event_persists_provider_reported_total(service):
     )
 
     with (
-        patch("framework.llm.litellm_service.compute_cost", return_value=computed_breakdown),
         patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
@@ -935,15 +925,6 @@ async def test_streaming_fallback_counts_output_tokens_when_no_provider_usage(se
     must count both prompt and completion tokens so output cost is recorded —
     counting input alone silently zeroes the entire turn's output spend.
     """
-    fake_breakdown = {
-        "input_cost_usd": 0.01,
-        "output_cost_usd": 0.02,
-        "cached_cost_usd": 0.0,
-        "cache_write_cost_usd": 0.0,
-        "total_cost_usd": 0.03,
-        "pricing_version": "test-pricing",
-        "pricing_basis": {"model_name": "openai/gpt-5.4", "pricing_version": "test-pricing"},
-    }
 
     async def _fake_stream():
         # No `usage` attribute anywhere → forces the tiktoken fallback path.
@@ -966,7 +947,6 @@ async def test_streaming_fallback_counts_output_tokens_when_no_provider_usage(se
 
     with (
         patch("framework.llm.litellm_service._litellm_token_counter", side_effect=_token_counter),
-        patch("framework.llm.litellm_service.compute_cost", return_value=fake_breakdown),
         patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
@@ -2263,20 +2243,6 @@ async def test_non_stream_openrouter_records_provider_reported_actual_cost(servi
         ),
         _hidden_params={},
     )
-    computed_breakdown = {
-        "input_cost_usd": 0.001,
-        "output_cost_usd": 0.002,
-        "cached_cost_usd": 0.0005,
-        "cache_write_cost_usd": 0.00025,
-        "total_cost_usd": 0.00375,
-        "pricing_version": "catalog:test",
-        "pricing_basis": {
-            "model_name": model,
-            "pricing_version": "catalog:test",
-            "pricing_source": "catalog",
-            "cost_source": "published_rate",
-        },
-    }
 
     @contextlib.asynccontextmanager
     async def fake_tenant_context(_tenant_id: str):
@@ -2299,7 +2265,6 @@ async def test_non_stream_openrouter_records_provider_reported_actual_cost(servi
             "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
             new=AsyncMock(return_value=_BudgetReservationBundle()),
         ),
-        patch("framework.llm.litellm_service.compute_cost", return_value=computed_breakdown),
         patch(
             "framework.llm.litellm_service.record_llm_request_snapshot",
             new=AsyncMock(return_value=None),
@@ -2523,20 +2488,6 @@ async def test_non_stream_unknown_served_model_records_a_ceiling_and_returns(ser
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
         usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
     )
-    requested_breakdown = {
-        "input_cost_usd": 0.01,
-        "output_cost_usd": 0.02,
-        "cached_cost_usd": 0.003,
-        "cache_write_cost_usd": 0.004,
-        "total_cost_usd": 0.037,
-        "pricing_version": "test-pricing",
-        "pricing_basis": {"model_name": "openai/gpt-5.4", "pricing_version": "test-pricing"},
-    }
-
-    def _compute_cost(**kwargs):
-        if kwargs["model_name"] == "openai/gpt-5.4":
-            return requested_breakdown
-        raise KeyError("unknown served model")
 
     with (
         patch("framework.llm.litellm_service.litellm") as mock_litellm,
@@ -2554,7 +2505,6 @@ async def test_non_stream_unknown_served_model_records_a_ceiling_and_returns(ser
             new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
         ),
         patch("framework.llm.litellm_service._prepare_provider_budget_attempt", new=AsyncMock(return_value=None)),
-        patch("framework.llm.litellm_service.compute_cost", side_effect=_compute_cost) as compute_cost,
         patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service.finish_llm_span"),
@@ -2584,7 +2534,6 @@ async def test_non_stream_unknown_served_model_records_a_ceiling_and_returns(ser
     assert recorded["total_cost_usd"] == charge.total
     assert recorded["served_model_name"] == "openai/gpt-5.4-provider-drift"
     assert recorded["pricing_basis"]["ceiling_basis"] == "captured_rate_card"
-    assert compute_cost is not None
 
 
 @pytest.mark.asyncio
@@ -2816,10 +2765,6 @@ async def test_non_stream_xai_completion_without_exact_receipt_never_uses_catalo
             "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
             new=AsyncMock(return_value=reservations),
         ),
-        patch(
-            "framework.llm.litellm_service.compute_cost",
-            side_effect=AssertionError("catalog pricing must not run for xAI"),
-        ),
         patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service.finish_llm_span"),
@@ -2900,14 +2845,14 @@ def test_usage_agent_name_ignores_generic_event_metadata():
 
 
 @pytest.mark.asyncio
-async def test_budget_enforcement_blocks_requests_when_recorded_spend_hits_limit():
-    """Budget checks should reject requests before any provider call is attempted.
+async def test_legacy_budget_helper_blocks_when_recorded_spend_hits_limit():
+    """The retained legacy helper still rejects exhausted historical budgets.
 
     Raises the typed :class:`TenantBudgetExceeded` exception (not a bare
     ``RuntimeError``) — the FastAPI exception handler in ``app/asgi.py``
     maps that exact type to a structured HTTP 429.
     """
-    from framework.llm.litellm_service import TenantBudgetExceeded, check_and_reserve_tenant_capacity
+    from framework.llm.litellm_service import TenantBudgetExceeded, _reserve_tenant_and_user_budget
 
     async def _fake_cap(_tenant_id: str) -> float:
         return 100.0
@@ -2924,14 +2869,14 @@ async def test_budget_enforcement_blocks_requests_when_recorded_spend_hits_limit
         ),
         pytest.raises(TenantBudgetExceeded) as excinfo,
     ):
-        await check_and_reserve_tenant_capacity("tenant-123")
+        await _reserve_tenant_and_user_budget("tenant-123", None)
     assert excinfo.value.tenant_id == "tenant-123"
     assert excinfo.value.current_spend == 100.0
     assert excinfo.value.limit == 100.0
 
 
 @pytest.mark.asyncio
-async def test_successful_budget_preflight_keeps_reservation_held_for_accounting():
+async def test_capacity_preflight_does_not_create_a_legacy_budget_hold():
     from framework.llm.litellm_service import (
         _BudgetReservation,
         _BudgetReservationBundle,
@@ -2945,8 +2890,8 @@ async def test_successful_budget_preflight_keeps_reservation_held_for_accounting
         patch(
             "framework.llm.litellm_service._reserve_tenant_and_user_budget",
             new=AsyncMock(return_value=reservations),
-        ),
-        patch("framework.llm.litellm_service._check_llm_rate_limit_for_user", new=AsyncMock()),
+        ) as legacy_reserve,
+        patch("framework.llm.litellm_service._check_llm_rate_limit_for_user", new=AsyncMock()) as rate_limit,
         patch(
             "framework.llm.litellm_service._release_budget_reservation_bundle",
             new=AsyncMock(),
@@ -2954,7 +2899,10 @@ async def test_successful_budget_preflight_keeps_reservation_held_for_accounting
     ):
         result = await check_and_reserve_tenant_capacity("tenant-123")
 
-    assert result is reservations
+    assert result.tenant is None
+    assert result.user is None
+    legacy_reserve.assert_not_awaited()
+    rate_limit.assert_awaited_once()
     release.assert_not_awaited()
 
 
@@ -3023,6 +2971,33 @@ async def test_record_llm_usage_event_rejects_chargeless_success_before_enqueue(
         )
 
     enqueue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("usage_event_key", [None, "usage-different"])
+async def test_record_llm_usage_event_rejects_a_dispatch_attempt_for_another_event(usage_event_key):
+    from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
+    from framework.llm.litellm_service import LLMUsageAccountingError, record_llm_usage_event
+
+    attempt = ProviderDispatchAttempt(
+        attempt_id="dispatch-1",
+        tenant_id="tenant-a",
+        usage_event_key="usage-original",
+    )
+
+    with pytest.raises(LLMUsageAccountingError, match="does not match the usage event key"):
+        await record_llm_usage_event(
+            tenant_id="tenant-a",
+            context=None,
+            model="openai/gpt-5.4",
+            input_tokens=0,
+            output_tokens=0,
+            cached_tokens=0,
+            cache_write_tokens=0,
+            usage_event_key=usage_event_key,
+            success=False,
+            provider_dispatch_attempt=attempt,
+        )
 
 
 @pytest.mark.asyncio
@@ -4436,43 +4411,39 @@ async def test_non_transient_errors_not_retried_and_typed(service, make_error, e
 
 
 @pytest.mark.asyncio
-async def test_stalled_terminal_drain_still_records_accounting(service):
-    """A drain that stalls is exactly when the provider is most likely already paid."""
-    from framework.llm.litellm_service import StreamIdleTimeout, _BudgetReservation
+@pytest.mark.parametrize("drain_failure", ["timeout", "shutdown"])
+async def test_interrupted_terminal_drain_still_records_accounting(service, drain_failure):
+    """Closing a visible stream must preserve the charge even if receipt cleanup fails."""
+    from framework.llm.litellm_service import StreamIdleTimeout, _BudgetReservation, _LLMSlotStream
+    from framework.utils.async_tasks import drain_background_tasks
 
-    class _StallingStream:
-        """Yields one chunk, ends the visible stream, then stalls the drain."""
+    draining = asyncio.Event()
+    release = asyncio.Event()
+    closed = asyncio.Event()
 
-        def __init__(self) -> None:
-            self._calls = 0
-            self.closed = False
-
-        def __aiter__(self):
-            return self
-
-        async def __anext__(self):
-            self._calls += 1
-            if self._calls == 1:
-                return SimpleNamespace(
-                    model="xai/grok-4",
-                    usage=SimpleNamespace(prompt_tokens=30, completion_tokens=9),
-                    choices=[SimpleNamespace(delta=SimpleNamespace(content="answer"))],
-                )
-            if self._calls == 2:
-                raise StopAsyncIteration
+    async def provider():
+        try:
+            yield SimpleNamespace(
+                model="xai/grok-4",
+                usage=SimpleNamespace(prompt_tokens=30, completion_tokens=9),
+                choices=[SimpleNamespace(delta=SimpleNamespace(content="answer"))],
+            )
+            draining.set()
+            await release.wait()
             raise StreamIdleTimeout("xai/grok-4", 0.01, "terminal_receipt")
+        finally:
+            closed.set()
 
-        async def aclose(self) -> None:
-            self.closed = True
-
-    stream = _StallingStream()
     reservations = _BudgetReservationBundle(
         tenant=_BudgetReservation(
             key="budget_reservation:tenant-123:2026-08", amount=Decimal("0.75"), reservation_id="lease-drain"
         )
     )
+    semaphore = asyncio.BoundedSemaphore(1)
+    await semaphore.acquire()
+    slot = _LLMSlotStream(provider(), semaphore)
     wrapped = service._wrap_stream_with_metrics(
-        stream_generator=stream,
+        stream_generator=slot,
         messages=[],
         model="xai/grok-4",
         context=None,
@@ -4480,25 +4451,88 @@ async def test_stalled_terminal_drain_still_records_accounting(service):
         tenant_id="tenant-123",
         usage_event_key="usage-drain-stall",
         budget_reservations=reservations,
-        provider_dispatch_attempt=SimpleNamespace(outbox_id="dispatch-1", tenant_id="tenant-123"),
+        provider_dispatch_attempt=SimpleNamespace(attempt_id="dispatch-1", tenant_id="tenant-123"),
+        stream_cleanup=slot,
     )
 
     with (
         patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
-        chunks = [chunk async for chunk in wrapped]
+        await anext(wrapped)
+        closing = asyncio.create_task(wrapped.aclose())
+        try:
+            await asyncio.wait_for(draining.wait(), 1)
+            if drain_failure == "timeout":
+                release.set()
+            await drain_background_tasks(timeout=0.01 if drain_failure == "shutdown" else 1)
+            await asyncio.wait_for(closing, 1)
+        finally:
+            release.set()
+            await drain_background_tasks(timeout=1)
 
-    assert chunks
-    # The drain blew up, but the iterator was still closed and the charge
-    # still landed rather than the finally aborting mid-cleanup.
-    assert stream.closed is True
+    assert closed.is_set()
+    await _assert_semaphore_permits(semaphore, 1)
     usage_event.assert_awaited_once()
     recorded = usage_event.await_args.kwargs
-    charge = recorded["execution_charge"]
-    assert charge is not None
-    assert charge.source == "estimated_ceiling"
+    assert recorded["success"] is False
+    assert recorded["execution_charge"].source == "estimated_ceiling"
     assert recorded["total_cost_usd"] == Decimal("0.75")
+    assert recorded["provider_dispatch_attempt"].attempt_id == "dispatch-1"
+
+
+@pytest.mark.asyncio
+async def test_exhausted_slot_stream_is_not_read_again_by_terminal_billing(service):
+    from framework.llm.litellm_service import _LLMSlotStream
+
+    class ProviderStream:
+        def __init__(self):
+            self.calls = 0
+            self.closed = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            assert not self.closed, "terminal billing read a closed provider stream"
+            self.calls += 1
+            if self.calls == 1:
+                return SimpleNamespace(
+                    model="openai/gpt-5.4",
+                    choices=[SimpleNamespace(delta=SimpleNamespace(content="done"), finish_reason="stop")],
+                    usage=SimpleNamespace(prompt_tokens=100, completion_tokens=20),
+                )
+            raise StopAsyncIteration
+
+        async def aclose(self):
+            self.closed = True
+
+    provider = ProviderStream()
+    semaphore = asyncio.BoundedSemaphore(1)
+    await semaphore.acquire()
+    wrapped = service._wrap_stream_with_metrics(
+        stream_generator=_LLMSlotStream(provider, semaphore),
+        messages=[],
+        model="openai/gpt-5.4",
+        context=None,
+        stream=True,
+        tenant_id="tenant-123",
+        usage_event_key="usage-exhausted",
+        charge_plan=_local_charge_plan("openai/gpt-5.4"),
+        provider_dispatch_attempt=SimpleNamespace(attempt_id="dispatch-1", tenant_id="tenant-123"),
+    )
+    with (
+        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        patch("framework.llm.litellm_service.logger.error") as errors,
+    ):
+        assert len([chunk async for chunk in wrapped]) == 1
+    assert not any(
+        call.kwargs.get("event") == "llm.stream.terminal_billing_drain_failed" for call in errors.call_args_list
+    )
+    assert provider.closed
+    await _assert_semaphore_permits(semaphore, 1)
+    usage_event.assert_awaited_once()
+    assert usage_event.await_args.kwargs["execution_charge"].source == "rate_card"
 
 
 async def test_chat_snapshot_provider_request_records_the_wire_payload(service):

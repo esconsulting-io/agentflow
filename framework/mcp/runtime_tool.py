@@ -321,7 +321,7 @@ class McpTool(Tool):
         # headers. The locked refresh is safe alongside the background worker and
         # other request-path refreshes; a needs_reauth row surfaces here instead
         # of failing the remote call with a stale token.
-        if credential.auth_type == "oauth" and credential.refreshable and oauth_token_needs_refresh(credential):
+        if credential.auth_type == "oauth" and oauth_token_needs_refresh(credential):
             credential = await refresh_oauth_credential(
                 server=server,
                 credential=credential,

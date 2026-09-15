@@ -147,11 +147,13 @@ class _FakeAgent:
         self.role = role
         self.config = SimpleNamespace(llm_config={"model": model, "temperature": 0.5})
         self.llm_service = _CaptureLLMService(gate=gate)
+        self.last_request_context = None
 
     def _ensure_initialized(self) -> None:
         return None
 
     def _build_system_messages(self, *, request_context):
+        self.last_request_context = request_context
         return [{"role": "system", "content": "<AGENT_STATIC_BASE_PROMPT>"}]
 
     def _resolve_selected_tool_definitions(self, selected_tools, *, request_context):
@@ -311,6 +313,39 @@ async def test_openai_warm_uses_minimal_budget_and_matching_prompt_cache_key(
     real_chat_key = _openai_prompt_cache_key(model="openai/gpt-5.4", tenant_id="tenant-x", agent_name=agent.name)
     assert warm_key is not None
     assert warm_key == real_chat_key
+
+
+@pytest.mark.asyncio
+async def test_prewarm_uses_prompt_overrides_owned_by_the_target_agent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    set_tenant_context("tenant-x")
+    agent = _FakeAgent("openai/gpt-5.4")
+    _patch_prewarm_dependencies(monkeypatch, agent)
+
+    async def _load_db_prompt_blocks(agent_name, **kwargs):
+        assert agent_name == agent.name
+        assert kwargs == {
+            "owner_agent_id": agent._db_agent_id,
+            "include_disabled": True,
+            "include_all_dynamic_overrides": False,
+        }
+        return [
+            {
+                "name": "communication",
+                "type": "static",
+                "body": "Target agent rules.",
+                "owner_agent_id": agent._db_agent_id,
+            },
+        ]
+
+    monkeypatch.setattr(execution, "load_db_prompt_blocks", _load_db_prompt_blocks)
+
+    result = await prewarm_agent_cache(id="agent-db-id", current_user=_fake_user(), credentials=None)
+    await _drain_background_warm()
+
+    assert result == {"status": "scheduled", "model": "openai/gpt-5.4"}
+    assert agent.last_request_context.prompt_block_overrides["communication"]["content"] == "Target agent rules."
 
 
 @pytest.mark.asyncio

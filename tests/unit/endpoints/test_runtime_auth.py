@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from typing import Any
 import uuid
 
@@ -462,11 +463,18 @@ async def test_runtime_exchange_issues_scoped_session_for_existing_principal(con
     assert len(claims["context_digest"]) == 64
     persisted_snapshot = configured_runtime.snapshot_service.snapshots[uuid.UUID(claims["snapshot_id"])]
     persisted_context = persisted_snapshot.context_document["runtime"]
-    assert persisted_context["budgetContext"]["primarySubject"] == {
+    assert persisted_context["budgetContext"]["funderSubject"] == {
         "provider": "default",
         "subjectType": "tenant",
         "subjectId": "runtime_tenant",
         "displayName": "runtime_tenant",
+    }
+    assert "primarySubject" not in persisted_context["budgetContext"]
+    assert persisted_context["budgetContext"]["actorSubject"] == {
+        "provider": "fake",
+        "subjectType": "user",
+        "subjectId": "plugin-mapped-user-99",
+        "displayName": "Runtime User",
     }
     assert "budgetContext" not in body["scopedContext"]
     assert "principal" not in body["scopedContext"]
@@ -675,7 +683,7 @@ async def test_runtime_exchange_projects_effective_resource_policy_into_chat_req
         "remove",
         "override",
     ]
-    assert detail["effectiveResourceBindings"] == [
+    expected_effective_bindings = [
         {
             "resource_type": "skill",
             "resource_id": "skill-bound",
@@ -685,22 +693,28 @@ async def test_runtime_exchange_projects_effective_resource_policy_into_chat_req
             "scope_type": "account",
             "scope_id": "demo-account",
             "binding_id": "binding-skill-account",
-        },
-        {
-            "resource_type": "knowledge_base",
-            "resource_id": "kb-legacy-unbound",
-            "binding_document": {},
-            "source_type": "inherited",
-            "provider": "fake",
-            "scope_type": "product",
-            "scope_id": "demo-product",
-            "binding_id": None,
-        },
+        }
     ]
+    if os.getenv("AGENTFLOW_KB_STRICT_OWNER_MIGRATION_TESTS") != "true":
+        expected_effective_bindings.append(
+            {
+                "resource_type": "knowledge_base",
+                "resource_id": "kb-legacy-unbound",
+                "binding_document": {},
+                "source_type": "inherited",
+                "provider": "fake",
+                "scope_type": "product",
+                "scope_id": "demo-product",
+                "binding_id": None,
+            }
+        )
+    assert detail["effectiveResourceBindings"] == expected_effective_bindings
     assert detail["governedResourceTypes"] == ["knowledge_base", "skill"]
     assert chat_probe.status_code == 200, chat_probe.text
     assert chat_probe.json() == {
-        "knowledgeBases": ["kb-legacy-unbound"],
+        "knowledgeBases": (
+            [] if os.getenv("AGENTFLOW_KB_STRICT_OWNER_MIGRATION_TESTS") == "true" else ["kb-legacy-unbound"]
+        ),
         "skills": ["skill-bound"],
         "artifacts": ["artifact-from-config"],
     }

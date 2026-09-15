@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
 from framework.database.base import (
@@ -20,6 +20,9 @@ from framework.prompts.block_registry import invalidate_user_prompt_block_cache
 from framework.utils.datetime_utils import as_utc_naive
 
 logger = get_logger()
+
+if TYPE_CHECKING:
+    from framework.memory.maintenance_progress import MaintenanceClaim
 
 MemoryKind = Literal["core", "archival"]
 Scope = Literal["user", "agent"]
@@ -389,6 +392,7 @@ async def apply_memory_operations(
     operations: list[MemoryOperation],
     *,
     source_conversation_id: str | None = None,
+    maintenance_claim: "MaintenanceClaim | None" = None,
 ) -> list[MemoryData]:
     """Validate and atomically apply one bounded sleep-time memory batch."""
     if len(operations) > MAX_MEMORY_OPERATIONS:
@@ -486,6 +490,7 @@ async def apply_memory_operations(
         user_id,
         mutations,
         archival_dedup_threshold=ARCHIVAL_DEDUP_COSINE_THRESHOLD,
+        maintenance_claim=maintenance_claim,
         **_runtime_partition_kwargs(),
     )
     _invalidate_memory_prompt_cache(user_id)

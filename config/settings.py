@@ -105,6 +105,20 @@ def platform_provider_pricing_authorization(provider: str) -> Literal["standard_
     return "standard_list" if provider in AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS else "scope_bound"
 
 
+def platform_provider_defaults_to_code_prices(provider: str) -> bool:
+    """Use JSON for ordinary platform chats without rewriting legacy scope facts.
+
+    The old authorization marker was persisted as scope_bound when the allowlist
+    was absent. It is not evidence of an operator-selected custom rate contract.
+    An explicit allowlist (including an empty one) retains its existing policy.
+    BYO authorization is independently owned by the tenant configuration.
+    """
+    return (
+        provider in _STANDARD_LIST_DIRECT_PROVIDER_IDS
+        and os.getenv("AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS") is None
+    )
+
+
 def _platform_catalog_credential_providers() -> frozenset[str]:
     """Read providers whose platform credentials may enrich the global model catalog."""
     name = "AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS"
@@ -357,6 +371,10 @@ LLM_RATE_LIMIT_RPM_PER_USER = int(os.getenv("LLM_RATE_LIMIT_RPM_PER_USER", "0"))
 HEAVY_ROUTE_RATE_LIMIT_RPM = int(os.getenv("AGENTFLOW_HEAVY_ROUTE_RPM", "30"))
 
 # ============ PER-TENANT LLM BUDGET ============
+_chat_budget_enforcement = os.getenv("AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", "false")
+if _chat_budget_enforcement not in {"true", "false"}:
+    raise ValueError("AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED must be true or false")
+AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED = _chat_budget_enforcement == "true"
 LLM_BUDGET_PER_TENANT = _positive_finite_float_env("LLM_BUDGET_PER_TENANT", "100.0")
 LLM_BUDGET_PER_USER = _positive_finite_float_env("LLM_BUDGET_PER_USER", str(LLM_BUDGET_PER_TENANT))
 LLM_BUDGET_PER_USER_ENABLED_DEFAULT = os.getenv("LLM_BUDGET_PER_USER_ENABLED_DEFAULT", "true").strip().lower() in {
@@ -496,6 +514,25 @@ AGENT_LAB_TRACE_PHASE_RETENTION_DAYS = _positive_int_env("AGENT_LAB_TRACE_PHASE_
 # last status write is older than this threshold.
 KB_PROCESSING_STALE_THRESHOLD_SECONDS = _positive_int_env("KB_PROCESSING_STALE_THRESHOLD_SECONDS", "1800")
 DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-small"
+
+
+# Operational containment for both memory and Wiki maintenance. This does not
+# disable interactive memory reads/writes or provider accounting settlement.
+def _sleep_time_switch(name: str) -> bool:
+    value = os.getenv(name, "false")
+    if value not in {"true", "false"}:
+        raise ValueError(f"{name} must be exactly true or false")
+    return value == "true"
+
+
+AGENTFLOW_SLEEP_TIME_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME_ENABLED")
+# Resume newly active conversations separately from the historical recovery scan.
+AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED")
+# Evidence-based reconciliation of interrupted maintenance claims. It makes no
+# provider call and can never complete an interval whose call is not shown to
+# have settled, so it is independent of the two spend switches above; it still
+# fails closed so a rollout can enable claim repair deliberately.
+AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED")
 DEFAULT_CHUNK_CONTEXT_MODEL = None
 DEFAULT_ENABLE_SEMANTIC_CACHE = True
 REDIS_URL: str | None = os.getenv("REDIS_URL")
@@ -895,6 +932,7 @@ __all__ = [
     "LLM_RATE_LIMIT_RPM_PER_USER",
     "LLM_BUDGET_RESERVATION_USD",
     "LLM_BUDGET_PER_USER_ENABLED_DEFAULT",
+    "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED",
     "AGENTFLOW_BUDGET_STATEMENT_TIMEOUT_MS",
     "AGENTFLOW_BUDGET_GRANT_RETENTION_DAYS",
     "AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS",
@@ -1018,6 +1056,7 @@ __all__ = [
     # Settings instance
     "local_development_features_enabled",
     "platform_provider_pricing_authorization",
+    "platform_provider_defaults_to_code_prices",
     "production_like_environment",
     "settings",
 ]

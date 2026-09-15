@@ -21,6 +21,7 @@ from framework.cancellation import (
     deregister_call,
     get_active_calls,
     is_call_cancelled,
+    queue_call_cancellation,
     register_call,
     wait_for_call_inactive,
 )
@@ -76,6 +77,18 @@ class _FakeRedis:
 
 class TestCancellationCore:
     """Unit tests for core cancellation functionality."""
+
+    @pytest.mark.asyncio
+    async def test_queued_cancellation_reports_delivery_failure(self, monkeypatch):
+        redis = _FakeRedis()
+        redis.raise_on_setex = True
+
+        async def get_redis():
+            return redis
+
+        monkeypatch.setattr(cancellation_module, "_get_redis", get_redis)
+        assert await queue_call_cancellation("queued-outage", tenant="tenant", user_id="owner") is False
+        assert redis.values == {}
 
     @pytest.fixture(autouse=True)
     async def _isolate_registry(self):
@@ -245,7 +258,7 @@ class TestCancellationCore:
     async def test_distributed_cancellation_poll_survives_transient_redis_error(self, monkeypatch):
         attempts = 0
 
-        async def _distributed_cancel_outcome(_call_id, _generation=None):
+        async def _distributed_cancel_outcome(_call_id, _generation=None, **_owner):
             nonlocal attempts
             attempts += 1
             if attempts == 1:
@@ -306,6 +319,53 @@ class TestCancellationCore:
 
         assert token.is_set()
         assert OperationCancelled("remote-blocked").terminal_outcome == TERMINAL_OUTCOME_BLOCKED
+
+    @pytest.mark.asyncio
+    async def test_owner_scoped_cancel_queued_before_registration_is_observed_synchronously(self, monkeypatch):
+        redis = _FakeRedis()
+
+        async def _get_redis():
+            return redis
+
+        monkeypatch.setattr(cancellation_module, "_get_redis", _get_redis)
+
+        assert (
+            await queue_call_cancellation(
+                "pre-registered-call",
+                tenant="tenant-a",
+                user_id="user-a",
+            )
+            is True
+        )
+
+        token = await register_call("pre-registered-call", tenant="tenant-a", user_id="user-a")
+
+        try:
+            assert token.is_set()
+            assert OperationCancelled("pre-registered-call").terminal_outcome == TERMINAL_OUTCOME_USER_STOPPED
+        finally:
+            await deregister_call("pre-registered-call")
+
+    @pytest.mark.asyncio
+    async def test_pre_registration_cancel_marker_does_not_cross_owner_boundary(self, monkeypatch):
+        redis = _FakeRedis()
+
+        async def _get_redis():
+            return redis
+
+        monkeypatch.setattr(cancellation_module, "_get_redis", _get_redis)
+        await queue_call_cancellation(
+            "reused-call-id",
+            tenant="tenant-a",
+            user_id="user-a",
+        )
+
+        token = await register_call("reused-call-id", tenant="tenant-b", user_id="user-b")
+
+        try:
+            assert not token.is_set()
+        finally:
+            await deregister_call("reused-call-id")
 
     @pytest.mark.asyncio
     async def test_legacy_generation_only_cancel_marker_remains_user_stopped(self, monkeypatch):

@@ -87,6 +87,8 @@ from config.settings import (
     REDIS_URL,
     settings,
 )
+from framework.billing.attempt_funding import AttemptFundingEvidence
+from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot, snapshot_provider_rate_card
 from framework.billing.bedrock_billing_dimensions import (
     BedrockBillingDimensionError,
     bedrock_billing_dimensions,
@@ -105,23 +107,23 @@ from framework.billing.execution_charges import (
     request_ceiling_charge,
 )
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
+from framework.billing.model_spec_pricing import model_spec_rate_card_entries
 from framework.billing.openrouter_exact_receipt_adapter import install_openrouter_exact_receipt_adapter
 from framework.billing.pricing import (
     CacheBucket,
     CostBreakdown,
     apply_provider_reported_total_cost,
-    compute_cost,
     conservative_cache_rate,
     get_pricing_version,
 )
 from framework.billing.provider_dispatch_attempt import (
     ProviderDispatchAttempt,
     arm_provider_dispatch_attempt,
-    cancel_provider_dispatch_attempt,
-    mark_provider_dispatch_attempt_dispatchable,
     prepare_provider_dispatch_finalization_in_session,
+    record_provider_dispatch_unknown,
 )
 from framework.billing.provider_rate_cards import (
+    DYNAMIC_PROVIDER_RATE_DIMENSIONS,
     ProviderRateCard,
     ProviderRateCardMissingEntryError,
     ProviderRateCardModelResolutionError,
@@ -147,7 +149,7 @@ from framework.budget.attempts import (
 )
 from framework.budget.context import BudgetContext, get_current_budget_context
 from framework.budget.identity import TenantShardIdentity
-from framework.cancellation import OperationCancelled
+from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import (
     get_agent_id,
     get_agent_name,
@@ -162,9 +164,12 @@ from framework.llm._prompt_cache import (
     _cache_write_quantities_for_pricing,
     _emit_anthropic_cache_metric,
     _openai_prompt_cache_key,
+    _openai_prompt_cache_retention,
+    _openrouter_prompt_cache_key,
     _strip_system_cache_breakpoint_offset,
     _supports_anthropic_prompt_cache,
     _validate_anthropic_ordered_system_messages,
+    _xai_prompt_cache_key,
     resolve_anthropic_cache_ttls,
 )
 from framework.llm.http_client import (
@@ -175,12 +180,14 @@ from framework.llm.http_client import (
 from framework.llm.model_registry import (
     DEEPSEEK_V4_REASONING_MODELS,
     SAMPLING_PARAMETER_NAMES,
-    RateTable,
     ReasoningConfig,
     ReasoningNotSupportedError,
     encode_openrouter_reasoning,
     encode_openrouter_reasoning_visibility,
     get_canonical_model_id,
+    get_code_catalog_digest,
+    get_code_catalog_metadata,
+    get_code_model_spec,
     get_model_context_window,
     get_model_provider,
     get_model_spec,
@@ -1398,7 +1405,11 @@ class _LLMSlotStream:
 
 
 class _ManagedStream:
-    """Async iterator that can clean up an inner provider stream before first iteration."""
+    """Close an unstarted stream; after iteration, its metrics finalizer owns cleanup.
+
+    An unstarted-close callback, when supplied, owns provider cleanup too. This
+    lets receipt collection outlive cancellation of the user-facing iterator.
+    """
 
     def __init__(
         self,
@@ -1451,7 +1462,8 @@ class _ManagedStream:
             try:
                 await _close_async_resource(self._stream)
             finally:
-                await _close_async_resource(self._cleanup)
+                if not self._started and self._on_unstarted_close is None:
+                    await _close_async_resource(self._cleanup)
 
 
 class _StreamSlotHandle:
@@ -1738,68 +1750,12 @@ def _local_development_rate_card(
 ) -> ProviderRateCard:
     """Snapshot local adapter pricing into an immutable, local-only card."""
     canonical_model = get_canonical_model_id(model) or model
-    entries: list[ProviderRateEntry] = []
     source_version = get_pricing_version()
     if operation == "chat_completion":
         spec = get_model_spec(canonical_model)
         if spec is None or spec.cost_per_1k_tokens is None:
             raise ModelPricingMissingError(model)
-
-        def add_rates(rates: RateTable, *, service_tier: str, long_context_tier: str) -> None:
-            for bucket, meter in (
-                ("input", "input_tokens"),
-                ("output", "output_tokens"),
-                ("cached", "cached_input_tokens"),
-                ("cache_write", "cache_write_input_tokens"),
-            ):
-                rate = rates[bucket]
-                if rate is None:
-                    # The provider publishes no rate for this operation, so the
-                    # card asserts none. Settlement prices the bucket at its
-                    # conservative ceiling and flags the charge instead.
-                    continue
-                dimensions = {
-                    "service_tier": service_tier,
-                    "long_context_tier": long_context_tier,
-                }
-                if meter == "cache_write_input_tokens" and provider in {"anthropic", "bedrock"}:
-                    dimensions["cache_ttl"] = "5m"
-                entries.append(
-                    ProviderRateEntry(
-                        model=canonical_model,
-                        operation=operation,
-                        meter=meter,
-                        unit="token",
-                        unit_size=Decimal(1000),
-                        unit_price=rate,
-                        dimensions=dimensions,
-                    )
-                )
-                if (
-                    meter == "cache_write_input_tokens"
-                    and provider in {"anthropic", "bedrock"}
-                    and rates["input"] is not None
-                ):
-                    entries.append(
-                        ProviderRateEntry(
-                            model=canonical_model,
-                            operation=operation,
-                            meter=meter,
-                            unit="token",
-                            unit_size=Decimal(1000),
-                            unit_price=rates["input"] * 2,
-                            dimensions={**dimensions, "cache_ttl": "1h"},
-                        )
-                    )
-
-        add_rates(spec.cost_per_1k_tokens, service_tier="default", long_context_tier="standard")
-        for tier, rates in (spec.service_tier_cost_per_1k_tokens or {}).items():
-            add_rates(rates, service_tier=tier, long_context_tier="standard")
-        if spec.long_context_token_threshold is not None and spec.long_context_cost_per_1k_tokens is not None:
-            long_tier = f"above_{spec.long_context_token_threshold}_tokens"
-            add_rates(spec.long_context_cost_per_1k_tokens, service_tier="default", long_context_tier=long_tier)
-            for tier, rates in (spec.long_context_service_tier_cost_per_1k_tokens or {}).items():
-                add_rates(rates, service_tier=tier, long_context_tier=long_tier)
+        entries = model_spec_rate_card_entries(model=canonical_model, spec=spec)
     else:
         pricing = (
             embedding_input_pricing(canonical_model)
@@ -1810,7 +1766,7 @@ def _local_development_rate_card(
             raise ModelPricingMissingError(model)
         source_version = pricing["pricing_version"]
         meter = "input_tokens" if pricing["basis"] == "token" else "search_queries"
-        entries.append(
+        entries = (
             ProviderRateEntry(
                 model=canonical_model,
                 operation=operation,
@@ -1819,7 +1775,7 @@ def _local_development_rate_card(
                 unit_size=Decimal(1),
                 unit_price=pricing["rate"],
                 dimensions={"service_tier": "default"},
-            )
+            ),
         )
     return ProviderRateCard(
         rate_card_id=f"local-development:{source_version}:{provider}:{canonical_model}:{operation}",
@@ -1829,11 +1785,8 @@ def _local_development_rate_card(
         source_version=source_version,
         currency="USD",
         effective_from=effective_at,
-        entries=tuple(entries),
+        entries=entries,
     )
-
-
-_DYNAMIC_PROVIDER_RATE_DIMENSIONS = frozenset({"cache_ttl", "long_context_tier"})
 
 
 def _preflight_provider_rate_card(
@@ -1874,6 +1827,12 @@ def _preflight_provider_rate_card(
         raise ModelPricingMissingError(model)
 
     resolved_dimensions = dict(request_dimensions)
+    if "service_tier" not in resolved_dimensions and any(
+        entry.dimensions.get("service_tier") == "default"
+        for entry in operation_entries
+        if entry.meter in mandatory_meters
+    ):
+        resolved_dimensions["service_tier"] = "default"
     try:
         while True:
             additions: dict[str, str] = {}
@@ -1891,7 +1850,7 @@ def _preflight_provider_rate_card(
                     raise ModelPricingMissingError(model)
                 if any(
                     all(
-                        key in resolved_dimensions or key in _DYNAMIC_PROVIDER_RATE_DIMENSIONS
+                        key in resolved_dimensions or key in DYNAMIC_PROVIDER_RATE_DIMENSIONS
                         for key in entry.dimensions
                     )
                     for entry in candidates
@@ -1902,7 +1861,7 @@ def _preflight_provider_rate_card(
                         sorted(
                             (key, value)
                             for key, value in entry.dimensions.items()
-                            if key not in resolved_dimensions and key not in _DYNAMIC_PROVIDER_RATE_DIMENSIONS
+                            if key not in resolved_dimensions and key not in DYNAMIC_PROVIDER_RATE_DIMENSIONS
                         )
                     )
                     for entry in candidates
@@ -1924,7 +1883,7 @@ def _preflight_provider_rate_card(
                 for key, value in entry.dimensions.items()
             ):
                 for key, value in entry.dimensions.items():
-                    if key in _DYNAMIC_PROVIDER_RATE_DIMENSIONS and key not in resolved_dimensions:
+                    if key in DYNAMIC_PROVIDER_RATE_DIMENSIONS and key not in resolved_dimensions:
                         dynamic_values.setdefault(key, set()).add(value)
         dynamic_keys = sorted(dynamic_values)
         dynamic_combinations = itertools.product(*(sorted(dynamic_values[key]) for key in dynamic_keys))
@@ -1941,6 +1900,27 @@ def _preflight_provider_rate_card(
     except ProviderRateCardPricingError as exc:
         raise ModelPricingMissingError(model) from exc
     return resolved_dimensions
+
+
+def _code_catalog_rate_card(*, model: str, provider: str) -> ProviderRateCard:
+    canonical_model = get_canonical_model_id(model) or model
+    try:
+        spec = get_code_model_spec(canonical_model)
+        pricing_model = bedrock_pricing_model_id(model) if provider == BEDROCK_PROVIDER_ID else canonical_model
+        entries = model_spec_rate_card_entries(model=pricing_model, spec=spec)
+    except (KeyError, ProviderRateCardPricingError) as exc:
+        raise ModelPricingMissingError(model) from exc
+    catalog_version = get_code_catalog_digest()
+    return ProviderRateCard(
+        rate_card_id=f"code-catalog:{catalog_version}:{canonical_model}:chat_completion",
+        billing_scope_id=None,
+        provider=provider,
+        source="code_model_catalog",
+        source_version=catalog_version,
+        currency="USD",
+        effective_from=datetime.fromisoformat(get_code_catalog_metadata()["captured_at"]).replace(tzinfo=timezone.utc),
+        entries=entries,
+    )
 
 
 async def capture_provider_charge_plan(
@@ -1979,7 +1959,23 @@ async def capture_provider_charge_plan(
         raise ValueError("Provider charge plan dimensions must be non-empty strings")
 
     rate_card = None
-    if config_settings.AGENTFLOW_CONTROL_DATABASE_URL and not requires_exact_provider_cost_receipt(model):
+    catalog_pricing = (
+        operation == "chat_completion"
+        and (
+            getattr(credentials, "pricing_authorization", None) == "standard_list"
+            or (
+                getattr(credentials, "pricing_authorization", None) == "scope_bound"
+                and getattr(credentials, "billing_scope_kind", None) == "platform"
+                and config_settings.platform_provider_defaults_to_code_prices(provider)
+            )
+        )
+        and not requires_exact_provider_cost_receipt(model)
+    )
+    if catalog_pricing:
+        # Standard list prices are code-owned. The immutable in-memory schedule
+        # is copied into attempt evidence; it is not a control-DB rate-card row.
+        rate_card = _code_catalog_rate_card(model=model, provider=provider)
+    elif config_settings.AGENTFLOW_CONTROL_DATABASE_URL and not requires_exact_provider_cost_receipt(model):
         rate_card = await get_effective_rate_card(
             provider=provider,
             billing_scope_id=billing_scope_id,
@@ -1995,9 +1991,13 @@ async def capture_provider_charge_plan(
             effective_at=effective_at,
         )
     if rate_card is not None:
-        if provider == BEDROCK_PROVIDER_ID and (
-            rate_card.source != AWS_BEDROCK_RATE_CARD_SOURCE
-            or not is_exact_bedrock_source_version(rate_card.source_version)
+        if (
+            provider == BEDROCK_PROVIDER_ID
+            and not catalog_pricing
+            and (
+                rate_card.source != AWS_BEDROCK_RATE_CARD_SOURCE
+                or not is_exact_bedrock_source_version(rate_card.source_version)
+            )
         ):
             raise ModelPricingMissingError(model)
         dimensions = _preflight_provider_rate_card(
@@ -2154,8 +2154,8 @@ def _user_budget_key(tenant_id: str, user_id: str) -> str:
 class BudgetEnforcementUnavailable(RuntimeError):
     """Raised when budget enforcement cannot run because Redis is not configured.
 
-    Budget enforcement is fail-closed by design: without the shared Redis
-    reservation store, no LLM or embedding request may dispatch. Inherits from
+    Enabled budget enforcement is fail-closed: without the shared Redis
+    reservation store, enforced LLM and embedding requests cannot dispatch. Inherits from
     :class:`RuntimeError` so call sites that catch ``RuntimeError`` keep
     working. The FastAPI handler in ``app/asgi.py`` maps this to an actionable
     503 instead of a generic 500.
@@ -2189,7 +2189,9 @@ async def get_live_budget_reservation_balances(
     r = _require_budget_redis()
     user_keys: dict[str, str] = {}
     if hasattr(r, "scan_iter"):
-        async for raw_key in r.scan_iter(match=f"{user_prefix}*:{month}"):
+        # Redis defaults SCAN to about ten keys per round trip. Retain orphan
+        # discovery, but avoid thousands of network trips on shared instances.
+        async for raw_key in r.scan_iter(match=f"{user_prefix}*:{month}", count=1000):
             key = raw_key.decode() if isinstance(raw_key, bytes) else str(raw_key)
             if not key.startswith(user_prefix) or not key.endswith(f":{month}"):
                 continue
@@ -2199,9 +2201,13 @@ async def get_live_budget_reservation_balances(
     for user_id in requested_user_ids:
         user_keys.setdefault(user_id, _user_budget_key(tenant_id, user_id))
     keys = [tenant_key, *user_keys.values()]
-    values = await r.mget(keys)
-    if len(values) != len(keys):
-        raise RuntimeError("Budget reservation Redis response shape is invalid")
+    values = []
+    for start in range(0, len(keys), 1000):
+        batch = keys[start : start + 1000]
+        batch_values = await r.mget(batch)
+        if len(batch_values) != len(batch):
+            raise RuntimeError("Budget reservation Redis response shape is invalid")
+        values.extend(batch_values)
     try:
         tenant_value = Decimal(str(values[0] or 0))
         user_values = {user_id: Decimal(str(values[index] or 0)) for index, user_id in enumerate(user_keys, start=1)}
@@ -2509,54 +2515,6 @@ async def _release_budget_after_accounting_error(
         )
 
 
-async def _release_stream_open_budget_reservation(
-    reservations: _BudgetReservationBundle,
-    *,
-    tenant_id: str | None,
-    user_id: str | None,
-    model: str,
-    operation: str,
-) -> bool:
-    """Release unstarted stream reservations; False means budget release is incomplete, not stream close."""
-    try:
-        if not reservations.has_reservations:
-            return True
-        released = await _release_budget_reservation_bundle(
-            reservations,
-            model=model,
-            operation=operation,
-            raise_on_exhaustion=False,
-        )
-        if not released:
-            logger.error(
-                f"Budget reservation release retry exhausted while closing unstarted {operation} stream",
-                event="llm.stream_unstarted_close.budget_release_failed",
-                data={
-                    "operation": operation,
-                    "tenant_id": tenant_id,
-                    "has_user_id": bool(user_id),
-                    "reservation_may_remain_until_ttl": True,
-                    "stream_close_cleanup_preserved": True,
-                },
-            )
-        return released
-    except Exception as exc:  # noqa: BLE001 - unstarted stream close must still finish tracing cleanup.
-        logger.error(
-            f"Failed to release budget reservation while closing unstarted {operation} stream: {exc}",
-            event="llm.stream_unstarted_close.budget_release_failed",
-            data={
-                "operation": operation,
-                "tenant_id": tenant_id,
-                "has_user_id": bool(user_id),
-                "exception_type": type(exc).__name__,
-                "reservation_may_remain_until_ttl": True,
-                "stream_close_cleanup_preserved": True,
-            },
-            exc_info=True,
-        )
-        return False
-
-
 def _rate_limit_key(*, scope: str, tenant_id: str, user_id: str | None = None, now: float | None = None) -> str:
     # `now is None` (not `now or ...`) so deterministic test callers passing
     # `now=0.0` or another window-aligned float get pinned to that window
@@ -2715,7 +2673,9 @@ async def _record_failed_provider_attempt(
         # failed. Keep the durable dispatch evidence and delegated admission
         # hold until its stale-attempt lifecycle runs; booking a local estimate
         # or erasing the attempt would both misstate exact execution spend.
-        del provider_request_id, budget_reservations, provider_dispatch_attempt
+        if provider_dispatch_attempt is not None:
+            await record_provider_dispatch_unknown(provider_dispatch_attempt, reason=error_type)
+        del provider_request_id, budget_reservations
         return False
     return await _record_llm_usage_event(
         tenant_id=tenant_id,
@@ -2932,38 +2892,6 @@ async def _await_stream_chunk(
             next_chunk.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await next_chunk
-
-
-async def _await_stream_chunk_without_cancelling_provider(
-    stream_iter: AsyncIterator[Any],
-    *,
-    model: str,
-    timeout: float,
-    stage: str,
-    responses_event_heartbeat: _ResponsesEventHeartbeat | None,
-) -> tuple[Any, bool]:
-    """Preserve an in-flight provider read when downstream is cancelled."""
-    task = asyncio.create_task(
-        _await_stream_chunk(
-            stream_iter,
-            model=model,
-            timeout=timeout,
-            stage=stage,
-            responses_event_heartbeat=responses_event_heartbeat,
-        )
-    )
-    cancelled = False
-    while True:
-        try:
-            return await asyncio.shield(task), cancelled
-        except StopAsyncIteration:
-            if cancelled:
-                raise asyncio.CancelledError from None
-            raise
-        except asyncio.CancelledError:
-            if task.cancelled():
-                raise
-            cancelled = True
 
 
 async def _scoped_budget_cap(
@@ -3215,17 +3143,6 @@ async def _reserve_tenant_and_user_budget(
         return _BudgetReservationBundle(tenant=tenant_reservation, user=user_reservation)
 
 
-def _require_model_pricing(model_name: str, *, service_tier: str | None = None) -> None:
-    # Receipt-authoritative providers do not require a local token table. The
-    # response accounting path must use their exact charge or fail closed.
-    if requires_exact_provider_cost_receipt(model_name):
-        return
-    try:
-        compute_cost(model_name=model_name, input_tokens=0, output_tokens=0, service_tier=service_tier)
-    except KeyError as exc:
-        raise ModelPricingMissingError(model_name) from exc
-
-
 def _response_model_name(result: Any, requested_model: str) -> str:
     """Return the provider-reported model when present, otherwise the requested model."""
     provider_model = usage_field(result, "model")
@@ -3242,9 +3159,12 @@ def _rate_card_accounting_model_name(
     """Resolve served-model evidence within the request's captured rate card."""
     if charge_plan is None or charge_plan.rate_card is None:
         return model
-    candidate = (
-        bedrock_pricing_model_id(model) if get_model_provider(model, default=None) == BEDROCK_PROVIDER_ID else model
-    )
+    candidate = model
+    if charge_plan.rate_card.provider == BEDROCK_PROVIDER_ID:
+        # LiteLLM returns AWS-native profile IDs without its routing prefix.
+        # Use the captured provider, not registry inference from response text.
+        qualified_model = model if "/" in model else f"bedrock/{model}"
+        candidate = bedrock_pricing_model_id(qualified_model)
     try:
         return canonical_provider_rate_card_model_id(
             rate_card=charge_plan.rate_card,
@@ -4191,6 +4111,31 @@ async def record_llm_usage_event(
     served_model_name: str | None = None,
 ) -> bool:
     billable = execution_charge is not None
+    if (
+        not success
+        and error_type == "BudgetLimitReached"
+        and provider_dispatch_attempt is None
+        and provider_budget_attempt is None
+        and not billable
+        and total_cost_usd == 0
+        and not any((input_tokens, output_tokens, cached_tokens, cache_write_tokens, reasoning_tokens))
+    ):
+        # Admission already retained its rejection before raising. No provider
+        # ran, so there is no usage to finalize. Enqueuing a synthetic usage row
+        # would conflict with that rejection's terminal evidence digest.
+        return False
+    captured_snapshot = provider_dispatch_attempt.price_snapshot if provider_dispatch_attempt is not None else None
+    if provider_dispatch_attempt is not None and provider_dispatch_attempt.usage_event_key != usage_event_key:
+        raise LLMUsageAccountingError("Provider dispatch attempt does not match the usage event key")
+    if provider_dispatch_attempt is not None and provider_dispatch_attempt.tenant_id != tenant_id:
+        raise LLMUsageAccountingError("Provider dispatch attempt does not match the usage tenant")
+    if (
+        provider_dispatch_attempt is not None
+        and isinstance(execution_charge, ExecutionCharge)
+        and execution_charge.source == "estimated_ceiling"
+    ):
+        await record_provider_dispatch_unknown(provider_dispatch_attempt, reason="estimated_charge_not_measured")
+        return False
     if success and not billable:
         require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
         raise LLMUsageAccountingError("Successful LLM usage requires a complete ExecutionCharge")
@@ -4217,7 +4162,9 @@ async def record_llm_usage_event(
         if execution_charge.source == "rate_card" or (
             execution_charge.source == "estimated_ceiling" and rate_card_id is not None
         ):
-            if not rate_card_id or rate_card_id != execution_charge.source_reference:
+            if rate_card_id is None and captured_snapshot is None:
+                raise LLMUsageAccountingError("Card-priced execution charges require a captured price snapshot")
+            if rate_card_id is not None and rate_card_id != execution_charge.source_reference:
                 raise LLMUsageAccountingError("Card-priced execution charges require the matching rate_card_id")
         elif rate_card_id is not None:
             raise LLMUsageAccountingError("Request-total execution charges cannot carry rate_card_id")
@@ -4231,6 +4178,21 @@ async def record_llm_usage_event(
         # stamp the rate snapshot in effect when the row is written.
         pricing_version = get_pricing_version()
     canonical_model = get_canonical_model_id(served_model_name or model) or served_model_name or model
+    if (
+        captured_snapshot is not None
+        and captured_snapshot.provider == "openrouter"
+        and canonical_model == captured_snapshot.model_name.removeprefix("openrouter/")
+    ):
+        # OpenRouter reports the routed model without LiteLLM's provider prefix.
+        # This is the same identity, not permission to accept a different model.
+        canonical_model = captured_snapshot.model_name
+    if captured_snapshot is not None and captured_snapshot.provider == BEDROCK_PROVIDER_ID:
+        # The usage calculator returns the foundation-model pricing key, but
+        # retained evidence identifies the actual dispatch profile. Keep that
+        # identity only after proving both resolve to the same pricing model.
+        qualified_model = canonical_model if "/" in canonical_model else f"bedrock/{canonical_model}"
+        if bedrock_pricing_model_id(qualified_model) == bedrock_pricing_model_id(captured_snapshot.model_name):
+            canonical_model = captured_snapshot.model_name
     canonical_requested_model = (
         get_canonical_model_id(requested_model_name) or requested_model_name if requested_model_name else None
     )
@@ -4251,7 +4213,12 @@ async def record_llm_usage_event(
         event_metadata[BUDGET_RESERVATION_METADATA_KEY] = {"budget_reservations": reservation_identities}
     usage_event = LlmUsageOutboxPayload(
         usage_event_key=usage_event_key or f"llm_usage_{uuid.uuid4().hex}",
-        created_at=event_created_at or datetime.now(timezone.utc),
+        created_at=event_created_at
+        or (
+            provider_dispatch_attempt.funding.captured_at
+            if provider_dispatch_attempt is not None and provider_dispatch_attempt.funding is not None
+            else datetime.now(timezone.utc)
+        ),
         tenant_name=tenant_id,
         user_id=resolve_usage_user_id(context),
         principal_type=get_usage_principal_type(),
@@ -4282,10 +4249,13 @@ async def record_llm_usage_event(
         billing_scope_id=billing_scope_id,
         credential_version_id=credential_version_id,
         rate_card_id=rate_card_id,
+        price_snapshot=captured_snapshot,
         requested_model_name=canonical_requested_model,
         resolved_model_name=canonical_resolved_model,
         served_model_name=canonical_served_model or canonical_model,
     )
+    if provider_dispatch_attempt is not None and provider_dispatch_attempt.funding is not None:
+        usage_event = provider_dispatch_attempt.funding.attribute(usage_event)
     payload = usage_event.to_payload()
     if provider_budget_attempt is not None:
         try:
@@ -4376,12 +4346,63 @@ async def arm_provider_dispatch_accounting(
     operation: str = "chat_completion",
     provider_request_id: str | None = None,
     charge_plan: ProviderChargePlan | None = None,
+    price_snapshot: AttemptPriceSnapshot | None = None,
     request_params: Mapping[str, Any] | None = None,
     requested_model_name: str | None = None,
     resolved_model_name: str | None = None,
+    context: Any | None = None,
 ) -> ProviderDispatchAttempt | None:
     if tenant_id is None:
-        return None
+        raise BudgetEnforcementUnavailable("Redis admission requires a tenant before provider dispatch")
+    principal = get_auth_principal()
+    if principal is not None and principal.tenant_name != tenant_id:
+        raise LLMUsageAccountingError("Provider dispatch tenant does not match the authenticated principal")
+    funding = AttemptFundingEvidence(
+        tenant_id=tenant_id,
+        captured_at=datetime.now(timezone.utc),
+        context=_budget_context_for_provider_attempt(context),
+        user_id=get_usage_principal_id(),
+        principal_type=get_usage_principal_type(),
+    )
+    admission_fence = None
+    admission_authority = None
+    enforce_budget = (
+        operation not in {"chat_completion", "responses_api"}
+        or config_settings.AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED
+    )
+    budget_log_data = {
+        "tenant_id": tenant_id,
+        "usage_event_key": usage_event_key,
+        "operation": operation,
+        "chat_budget_enforcement_enabled": config_settings.AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED,
+        "enforced": enforce_budget,
+    }
+    logger.info(
+        "Provider budget admission started",
+        event="chat_budget_admission_started",
+        data=budget_log_data,
+    )
+    from framework.budget.funder_admission import log_unenforced_budget
+    from framework.budget.funder_authority import AuthorityUnavailable
+    from framework.budget.funder_runtime import load_runtime_fence, recover_runtime_authority, runtime_authority
+    from framework.database.connection import get_async_session
+
+    try:
+        admission_authority = runtime_authority() if enforce_budget else await recover_runtime_authority()
+        if funding.context is None:
+            raise AuthorityUnavailable("Redis admission requires a trusted funding context")
+        admission_fence = await load_runtime_fence(
+            get_async_session, context=funding.context, instant=funding.captured_at
+        )
+    except AuthorityUnavailable as exc:
+        if enforce_budget:
+            logger.warning(
+                "Provider budget admission blocked",
+                event="chat_budget_admission_blocked",
+                data={**budget_log_data, "reason": str(exc)},
+            )
+            raise BudgetEnforcementUnavailable(str(exc)) from exc
+        log_unenforced_budget(tenant_id=tenant_id, reason=str(exc))
     reservations = _budget_reservation_identities(budget_reservations)
     if config_settings.AGENTFLOW_CONTROL_DATABASE_URL and charge_plan is None:
         raise LLMUsageAccountingError("Provider dispatch evidence requires a captured charge plan")
@@ -4395,6 +4416,87 @@ async def arm_provider_dispatch_accounting(
     provider = charge_plan.provider if charge_plan is not None else get_model_provider(canonical_model)
     billing_scope_id = charge_plan.billing_scope_id if charge_plan is not None else "local-development"
     credential_version_id = charge_plan.credential_version_id if charge_plan is not None else "local-development"
+    reservation_ceiling = _budget_reservation_ceiling(budget_reservations)
+    if price_snapshot is None and operation == "chat_completion" and requires_exact_provider_cost_receipt(model):
+        # Published catalog prices estimate the hold only. Keep the charge plan
+        # receipt-authoritative: actual settlement still requires the provider's
+        # receipt, including when it exceeds this request-sized estimate.
+        price_snapshot = snapshot_provider_rate_card(
+            rate_card=_code_catalog_rate_card(model=model, provider=provider),
+            model_name=canonical_model,
+            operation=operation,
+            request_dimensions=charge_plan.request_dimensions if charge_plan is not None else {},
+            ceiling_usd=Decimal(0),
+            conservative=False,
+        )
+    if price_snapshot is None and charge_plan is not None and charge_plan.rate_card is not None:
+        # Preserve the selected ES-258 prices before dispatch, not a later
+        # control-DB lookup. Legacy fixed reservations are NOT certified
+        # worst-case bounds; Redis admission must not treat them as such.
+        price_snapshot = snapshot_provider_rate_card(
+            rate_card=charge_plan.rate_card,
+            model_name=canonical_model,
+            operation=charge_plan.operation,
+            request_dimensions=charge_plan.request_dimensions,
+            ceiling_usd=Decimal(reservation_ceiling) if reservation_ceiling is not None else Decimal(0),
+            conservative=False,
+        )
+    if price_snapshot is not None and (
+        price_snapshot.provider != provider
+        or price_snapshot.model_name != canonical_model
+        or price_snapshot.operation != (charge_plan.operation if charge_plan is not None else operation)
+    ):
+        raise LLMUsageAccountingError("Attempt price snapshot identity does not match provider dispatch")
+    reservation_estimate = None
+    if admission_fence is not None:
+        from framework.billing.request_price_ceiling import price_request_reservation, request_output_limit
+        from framework.budget.funder_authority import AuthorityUnavailable
+
+        try:
+            if price_snapshot is None:
+                raise AuthorityUnavailable("Redis admission requires captured request prices")
+            params = request_params if request_params is not None else {}
+            input_tokens = None
+            if price_snapshot.operation == "chat_completion":
+                messages = params.get("messages")
+                if not isinstance(messages, list) or not messages or any(not isinstance(m, Mapping) for m in messages):
+                    raise AuthorityUnavailable("Chat admission requires the assembled request messages")
+                try:
+                    # Count after request assembly/compaction, off the event loop.
+                    # Image estimates must never fetch user URLs during admission.
+                    input_tokens = await asyncio.to_thread(
+                        _litellm_any.token_counter,
+                        model=canonical_model,
+                        messages=messages,
+                        tools=params.get("tools"),
+                        tool_choice=params.get("tool_choice"),
+                        use_default_image_token_count=True,
+                    )
+                except Exception as exc:
+                    raise AuthorityUnavailable("Chat admission could not estimate request input tokens") from exc
+                reservation_estimate = {
+                    "input_tokens": input_tokens,
+                    "output_tokens": request_output_limit(params),
+                }
+            # Always reprice the actual request; an earlier snapshot/hold is not
+            # permission to reuse a different request's estimate.
+            price_snapshot = price_request_reservation(
+                price_snapshot,
+                context_window=get_model_context_window(canonical_model),
+                request_params=params,
+                input_tokens=input_tokens,
+            )
+            reservation_ceiling = canonical_decimal(price_snapshot.ceiling_usd)
+        except AuthorityUnavailable as exc:
+            if enforce_budget:
+                logger.warning(
+                    "Provider budget admission blocked",
+                    event="chat_budget_admission_blocked",
+                    data={**budget_log_data, "reason": str(exc)},
+                )
+                raise BudgetEnforcementUnavailable(str(exc)) from exc
+            log_unenforced_budget(tenant_id=tenant_id, reason=str(exc))
+            admission_fence = None
     release_payload = (
         {
             "usage_event_key": usage_event_key,
@@ -4409,12 +4511,16 @@ async def arm_provider_dispatch_accounting(
         tenant_id=tenant_id,
         usage_event_key=usage_event_key,
         budget_reservation_release=release_payload,
+        dispatchable=False,
         dispatch_evidence={
+            "funding": funding.model_dump(mode="json", by_alias=True),
+            "budget_enforcement_enabled": enforce_budget,
             "provider": provider,
             "model_name": canonical_model,
             "requested_model_name": canonical_requested_model or canonical_model,
             "resolved_model_name": canonical_resolved_model,
             "operation": operation,
+            "pricing_operation": charge_plan.operation if charge_plan is not None else operation,
             "installation_id": (
                 charge_plan.installation_id if charge_plan is not None else _agentflow_execution_installation_id()
             ),
@@ -4422,19 +4528,61 @@ async def arm_provider_dispatch_accounting(
             "credential_version_id": credential_version_id,
             "principal_type": get_usage_principal_type(),
             "rate_card_id": charge_plan.rate_card_id if charge_plan is not None else None,
-            # The one durable bound on this request's spend if the process
-            # dies before any outcome comes back.
-            "reservation_ceiling_usd": _budget_reservation_ceiling(budget_reservations),
+            # Exposure evidence only: uncertainty is never measured spend.
+            "reservation_ceiling_usd": reservation_ceiling,
+            "price_snapshot": price_snapshot.to_payload() if price_snapshot is not None else None,
+            "reservation_estimate": reservation_estimate,
             "provider_request_id": provider_request_id,
             "request_digest": _provider_request_digest(request_params or {"model": canonical_model}),
         },
     )
-    if attempt is not None:
+    redis_reservation_recorded = False
+    if admission_fence is not None:
+        from framework.budget.funder_admission import admit_prepared_attempt
+        from framework.budget.funder_authority import AuthorityUnavailable, ReservationDenied
+        from framework.database.connection import get_async_session
+
+        if attempt is None or admission_authority is None:
+            raise BudgetEnforcementUnavailable("Provider attempt was not durably prepared for admission")
         try:
-            await mark_provider_dispatch_attempt_dispatchable(attempt)
-        except (asyncio.CancelledError, Exception):
-            await await_cancellation_safe(cancel_provider_dispatch_attempt(attempt))
-            raise
+            if enforce_budget:
+                redis_reservation_recorded = await admit_prepared_attempt(
+                    get_async_session, admission_authority, attempt, admission_fence
+                )
+            else:
+                redis_reservation_recorded = await admit_prepared_attempt(
+                    get_async_session, admission_authority, attempt, admission_fence, enforce=False
+                )
+        except ReservationDenied as exc:
+            logger.warning(
+                "Provider budget admission blocked",
+                event="chat_budget_admission_blocked",
+                data={**budget_log_data, "attempt_id": attempt.attempt_id, "reason": str(exc)},
+            )
+            raise BudgetLimitReached() from exc
+        except AuthorityUnavailable as exc:
+            logger.warning(
+                "Provider budget admission blocked",
+                event="chat_budget_admission_blocked",
+                data={**budget_log_data, "attempt_id": attempt.attempt_id, "reason": str(exc)},
+            )
+            raise BudgetEnforcementUnavailable(str(exc)) from exc
+    elif not enforce_budget:
+        from framework.budget.funder_admission import claim_unenforced_attempt
+
+        if attempt is None:
+            raise LLMUsageAccountingError("Provider attempt was not durably prepared")
+        await claim_unenforced_attempt(get_async_session, attempt)
+    logger.info(
+        "Provider budget admission permitted dispatch; provider completion is not yet confirmed",
+        event="chat_budget_dispatch_permitted",
+        data={
+            **budget_log_data,
+            "attempt_id": attempt.attempt_id if attempt else None,
+            "redis_reservation_recorded": redis_reservation_recorded,
+            "accounting_recovery_required": not redis_reservation_recorded,
+        },
+    )
     if attempt is not None and budget_reservations is not None:
         budget_reservations.release_delegated = True
     return attempt
@@ -4459,10 +4607,13 @@ async def _enqueue_llm_usage_event_payload(
             else:
                 database = await get_database()
                 async with database.async_session_factory() as session:
-                    await prepare_provider_dispatch_finalization_in_session(
+                    changed = await prepare_provider_dispatch_finalization_in_session(
                         session,
                         provider_dispatch_attempt,
+                        payload,
                     )
+                    if not changed:
+                        return True
                     outbox_id = await enqueue_outbox_in_session(session, HANDLER_RECORD_LLM_USAGE, payload)
                     await session.commit()
                 schedule_outbox_apply(outbox_id, HANDLER_RECORD_LLM_USAGE, payload)
@@ -4524,7 +4675,6 @@ async def check_and_reserve_tenant_capacity(
         "Budget reservation",
         input_data=budget_result,
     ) as budget_span:
-        reservations = await _reserve_tenant_and_user_budget(tenant_id, user_id, response_metadata=response_metadata)
         budget_result["reserved"] = True
         if budget_span is not None:
             budget_span["result"] = dict(budget_result)
@@ -4570,15 +4720,12 @@ async def check_and_reserve_tenant_capacity(
 
 async def reserve_tenant_budget_capacity(
     tenant_id: str | None,
-    context: Any | None = None,
+    context: Any | None = None,  # noqa: ARG001 - retained call contract; arming owns reservation now.
 ) -> _BudgetReservationBundle:
     """Reserve one additional provider attempt without consuming another logical-request RPM slot."""
     if not tenant_id:
         return _BudgetReservationBundle()
-    return await _reserve_tenant_and_user_budget(
-        tenant_id,
-        _resolve_usage_user_id(context),
-    )
+    return _BudgetReservationBundle()
 
 
 def _budget_context_for_provider_attempt(context: Any | None) -> BudgetContext | None:
@@ -5270,15 +5417,6 @@ class InvalidPreviousResponseIdError(RuntimeError):
         super().__init__(
             f"Responses API previous_response_id '{previous_response_id}' was not found for model '{model}'"
         )
-
-
-def _uses_openai_responses_content_schema(model_name: str) -> bool:
-    """Return True when the target model expects Responses API content part types."""
-    normalized = model_name.strip().lower()
-    if "/" in normalized:
-        provider, model = normalized.split("/", 1)
-        return provider == "openai" and model.startswith("gpt-5")
-    return normalized.startswith("gpt-5")
 
 
 def _normalize_content_part_for_openai_responses(part: Any) -> Any:
@@ -6706,6 +6844,7 @@ class LiteLLMService:
         provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
         charge_plan: ProviderChargePlan | None = None,
         requested_model: str | None = None,
+        stream_cleanup: _LLMSlotStream | None = None,
     ):
         """Wrap streaming response to calculate metrics after completion.
 
@@ -6836,30 +6975,292 @@ class LiteLLMService:
         # legitimate long reasoning, so only chunks *after* the first are
         # held to ``LLM_STREAM_IDLE_TIMEOUT``.
         stream_iter = stream_generator.__aiter__()
+        stream_exhausted = False
         seen_first_chunk = False
         preserve_terminal_billing = provider_dispatch_attempt is not None
+        pending_read: asyncio.Task[Any] | None = None
+        cancellation_token = getattr(context, "cancellation_token", None)
+
+        async def finalize_stream() -> None:
+            nonlocal pending_read, stream_exhausted, provider_chunk_count, last_provider_chunk_perf
+            nonlocal provider_charge_final, stream_processing_span
+            # Normal exhaustion already consumed all available evidence and
+            # may have closed the slot-owned provider. Drain only early exits;
+            # reading an exhausted LiteLLM wrapper again can read a closed body.
+            if preserve_terminal_billing and not provider_charge_final and not stream_exhausted:
+
+                async def _drain_terminal_billing() -> None:
+                    nonlocal pending_read, provider_chunk_count, last_provider_chunk_perf, provider_charge_final
+                    while not provider_charge_final:
+                        try:
+                            if pending_read is not None:
+                                try:
+                                    chunk = await pending_read
+                                finally:
+                                    pending_read = None
+                            else:
+                                chunk = await _await_stream_chunk(
+                                    stream_iter,
+                                    model=model,
+                                    timeout=LLM_STREAM_IDLE_TIMEOUT,
+                                    stage="terminal_receipt",
+                                    responses_event_heartbeat=responses_event_heartbeat,
+                                )
+                        except StopAsyncIteration:
+                            if not requires_exact_provider_cost_receipt(model):
+                                provider_charge_final = True
+                            break
+                        provider_chunk_count += 1
+                        last_provider_chunk_perf = time.perf_counter()
+                        _capture_billing_evidence(chunk)
+
+                try:
+                    await _drain_terminal_billing()
+                except asyncio.CancelledError:
+                    # Shutdown may stop receipt collection. Close the provider
+                    # and record unresolved evidence so durable recovery retains
+                    # ownership of the charge instead of dropping accounting.
+                    logger.warning(
+                        f"Terminal billing drain interrupted for model '{model}'; recording available evidence",
+                        event="llm.stream.terminal_billing_drain_interrupted",
+                    )
+                except Exception as drain_error:  # noqa: BLE001 - accounting owns the rest of this finally.
+                    # A stalled or broken terminal drain is exactly when the
+                    # provider is most likely to have been paid already.
+                    # Aborting the finally here would skip closing the
+                    # iterator AND skip accounting entirely, so the turn would
+                    # end with the money spent and nothing recorded.
+                    logger.error(
+                        f"Terminal billing drain failed for model '{model}'; "
+                        f"accounting continues with the evidence collected so far: "
+                        f"{_redact_provider_diagnostic(drain_error)}",
+                        event="llm.stream.terminal_billing_drain_failed",
+                        data={
+                            "model": model,
+                            "operation": llmobs_operation,
+                            "error_type": type(drain_error).__name__,
+                            "provider_chunk_count": provider_chunk_count,
+                        },
+                    )
+            await _close_async_resource(stream_iter)
+            if stream_cleanup is not None:
+                await _close_async_resource(stream_cleanup)
+            if (
+                not provider_charge_final
+                and isinstance(response_metadata.get("_provider_cost_receipt"), ProviderCostReceipt)
+                and response_metadata.get("_responses_terminal") is not None
+            ):
+                # Responses adapters keep the provider's terminal receipt on
+                # the metadata side channel while yielding normalized chunks.
+                # A consumer can close immediately after that final chunk, or
+                # protocol validation can fail after the provider completed;
+                # either way the provider's terminal receipt remains billable.
+                provider_charge_final = True
+            if first_chunk_wait_span is not None:
+                _finish_diagnostic_span(
+                    first_chunk_wait_span,
+                    success=stream_exception is None,
+                    error=stream_exception,
+                    result={"chunk_received": False, "provider_chunk_count": provider_chunk_count},
+                )
+            if stream_processing_span is None:
+                stream_processing_span = _start_diagnostic_span(
+                    response_metadata,
+                    _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
+                    "stream_processing",
+                    "Process provider stream",
+                    input_data={"model": model, "operation": llmobs_operation},
+                    parent_span_id=None,
+                )
+            # Both recorded while ``provider_stream_span`` is still open so they
+            # land as its children, and both are backdated: neither boundary is
+            # recognisable until the stream ends.
+            #
+            # The split matters because the two halves have different owners. A
+            # real trace showed a model finish its visible answer in 127ms and
+            # the stream stay open 7.1s longer. That was not us being slow — the
+            # adapter was accumulating function-call argument deltas, which
+            # yield no adapted chunk (see _ResponsesEventHeartbeat), so the model
+            # was still working. Charging it to a drain would have blamed our
+            # teardown for the provider's generation.
+            if last_visible_content_at is not None:
+                # Last raw provider activity, which on the Responses path keeps
+                # ticking through argument accumulation and summary-less
+                # reasoning; on the chat path adapted chunks are provider chunks,
+                # so the last chunk is the last activity.
+                if responses_event_heartbeat is not None:
+                    last_activity_perf = responses_event_heartbeat.last_event_at
+                else:
+                    last_activity_perf = last_provider_chunk_perf or last_visible_content_perf
+                last_activity_perf = max(last_activity_perf or 0.0, last_visible_content_perf or 0.0)
+                last_activity_at = datetime.now(timezone.utc) - timedelta(
+                    seconds=max(0.0, time.perf_counter() - last_activity_perf)
+                )
+
+                # The model still producing after the visible answer: tool-call
+                # arguments, reasoning that carries no summary text.
+                _finish_diagnostic_span(
+                    _start_diagnostic_span(
+                        response_metadata,
+                        _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
+                        "post_answer_generation",
+                        "Post-answer generation",
+                        input_data={"model": model, "operation": llmobs_operation},
+                        started_at=last_visible_content_at,
+                        started_perf=last_visible_content_perf,
+                        parent_span_id=provider_stream_span.get("span_id") if provider_stream_span else None,
+                    ),
+                    success=completed,
+                    error=None if completed else stream_exception,
+                    result={"provider_chunk_count": provider_chunk_count},
+                )
+                # Everything after the provider went quiet: its final chunk, the
+                # post-loop flushes, and closing the iterator. This one is ours,
+                # and it should be near zero.
+                _finish_diagnostic_span(
+                    _start_diagnostic_span(
+                        response_metadata,
+                        _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
+                        "stream_drain",
+                        "Stream drain",
+                        input_data={"model": model, "operation": llmobs_operation},
+                        started_at=last_activity_at,
+                        started_perf=last_activity_perf,
+                        parent_span_id=provider_stream_span.get("span_id") if provider_stream_span else None,
+                    ),
+                    success=completed,
+                    error=None if completed else stream_exception,
+                    result={"provider_chunk_count": provider_chunk_count},
+                )
+            _finish_diagnostic_span(
+                provider_stream_span,
+                success=completed,
+                error=None if completed else stream_exception,
+                result={
+                    "provider_chunk_count": provider_chunk_count,
+                    "emitted_chunk_count": emitted_chunk_count,
+                },
+            )
+
+            try:
+                accounting = await await_cancellation_safe(
+                    self._record_stream_usage_accounting(
+                        response_metadata=response_metadata,
+                        last_chunk_usage=last_chunk_usage,
+                        messages=messages,
+                        collected_content=collected_content,
+                        collected_reasoning=collected_reasoning,
+                        tool_call_slots=tool_call_slots,
+                        model=model,
+                        observed_model=observed_model,
+                        requested_model=requested_model,
+                        context=context,
+                        reasoning_effort=reasoning_effort,
+                        requested_service_tier=service_tier,
+                        actual_service_tier=observed_service_tier,
+                        provider_reported_service_tier=provider_reported_service_tier,
+                        llmobs_operation=llmobs_operation,
+                        tenant_id=tenant_id,
+                        completed=completed,
+                        provider_charge_final=provider_charge_final,
+                        stream_error_type=stream_error_type,
+                        stream_start=stream_start,
+                        first_token_time=first_token_time,
+                        usage_event_key=usage_event_key,
+                        budget_reservations=budget_reservations,
+                        provider_budget_attempt=provider_budget_attempt,
+                        provider_dispatch_attempt=provider_dispatch_attempt,
+                        charge_plan=charge_plan,
+                        parent_span_id=stream_processing_span.get("span_id") if stream_processing_span else None,
+                    )
+                )
+            except (Exception, asyncio.CancelledError) as accounting_error:
+                _finish_diagnostic_span(
+                    stream_processing_span,
+                    success=False,
+                    error=stream_exception or accounting_error,
+                    result={"provider_chunk_count": provider_chunk_count},
+                )
+                stream_processing_span = None
+                if isinstance(accounting_error, asyncio.CancelledError):
+                    raise accounting_error
+                if stream_exception is not None:
+                    raise stream_exception from accounting_error
+                raise
+
+            observability_error: BaseException | None = None
+            try:
+                try:
+                    if span is not None:
+                        span.set_tag("llm.input_tokens", accounting.input_tokens)
+                        span.set_tag("llm.output_tokens", accounting.output_tokens)
+                        if accounting.total_cost is not None:
+                            span.set_tag("llm.cost", accounting.total_cost)
+                        if first_token_time is not None:
+                            span.set_tag("llm.ttft_seconds", first_token_time - stream_start)
+                    if span_cm is not None:
+                        span_cm.__exit__(None, None, None)
+                except (ConnectionError, TimeoutError, ValueError, RuntimeError):
+                    pass
+
+                self._finalize_stream_observability(
+                    response_metadata=response_metadata,
+                    completed=completed,
+                    llmobs_span=llmobs_span,
+                    llmobs_input_data=llmobs_input_data,
+                    llmobs_model_provider=llmobs_model_provider,
+                    llmobs_operation=llmobs_operation,
+                    llmobs_reasoning_summary=llmobs_reasoning_summary,
+                    collected_content=collected_content,
+                    collected_reasoning=collected_reasoning,
+                    tool_call_slots=tool_call_slots,
+                    model=model,
+                    stream=stream,
+                    first_token_time=first_token_time,
+                    stream_start=stream_start,
+                    accounting=accounting,
+                    provider_chunk_count=provider_chunk_count,
+                    emitted_chunk_count=emitted_chunk_count,
+                    adapter_processing_seconds=adapter_processing_seconds,
+                    stream_consumption_start=stream_iteration_start,
+                )
+            except asyncio.CancelledError as error:
+                observability_error = error
+                if stream_exception is not None:
+                    raise stream_exception from error
+                raise
+            finally:
+                _finish_diagnostic_span(
+                    stream_processing_span,
+                    success=completed and observability_error is None,
+                    error=stream_exception or observability_error,
+                    result={"provider_chunk_count": provider_chunk_count},
+                )
+
         try:
             while True:
                 chunk_timeout = LLM_STREAM_IDLE_TIMEOUT if seen_first_chunk else LLM_STREAM_FIRST_CHUNK_TIMEOUT
                 try:
+                    read = _await_stream_chunk(
+                        stream_iter,
+                        model=model,
+                        timeout=chunk_timeout,
+                        stage="inter_chunk" if seen_first_chunk else "first_chunk",
+                        responses_event_heartbeat=responses_event_heartbeat,
+                    )
                     if preserve_terminal_billing:
-                        chunk, downstream_cancelled = await _await_stream_chunk_without_cancelling_provider(
-                            stream_iter,
-                            model=model,
-                            timeout=chunk_timeout,
-                            stage="inter_chunk" if seen_first_chunk else "first_chunk",
-                            responses_event_heartbeat=responses_event_heartbeat,
-                        )
-                    else:
-                        chunk = await _await_stream_chunk(
-                            stream_iter,
-                            model=model,
-                            timeout=chunk_timeout,
-                            stage="inter_chunk" if seen_first_chunk else "first_chunk",
-                            responses_event_heartbeat=responses_event_heartbeat,
-                        )
-                        downstream_cancelled = False
+                        # The accounting finalizer takes ownership of this read on
+                        # cancellation; cancelling the shield must not close HTTP.
+                        pending_read = asyncio.create_task(read)
+                        read = asyncio.shield(pending_read)
+                    chunk = await await_with_cancellation(
+                        read,
+                        cancellation_token=cancellation_token,
+                        call_id=getattr(context, "call_id", "unknown"),
+                    )
+                    pending_read = None
                 except StopAsyncIteration:
+                    stream_exhausted = True
                     break
                 provider_chunk_count += 1
                 provider_chunk_started_at = datetime.now(timezone.utc)
@@ -6888,9 +7289,6 @@ class LiteLLMService:
                 last_stream_chunk_for_protocol_gate = chunk
 
                 _capture_billing_evidence(chunk)
-
-                if downstream_cancelled:
-                    raise asyncio.CancelledError
 
                 # Check cancellation on each chunk for responsive cancellation
                 if (
@@ -7087,7 +7485,7 @@ class LiteLLMService:
                 yield self._make_stream_chunk(reasoning_content=trailing_split.reasoning_text)
 
             completed = True
-        except OperationCancelled as exc:
+        except (OperationCancelled, asyncio.CancelledError) as exc:
             stream_error_type = type(exc).__name__
             stream_exception = exc
             raise
@@ -7105,241 +7503,25 @@ class LiteLLMService:
             logger.error(f"Streaming failed for model '{model}': {_redact_provider_diagnostic(stream_error)}")
             raise
         finally:
-            if preserve_terminal_billing and not provider_charge_final:
-
-                async def _drain_terminal_billing() -> None:
-                    nonlocal provider_chunk_count, last_provider_chunk_perf, provider_charge_final
-                    while not provider_charge_final:
-                        try:
-                            chunk = await _await_stream_chunk(
-                                stream_iter,
-                                model=model,
-                                timeout=LLM_STREAM_IDLE_TIMEOUT,
-                                stage="terminal_receipt",
-                                responses_event_heartbeat=responses_event_heartbeat,
-                            )
-                        except StopAsyncIteration:
-                            if not requires_exact_provider_cost_receipt(model):
-                                provider_charge_final = True
-                            break
-                        provider_chunk_count += 1
-                        last_provider_chunk_perf = time.perf_counter()
-                        _capture_billing_evidence(chunk)
-
-                try:
-                    await await_cancellation_safe(_drain_terminal_billing())
-                except asyncio.CancelledError:
-                    raise
-                except Exception as drain_error:  # noqa: BLE001 - accounting owns the rest of this finally.
-                    # A stalled or broken terminal drain is exactly when the
-                    # provider is most likely to have been paid already.
-                    # Aborting the finally here would skip closing the
-                    # iterator AND skip accounting entirely, so the turn would
-                    # end with the money spent and nothing recorded.
-                    logger.error(
-                        f"Terminal billing drain failed for model '{model}'; "
-                        f"accounting continues with the evidence collected so far: "
-                        f"{_redact_provider_diagnostic(drain_error)}",
-                        event="llm.stream.terminal_billing_drain_failed",
-                        data={
-                            "model": model,
-                            "operation": llmobs_operation,
-                            "error_type": type(drain_error).__name__,
-                            "provider_chunk_count": provider_chunk_count,
-                        },
+            if preserve_terminal_billing:
+                # Only provider receipts, accounting and observability continue.
+                # No chunks can reach the agent after this ownership transfer.
+                finalization = fire_and_forget(finalize_stream(), description=f"LLM billing: {model}")
+                cancelled = isinstance(stream_exception, (OperationCancelled, asyncio.CancelledError)) or (
+                    cancellation_token is not None and cancellation_token.is_set()
+                )
+                if cancelled and completed and stream_exception is None:
+                    raise OperationCancelled(getattr(context, "call_id", "unknown"))
+                if not cancelled:
+                    # Stop can also arrive after provider exhaustion, while final
+                    # usage is being recorded. Keep that write off the Stop path.
+                    await await_with_cancellation(
+                        asyncio.shield(finalization),
+                        cancellation_token=cancellation_token,
+                        call_id=getattr(context, "call_id", "unknown"),
                     )
-            await _close_async_resource(stream_iter)
-            if (
-                not provider_charge_final
-                and isinstance(response_metadata.get("_provider_cost_receipt"), ProviderCostReceipt)
-                and response_metadata.get("_responses_terminal") is not None
-            ):
-                # Responses adapters keep the provider's terminal receipt on
-                # the metadata side channel while yielding normalized chunks.
-                # A consumer can close immediately after that final chunk, or
-                # protocol validation can fail after the provider completed;
-                # either way the provider's terminal receipt remains billable.
-                provider_charge_final = True
-            if first_chunk_wait_span is not None:
-                _finish_diagnostic_span(
-                    first_chunk_wait_span,
-                    success=stream_exception is None,
-                    error=stream_exception,
-                    result={"chunk_received": False, "provider_chunk_count": provider_chunk_count},
-                )
-            if stream_processing_span is None:
-                stream_processing_span = _start_diagnostic_span(
-                    response_metadata,
-                    _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
-                    "stream_processing",
-                    "Process provider stream",
-                    input_data={"model": model, "operation": llmobs_operation},
-                    parent_span_id=None,
-                )
-            # Both recorded while ``provider_stream_span`` is still open so they
-            # land as its children, and both are backdated: neither boundary is
-            # recognisable until the stream ends.
-            #
-            # The split matters because the two halves have different owners. A
-            # real trace showed a model finish its visible answer in 127ms and
-            # the stream stay open 7.1s longer. That was not us being slow — the
-            # adapter was accumulating function-call argument deltas, which
-            # yield no adapted chunk (see _ResponsesEventHeartbeat), so the model
-            # was still working. Charging it to a drain would have blamed our
-            # teardown for the provider's generation.
-            if last_visible_content_at is not None:
-                # Last raw provider activity, which on the Responses path keeps
-                # ticking through argument accumulation and summary-less
-                # reasoning; on the chat path adapted chunks are provider chunks,
-                # so the last chunk is the last activity.
-                if responses_event_heartbeat is not None:
-                    last_activity_perf = responses_event_heartbeat.last_event_at
-                else:
-                    last_activity_perf = last_provider_chunk_perf or last_visible_content_perf
-                last_activity_perf = max(last_activity_perf or 0.0, last_visible_content_perf or 0.0)
-                last_activity_at = datetime.now(timezone.utc) - timedelta(
-                    seconds=max(0.0, time.perf_counter() - last_activity_perf)
-                )
-
-                # The model still producing after the visible answer: tool-call
-                # arguments, reasoning that carries no summary text.
-                _finish_diagnostic_span(
-                    _start_diagnostic_span(
-                        response_metadata,
-                        _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
-                        "post_answer_generation",
-                        "Post-answer generation",
-                        input_data={"model": model, "operation": llmobs_operation},
-                        started_at=last_visible_content_at,
-                        started_perf=last_visible_content_perf,
-                        parent_span_id=provider_stream_span.get("span_id") if provider_stream_span else None,
-                    ),
-                    success=completed,
-                    error=None if completed else stream_exception,
-                    result={"provider_chunk_count": provider_chunk_count},
-                )
-                # Everything after the provider went quiet: its final chunk, the
-                # post-loop flushes, and closing the iterator. This one is ours,
-                # and it should be near zero.
-                _finish_diagnostic_span(
-                    _start_diagnostic_span(
-                        response_metadata,
-                        _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
-                        "stream_drain",
-                        "Stream drain",
-                        input_data={"model": model, "operation": llmobs_operation},
-                        started_at=last_activity_at,
-                        started_perf=last_activity_perf,
-                        parent_span_id=provider_stream_span.get("span_id") if provider_stream_span else None,
-                    ),
-                    success=completed,
-                    error=None if completed else stream_exception,
-                    result={"provider_chunk_count": provider_chunk_count},
-                )
-            _finish_diagnostic_span(
-                provider_stream_span,
-                success=completed,
-                error=None if completed else stream_exception,
-                result={
-                    "provider_chunk_count": provider_chunk_count,
-                    "emitted_chunk_count": emitted_chunk_count,
-                },
-            )
-
-            try:
-                accounting = await await_cancellation_safe(
-                    self._record_stream_usage_accounting(
-                        response_metadata=response_metadata,
-                        last_chunk_usage=last_chunk_usage,
-                        messages=messages,
-                        collected_content=collected_content,
-                        collected_reasoning=collected_reasoning,
-                        tool_call_slots=tool_call_slots,
-                        model=model,
-                        observed_model=observed_model,
-                        requested_model=requested_model,
-                        context=context,
-                        reasoning_effort=reasoning_effort,
-                        requested_service_tier=service_tier,
-                        actual_service_tier=observed_service_tier,
-                        provider_reported_service_tier=provider_reported_service_tier,
-                        llmobs_operation=llmobs_operation,
-                        tenant_id=tenant_id,
-                        completed=completed,
-                        provider_charge_final=provider_charge_final,
-                        stream_error_type=stream_error_type,
-                        stream_start=stream_start,
-                        first_token_time=first_token_time,
-                        usage_event_key=usage_event_key,
-                        budget_reservations=budget_reservations,
-                        provider_budget_attempt=provider_budget_attempt,
-                        provider_dispatch_attempt=provider_dispatch_attempt,
-                        charge_plan=charge_plan,
-                        parent_span_id=stream_processing_span.get("span_id") if stream_processing_span else None,
-                    )
-                )
-            except (Exception, asyncio.CancelledError) as accounting_error:
-                _finish_diagnostic_span(
-                    stream_processing_span,
-                    success=False,
-                    error=stream_exception or accounting_error,
-                    result={"provider_chunk_count": provider_chunk_count},
-                )
-                stream_processing_span = None
-                if isinstance(accounting_error, asyncio.CancelledError):
-                    raise accounting_error
-                if stream_exception is not None:
-                    raise stream_exception from accounting_error
-                raise
-
-            observability_error: BaseException | None = None
-            try:
-                try:
-                    if span is not None:
-                        span.set_tag("llm.input_tokens", accounting.input_tokens)
-                        span.set_tag("llm.output_tokens", accounting.output_tokens)
-                        if accounting.total_cost is not None:
-                            span.set_tag("llm.cost", accounting.total_cost)
-                        if first_token_time is not None:
-                            span.set_tag("llm.ttft_seconds", first_token_time - stream_start)
-                    if span_cm is not None:
-                        span_cm.__exit__(None, None, None)
-                except (ConnectionError, TimeoutError, ValueError, RuntimeError):
-                    pass
-
-                self._finalize_stream_observability(
-                    response_metadata=response_metadata,
-                    completed=completed,
-                    llmobs_span=llmobs_span,
-                    llmobs_input_data=llmobs_input_data,
-                    llmobs_model_provider=llmobs_model_provider,
-                    llmobs_operation=llmobs_operation,
-                    llmobs_reasoning_summary=llmobs_reasoning_summary,
-                    collected_content=collected_content,
-                    collected_reasoning=collected_reasoning,
-                    tool_call_slots=tool_call_slots,
-                    model=model,
-                    stream=stream,
-                    first_token_time=first_token_time,
-                    stream_start=stream_start,
-                    accounting=accounting,
-                    provider_chunk_count=provider_chunk_count,
-                    emitted_chunk_count=emitted_chunk_count,
-                    adapter_processing_seconds=adapter_processing_seconds,
-                    stream_consumption_start=stream_iteration_start,
-                )
-            except asyncio.CancelledError as error:
-                observability_error = error
-                if stream_exception is not None:
-                    raise stream_exception from error
-                raise
-            finally:
-                _finish_diagnostic_span(
-                    stream_processing_span,
-                    success=completed and observability_error is None,
-                    error=stream_exception or observability_error,
-                    result={"provider_chunk_count": provider_chunk_count},
-                )
+            else:
+                await finalize_stream()
 
     async def create_chat_completion(
         self,
@@ -7372,6 +7554,7 @@ class LiteLLMService:
         _resolved_model: ResolvedTenantModel | None = None,
         _model_pricing_checked: bool = False,
         response_metadata: ResponseMetadata | None = None,
+        _on_provider_dispatch: Callable[[], None] | None = None,
     ) -> Any:
         """
         Create chat completions using LiteLLM with tenant-aware API key injection.
@@ -7597,8 +7780,34 @@ class LiteLLMService:
             tenant_id=tenant_id,
             agent_name=get_agent_name(),
         )
-        if prompt_cache_key is not None:
+        if get_model_provider(target_model, default=None) == OPENROUTER_PROVIDER_ID:
+            conversation_id = getattr(context, "conversation_id", None)
+            if conversation_id is None:
+                conversation_id = get_conversation_id()
+            if isinstance(conversation_id, str) and not conversation_id.strip():
+                conversation_id = None
+            prompt_cache_key = _openrouter_prompt_cache_key(
+                model=target_model,
+                tenant_id=tenant_id,
+                agent_name=get_agent_name(),
+                conversation_id=conversation_id,
+            )
+            if prompt_cache_key is not None:
+                litellm_params["session_id" if conversation_id is not None else "prompt_cache_key"] = prompt_cache_key
+        elif prompt_cache_key is not None:
             litellm_params["prompt_cache_key"] = prompt_cache_key
+        elif extract_provider(target_model, default=None) == "xai":
+            conversation_id = getattr(context, "conversation_id", None)
+            if conversation_id is None:
+                conversation_id = get_conversation_id()
+            prompt_cache_key = _xai_prompt_cache_key(
+                model=target_model,
+                tenant_id=tenant_id,
+                conversation_id=conversation_id,
+            )
+        cache_retention = _openai_prompt_cache_retention(target_model)
+        if cache_retention is not None:
+            litellm_params["prompt_cache_retention"] = cache_retention
 
         # Normalize parameters based on model-specific requirements
         litellm_params = normalize_llm_parameters(target_model, **litellm_params)
@@ -7710,6 +7919,10 @@ class LiteLLMService:
                 }
         budget_reservations = _BudgetReservationBundle()
         litellm_params.update(credential_params.params)
+        if prompt_cache_key is not None and extract_provider(target_model, default=None) == "xai":
+            extra_headers = dict(litellm_params.get("extra_headers") or {})
+            extra_headers["x-grok-conv-id"] = prompt_cache_key
+            litellm_params["extra_headers"] = extra_headers
         required_litellm_params = (
             frozenset({"response_format"})
             if response_format is not None and response_format.get("type") == "json_schema"
@@ -7964,6 +8177,7 @@ class LiteLLMService:
                                     )
                                     await _mark_provider_budget_attempt_started(provider_budget_attempt)
                                     provider_dispatch_attempt = await arm_provider_dispatch_accounting(
+                                        context=context,
                                         tenant_id=tenant_id,
                                         model=target_model,
                                         usage_event_key=provider_event_key,
@@ -7976,6 +8190,8 @@ class LiteLLMService:
                                         resolved_model_name=target_model,
                                     )
                                     provider_started = True
+                                    if _on_provider_dispatch is not None:
+                                        _on_provider_dispatch()
                                     result = await litellm.acompletion(
                                         **attempt_params,
                                         num_retries=0,
@@ -8037,6 +8253,7 @@ class LiteLLMService:
                                 provider_dispatch_attempt=provider_dispatch_attempt,
                                 charge_plan=provider_charge_plan,
                                 requested_model=model,
+                                stream_cleanup=_slot.slot_stream,
                             )
 
                             async def _cleanup_unstarted_chat_stream() -> None:
@@ -8065,6 +8282,8 @@ class LiteLLMService:
                                         )
                                     )
                                 finally:
+                                    if provider_dispatch_attempt is None:
+                                        await _close_async_resource(_slot.slot_stream)
                                     with contextlib.suppress(Exception):
                                         _llm_span_cm.__exit__(None, None, None)
                                     if _cc_llmobs_span_handle is not None:
@@ -8170,6 +8389,7 @@ class LiteLLMService:
                             attempt_params = dict(litellm_params)
                             provider_request_id = attach_provider_request_correlation(attempt_params, target_model)
                             provider_dispatch_attempt = await arm_provider_dispatch_accounting(
+                                context=context,
                                 tenant_id=tenant_id,
                                 model=target_model,
                                 usage_event_key=usage_event_key,
@@ -8182,6 +8402,8 @@ class LiteLLMService:
                                 resolved_model_name=target_model,
                             )
                             provider_started = True
+                            if _on_provider_dispatch is not None:
+                                _on_provider_dispatch()
                             result = await litellm.acompletion(
                                 **attempt_params,
                                 num_retries=0,
@@ -9517,15 +9739,6 @@ class LiteLLMService:
                 raise ValueError("reasoning and legacy reasoning_effort cannot both be supplied")
             reasoning_config = reasoning or ReasoningConfig.from_legacy(reasoning_effort)
             reasoning_decision = resolve_reasoning(reasoning_config, get_model_spec(target_model))
-            # Guard pricing for *every* model entering create_response, not
-            # just chainable ones. Non-chainable providers fall through to
-            # create_chat_completion below — that path has its own guard,
-            # so the double-check is a cheap safety net if a future routing
-            # change ever lets a non-chainable model proceed past the
-            # dispatch (e.g. a new Responses-API provider that doesn't
-            # support previous_response_id). Guard the *resolved* model since
-            # BYO tenant policy can remap to a different model with different
-            # pricing, and the downstream `compute_cost` uses the resolved name.
             effective_service_tier = service_tier_for_model(service_tier, target_model)
             _set_diagnostic_fields(
                 response_metadata,
@@ -9807,6 +10020,18 @@ class LiteLLMService:
             )
             if prompt_cache_key is not None:
                 params["prompt_cache_key"] = prompt_cache_key
+            elif extract_provider(target_model, default=None) == "xai":
+                conversation_id = getattr(context, "conversation_id", None)
+                if conversation_id is None:
+                    conversation_id = get_conversation_id()
+                prompt_cache_key = _xai_prompt_cache_key(
+                    model=target_model,
+                    tenant_id=tenant_id,
+                    conversation_id=conversation_id,
+                )
+            cache_retention = _openai_prompt_cache_retention(target_model)
+            if cache_retention is not None:
+                params["prompt_cache_retention"] = cache_retention
 
             reasoning_disabled_reason: str | None = None
             if reasoning_decision.effective_effort is not None or reasoning_config.mode == "disabled":
@@ -9859,6 +10084,8 @@ class LiteLLMService:
                 }
         budget_reservations = _BudgetReservationBundle()
         params.update(credential_params.params)
+        if prompt_cache_key is not None and extract_provider(target_model, default=None) == "xai":
+            params["prompt_cache_key"] = prompt_cache_key
         params = _preflight_litellm_params(
             params,
             model_name=target_model,
@@ -10042,6 +10269,7 @@ class LiteLLMService:
                             request_params = dict(params)
                             provider_request_id = attach_provider_request_correlation(request_params, target_model)
                             provider_dispatch_attempt = await arm_provider_dispatch_accounting(
+                                context=context,
                                 tenant_id=tenant_id,
                                 model=target_model,
                                 usage_event_key=usage_event_key,
@@ -10049,7 +10277,13 @@ class LiteLLMService:
                                 operation="responses_api",
                                 provider_request_id=provider_request_id,
                                 charge_plan=provider_charge_plan,
-                                request_params=request_params,
+                                # Estimate full assembled history, not just the Responses
+                                # continuation input. Keep accounting fields off the wire.
+                                request_params={
+                                    **request_params,
+                                    "messages": normalized_messages,
+                                    "tools": tools or [],
+                                },
                                 requested_model_name=model,
                                 resolved_model_name=target_model,
                             )
@@ -10483,6 +10717,7 @@ class LiteLLMService:
                                 provider_request_id = attach_provider_request_correlation(request_params, target_model)
                                 provider_request_id_for_failure = provider_request_id
                                 provider_dispatch_attempt = await arm_provider_dispatch_accounting(
+                                    context=context,
                                     tenant_id=tenant_id,
                                     model=target_model,
                                     usage_event_key=provider_event_key,
@@ -10490,7 +10725,13 @@ class LiteLLMService:
                                     operation="responses_api",
                                     provider_request_id=provider_request_id,
                                     charge_plan=provider_charge_plan,
-                                    request_params=request_params,
+                                    # The wire input may contain only a continuation;
+                                    # admission still prices the full assembled history.
+                                    request_params={
+                                        **request_params,
+                                        "messages": normalized_messages,
+                                        "tools": tools or [],
+                                    },
                                     requested_model_name=model,
                                     resolved_model_name=target_model,
                                 )
@@ -10573,6 +10814,7 @@ class LiteLLMService:
                             provider_dispatch_attempt=provider_dispatch_attempt,
                             charge_plan=provider_charge_plan,
                             requested_model=model,
+                            stream_cleanup=_slot.slot_stream,
                         )
 
                         async def _cleanup_unstarted_responses_stream() -> None:
@@ -10601,6 +10843,8 @@ class LiteLLMService:
                                     )
                                 )
                             finally:
+                                if provider_dispatch_attempt is None:
+                                    await _close_async_resource(_slot.slot_stream)
                                 with contextlib.suppress(Exception):
                                     _resp_span_cm.__exit__(None, None, None)
                                 if llmobs_span_handle is not None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from typing import Literal
 from unittest.mock import AsyncMock, patch
 
 from fastapi import FastAPI
@@ -12,6 +13,7 @@ import pytest
 
 from app.endpoints import memory
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.database.base import MemoryData
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.core, pytest.mark.unit]
@@ -36,16 +38,16 @@ def _test_user() -> AuthenticatedPrincipal:
 
 
 def _make_memory(
-    kind: str = "core",
+    kind: Literal["core", "archival"] = "core",
     content: str = "likes Python",
     *,
     scope: str = "user",
     agent_id: str | None = None,
     source_conversation_id: str | None = None,
     valid_until: datetime | None = None,
-) -> SimpleNamespace:
+) -> MemoryData:
     now = datetime.now(timezone.utc)
-    return SimpleNamespace(
+    return MemoryData(
         id=TEST_MEMORY_ID,
         kind=kind,
         content=content,
@@ -155,6 +157,7 @@ def test_create_memory_delegates_to_service():
 
     assert response.status_code == 201
     assert response.json()["content"] == "new fact"
+    assert response.json()["kind"] == "core"
     mock_create.assert_awaited_once_with(
         canonical_test_user_id("auth0|user_test"),
         "new fact",

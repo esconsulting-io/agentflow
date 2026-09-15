@@ -20,6 +20,7 @@ Benefits:
 
 import asyncio
 from collections import OrderedDict
+from collections.abc import Callable
 from datetime import datetime, timezone
 import time
 from typing import Any
@@ -625,6 +626,7 @@ class LiteLLMEmbedder(BaseEmbedder):
         resolved_model: "ResolvedTenantModel",
         emit_cache_metric: bool = True,
         reserve_budget: bool = True,
+        on_provider_dispatch: Callable[[], None] | None = None,
     ) -> list[float]:
         if not query or not query.strip():
             return []
@@ -685,6 +687,8 @@ class LiteLLMEmbedder(BaseEmbedder):
                 resolved_model_name=resolved_model.model,
             )
             provider_started = True
+            if on_provider_dispatch is not None:
+                on_provider_dispatch()
             response = await aembedding_with_exact_provider_receipt(**kwargs)
         except (asyncio.CancelledError, Exception) as exc:
             provider_outcome_uncertain = provider_started and not provider_rejection_proves_no_spend(type(exc).__name__)
@@ -750,7 +754,7 @@ class LiteLLMEmbedder(BaseEmbedder):
 
         return embedding
 
-    async def embed_query(self, query: str) -> list[float]:
+    async def embed_query(self, query: str, *, on_provider_dispatch: Callable[[], None] | None = None) -> list[float]:
         """
         Embed a single query using LiteLLM.
 
@@ -781,6 +785,7 @@ class LiteLLMEmbedder(BaseEmbedder):
                 query,
                 tenant_id=tenant_id,
                 resolved_model=resolved_model,
+                on_provider_dispatch=on_provider_dispatch,
             )
 
         except RuntimeError:

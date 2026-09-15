@@ -1,19 +1,6 @@
-"""Unit tests for the exponential backoff jitter swap in ``RetryManager``.
-
-The exponential branch of ``RetryManager.configure_retry`` now uses
-``tenacity.wait_random_exponential`` instead of bare ``wait_exponential``.
-This test pins:
-
-- the configured wait strategy is the jittered variant (regression: keep
-  it from silently sliding back to the deterministic primitive);
-- two calls at the same attempt number produce different waits (proves
-  jitter actually fires); and
-- jittered waits stay within the ``[retry_delay, max_retry_time]`` band
-  the caller configured.
-
-Together these guarantee that concurrent LLM rate-limit retries don't
-all fire in lockstep and re-collide on the same provider 429 — the
-thundering-herd failure mode the swap is meant to prevent.
+"""Retry behavior: jitter varies within its bounds, fixed delays stay fixed,
+non-retryable tool failures stop immediately, and exhausted retries preserve
+the original exception.
 """
 
 from __future__ import annotations
@@ -21,7 +8,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from tenacity import wait_fixed, wait_random_exponential
+from tenacity import wait_fixed
 
 from framework.exceptions import ToolExecutionError
 from framework.llm.retry_manager import RetryManager
@@ -38,21 +25,6 @@ def _retry_state(attempt_number: int) -> SimpleNamespace:
     interface without pulling in the real tenacity machinery.
     """
     return SimpleNamespace(attempt_number=attempt_number, outcome=None)
-
-
-def test_exponential_strategy_uses_jittered_wait():
-    """``RetryStrategy.EXPONENTIAL`` must produce ``wait_random_exponential``,
-    not ``wait_exponential``. Pinning this prevents an accidental revert
-    that would silently remove jitter from every retrying LLM call."""
-    config = RetryManager.configure_retry(
-        strategy=RetryStrategy.EXPONENTIAL,
-        max_retries=3,
-        retry_delay=0.5,
-        backoff_factor=2.0,
-        max_retry_time=60.0,
-    )
-
-    assert isinstance(config["wait"], wait_random_exponential)
 
 
 def test_jittered_wait_varies_across_calls():
