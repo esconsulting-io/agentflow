@@ -214,6 +214,25 @@ async def test_chat_service_checks_real_admission_before_provider_sdk(
             use_default_image_token_count=True,
         )
 
+        # Both SDK surfaces must keep dispatching and reserving above the cap
+        # when the rollout switch is disabled, including streamed continuations.
+        async with sessions() as session:
+            change = await prepare_funder_policy_change_in_session(
+                session, previous=fence, cap_usd=Decimal("0"), actor="qa", reason="unenforced over-cap dispatch"
+            )
+            await session.commit()
+        fence = await deliver_funder_policy_change(sessions, authority, change_id=change)
+        monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", False)
+        with pytest.raises(ProviderBoundaryReached):
+            await chat()
+        assert provider.await_count == 2
+        assert (await authority.read(fence)).reserved_usd == state.reserved_usd * 2
+        async with sessions() as session:
+            assert (
+                await session.scalar(sa.text("SELECT count(*) FROM provider_attempt_evidence WHERE phase='rejected'"))
+                == 1
+            )
+
 
 async def test_enabled_dispatch_requires_tenant_before_any_accounting_or_provider_call(monkeypatch):
     monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)

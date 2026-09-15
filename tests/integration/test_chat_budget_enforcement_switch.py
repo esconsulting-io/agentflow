@@ -1,6 +1,7 @@
 """Non-enforcing rollout still records real holds, outcomes and recovery evidence."""
 
 import asyncio
+from dataclasses import replace
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock
 import uuid
@@ -10,7 +11,7 @@ import sqlalchemy as sa
 
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.budget.funder_admission import admit_prepared_attempt, claim_unenforced_attempt
-from framework.budget.funder_authority import AuthorityConflict, AuthorityUnavailable, ReservationDenied
+from framework.budget.funder_authority import AuthorityConflict, AuthorityUnavailable
 from framework.budget.funder_delivery import deliver_funder_events
 from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
 from framework.budget.funder_rebuild import rebuild_funder
@@ -62,7 +63,7 @@ async def test_unenforced_budget_failure_dispatches_and_rebuild_retains_charge(m
         monkeypatch.setattr(funder_admission, "logger", logger)
         attempt = await prepared(context)
         await authority.redis.delete(fence.state_key)
-        await admit_prepared_attempt(sessions, authority, attempt, fence, enforce=False)
+        assert await admit_prepared_attempt(sessions, authority, attempt, fence, enforce=False) is False
         events = [call.kwargs["event"] for call in logger.method_calls]
         assert "chat_budget_accounting_unavailable" in events
         assert "chat_budget_reservation_recorded" not in events
@@ -87,12 +88,42 @@ async def test_user_denial_does_not_skip_redis_when_unenforced(monkeypatch):
         assert (await authority.read(fence)).settled_usd == Decimal("0.25")
 
 
-async def test_over_cap_accounting_then_enforce_and_raise_cap_without_rebuild(monkeypatch):
-    from framework.budget import funder_admission
+@pytest.mark.parametrize("operation", ["chat_completion", "responses_api"])
+async def test_over_cap_accounting_then_enforce_and_raise_cap_without_rebuild(monkeypatch, operation):
+    from config import settings as config
+    from framework.budget import funder_admission, funder_runtime
+    from framework.llm import litellm_service as llm
+    from framework.observability.usage_context import LLMUsageContext
+    from tests.component.llm.test_litellm_service_core import _local_charge_plan
+    from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
 
+    # The disposable authority belongs to the test shard, regardless of the runner's environment.
+    monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         logger = MagicMock()
         monkeypatch.setattr(funder_admission, "logger", logger)
+        dispatch_logger = MagicMock()
+        monkeypatch.setattr(llm, "logger", dispatch_logger)
+        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
+
+        async def dispatch(enforce):
+            monkeypatch.setattr(llm.config_settings, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", enforce)
+            return await llm.arm_provider_dispatch_accounting(
+                tenant_id="es268-disposable",
+                model="openai/gpt-5.4-mini",
+                usage_event_key=uuid.uuid4().hex,
+                budget_reservations=None,
+                operation=operation,
+                charge_plan=replace(
+                    _local_charge_plan("openai/gpt-5.4-mini"),
+                    billing_scope_id="local-development",
+                    credential_version_id="local-development",
+                ),
+                price_snapshot=_price_snapshot(),
+                request_params={"messages": [{"role": "user", "content": "hello"}], "max_output_tokens": 500000},
+                context=LLMUsageContext(budget_context=context),
+            )
 
         async def change_cap(previous, cap):
             async with sessions() as session:
@@ -111,9 +142,8 @@ async def test_over_cap_accounting_then_enforce_and_raise_cap_without_rebuild(mo
             ).one()
             rebuilds = await session.scalar(sa.text("SELECT count(*) FROM funder_rebuild_runs"))
         for expected in (Decimal("0.25"), Decimal("0.50")):
-            attempt = await prepared(context)
-            await admit_prepared_attempt(sessions, authority, attempt, fence, enforce=False)
-            assert (await authority.read(fence)).reserved_usd == 1
+            attempt = await dispatch(False)
+            assert (await authority.read(fence)).reserved_usd == Decimal("1.00025")
             await record(attempt)
             assert await deliver_funder_events(sessions, authority, tenant_id=attempt.tenant_id) == 1
             state = await authority.read(fence)
@@ -124,12 +154,10 @@ async def test_over_cap_accounting_then_enforce_and_raise_cap_without_rebuild(mo
                     sa.text("SELECT generation, status, legacy_dirty, reconciled_at FROM funder_authorities")
                 )
             ).one() == baseline
-        denied = await prepared(context)
-        with pytest.raises(ReservationDenied, match="capacity"):
-            await admit_prepared_attempt(sessions, authority, denied, fence, enforce=True)
+        with pytest.raises(llm.BudgetLimitReached):
+            await dispatch(True)
         fence = await change_cap(fence, "2")
-        resumed = await prepared(context)
-        await admit_prepared_attempt(sessions, authority, resumed, fence, enforce=True)
+        resumed = await dispatch(True)
         await record(resumed)
         await deliver_funder_events(sessions, authority, tenant_id=resumed.tenant_id)
         state = await authority.read(fence)
@@ -146,6 +174,14 @@ async def test_over_cap_accounting_then_enforce_and_raise_cap_without_rebuild(mo
             == 2
         )
         assert not any(event["event"] == "chat_budget_accounting_unavailable" for event in events)
+        permitted = [
+            c.kwargs["data"]
+            for c in dispatch_logger.method_calls
+            if c.kwargs["event"] == "chat_budget_dispatch_permitted"
+        ]
+        assert len(permitted) == 3
+        assert all(e["redis_reservation_recorded"] is True for e in permitted)
+        assert all(e["accounting_recovery_required"] is False for e in permitted)
 
 
 async def test_unbound_dispatch_fences_ready_authority_and_claims_only_once(monkeypatch):
@@ -186,11 +222,12 @@ async def test_unbound_dispatch_fences_ready_authority_and_claims_only_once(monk
 
 
 @pytest.mark.parametrize("enforce", [False, True])
-@pytest.mark.parametrize("operation", ["chat_completion", "embedding"])
+@pytest.mark.parametrize("operation", ["chat_completion", "responses_api", "embedding"])
 async def test_chat_dispatch_boundary_honors_switch_for_missing_authority(monkeypatch, enforce, operation):
     from framework.budget import funder_admission, funder_runtime
     from framework.llm import litellm_service as llm
     from framework.observability.usage_context import LLMUsageContext
+    from tests.component.llm.test_litellm_service_core import _local_charge_plan
     from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, _, authority):
@@ -212,10 +249,15 @@ async def test_chat_dispatch_boundary_honors_switch_for_missing_authority(monkey
             "usage_event_key": uuid.uuid4().hex,
             "budget_reservations": None,
             "price_snapshot": _price_snapshot(),
+            "charge_plan": replace(
+                _local_charge_plan("openai/gpt-5.4-mini"),
+                billing_scope_id="local-development",
+                credential_version_id="local-development",
+            ),
             "context": LLMUsageContext(budget_context=context),
             "operation": operation,
         }
-        if enforce or operation != "chat_completion":
+        if enforce or operation == "embedding":
             with pytest.raises(llm.BudgetEnforcementUnavailable, match="not enrolled"):
                 await llm.arm_provider_dispatch_accounting(**kwargs)
             async with sessions() as session:
@@ -229,7 +271,7 @@ async def test_chat_dispatch_boundary_honors_switch_for_missing_authority(monkey
             async with sessions() as session:
                 assert await session.scalar(sa.text("SELECT phase FROM provider_attempt_evidence")) == "settled"
         events = {call.kwargs["event"]: call.kwargs["data"] for call in dispatch_logger.method_calls}
-        expected_enforced = enforce or operation != "chat_completion"
+        expected_enforced = enforce or operation == "embedding"
         result_event = "chat_budget_admission_blocked" if expected_enforced else "chat_budget_dispatch_permitted"
         for event in ("chat_budget_admission_started", result_event):
             assert events[event]["chat_budget_enforcement_enabled"] is enforce
@@ -240,3 +282,5 @@ async def test_chat_dispatch_boundary_honors_switch_for_missing_authority(monkey
             assert "chat_budget_dispatch_permitted" not in events
         else:
             assert "chat_budget_admission_blocked" not in events
+            assert events[result_event]["redis_reservation_recorded"] is False
+            assert events[result_event]["accounting_recovery_required"] is True

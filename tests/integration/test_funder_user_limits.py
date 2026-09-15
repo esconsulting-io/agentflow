@@ -238,7 +238,7 @@ async def test_concurrent_chats_cannot_bypass_saved_user_cap_with_workspace_head
             *(admit_prepared_attempt(sessions, authority, attempt, fence) for attempt in attempts),
             return_exceptions=True,
         )
-        assert sum(result is None for result in results) == 1
+        assert sum(result is True for result in results) == 1
         assert sum(isinstance(result, ReservationDenied) for result in results) == 1
         async with sessions() as session:
             phases = (await session.execute(sa.text("SELECT phase FROM provider_attempt_evidence"))).scalars().all()

@@ -4366,7 +4366,10 @@ async def arm_provider_dispatch_accounting(
     )
     admission_fence = None
     admission_authority = None
-    enforce_budget = operation != "chat_completion" or config_settings.AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED
+    enforce_budget = (
+        operation not in {"chat_completion", "responses_api"}
+        or config_settings.AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED
+    )
     budget_log_data = {
         "tenant_id": tenant_id,
         "usage_event_key": usage_event_key,
@@ -4533,6 +4536,7 @@ async def arm_provider_dispatch_accounting(
             "request_digest": _provider_request_digest(request_params or {"model": canonical_model}),
         },
     )
+    redis_reservation_recorded = False
     if admission_fence is not None:
         from framework.budget.funder_admission import admit_prepared_attempt
         from framework.budget.funder_authority import AuthorityUnavailable, ReservationDenied
@@ -4542,9 +4546,11 @@ async def arm_provider_dispatch_accounting(
             raise BudgetEnforcementUnavailable("Provider attempt was not durably prepared for admission")
         try:
             if enforce_budget:
-                await admit_prepared_attempt(get_async_session, admission_authority, attempt, admission_fence)
+                redis_reservation_recorded = await admit_prepared_attempt(
+                    get_async_session, admission_authority, attempt, admission_fence
+                )
             else:
-                await admit_prepared_attempt(
+                redis_reservation_recorded = await admit_prepared_attempt(
                     get_async_session, admission_authority, attempt, admission_fence, enforce=False
                 )
         except ReservationDenied as exc:
@@ -4570,7 +4576,12 @@ async def arm_provider_dispatch_accounting(
     logger.info(
         "Provider budget admission permitted dispatch; provider completion is not yet confirmed",
         event="chat_budget_dispatch_permitted",
-        data={**budget_log_data, "attempt_id": attempt.attempt_id if attempt else None},
+        data={
+            **budget_log_data,
+            "attempt_id": attempt.attempt_id if attempt else None,
+            "redis_reservation_recorded": redis_reservation_recorded,
+            "accounting_recovery_required": not redis_reservation_recorded,
+        },
     )
     if attempt is not None and budget_reservations is not None:
         budget_reservations.release_delegated = True
