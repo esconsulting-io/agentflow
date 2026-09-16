@@ -5,19 +5,22 @@ from typing import Any
 
 import sqlalchemy as sa
 
+from framework.billing.attempt_evidence import transition_attempt_in_session
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
 
 
 async def archive_rejected_admission_usage(session: Any, event: LlmUsageOutboxPayload, payload: dict) -> bool:
-    """One indexed, idempotent archive write in the outbox delivery transaction.
+    """Fence unused attempts and archive synthetic failures in one transaction.
 
     Never infer no spend from a zero amount alone. The only eligible terminal
     outcome is an admission rejection with no dispatch permission in its history.
     Exception labels are not dispatch evidence: older callers persisted database
     or timeout wrappers instead of the underlying admission exception.
-    No attempt, balance, reservation, or ledger row is changed here.
+    A failed pre-dispatch attempt is first made terminal under the same row lock
+    used by admission. Its existing delivery path releases any Redis hold; no
+    Redis I/O or fabricated usage is performed in this transaction.
     """
     if (
         event.accounting_contract_version != 1
@@ -41,6 +44,40 @@ async def archive_rejected_admission_usage(session: Any, event: LlmUsageOutboxPa
         return False
     if event.tenant_name != get_current_tenant():
         raise ValueError("Rejected admission usage does not belong to the active tenant")
+    # Lock before inspecting transition history. Admission takes this same lock
+    # before granting dispatch permission; a concurrent winner must be observed
+    # before we classify the failure as having no possible provider spend.
+    attempt = (
+        (
+            await session.execute(
+                sa.text("""
+                SELECT attempt_id, phase, provider, model_name FROM provider_attempt_evidence
+                WHERE usage_event_key=:key AND tenant_name=:tenant FOR UPDATE
+            """),
+                {"key": event.usage_event_key, "tenant": event.tenant_name},
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if (
+        attempt is not None
+        and attempt["phase"] == "pre_dispatch"
+        and attempt["provider"] == event.provider
+        and attempt["model_name"] == event.model_name
+        and not await session.scalar(
+            sa.text("SELECT EXISTS (SELECT 1 FROM provider_attempt_transitions WHERE attempt_id=:id)"),
+            {"id": attempt["attempt_id"]},
+        )
+    ):
+        await transition_attempt_in_session(
+            session,
+            attempt_id=str(attempt["attempt_id"]),
+            tenant_id=event.tenant_name,
+            usage_event_key=event.usage_event_key,
+            phase="rejected",
+            payload={"reason": "admission_did_not_authorize_dispatch"},
+        )
     decision = await session.scalar(
         sa.text("""
         WITH observed AS MATERIALIZED (

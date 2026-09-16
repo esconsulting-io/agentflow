@@ -50,7 +50,7 @@ def synthetic_payload(attempt, **overrides):
 async def test_failed_replay_keeps_diagnostic_and_retry_without_extra_archive_queries(monkeypatch, caplog):
     async with isolated_attempts(monkeypatch) as (sessions, database):
         await install_archive(database)
-        attempt = await prepared(scope("diagnostic-retry"))
+        attempt = await prepared(scope("diagnostic-retry"), dispatchable=True)
         payload = synthetic_payload(attempt, error_type="DBAPIError")
         async with sessions() as session:
             await outbox_service.enqueue_outbox_in_session(session, "record_llm_usage", payload)
@@ -77,7 +77,7 @@ async def test_failed_replay_keeps_diagnostic_and_retry_without_extra_archive_qu
         failure = next(
             entry.data for entry in caplog.records if getattr(entry, "event", None) == "outbox.llm_usage.handler_failed"
         )
-        assert diagnostic["phase"] == "pre_dispatch"
+        assert diagnostic["phase"] == "dispatchable"
         assert diagnostic["usage_event_key"] == failure["usage_event_key"] == payload["usage_event_key"]
         assert diagnostic["usage_event_digest"] == failure["usage_event_digest"] == payload["usage_event_digest"]
         assert "retained terminal outcome" in failure["error"]
@@ -91,7 +91,6 @@ async def test_failed_replay_keeps_diagnostic_and_retry_without_extra_archive_qu
 @pytest.mark.parametrize(
     "case",
     [
-        "prepared",
         "dispatchable",
         "unknown",
         "provider_rejected",
