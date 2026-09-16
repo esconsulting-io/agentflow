@@ -386,7 +386,7 @@ async def deliver_funder_events(
                 data={"tenant": tenant_id, "event_id": str(row["event_id"]), "reason": str(exc)},
             )
     async with bounded_session(sessions) as session:
-        await session.execute(
+        result = await session.execute(
             sa.text("""
             UPDATE funder_delivery_events e SET
                 delivered_generation=CASE WHEN e.event_id=ANY(CAST(:success AS uuid[])) THEN a.generation ELSE NULL END,
@@ -398,6 +398,7 @@ async def deliver_funder_events(
             WHERE e.attempt_id=b.attempt_id AND a.subject_key=b.subject_key AND a.period_start=b.period_start
               AND a.status='active' AND e.claim_token=:token
               AND e.event_id=c.event_id AND a.generation=c.generation
+            RETURNING e.event_id, e.attempt_id, e.kind, e.delivered_generation
         """),
             {
                 "success": succeeded,
@@ -407,7 +408,22 @@ async def deliver_funder_events(
                 ),
             },
         )
+        acknowledged = [row for row in result.mappings().all() if row["delivered_generation"] is not None]
         await session.commit()
+    # RETURNING proves the claim/generation guard matched; commit proves durability.
+    # Redis success alone (or merely a successful zero-row UPDATE) proves neither.
+    for row in acknowledged:
+        logger.info(
+            "Funder delivery acknowledgement committed",
+            event="funder_delivery_acknowledged",
+            data={
+                "tenant_id": tenant_id,
+                "event_id": str(row["event_id"]),
+                "attempt_id": str(row["attempt_id"]),
+                "kind": row["kind"],
+                "generation": str(row["delivered_generation"]),
+            },
+        )
     return len(succeeded)
 
 
