@@ -15,8 +15,150 @@ from framework.billing.rejected_admission_usage import archive_rejected_admissio
 from framework.services import outbox_handlers, outbox_service
 from tests.integration.test_durable_attempt_evidence import arm, isolated_attempts, record, scope
 from tests.integration.test_funder_admission import prepared
+from tests.integration.test_funder_cutover import cutover_stack
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+
+@pytest.mark.parametrize("reapply_migration", [False, True])
+async def test_worker_retirement_keeps_legacy_tracking_budget_available(monkeypatch, reapply_migration):
+    from config import settings as config
+    from framework.budget.funder_cutover import cutover_funder
+    from framework.budget.funder_runtime import load_runtime_fence
+
+    monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
+    async with cutover_stack(monkeypatch) as (sessions, database, context, fence, authority):
+        if reapply_migration:
+            async with database.begin() as conn:
+
+                def reapply(sync):
+                    with Operations.context(MigrationContext.configure(sync)):
+                        migration = importlib.import_module("migrations.versions.0237_non_dispatch_retirement_fence")
+                        migration.upgrade()
+                        migration.downgrade()
+                        migration.upgrade()
+
+                await conn.run_sync(reapply)
+        await install_archive(database)
+        current = await cutover_funder(
+            sessions, authority, fence, actor="qa", reason="retirement availability", writers_quiesced=True
+        )
+        before = await authority.read(current)
+        monkeypatch.setitem(outbox_service._handlers, "record_llm_usage", outbox_handlers._record_llm_usage)
+        for _ in range(3):
+            attempt = await prepared(context, dispatchable=False)
+            async with sessions() as session:
+                await outbox_service.enqueue_outbox_in_session(session, "record_llm_usage", synthetic_payload(attempt))
+                await session.commit()
+            assert await outbox_service.drain_outbox(limit=1) == 1
+            async with sessions() as session:
+                row = (
+                    (
+                        await session.execute(
+                            sa.text("SELECT status,legacy_dirty,legacy_revision,generation FROM funder_authorities")
+                        )
+                    )
+                    .mappings()
+                    .one()
+                )
+                assert row["status"] == "active"
+                assert row["legacy_dirty"] is False
+                assert row["legacy_revision"] == 0
+                assert row["generation"] == current.generation
+            assert await authority.read(current) == before
+            assert await load_runtime_fence(sessions, context=context, instant=datetime.now(timezone.utc)) == current
+        async with sessions() as session:
+            assert await session.scalar(sa.text("SELECT count(*) FROM persistence_outbox")) == 0
+            assert await session.scalar(sa.text("SELECT count(*) FROM llm_usage_events")) == 0
+            assert await session.scalar(sa.text("SELECT count(*) FROM rejected_admission_usage_archive")) == 3
+
+
+@pytest.mark.parametrize(
+    "reason", ["admission_did_not_authorize_dispatch", "user_admission_did_not_authorize_dispatch"]
+)
+@pytest.mark.parametrize("previous", ["pre_dispatch", "dispatchable", "unknown", "missing_proof", "extra_payload"])
+async def test_retirement_fence_exempts_only_proven_non_dispatch(monkeypatch, previous, reason):
+    from framework.budget.funder_cutover import cutover_funder
+
+    async with cutover_stack(monkeypatch) as (sessions, _, context, fence, authority):
+        await cutover_funder(sessions, authority, fence, actor="qa", reason="fence safety", writers_quiesced=True)
+        attempt = await prepared(context, dispatchable=previous in {"dispatchable", "unknown"})
+        async with sessions() as session:
+            if previous == "unknown":
+                await transition_attempt_in_session(
+                    session,
+                    attempt_id=attempt.attempt_id,
+                    tenant_id=attempt.tenant_id,
+                    usage_event_key=attempt.usage_event_key,
+                    phase="unknown",
+                    payload={"reason": "ambiguous dispatch"},
+                )
+                await session.commit()
+        async with sessions() as session:
+            revision = await session.scalar(sa.text("SELECT legacy_revision FROM funder_authorities"))
+            await transition_attempt_in_session(
+                session,
+                attempt_id=attempt.attempt_id,
+                tenant_id=attempt.tenant_id,
+                usage_event_key=attempt.usage_event_key,
+                phase="rejected",
+                payload={
+                    "reason": "different" if previous == "missing_proof" else reason,
+                    **({"input_tokens": 1} if previous == "extra_payload" else {}),
+                },
+            )
+            await session.commit()
+            row = (
+                await session.execute(sa.text("SELECT status,legacy_dirty,legacy_revision FROM funder_authorities"))
+            ).one()
+            assert row.status == ("active" if previous == "pre_dispatch" else "rebuilding")
+            assert row.legacy_dirty is (previous != "pre_dispatch")
+            assert row.legacy_revision == revision + (previous != "pre_dispatch")
+
+
+async def test_retirement_does_not_restart_existing_recovery(monkeypatch):
+    import uuid
+
+    from framework.budget import funder_rebuild
+    from framework.budget.funder_cutover import cutover_funder
+    from framework.budget.funder_delivery import enroll_funder_attempt_in_session
+    from framework.budget.funder_reconciliation import reconcile_due_funders
+    from tests.integration.test_funder_cutover import historical_event
+
+    async with cutover_stack(monkeypatch) as (sessions, database, context, fence, authority):
+        await install_archive(database)
+        current = await cutover_funder(
+            sessions, authority, fence, actor="qa", reason="recovery progress", writers_quiesced=True
+        )
+        for _ in range(3):
+            attempt = await prepared(context, dispatchable=False)
+            async with sessions() as session:
+                await enroll_funder_attempt_in_session(
+                    session, tenant_id=attempt.tenant_id, attempt_id=uuid.UUID(attempt.attempt_id), fence=current
+                )
+                await session.commit()
+        # A real historical charge must still fence and rebuild. Reduce page size
+        # to exercise interrupted recovery without creating hundreds of rows.
+        await historical_event(sessions, fence, "1")
+        monkeypatch.setattr(funder_rebuild, "PAGE_SIZE", 1)
+        assert await reconcile_due_funders(sessions, authority) == {"checkpointed": 1}
+        async with sessions() as session:
+            epoch = await session.scalar(sa.text("SELECT epoch FROM funder_authorities"))
+        for _ in range(2):
+            attempt = await prepared(context, dispatchable=False)
+            payload = synthetic_payload(attempt)
+            async with sessions() as session:
+                assert await archive_rejected_admission_usage(session, LlmUsageOutboxPayload.decode(payload), payload)
+                await session.commit()
+                row = (await session.execute(sa.text("SELECT epoch,legacy_dirty FROM funder_authorities"))).one()
+                assert row.epoch == epoch
+                assert row.legacy_dirty is False
+            assert await reconcile_due_funders(sessions, authority) == {"checkpointed": 1}
+        assert await reconcile_due_funders(sessions, authority) == {"recovered": 1}
+        async with sessions() as session:
+            row = (await session.execute(sa.text("SELECT epoch,status FROM funder_authorities"))).one()
+            assert row.epoch == epoch
+            assert row.status == "active"
 
 
 async def install_archive(database):

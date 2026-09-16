@@ -89,6 +89,13 @@ async def isolated_attempts(monkeypatch, *, link=True, pool_size=3, legacy_cutof
                 cutover_migration.upgrade()
 
         await conn.run_sync(upgrade_cutover)
+        retirement_migration = importlib.import_module("migrations.versions.0237_non_dispatch_retirement_fence")
+
+        def upgrade_retirement(sync):
+            with Operations.context(MigrationContext.configure(sync)):
+                retirement_migration.upgrade()
+
+        await conn.run_sync(upgrade_retirement)
         if legacy_cutoff:
             cutoff_migration = importlib.import_module("migrations.versions.0231_legacy_attempt_cutoff")
 
