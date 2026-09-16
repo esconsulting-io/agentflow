@@ -152,12 +152,16 @@ async def inspect_tenant_activation(
                 or row["cap_scope_provider"] != (cap_scope.provider if cap_scope else None)
                 or row["cap_scope_type"] != (cap_scope.scope_type if cap_scope else None)
                 or row["cap_scope_id"] != (cap_scope.scope_id if cap_scope else None)
-                or fence.policy_digest != policy.digest
                 or fence.cap_usd != cap
             ):
                 raise AuthorityUnavailable(
                     "Deployment cannot replace an existing tenant budget policy or retired authority"
                 )
+            # The authority digest is a dispatch fence, not the current policy
+            # document checksum. Cap edits deliberately issue a fresh revision
+            # (including A -> B -> A); other policy edits need not change it.
+            # Validate the funding identity and effective cap above, then keep
+            # the retained fence. Never reset a valid authority to policy.digest.
             return fence, {"status": row["status"], "epoch": row["epoch"], "lease_token": row["lease_token"]}
         pending = await pending_usage_diagnostics(session, subject=subject, include_unscoped=include_unscoped)
         if pending["sampled_records"]:

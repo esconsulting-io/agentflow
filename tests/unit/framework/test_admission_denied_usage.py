@@ -8,7 +8,8 @@ from framework.llm import litellm_service
 
 
 @pytest.mark.asyncio
-async def test_undispatched_budget_denial_does_not_enqueue_usage(monkeypatch):
+@pytest.mark.parametrize("error_type", ["BudgetLimitReached", "BudgetEnforcementUnavailable"])
+async def test_undispatched_budget_denial_does_not_enqueue_usage(monkeypatch, error_type):
     enqueue = AsyncMock(return_value=True)
     monkeypatch.setattr(litellm_service, "_enqueue_llm_usage_event_payload", enqueue)
     recorded = await litellm_service.record_llm_usage_event(
@@ -20,7 +21,7 @@ async def test_undispatched_budget_denial_does_not_enqueue_usage(monkeypatch):
         cached_tokens=0,
         cache_write_tokens=0,
         success=False,
-        error_type="BudgetLimitReached",
+        error_type=error_type,
         usage_event_key="denied-at-admission",
     )
     assert recorded is False

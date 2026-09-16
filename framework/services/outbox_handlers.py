@@ -64,6 +64,7 @@ from framework.billing.provider_dispatch_attempt import (
     HANDLER_PROVIDER_DISPATCH_ATTEMPT,
     release_stale_provider_dispatch_attempt,
 )
+from framework.billing.rejected_admission_usage import archive_rejected_admission_usage
 from framework.database._sqlstate import PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.connection import get_current_tenant, get_database
 from framework.logging.enhanced_logger import get_logger
@@ -325,12 +326,17 @@ async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = No
     release_payload = budget_reservation_release_payload(usage_event)
 
     if session is not None:
+        if await archive_rejected_admission_usage(session, usage_event, payload):
+            return
         await _insert_llm_usage_event_exactly(session, usage_event)
         if release_payload is not None:
             await enqueue_outbox_in_session(session, HANDLER_RELEASE_LLM_BUDGET_RESERVATIONS, release_payload)
     else:
         db = await get_database()
         async with db.async_session_factory() as db_session:
+            if await archive_rejected_admission_usage(db_session, usage_event, payload):
+                await db_session.commit()
+                return
             await _insert_llm_usage_event_exactly(db_session, usage_event)
             if release_payload is not None:
                 await enqueue_outbox_in_session(

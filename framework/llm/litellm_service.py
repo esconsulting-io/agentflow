@@ -4118,14 +4118,14 @@ async def record_llm_usage_event(
     billable = execution_charge is not None
     if (
         not success
-        and error_type == "BudgetLimitReached"
+        and error_type in {"BudgetLimitReached", "BudgetEnforcementUnavailable"}
         and provider_dispatch_attempt is None
         and provider_budget_attempt is None
         and not billable
         and total_cost_usd == 0
         and not any((input_tokens, output_tokens, cached_tokens, cache_write_tokens, reasoning_tokens))
     ):
-        # Admission already retained its rejection before raising. No provider
+        # Admission failed before dispatch (retaining rejection if prepared). No provider
         # ran, so there is no usage to finalize. Enqueuing a synthetic usage row
         # would conflict with that rejection's terminal evidence digest.
         return False
