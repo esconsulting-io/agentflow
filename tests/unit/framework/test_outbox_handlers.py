@@ -661,13 +661,14 @@ def test_outbox_naive_datetime_keeps_naive_utc_for_wall_clock_columns() -> None:
 
 
 @pytest.mark.asyncio
-async def test_record_llm_usage_binds_aware_created_at() -> None:
+async def test_record_llm_usage_binds_aware_created_at(monkeypatch) -> None:
     """The ``llm_usage_events.created_at`` bind must be aware UTC so asyncpg
     stores the true instant. A naive bind lands +local-offset in the future on
     a non-UTC host — the bug this fix closes."""
     from datetime import datetime, timedelta, timezone
 
     captured: dict[str, object] = {}
+    monkeypatch.setattr("framework.billing.rejected_admission_usage.get_current_tenant", lambda: "tenant")
 
     class _InsertedRow:
         """Stands in for the RETURNING row of a successful insert."""
@@ -677,6 +678,10 @@ async def test_record_llm_usage_binds_aware_created_at() -> None:
             return "evt-1"
 
     class _CapturingSession:
+        async def scalar(self, _statement, _params):
+            # No retained rejection: this fixture exercises the ledger writer.
+            return None
+
         async def execute(self, _statement, params):
             captured.update(params)
             # The writer reads the RETURNING row to tell an insert from an

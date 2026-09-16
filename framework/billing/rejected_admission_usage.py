@@ -15,12 +15,13 @@ async def archive_rejected_admission_usage(session: Any, event: LlmUsageOutboxPa
 
     Never infer no spend from a zero amount alone. The only eligible terminal
     outcome is an admission rejection with no dispatch permission in its history.
+    Exception labels are not dispatch evidence: older callers persisted database
+    or timeout wrappers instead of the underlying admission exception.
     No attempt, balance, reservation, or ledger row is changed here.
     """
     if (
         event.accounting_contract_version != 1
         or event.success
-        or event.error_type not in {"BudgetLimitReached", "BudgetEnforcementUnavailable"}
         or event.execution_charge is not None
         or any(
             (

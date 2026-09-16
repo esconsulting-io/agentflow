@@ -305,7 +305,23 @@ async def _insert_llm_usage_event_exactly(session: Any, usage_event: LlmUsageOut
     await insert_llm_usage_event_in_session(session, usage_event)
 
 
-async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = None) -> None:
+def _rejected_admission_archive_ack(usage_event: LlmUsageOutboxPayload) -> OutboxPostCommit:
+    async def report_ack() -> None:
+        logger.info(
+            "Rejected-admission usage archived and outbox acknowledgement committed",
+            event="outbox.llm_usage.rejected_admission_archived",
+            data={
+                "tenant_name": usage_event.tenant_name,
+                "usage_event_key": usage_event.usage_event_key,
+                "usage_event_digest": usage_event.usage_event_digest,
+                "error_type": usage_event.error_type,
+            },
+        )
+
+    return OutboxPostCommit(callback=report_ack, description="Rejected-admission archive acknowledgement")
+
+
+async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = None) -> OutboxPostCommit | None:
     """Insert one row into ``llm_usage_events`` for the current tenant.
 
     The producer and this handler decode through ``LlmUsageOutboxPayload``;
@@ -327,7 +343,7 @@ async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = No
 
     if session is not None:
         if await archive_rejected_admission_usage(session, usage_event, payload):
-            return
+            return _rejected_admission_archive_ack(usage_event)
         await _insert_llm_usage_event_exactly(session, usage_event)
         if release_payload is not None:
             await enqueue_outbox_in_session(session, HANDLER_RELEASE_LLM_BUDGET_RESERVATIONS, release_payload)
@@ -336,7 +352,7 @@ async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = No
         async with db.async_session_factory() as db_session:
             if await archive_rejected_admission_usage(db_session, usage_event, payload):
                 await db_session.commit()
-                return
+                return _rejected_admission_archive_ack(usage_event)
             await _insert_llm_usage_event_exactly(db_session, usage_event)
             if release_payload is not None:
                 await enqueue_outbox_in_session(

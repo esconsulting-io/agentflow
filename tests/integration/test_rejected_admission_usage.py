@@ -56,13 +56,13 @@ def synthetic_payload(attempt, **overrides):
         "provider_rejected",
         "different_reason",
         "tokens",
-        "other_error",
         "wrong_model",
         "wrong_tenant",
         "missing",
     ],
 )
-async def test_no_archive_without_matching_durable_non_dispatch_proof(monkeypatch, case):
+@pytest.mark.parametrize("error_type", ["BudgetEnforcementUnavailable", "DBAPIError"])
+async def test_no_archive_without_matching_durable_non_dispatch_proof(monkeypatch, case, error_type):
     async with isolated_attempts(monkeypatch) as (sessions, database):
         await install_archive(database)
         attempt = await prepared(
@@ -83,12 +83,11 @@ async def test_no_archive_without_matching_durable_non_dispatch_proof(monkeypatc
                 await session.commit()
             overrides = {
                 "tokens": {"input_tokens": 1},
-                "other_error": {"error_type": "TimeoutError"},
                 "wrong_model": {"model_name": "other"},
                 "wrong_tenant": {"tenant_name": "other"},
                 "missing": {"usage_event_key": "absent"},
             }.get(case, {})
-            payload = synthetic_payload(attempt, **overrides)
+            payload = synthetic_payload(attempt, error_type=error_type, **overrides)
             event = LlmUsageOutboxPayload.decode(payload)
             if case == "wrong_tenant":
                 with pytest.raises(ValueError, match="active tenant"):
@@ -98,11 +97,13 @@ async def test_no_archive_without_matching_durable_non_dispatch_proof(monkeypatc
             assert await session.scalar(sa.text("SELECT count(*) FROM rejected_admission_usage_archive")) == 0
 
 
-@pytest.mark.parametrize("error_type", ["BudgetLimitReached", "BudgetEnforcementUnavailable"])
+@pytest.mark.parametrize(
+    "error_type", ["BudgetLimitReached", "BudgetEnforcementUnavailable", "DBAPIError", "TimeoutError"]
+)
 @pytest.mark.parametrize(
     "reason", ["admission_did_not_authorize_dispatch", "user_admission_did_not_authorize_dispatch"]
 )
-async def test_worker_archives_proven_non_dispatch_and_replays_after_lost_ack(monkeypatch, error_type, reason):
+async def test_worker_archives_proven_non_dispatch_and_replays_after_lost_ack(monkeypatch, caplog, error_type, reason):
     async with isolated_attempts(monkeypatch) as (sessions, database):
         await install_archive(database)
         attempt = await prepared(scope("archive-test"))
@@ -121,7 +122,10 @@ async def test_worker_archives_proven_non_dispatch_and_replays_after_lost_ack(mo
             await outbox_service.enqueue_outbox_in_session(session, "record_llm_usage", payload)
             await session.commit()
         # Commit the archive without acknowledging the queue, as on a worker crash.
+        actions = []
+        monkeypatch.setattr(outbox_service, "_schedule_post_commit", actions.append)
         await outbox_handlers._record_llm_usage(payload)
+        assert actions == []
         monkeypatch.setitem(outbox_service._handlers, "record_llm_usage", outbox_handlers._record_llm_usage)
         assert await outbox_service.drain_outbox(limit=1) == 1
         async with sessions() as session:
@@ -130,18 +134,89 @@ async def test_worker_archives_proven_non_dispatch_and_replays_after_lost_ack(mo
             assert await session.scalar(sa.text("SELECT count(*) FROM rejected_admission_usage_archive")) == 1
             assert await session.scalar(sa.text("SELECT payload FROM rejected_admission_usage_archive")) == payload
             assert await session.scalar(sa.text("SELECT phase FROM provider_attempt_evidence")) == "rejected"
+        assert len(actions) == 1
+        assert actions[0] is not None
+        with caplog.at_level("INFO"):
+            await actions[0].callback()
+        completed = [
+            entry
+            for entry in caplog.records
+            if getattr(entry, "event", None) == "outbox.llm_usage.rejected_admission_archived"
+        ]
+        assert len(completed) == 1
+        assert completed[0].data == {
+            "tenant_name": attempt.tenant_id,
+            "usage_event_key": attempt.usage_event_key,
+            "usage_event_digest": payload["usage_event_digest"],
+            "error_type": error_type,
+        }
 
 
-async def test_paid_outcome_is_never_archived_even_with_admission_error_label(monkeypatch):
+@pytest.mark.parametrize("failure", ["archive", "ack"])
+async def test_failed_archive_or_ack_preserves_retry_without_completion_signal(monkeypatch, failure):
+    async with isolated_attempts(monkeypatch) as (sessions, database):
+        await install_archive(database)
+        attempt = await prepared(scope("archive-rollback"))
+        async with sessions() as session:
+            await transition_attempt_in_session(
+                session,
+                attempt_id=attempt.attempt_id,
+                tenant_id=attempt.tenant_id,
+                usage_event_key=attempt.usage_event_key,
+                phase="rejected",
+                payload={"reason": "admission_did_not_authorize_dispatch"},
+            )
+            payload = synthetic_payload(attempt, error_type="DBAPIError")
+            await outbox_service.enqueue_outbox_in_session(session, "record_llm_usage", payload)
+            await session.commit()
+        actions = []
+        monkeypatch.setattr(outbox_service, "_schedule_post_commit", actions.append)
+        monkeypatch.setitem(outbox_service._handlers, "record_llm_usage", outbox_handlers._record_llm_usage)
+
+        def fail_write(conn, cursor, statement, parameters, context, executemany):
+            target = (
+                "INSERT INTO rejected_admission_usage_archive"
+                if failure == "archive"
+                else "DELETE FROM persistence_outbox"
+            )
+            if target in statement:
+                raise RuntimeError("injected recovery write failure")
+
+        sa.event.listen(database.sync_engine, "after_cursor_execute", fail_write)
+        try:
+            if failure == "archive":
+                assert await outbox_service.drain_outbox(limit=1) == 0
+            else:
+                with pytest.raises(RuntimeError, match="injected recovery write failure"):
+                    await outbox_service.drain_outbox(limit=1)
+        finally:
+            sa.event.remove(database.sync_engine, "after_cursor_execute", fail_write)
+        assert actions == []
+        async with sessions() as session:
+            assert await session.scalar(sa.text("SELECT count(*) FROM persistence_outbox")) == 1
+            assert await session.scalar(sa.text("SELECT count(*) FROM llm_usage_events")) == 0
+            assert await session.scalar(sa.text("SELECT count(*) FROM rejected_admission_usage_archive")) == (
+                0 if failure == "archive" else 1
+            )
+            await session.execute(sa.text("UPDATE persistence_outbox SET next_retry_at=now()"))
+            await session.commit()
+        assert await outbox_service.drain_outbox(limit=1) == 1
+        assert len(actions) == 1
+        assert actions[0] is not None
+        async with sessions() as session:
+            assert await session.scalar(sa.text("SELECT count(*) FROM persistence_outbox")) == 0
+            assert await session.scalar(sa.text("SELECT count(*) FROM rejected_admission_usage_archive")) == 1
+
+
+@pytest.mark.parametrize("error_type", ["BudgetEnforcementUnavailable", "DBAPIError"])
+async def test_paid_outcome_is_never_archived_even_with_admission_error_label(monkeypatch, error_type):
     async with isolated_attempts(monkeypatch) as (sessions, database):
         await install_archive(database)
         attempt = await arm(scope("paid"))
         await record(attempt)
         async with sessions() as session:
             payload = await session.scalar(sa.text("SELECT payload FROM persistence_outbox"))
-            event = replace(
-                LlmUsageOutboxPayload.decode(payload), success=False, error_type="BudgetEnforcementUnavailable"
-            )
+            event = replace(LlmUsageOutboxPayload.decode(payload), success=False, error_type=error_type)
             assert event.execution_charge is not None
             assert await archive_rejected_admission_usage(session, event, event.to_payload()) is False
             assert await session.scalar(sa.text("SELECT count(*) FROM rejected_admission_usage_archive")) == 0
