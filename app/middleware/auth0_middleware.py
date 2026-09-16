@@ -18,6 +18,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer, SecurityScopes
 import jwt
 
+from config import settings as config_settings
 from config.settings import AUTH0_CLAIM_KEY, AUTH0_CLAIM_NAMESPACE, local_development_features_enabled, settings
 from framework.budget import BudgetContext, tenant_budget_context
 from framework.context.tool_context import set_auth_principal, set_tenant_context
@@ -30,6 +31,7 @@ from framework.identity.principal import (
     extract_standard_profile_name,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.plugins.contracts import AuthPrincipal
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
@@ -289,6 +291,10 @@ async def _verify_token_against_trust_entries(
     trust_entries: list[Auth0TrustEntry],
     principal_label: Literal["machine", "user"],
 ) -> dict:
+    if principal_label == "user" and _custom_admin_auth_enabled():
+        raise HTTPException(401, "Direct legacy user authentication is disabled.")
+    if principal_label == "machine" and not config_settings.AGENTFLOW_LEGACY_M2M_AUTH_ENABLED:
+        raise HTTPException(401, "Direct legacy machine authentication is disabled.")
     if not trust_entries:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -473,7 +479,7 @@ async def _verify_user_token(token: str) -> dict:
     return claims
 
 
-TokenKind = Literal["auth_service", "runtime", "machine", "user"]
+TokenKind = Literal["auth_service", "runtime", "machine", "user", "admin_provider"]
 
 _VERIFIED_TOKEN_STATE = "_verified_token"
 _VERIFIED_TOKEN_KIND_STATE = "_verified_token_kind"
@@ -516,19 +522,94 @@ def _store_verified_token(request: Request | None, token: str, kind: TokenKind, 
     setattr(state, _VERIFIED_TOKEN_CLAIMS_STATE, claims)
 
 
-async def verify_token_for_request(request: Request | None, token: str) -> tuple[TokenKind, dict]:
-    """Verify+classify ``token`` once per request, reusing the cached result.
+def _custom_admin_auth_enabled() -> bool:
+    return config_settings.AGENTFLOW_ADMIN_AUTH_PROVIDER not in ("default", "noop")
 
-    Routes the token to the same signed verifier ``get_current_principal`` uses
-    (auth-service / machine / user) and returns ``(kind, verified_claims)``. On a
-    request-scoped cache hit for the identical token it returns the stored result
-    WITHOUT re-running any ``_verify_*`` JWKS signature check; on a miss it
-    verifies fresh and records the success on ``request.state``. Raises the same
-    ``HTTPException`` as the underlying verifiers on any failure (failures are
-    never cached).
+
+async def _verify_admin_provider(request: Request | None, token: str) -> dict:
+    from framework.plugins.registry import plugin_registry
+
+    try:
+        provider = plugin_registry.get_admin_auth_provider(config_settings.AGENTFLOW_ADMIN_AUTH_PROVIDER)
+        principal = await provider.authenticate(token=token, headers=dict(request.headers) if request else None)
+    except HTTPException:
+        raise
+    except jwt.InvalidTokenError as exc:
+        raise HTTPException(401, "Invalid or expired admin credentials.") from exc
+    except Exception as exc:
+        logger.warning("Configured admin authentication provider failed", exc_info=True)
+        raise HTTPException(503, "Admin authentication provider is unavailable.") from exc
+    if principal is None:
+        raise HTTPException(401, "Invalid admin credentials.")
+    if principal.principal_type not in ("user", "admin"):
+        raise HTTPException(403, "A user principal is required.")
+    if not principal.tenant_name:
+        principal = await _resolve_admin_provider_tenant(request, principal)
+    return principal.model_dump()
+
+
+async def _resolve_admin_provider_tenant(request: Request | None, principal: AuthPrincipal) -> AuthPrincipal:
+    from framework.plugins.contracts import PluginProviderUnavailableError
+    from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
+
+    provider_id = _configured_tenant_mapping_provider_id()
+    if not _tenant_override_mapping_enabled(provider_id):
+        raise HTTPException(403, "Admin principal requires a verified tenant mapping.")
+    scope = _selected_scope_from_headers(request) if request is not None else None
+    if scope is None and principal.asserted_scope is not None:
+        scope = principal.asserted_scope.leaf
+    if scope is not None and scope.provider != provider_id:
+        raise HTTPException(403, "Selected scope provider is not configured for tenant mapping.")
+    try:
+        provider = plugin_registry.get_tenant_mapping_provider(provider_id)
+        mapping = await provider.resolve_tenant_mapping(principal=principal, scope=scope)
+    except (PluginProviderNotFoundError, PluginProviderUnavailableError) as exc:
+        raise HTTPException(503, "Tenant mapping provider is unavailable.") from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(403, "Admin tenant mapping could not be verified.") from exc
+    if mapping is None or mapping.provider != provider_id or (scope is not None and mapping.scope != scope):
+        raise HTTPException(403, "Admin tenant mapping is not authorized.")
+    try:
+        tenant_name = validate_tenant_name(mapping.tenant_name)
+    except ValueError as exc:
+        raise HTTPException(403, "Admin tenant mapping is invalid.") from exc
+    requested_tenant = _optional_header_value(request, SNC_TENANT_HEADER)
+    if requested_tenant is not None and requested_tenant != tenant_name:
+        raise HTTPException(403, "Requested tenant does not match the verified mapping.")
+    return principal.model_copy(update={"tenant_name": tenant_name, "tenant_id": mapping.tenant_id or tenant_name})
+
+
+async def _verify_legacy_principal_token(token: str) -> tuple[TokenKind, dict]:
+    """Preserve the legacy user-to-machine fallback and its rejection status."""
+    try:
+        return "user", await _verify_user_token(token)
+    except HTTPException as user_exc:
+        try:
+            return "machine", await _verify_machine_token(token)
+        except HTTPException as machine_exc:
+            if machine_exc.status_code == 403 and machine_exc.detail == MACHINE_TOKEN_CLASSIFICATION_DETAIL:
+                raise user_exc from machine_exc
+            raise machine_exc from user_exc
+
+
+async def verify_token_for_request(
+    request: Request | None,
+    token: str,
+    *,
+    purpose: Literal["tenant", "user", "principal"] = "tenant",
+) -> tuple[TokenKind, dict]:
+    """Route credentials once and cache successful verification for this request.
+
+    Native sessions and auth-service tokens always retain their own verifiers.
+    Legacy user-only requests use user trust, even for machine-shaped tokens;
+    general principal requests retain the legacy user-to-machine fallback.
+    Tenant lookup is best-effort and does not need that fallback.
     """
+    legacy_user_only = purpose == "user" and not _custom_admin_auth_enabled()
     cached = _cached_verified_token(request, token)
-    if cached is not None:
+    if cached is not None and not (legacy_user_only and cached[0] == "machine"):
         return cached
 
     unverified_claims = _unverified_token_claims(token)
@@ -538,9 +619,14 @@ async def verify_token_for_request(request: Request | None, token: str) -> tuple
     elif _matches_configured_auth_service_issuer(unverified_claims):
         claims = await _verify_auth_service_token(token, unverified_claims=unverified_claims)
         kind = "auth_service"
-    elif isinstance(unverified_claims, dict) and _is_machine_token_payload(unverified_claims):
+    elif not legacy_user_only and isinstance(unverified_claims, dict) and _is_machine_token_payload(unverified_claims):
         claims = await _verify_machine_token(token)
         kind = "machine"
+    elif _custom_admin_auth_enabled():
+        claims = await _verify_admin_provider(request, token)
+        kind = "admin_provider"
+    elif purpose == "principal":
+        kind, claims = await _verify_legacy_principal_token(token)
     else:
         claims = await _verify_user_token(token)
         kind = "user"
@@ -1264,6 +1350,7 @@ async def _resolve_verified_user_tenant_override(
     name: str | None,
     claims: dict,
     raw_token: str,
+    verified_principal: AuthPrincipal | None = None,
 ) -> tuple[str, str | None]:
     """Resolve a provider-verified tenant override for scoped admin UI calls."""
     requested_tenant = _optional_header_value(request, SNC_TENANT_HEADER)
@@ -1298,7 +1385,7 @@ async def _resolve_verified_user_tenant_override(
             detail="Selected scope provider is not configured for tenant mapping.",
         )
 
-    plugin_principal = AuthPrincipal(
+    plugin_principal = verified_principal or AuthPrincipal(
         provider="auth0",
         issuer=_verified_issuer(
             claims,
@@ -1350,24 +1437,32 @@ async def _build_user_principal(
     *,
     raw_token: str,
     request: Request | None = None,
+    verified_principal: AuthPrincipal | None = None,
 ) -> AuthenticatedPrincipal:
-    user_info = parse_special_keys(dict(claims))
+    user_info = dict(claims) if verified_principal else parse_special_keys(dict(claims))
 
     subject = _require_authenticated_principal_id(
-        user_info.get("sub"),
+        verified_principal.subject if verified_principal else user_info.get("sub"),
         invalid_detail="Invalid token: missing user ID",
     )
-    identity = _principal_ref(claims=claims, provider="auth0", subject=subject, kind="human")
+    identity = _principal_ref(
+        claims=claims,
+        provider=verified_principal.provider if verified_principal else "auth0",
+        subject=subject,
+        kind="human",
+    )
 
-    email = user_info.get("email")
+    email = verified_principal.email if verified_principal else user_info.get("email")
     email = email.strip() if isinstance(email, str) and email.strip() else None
     # These are the standard OIDC/Auth0 profile claim names. Provider-specific
     # application fields belong in an extension request-profile provider.
-    name = extract_standard_profile_name(user_info)
+    name = verified_principal.display_name if verified_principal else extract_standard_profile_name(user_info)
 
     # Extract tenant from custom claims (matches core API)
     claim_data = user_info.get(AUTH0_CLAIM_KEY, {})
     tenant_name = claim_data.get("tenant") if isinstance(claim_data, dict) else None
+    if verified_principal:
+        tenant_name = verified_principal.tenant_name
     if not tenant_name:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -1390,6 +1485,7 @@ async def _build_user_principal(
         name=name,
         claims=user_info,
         raw_token=raw_token,
+        verified_principal=verified_principal,
     )
     try:
         tenant_name = _apply_tenant_context(
@@ -1410,7 +1506,7 @@ async def _build_user_principal(
             email=email,
             tenant_name=tenant_name,
             name=name,
-            token_scopes=tuple(_extract_token_scopes(user_info)),
+            token_scopes=verified_principal.scopes if verified_principal else tuple(_extract_token_scopes(user_info)),
             token_claims=dict(claims),
             raw_token=raw_token,
             admin_tenant_name=admin_tenant_name,
@@ -1538,28 +1634,7 @@ async def _get_current_user(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None,
 ) -> AuthenticatedPrincipal:
-    """
-    FastAPI dependency to get current authenticated user.
-
-    Resolution path:
-    1. Verify the JWT locally with Auth0 JWKS
-    2. Resolve user profile and tenant claims from the verified JWT payload
-    3. Apply tenant context for downstream database routing
-
-    In dev mode (DEV_AUTH_BYPASS=true), returns a mock dev user without
-    requiring authentication. This is useful for local development and
-    integration testing.
-
-    Args:
-        request: Incoming request, used to reuse a request-scoped verified token.
-        credentials: HTTP Bearer token credentials
-
-    Returns:
-        AuthenticatedPrincipal with user and tenant information
-
-    Raises:
-        HTTPException: If authentication fails
-    """
+    """Authenticate a user, preserving native session and auth-service policies."""
     # Dev mode bypass:
     # - If no credentials are provided, allow local/dev flows to proceed with a mock user.
     # - If credentials ARE provided, prefer real Auth0-derived identity (dynamic per user).
@@ -1581,57 +1656,12 @@ async def _get_current_user(
         )
 
     token = credentials.credentials
-
-    # Reuse a request-scoped verification only for the kinds this user-only
-    # dependency itself routes to (auth-service / user). A cached ``machine``
-    # result is ignored here so the user path keeps its exact original
-    # contract: a machine token is rejected by re-running ``_verify_user_token``
-    # against the user trust entries, not short-circuited to a different status.
-    cached = _cached_verified_token(request, token)
-    if cached is not None and cached[0] in ("auth_service", "runtime", "user"):
-        kind, verified_claims = cached
-        if kind == "auth_service":
-            return await _build_auth_service_principal(
-                verified_claims,
-                raw_token=token,
-                allow_machine=False,
-            )
-        if kind == "runtime":
-            return await _build_runtime_session_principal(
-                verified_claims,
-                raw_token=token,
-            )
-        return await _build_user_principal(
-            verified_claims,
-            raw_token=token,
-            request=request,
-        )
-
-    unverified_claims = _unverified_token_claims(token)
-    if _matches_configured_runtime_session_issuer(unverified_claims):
-        verified_claims = await _verify_runtime_session_token(token, unverified_claims=unverified_claims)
-        _store_verified_token(request, token, "runtime", verified_claims)
-        return await _build_runtime_session_principal(
-            verified_claims,
-            raw_token=token,
-        )
-
-    if _matches_configured_auth_service_issuer(unverified_claims):
-        verified_claims = await _verify_auth_service_token(token, unverified_claims=unverified_claims)
-        _store_verified_token(request, token, "auth_service", verified_claims)
-        return await _build_auth_service_principal(
-            verified_claims,
-            raw_token=token,
-            allow_machine=False,
-        )
-
-    verified_claims = await _verify_user_token(token)
-    _store_verified_token(request, token, "user", verified_claims)
-    return await _build_user_principal(
-        verified_claims,
-        raw_token=token,
-        request=request,
-    )
+    kind, claims = await verify_token_for_request(request, token, purpose="user")
+    if kind == "machine":
+        raise HTTPException(403, MACHINE_TOKEN_ON_USER_PATH_DETAIL)
+    if kind == "auth_service":
+        return await _build_auth_service_principal(claims, raw_token=token, allow_machine=False)
+    return await _principal_from_verified(request, token, kind, claims)
 
 
 async def get_current_user(
@@ -1673,56 +1703,8 @@ async def _get_current_principal(
         )
 
     token = credentials.credentials
-
-    # Reuse a request-scoped verification (populated by the heavy-route rate
-    # limiter) when it covers this exact token, so the JWKS signature check is
-    # not repeated. The principal is rebuilt from the cached verified claims via
-    # the same build paths and post-verify checks as a fresh verification, so a
-    # cache hit and a cache miss yield an identical principal/rejection.
-    cached = _cached_verified_token(request, token)
-    if cached is not None:
-        return await _principal_from_verified(request, token, cached[0], cached[1])
-
-    # Read the (unverified) claims once to pick the correct verifier instead of
-    # always verifying as a user and re-verifying as a machine on failure. The
-    # ``gty``/``sub`` fields that classify a token are signature-independent, so
-    # this only routes the request — every accept/reject outcome is still
-    # decided by a single signed verification below. A non-machine or
-    # undecodable payload falls through to the unchanged user→machine path.
-    unverified_claims = _unverified_token_claims(token)
-
-    if _matches_configured_runtime_session_issuer(unverified_claims):
-        runtime_claims = await _verify_runtime_session_token(token, unverified_claims=unverified_claims)
-        _store_verified_token(request, token, "runtime", runtime_claims)
-        return await _principal_from_verified(request, token, "runtime", runtime_claims)
-
-    if _matches_configured_auth_service_issuer(unverified_claims):
-        auth_service_claims = await _verify_auth_service_token(token, unverified_claims=unverified_claims)
-        _store_verified_token(request, token, "auth_service", auth_service_claims)
-        return await _principal_from_verified(request, token, "auth_service", auth_service_claims)
-
-    if isinstance(unverified_claims, dict) and _is_machine_token_payload(unverified_claims):
-        machine_claims = await _verify_machine_token(token)
-        _store_verified_token(request, token, "machine", machine_claims)
-        return await _principal_from_verified(request, token, "machine", machine_claims)
-
-    try:
-        user_claims = await _verify_user_token(token)
-    except HTTPException as user_exc:
-        try:
-            machine_claims = await _verify_machine_token(token)
-        except HTTPException as machine_exc:
-            if (
-                machine_exc.status_code == status.HTTP_403_FORBIDDEN
-                and machine_exc.detail == MACHINE_TOKEN_CLASSIFICATION_DETAIL
-            ):
-                raise user_exc from machine_exc
-            raise machine_exc from user_exc
-        _store_verified_token(request, token, "machine", machine_claims)
-        return await _principal_from_verified(request, token, "machine", machine_claims)
-
-    _store_verified_token(request, token, "user", user_claims)
-    return await _principal_from_verified(request, token, "user", user_claims)
+    kind, claims = await verify_token_for_request(request, token, purpose="principal")
+    return await _principal_from_verified(request, token, kind, claims)
 
 
 async def get_current_principal(
@@ -1749,6 +1731,13 @@ async def _principal_from_verified(
     user missing-``sub`` 401) so a cache hit is indistinguishable from a fresh
     verification.
     """
+    if kind == "admin_provider":
+        principal = AuthPrincipal.model_validate(claims)
+        # Provider identity is authoritative; arbitrary token claim names are not.
+        identity_claims = {**principal.claims, "iss": principal.issuer}
+        return await _build_user_principal(
+            identity_claims, raw_token=token, request=request, verified_principal=principal
+        )
     if kind == "auth_service":
         return await _build_auth_service_principal(claims, raw_token=token, allow_machine=True)
     if kind == "runtime":
@@ -1760,6 +1749,8 @@ async def _principal_from_verified(
 
 
 def _tenant_from_verified_claims(kind: TokenKind, claims: dict) -> str | None:
+    if kind == "admin_provider":
+        return AuthPrincipal.model_validate(claims).tenant_name
     if kind == "auth_service":
         return _extract_auth_service_claim(claims, "tenant")
     if kind == "runtime":

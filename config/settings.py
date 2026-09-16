@@ -669,6 +669,7 @@ AGENTFLOW_BASE_CONTENT_PATHS: list[str] = _env_path_list("AGENTFLOW_BASE_CONTENT
 AGENTFLOW_EXTENSION_MODULES: list[str] = _env_path_list("AGENTFLOW_EXTENSION_MODULES")
 AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED = _env_bool("AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED", default=True)
 AGENTFLOW_ADMIN_AUTH_PROVIDER = os.getenv("AGENTFLOW_ADMIN_AUTH_PROVIDER", "default").strip() or "default"
+AGENTFLOW_LEGACY_M2M_AUTH_ENABLED = _env_bool("AGENTFLOW_LEGACY_M2M_AUTH_ENABLED", default=True)
 AGENTFLOW_RUNTIME_AUTH_PROVIDER = os.getenv("AGENTFLOW_RUNTIME_AUTH_PROVIDER", "default").strip() or "default"
 AGENTFLOW_SCOPE_DIRECTORY_PROVIDER = os.getenv("AGENTFLOW_SCOPE_DIRECTORY_PROVIDER", "default").strip() or "default"
 AGENTFLOW_SCOPE_RESOLVER_PROVIDER = os.getenv("AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "default").strip() or "default"
@@ -904,11 +905,11 @@ def _validate_production_security_config() -> None:
         return
     if settings.DEV_AUTH_BYPASS:
         raise RuntimeError("DEV_AUTH_BYPASS=true is not allowed in production-like environments")
-    required = {
-        "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES": settings.AUTH0_USER_TRUSTED_ISSUER_AUDIENCES,
-        "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES": settings.AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES,
-        "ENCRYPTION_KEY": os.getenv("ENCRYPTION_KEY"),
-    }
+    required: dict[str, object] = {"ENCRYPTION_KEY": os.getenv("ENCRYPTION_KEY")}
+    if AGENTFLOW_ADMIN_AUTH_PROVIDER in ("default", "noop"):
+        required["AUTH0_USER_TRUSTED_ISSUER_AUDIENCES"] = settings.AUTH0_USER_TRUSTED_ISSUER_AUDIENCES
+    if AGENTFLOW_LEGACY_M2M_AUTH_ENABLED:
+        required["AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES"] = settings.AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES
     missing = [name for name, value in required.items() if not value]
     if missing:
         raise RuntimeError(
@@ -1034,6 +1035,7 @@ __all__ = [
     "MODEL_CATALOG_REPLICA_SYNC_INTERVAL_SECONDS",
     "AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED",
     "AGENTFLOW_ADMIN_AUTH_PROVIDER",
+    "AGENTFLOW_LEGACY_M2M_AUTH_ENABLED",
     "AGENTFLOW_RUNTIME_AUTH_PROVIDER",
     "AGENTFLOW_SCOPE_DIRECTORY_PROVIDER",
     "AGENTFLOW_SCOPE_RESOLVER_PROVIDER",
