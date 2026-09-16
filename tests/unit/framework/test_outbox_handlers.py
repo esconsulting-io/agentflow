@@ -680,7 +680,7 @@ async def test_record_llm_usage_binds_aware_created_at(monkeypatch) -> None:
     class _CapturingSession:
         async def scalar(self, _statement, _params):
             # No retained rejection: this fixture exercises the ledger writer.
-            return None
+            return {"eligible_attempt_id": None, "attempt_found": False}
 
         async def execute(self, _statement, params):
             captured.update(params)

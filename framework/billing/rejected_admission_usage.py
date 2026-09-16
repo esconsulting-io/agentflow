@@ -41,23 +41,33 @@ async def archive_rejected_admission_usage(session: Any, event: LlmUsageOutboxPa
         return False
     if event.tenant_name != get_current_tenant():
         raise ValueError("Rejected admission usage does not belong to the active tenant")
-    attempt_id = await session.scalar(
+    decision = await session.scalar(
         sa.text("""
-        WITH eligible AS MATERIALIZED (
-            SELECT a.attempt_id FROM provider_attempt_evidence a
-            JOIN provider_attempt_transitions t ON t.attempt_id=a.attempt_id AND t.phase='rejected'
-            WHERE a.usage_event_key=:key AND a.tenant_name=:tenant
-                AND a.provider=:provider AND a.model_name=:model AND a.phase='rejected'
-                AND t.payload IN (
+        WITH observed AS MATERIALIZED (
+            SELECT a.attempt_id, a.phase,
+                a.provider=:provider AS provider_matches, a.model_name=:model AS model_matches,
+                EXISTS (SELECT 1 FROM provider_attempt_transitions t
+                    WHERE t.attempt_id=a.attempt_id AND t.phase='rejected' AND t.payload IN (
                     '{"reason":"admission_did_not_authorize_dispatch"}'::jsonb,
-                    '{"reason":"user_admission_did_not_authorize_dispatch"}'::jsonb)
-                AND NOT EXISTS (SELECT 1 FROM provider_attempt_transitions other
-                    WHERE other.attempt_id=a.attempt_id AND other.phase<>'rejected')
+                    '{"reason":"user_admission_did_not_authorize_dispatch"}'::jsonb)) AS rejection_reason_matches,
+                EXISTS (SELECT 1 FROM provider_attempt_transitions other
+                    WHERE other.attempt_id=a.attempt_id AND other.phase<>'rejected') AS other_transition_exists
+            FROM provider_attempt_evidence a WHERE a.usage_event_key=:key AND a.tenant_name=:tenant
+        ), eligible AS MATERIALIZED (
+            SELECT attempt_id FROM observed WHERE phase='rejected'
+                AND provider_matches AND model_matches AND rejection_reason_matches AND NOT other_transition_exists
         ), archived AS (
             INSERT INTO rejected_admission_usage_archive(usage_event_key,usage_event_digest,attempt_id,payload)
             SELECT :key,:digest,attempt_id,CAST(:payload AS jsonb) FROM eligible
             ON CONFLICT (usage_event_key,usage_event_digest) DO NOTHING
-        ) SELECT attempt_id FROM eligible
+        ) SELECT jsonb_build_object(
+            'eligible_attempt_id', (SELECT attempt_id FROM eligible),
+            'attempt_id', o.attempt_id, 'attempt_found', o.attempt_id IS NOT NULL, 'phase', o.phase,
+            'provider_matches', COALESCE(o.provider_matches, false),
+            'model_matches', COALESCE(o.model_matches, false),
+            'rejection_reason_matches', COALESCE(o.rejection_reason_matches, false),
+            'other_transition_exists', COALESCE(o.other_transition_exists, false)
+        ) FROM (SELECT 1) singleton LEFT JOIN observed o ON true
     """),
         {
             "key": event.usage_event_key,
@@ -68,7 +78,21 @@ async def archive_rejected_admission_usage(session: Any, event: LlmUsageOutboxPa
             "payload": json.dumps(payload),
         },
     )
+    attempt_id = decision.pop("eligible_attempt_id")
     if attempt_id is None:
+        # This is a predicate snapshot, not a recovery outcome. The ordinary
+        # usage writer still runs; correlate by key/digest with handler_failed.
+        # No raw evidence, provider payload, principal, or conversation is logged.
+        get_logger().info(
+            "Rejected-admission archive not eligible; normal usage persistence follows",
+            event="outbox.llm_usage.rejected_admission_not_eligible",
+            data={
+                "tenant_name": event.tenant_name,
+                "usage_event_key": event.usage_event_key,
+                "usage_event_digest": event.usage_event_digest,
+                **decision,
+            },
+        )
         return False
     get_logger().info(
         "Prepared synthetic rejected-admission archive; transaction commit and outbox acknowledgement pending",

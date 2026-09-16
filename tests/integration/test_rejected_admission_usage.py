@@ -47,6 +47,47 @@ def synthetic_payload(attempt, **overrides):
     ).to_payload()
 
 
+async def test_failed_replay_keeps_diagnostic_and_retry_without_extra_archive_queries(monkeypatch, caplog):
+    async with isolated_attempts(monkeypatch) as (sessions, database):
+        await install_archive(database)
+        attempt = await prepared(scope("diagnostic-retry"))
+        payload = synthetic_payload(attempt, error_type="DBAPIError")
+        async with sessions() as session:
+            await outbox_service.enqueue_outbox_in_session(session, "record_llm_usage", payload)
+            await session.commit()
+        monkeypatch.setitem(outbox_service._handlers, "record_llm_usage", outbox_handlers._record_llm_usage)
+        archive_queries = []
+
+        def capture_query(conn, cursor, statement, parameters, context, executemany):
+            if "rejected_admission_usage_archive" in statement:
+                archive_queries.append(statement)
+
+        sa.event.listen(database.sync_engine, "before_cursor_execute", capture_query)
+        try:
+            with caplog.at_level("INFO"):
+                assert await outbox_service.drain_outbox(limit=1) == 0
+        finally:
+            sa.event.remove(database.sync_engine, "before_cursor_execute", capture_query)
+        assert len(archive_queries) == 1
+        diagnostic = next(
+            entry.data
+            for entry in caplog.records
+            if getattr(entry, "event", None) == "outbox.llm_usage.rejected_admission_not_eligible"
+        )
+        failure = next(
+            entry.data for entry in caplog.records if getattr(entry, "event", None) == "outbox.llm_usage.handler_failed"
+        )
+        assert diagnostic["phase"] == "pre_dispatch"
+        assert diagnostic["usage_event_key"] == failure["usage_event_key"] == payload["usage_event_key"]
+        assert diagnostic["usage_event_digest"] == failure["usage_event_digest"] == payload["usage_event_digest"]
+        assert "retained terminal outcome" in failure["error"]
+        async with sessions() as session:
+            assert await session.scalar(sa.text("SELECT attempts FROM persistence_outbox")) == 1
+            assert await session.scalar(sa.text("SELECT next_retry_at > now() FROM persistence_outbox")) is True
+            assert await session.scalar(sa.text("SELECT count(*) FROM rejected_admission_usage_archive")) == 0
+            assert await session.scalar(sa.text("SELECT count(*) FROM llm_usage_events")) == 0
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -57,12 +98,13 @@ def synthetic_payload(attempt, **overrides):
         "different_reason",
         "tokens",
         "wrong_model",
+        "wrong_provider",
         "wrong_tenant",
         "missing",
     ],
 )
 @pytest.mark.parametrize("error_type", ["BudgetEnforcementUnavailable", "DBAPIError"])
-async def test_no_archive_without_matching_durable_non_dispatch_proof(monkeypatch, case, error_type):
+async def test_no_archive_without_matching_durable_non_dispatch_proof(monkeypatch, caplog, case, error_type):
     async with isolated_attempts(monkeypatch) as (sessions, database):
         await install_archive(database)
         attempt = await prepared(
@@ -84,6 +126,7 @@ async def test_no_archive_without_matching_durable_non_dispatch_proof(monkeypatc
             overrides = {
                 "tokens": {"input_tokens": 1},
                 "wrong_model": {"model_name": "other"},
+                "wrong_provider": {"provider": "other"},
                 "wrong_tenant": {"tenant_name": "other"},
                 "missing": {"usage_event_key": "absent"},
             }.get(case, {})
@@ -93,8 +136,46 @@ async def test_no_archive_without_matching_durable_non_dispatch_proof(monkeypatc
                 with pytest.raises(ValueError, match="active tenant"):
                     await archive_rejected_admission_usage(session, event, payload)
             else:
-                assert await archive_rejected_admission_usage(session, event, payload) is False
+                with caplog.at_level("INFO"):
+                    assert await archive_rejected_admission_usage(session, event, payload) is False
             assert await session.scalar(sa.text("SELECT count(*) FROM rejected_admission_usage_archive")) == 0
+        diagnostics = [
+            entry.data
+            for entry in caplog.records
+            if getattr(entry, "event", None) == "outbox.llm_usage.rejected_admission_not_eligible"
+        ]
+        if case in {"tokens", "wrong_tenant"}:
+            assert diagnostics == []
+        else:
+            assert len(diagnostics) == 1
+            diagnostic = diagnostics[0]
+            assert diagnostic["usage_event_key"] == event.usage_event_key
+            assert diagnostic["usage_event_digest"] == event.usage_event_digest
+            assert diagnostic["attempt_found"] is (case != "missing")
+            assert diagnostic["provider_matches"] is (case not in {"missing", "wrong_provider"})
+            assert diagnostic["phase"] == {
+                "missing": None,
+                "prepared": "pre_dispatch",
+                "dispatchable": "dispatchable",
+                "unknown": "unknown",
+            }.get(case, "rejected")
+            assert diagnostic["model_matches"] is (case not in {"missing", "wrong_model"})
+            assert diagnostic["rejection_reason_matches"] is (
+                case not in {"prepared", "dispatchable", "unknown", "different_reason", "missing"}
+            )
+            assert diagnostic["other_transition_exists"] is (case in {"dispatchable", "unknown", "provider_rejected"})
+            assert set(diagnostic) == {
+                "tenant_name",
+                "usage_event_key",
+                "usage_event_digest",
+                "attempt_id",
+                "attempt_found",
+                "phase",
+                "provider_matches",
+                "model_matches",
+                "rejection_reason_matches",
+                "other_transition_exists",
+            }
 
 
 @pytest.mark.parametrize(
