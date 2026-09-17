@@ -155,6 +155,7 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         credentials: Any,
         agent_id: str,
         eval_fixture_set: str | None = None,
+        timings_ms: dict[str, float] | None = None,
     ) -> tuple[dict[str, Any], _StubAgent]:
         return user_settings_fixture(), _StubAgent()
 

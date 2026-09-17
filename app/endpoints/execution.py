@@ -92,6 +92,7 @@ from framework.agents.conversation_memory import (
 from framework.budget import BudgetContext
 from framework.cancellation import cancel_call, deregister_call, is_call_active, register_call
 from framework.context.tool_context import (
+    ensure_request_cache,
     get_auth_principal,
     get_tenant_id,
     set_agent_id,
@@ -260,6 +261,7 @@ async def _init_authenticated_request(
     current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
     agent_id: str,
+    timings_ms: dict[str, float] | None = None,
 ) -> tuple[dict[str, Any], Any]:
     """Common request init: bind auth context, then load request dependencies.
 
@@ -270,10 +272,24 @@ async def _init_authenticated_request(
         credentials=credentials,
         is_tenant_admin=False,
     )
+    # Child tasks inherit the same dictionary. Creating a ContextVar cache
+    # inside gather would keep hydration's integration reads out of the parent
+    # context, causing prompt preparation to repeat them in the same request.
+    ensure_request_cache()
+
+    async def timed_dependency(name: str, operation: Awaitable[Any]) -> Any:
+        started = time.perf_counter()
+        try:
+            return await operation
+        finally:
+            if timings_ms is not None:
+                timings_ms[name] = round((time.perf_counter() - started) * 1000.0, 1)
+
+    # These overlap inside auth_and_agent; they must not be summed with it.
     user_settings, agent, is_tenant_admin = await asyncio.gather(
-        _load_user_settings(current_user.user_id),
-        get_agent_by_id(agent_id),
-        _resolve_request_tool_context_admin(current_user),
+        timed_dependency("auth_user_settings", _load_user_settings(current_user.user_id)),
+        timed_dependency("auth_agent_load", get_agent_by_id(agent_id)),
+        timed_dependency("auth_admin_resolution", _resolve_request_tool_context_admin(current_user)),
     )
     if not runtime_resource_is_enabled(
         current_user,
@@ -2602,6 +2618,7 @@ async def _chat_with_agent_impl(
                 current_user=current_user,
                 credentials=credentials,
                 agent_id=id,
+                timings_ms=preflight_timings_ms,
             )
         stamp_preflight("auth_and_agent", step_at)
         user_settings = merge_runtime_effective_settings(user_settings, current_user)

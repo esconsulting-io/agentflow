@@ -9,6 +9,7 @@ import pytest
 
 from app.endpoints import agent_lab
 from framework.database.base import ConversationData
+from framework.llm.model_registry import get_code_model_spec
 from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig, AgentLabFeedback
 
 
@@ -183,7 +184,8 @@ async def test_recommendation_evidence_keeps_exact_source_parts_beyond_transcrip
     monkeypatch.setattr(agent_lab, "get_prompt_config_service", AsyncMock(return_value=FakePromptConfigService()))
     monkeypatch.setattr(agent_lab, "build_agent_prompt_catalog", AsyncMock(return_value=[]))
     monkeypatch.setattr(agent_lab, "get_tenant_llm_service", lambda: FakeTenantLlmService())
-    monkeypatch.setattr(agent_lab, "get_available_chat_model_ids", lambda _policy: [])
+    monkeypatch.setattr(agent_lab, "get_available_chat_model_ids", lambda _policy: ["openai/gpt-5.4"])
+    monkeypatch.setattr(agent_lab, "get_model_spec", get_code_model_spec)
     tool_definition = {
         "type": "function",
         "function": {"name": "search", "parameters": {"type": "object"}},
@@ -235,7 +237,14 @@ async def test_recommendation_evidence_keeps_exact_source_parts_beyond_transcrip
     assert snapshot.observed_request_snapshot == snapshot.source_trace["calls"][2]["request_snapshot"]
     assert snapshot.available_options["tools"][0]["definition"] == tool_definition
     assert [tool["id"] for tool in snapshot.available_options["tools"]] == ["tool-1"]
-    assert snapshot.available_options["models"] == []
+    assert snapshot.available_options["models"] == ["openai/gpt-5.4"]
+    assert snapshot.available_options["model_details"]["openai/gpt-5.4"]["supported_reasoning_efforts"] == [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+    ]
 
 
 @pytest.mark.asyncio

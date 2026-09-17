@@ -86,6 +86,7 @@ from framework.database.base import (
     validate_conversation_origin_type_filter,
     with_pgbouncer_dialect_args,
 )
+from framework.database.connection_metrics import install_connection_metrics
 from framework.database.migration_models import (
     Agent,
     ArtifactInstance,
@@ -197,6 +198,8 @@ class PostgreSQLDatabase(
             session_factory = sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
             self.engine = engine
             self._async_session_factory = session_factory
+
+            install_connection_metrics(engine.sync_engine)
 
             # Note: Tables are created by Alembic migrations, not auto-creation
             # This prevents conflicts between SQLAlchemy auto-creation and Alembic migrations

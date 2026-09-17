@@ -36,7 +36,13 @@ from framework.database.base import (
     ConversationRunStatus,
 )
 from framework.database.connection import get_database
-from framework.llm.model_registry import LLM_CONFIG_KEYS, build_llm_config, get_model_spec, supports_top_p
+from framework.llm.model_registry import (
+    LLM_CONFIG_KEYS,
+    build_llm_config,
+    get_model_spec,
+    supported_reasoning_efforts_payload,
+    supports_top_p,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_lab_recommendations import (
     AgentLabAutoState,
@@ -1423,7 +1429,7 @@ async def _build_agent_lab_recommendation_evidence(
             "min_temperature": spec.min_temperature,
             "max_temperature": spec.max_temperature,
             "supports_top_p": spec.supports_top_p,
-            "supported_reasoning_efforts": spec.supported_reasoning_efforts,
+            "supported_reasoning_efforts": supported_reasoning_efforts_payload(spec.reasoning),
             "supports_tools": spec.supports_tools,
             "supports_json_schema_response_format": spec.supports_json_schema_response_format,
             "cost_per_1k_tokens": spec.cost_per_1k_tokens,

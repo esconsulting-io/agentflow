@@ -1005,7 +1005,10 @@ class Agent(PromptMixin, Executable):
         self._active_agent_updated_at: str | None = None
         self._active_sub_agent_fingerprints: dict[str, str] | None = None
         self._active_available_tool_names: frozenset[str] = frozenset()
-        self._integration_dependent_tool_names: frozenset[str] = frozenset()
+        # Includes unavailable tools so a newly configured integration also
+        # invalidates the runtime. Catalog fingerprints validate these definitions
+        # before cached-runtime availability checks reuse them.
+        self._integration_dependent_tools: tuple[Tool, ...] = ()
         self._active_available_sub_agent_ids: frozenset[str] = frozenset()
         self._sub_agent_ids: list[str] = []
         self._sub_agents_cache: OrderedDict[str, Agent] = OrderedDict()
