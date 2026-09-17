@@ -17,13 +17,13 @@ from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
     AGENT_TRANSCRIPT_PART_TYPES,
-    ATTACHMENT_REFERENCE_IDS_METADATA_KEY,
     CONVERSATION_RUN_OPEN_STATUSES,
     SYSTEM_EVENT_PART_TYPES,
     ConversationPartData,
     ConversationRunData,
     compare_variant_group,
     compare_variant_index,
+    conversation_part_attachment_reference_ids,
     is_trace_phase_request_part_type,
     is_trace_phase_response_part_type,
     split_compare_variant_root_call_id,
@@ -1067,11 +1067,11 @@ class TimelineBuilder:
             if guardrail_review is not None:
                 msg["metadata"]["guardrails"] = guardrail_review
         message_attachments = self._attachments_by_id.get(user_part.id, [])
-        reference_ids = user_extra.get(ATTACHMENT_REFERENCE_IDS_METADATA_KEY)
+        reference_ids = conversation_part_attachment_reference_ids(user_part)
         attachment_snapshots = (
             user_part.enrichment_data.get("attachments") if isinstance(user_part.enrichment_data, dict) else None
         )
-        if isinstance(reference_ids, list) and isinstance(attachment_snapshots, list):
+        if reference_ids and isinstance(attachment_snapshots, list):
             linked_file_ids = {
                 attachment.get("file_id")
                 for attachment in message_attachments

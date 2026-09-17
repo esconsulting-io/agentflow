@@ -10,6 +10,7 @@ import pytest
 import app.endpoints.document_viewer as document_viewer
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = pytest.mark.asyncio
 
@@ -590,7 +591,8 @@ async def test_kb_document_viewer_raises_when_document_id_is_unknown(monkeypatch
 
 
 async def test_attachment_document_viewer_returns_standard_payload(monkeypatch: pytest.MonkeyPatch):
-    state: dict[str, Any] = {"content_calls": []}
+    state: dict[str, Any] = {"content_calls": [], "metadata_calls": []}
+    reference_message_id = RealTestDataFactory.create_unique_id("destination-message")
     metadata = {
         "original_name": "brief.pdf",
         "file_type": ".pdf",
@@ -607,11 +609,25 @@ async def test_attachment_document_viewer_returns_standard_payload(monkeypatch: 
             "content": {"text": "attachment text", "summary": "attachment summary"},
         }
 
-    _patch_attachment_metadata(monkeypatch, metadata)
+    async def _authorized_metadata(
+        file_id: str,
+        current_user: AuthenticatedPrincipal,
+        *,
+        reference_message_id: str | None = None,
+    ) -> dict[str, Any]:
+        state["metadata_calls"].append((file_id, current_user.user_id, reference_message_id))
+        return metadata
+
+    monkeypatch.setattr(document_viewer, "get_authorized_attachment_metadata", _authorized_metadata)
     monkeypatch.setattr(document_viewer, "get_attachment_content", _get_attachment_content)
 
-    payload = await document_viewer.get_attachment_document_view(current_user=_auth_user(), file_id="file-1")
+    payload = await document_viewer.get_attachment_document_view(
+        current_user=_auth_user(),
+        file_id="file-1",
+        reference_message_id=reference_message_id,
+    )
 
+    assert state["metadata_calls"] == [("file-1", canonical_test_user_id("auth0|viewer-user"), reference_message_id)]
     assert state["content_calls"] == [{"file_id": "file-1", "tenant": "test-tenant"}]
     assert payload == {
         "filename": "brief.pdf",

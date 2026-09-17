@@ -5,15 +5,17 @@ File Attachment Endpoints.
 Handles file upload, processing, and management for agent conversations.
 """
 
+import mimetypes
 import os
 import shutil
 import tempfile
-from typing import Any, Literal, overload
+from typing import Annotated, Any, Literal, overload
 from urllib.parse import quote
 import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, UploadFile
 from fastapi.params import Form as FormParam
+from fastapi.responses import Response
 from pydantic import BaseModel
 
 from app.endpoints.attachment_access import (
@@ -211,6 +213,30 @@ def _download_headers(filename: str, media_type: str | None) -> dict[str, str]:
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
     }
+
+
+async def _attachment_download_response(
+    *,
+    file_id: str,
+    metadata: dict[str, Any],
+    current_user: AuthenticatedPrincipal,
+    universal: bool = False,
+) -> Response:
+    s3_key = metadata.get("s3_key")
+    if not s3_key:
+        raise HTTPException(status_code=404, detail=f"Attachment {file_id} has no S3 key")
+
+    from framework.services.s3_service import get_s3_service
+
+    file_content = await get_s3_service(current_user.tenant_name).download_file(s3_key, return_content=True)
+    media_type = mimetypes.guess_type(metadata["original_name"])[0] or "application/octet-stream"
+    scope = "universal " if universal else ""
+    logger.info(f"Serving {scope}download for attachment {file_id} from S3: {s3_key}")
+    return Response(
+        content=file_content,
+        media_type=media_type,
+        headers=_download_headers(metadata["original_name"], media_type),
+    )
 
 
 def _upload_size_error(file_size: int) -> HTTPException:
@@ -480,34 +506,11 @@ async def download_attachment(
     if metadata.get("agent_id") != agent_metadata_id:
         raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
 
-    # Get file from S3 (no local fallback)
-    s3_key = metadata.get("s3_key")
-    if not s3_key:
-        raise HTTPException(status_code=404, detail=f"Attachment {file_id} has no S3 key")
-
-    from framework.services.s3_service import get_s3_service
-
-    s3_service = get_s3_service(current_user.tenant_name)
-
-    # Get file content directly from S3
-    file_content = await s3_service.download_file(s3_key, return_content=True)
-
-    # Determine appropriate media type for inline rendering
-    import mimetypes
-
-    mime, _ = mimetypes.guess_type(metadata["original_name"])
-    media_type = mime or "application/octet-stream"
-
-    from fastapi.responses import Response
-
-    logger.info(f"Serving download for attachment {file_id} from S3: {s3_key}")
-
-    response = Response(
-        content=file_content,
-        media_type=media_type,
-        headers=_download_headers(metadata["original_name"], media_type),
+    return await _attachment_download_response(
+        file_id=file_id,
+        metadata=metadata,
+        current_user=current_user,
     )
-    return response
 
 
 # Universal router with authentication required for all routes
@@ -515,6 +518,10 @@ universal_router = APIRouter(
     prefix="/attachments",
     tags=["universal-attachments"],
 )
+AttachmentMessageId = Annotated[
+    str | None,
+    Query(description="Optional destination message that references this attachment"),
+]
 
 
 # Recognized provenance tags for ``source``. Anything else is rejected up-front
@@ -733,9 +740,14 @@ async def get_universal_attachment_details(
 async def get_universal_attachment_content(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),  # Required for tenant context
     file_id: str = Path(..., description="The file ID"),
+    message_id: AttachmentMessageId = None,
 ):
     """Get full text content of an attachment for preview."""
-    return await get_attachment_document_view(current_user=current_user, file_id=file_id)
+    return await get_attachment_document_view(
+        current_user=current_user,
+        file_id=file_id,
+        reference_message_id=message_id,
+    )
 
 
 @universal_router.get("/{file_id}/excerpt", response_model=AttachmentExcerptResponse)
@@ -789,6 +801,7 @@ async def download_universal_attachment(
             "the ondelete=SET NULL orphan-attachment race for replayed conversations."
         ),
     ),
+    message_id: AttachmentMessageId = None,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Download the original attachment file."""
@@ -800,34 +813,18 @@ async def download_universal_attachment(
             artifact_id=artifact_id_value,
             current_user=current_user,
         )
-    else:
+    elif message_id is None:
         metadata = await get_authorized_attachment_metadata(file_id, current_user)
+    else:
+        metadata = await get_authorized_attachment_metadata(
+            file_id,
+            current_user,
+            reference_message_id=message_id,
+        )
 
-    # Get file from S3 (no local fallback)
-    s3_key = metadata.get("s3_key")
-    if not s3_key:
-        raise HTTPException(status_code=404, detail=f"Attachment {file_id} has no S3 key")
-
-    from framework.services.s3_service import get_s3_service
-
-    s3_service = get_s3_service(current_user.tenant_name)
-
-    # Get file content directly from S3
-    file_content = await s3_service.download_file(s3_key, return_content=True)
-
-    # Determine appropriate media type for inline rendering
-    import mimetypes
-
-    mime, _ = mimetypes.guess_type(metadata["original_name"])
-    media_type = mime or "application/octet-stream"
-
-    from fastapi.responses import Response
-
-    logger.info(f"Serving universal download for attachment {file_id} from S3: {s3_key}")
-
-    response = Response(
-        content=file_content,
-        media_type=media_type,
-        headers=_download_headers(metadata["original_name"], media_type),
+    return await _attachment_download_response(
+        file_id=file_id,
+        metadata=metadata,
+        current_user=current_user,
+        universal=True,
     )
-    return response

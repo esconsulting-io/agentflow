@@ -639,6 +639,24 @@ class ConversationPartData(BaseModel):
     reflection_rejected_count: StrictIntValue | None = None
 
 
+def conversation_part_attachment_reference_ids(part: ConversationPartData) -> tuple[str, ...]:
+    """Return attachment IDs durably referenced by an active user message."""
+    if part.part_type != "user" or part.replaced_at is not None:
+        return ()
+
+    reference_ids = part.extra_metadata.get(ATTACHMENT_REFERENCE_IDS_METADATA_KEY)
+    attachment_snapshots = part.enrichment_data.get("attachments") if isinstance(part.enrichment_data, dict) else None
+    if not isinstance(reference_ids, list) or not isinstance(attachment_snapshots, list):
+        return ()
+
+    snapshot_ids = {
+        snapshot.get("file_id")
+        for snapshot in attachment_snapshots
+        if isinstance(snapshot, dict) and isinstance(snapshot.get("file_id"), str)
+    }
+    return tuple(file_id for file_id in reference_ids if isinstance(file_id, str) and file_id in snapshot_ids)
+
+
 def is_trace_phase_request_part_type(part_type: str | None) -> bool:
     return part_type == TRACE_PHASE_REQUEST_PART_TYPE
 
