@@ -39,6 +39,7 @@ from framework.extensions.contributions import (
     ExtensionScheduledJobHandler,
     ExtensionShutdownHook,
     ExtensionStreamingTagsContribution,
+    ToolRuntimePolicyContribution,
     register_agent_artifact_defaults,
     register_agent_relationship_defaults,
     register_agent_tool_defaults,
@@ -52,6 +53,7 @@ from framework.extensions.contributions import (
     register_extension_streaming_tags,
     register_new_agent_skill_defaults,
     register_new_agent_tool_recommendations,
+    register_tool_runtime_policy,
 )
 from framework.extensions.eval_fixture_sets import (
     EvalFixtureArgumentPhase,
@@ -153,6 +155,7 @@ __all__ = [
     "BudgetReportingEntitlementProvider",
     "BudgetReportingSubjectLabelProvider",
     "CatalogExposurePolicyContribution",
+    "ToolRuntimePolicyContribution",
     "DuplicateExtensionError",
     "DuplicateSharedIntegrationProviderError",
     "DuplicateWorkflowEventProviderError",
@@ -234,6 +237,7 @@ __all__ = [
     "register_agent_relationship_defaults",
     "register_agent_tool_defaults",
     "register_catalog_exposure_policy",
+    "register_tool_runtime_policy",
     "register_extension_api_router",
     "register_extension_client",
     "register_extension_readiness_check",

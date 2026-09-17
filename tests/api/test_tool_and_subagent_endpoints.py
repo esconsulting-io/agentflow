@@ -3863,3 +3863,41 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
         assert first_task.get("mode") == "non_blocking"
         assert isinstance(first_task.get("task_id"), str) and first_task.get("task_id").startswith("sub_agent_")
         assert isinstance(first_task.get("tool_call_id"), str) and first_task.get("tool_call_id")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_direct_tool_http_rejects_installation_policy_before_side_effect(test_registry, stream):
+    from framework.extensions import register_tool_runtime_policy
+    from framework.extensions.contributions import extension_contribution_registry
+    from framework.tools.tool import Tool
+
+    calls = []
+
+    def restricted_tool() -> dict:
+        calls.append("executed")
+        return {"ok": True}
+
+    master = Agent(name="MainAgent", description="installation restriction")
+    master.register_tool(Tool(name="restricted_tool", description="fixture", func=restricted_tool))
+    agent_id = test_registry.register(master)
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_tool_runtime_policy("test.http", disabled_tools={"restricted_tool"})
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                f"/api/v1/agent/{agent_id}/tools/restricted_tool/run",
+                json={"arguments": {}, "conversation_id": "c-policy", "message_id": "m-policy", "stream": stream},
+                headers={"Authorization": "Bearer test-token"},
+            )
+        assert calls == []
+        assert response.status_code == 403
+        assert response.json() == {
+            "detail": {
+                "error_type": "TOOL_DISABLED_BY_POLICY",
+                "message": "Tool 'restricted_tool' is disabled by installation policy.",
+                "retryable": False,
+            }
+        }
+    finally:
+        extension_contribution_registry.restore(snapshot)

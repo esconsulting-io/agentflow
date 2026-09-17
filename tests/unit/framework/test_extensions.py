@@ -1080,3 +1080,27 @@ def test_extension_new_agent_skill_defaults_preserve_order_and_are_idempotent():
 def test_extension_new_agent_skill_defaults_reject_invalid_values(skill_names: list[str]):
     with pytest.raises(ExtensionContributionError):
         register_new_agent_skill_defaults(skill_names)
+
+
+def test_tool_runtime_policy_union_validation_and_rollback():
+    from framework.extensions import register_tool_runtime_policy
+
+    registry = extension_contribution_registry
+    snapshot = registry.snapshot()
+    try:
+        register_tool_runtime_policy("test.runtime-one", disabled_tools={"future_tool"})
+        register_tool_runtime_policy("test.runtime-one", disabled_tools={"future_tool"})
+        register_tool_runtime_policy("test.runtime-two", disabled_tools={"another_tool"})
+        assert not registry.is_tool_runtime_enabled("future_tool")
+        assert not registry.is_tool_runtime_enabled("another_tool")
+        assert registry.is_tool_runtime_enabled("ordinary_tool")
+        assert is_tool_exposed_in_catalog("future_tool")
+        with pytest.raises(ExtensionContributionError, match="already registered"):
+            register_tool_runtime_policy("test.runtime-one", disabled_tools={"different_tool"})
+        for names in ("one_tool", [], ["BAD"], ["same", "same"]):
+            with pytest.raises(ExtensionContributionError):
+                register_tool_runtime_policy("test.invalid", disabled_tools=names)
+    finally:
+        registry.restore(snapshot)
+    assert registry.is_tool_runtime_enabled("future_tool")
+    assert registry.is_tool_runtime_enabled("another_tool")

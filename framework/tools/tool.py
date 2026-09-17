@@ -990,6 +990,9 @@ class Tool(Executable):
             )
         if not isinstance(runtime, ToolRuntimeContext):
             raise TypeError("Tool.run requires runtime=ToolRuntimeContext")
+        from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
+
+        require_tool_runtime_enabled(self.name, call_id=runtime.execution.call_id)
         supplied_execution_coordinates = {
             "call_id": call_id,
             "parent_call_id": parent_call_id,

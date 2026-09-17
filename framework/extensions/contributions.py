@@ -99,6 +99,14 @@ class CatalogExposurePolicyContribution:
 
 
 @dataclass(frozen=True, slots=True)
+class ToolRuntimePolicyContribution:
+    """Installation-wide tools excluded from model selection and execution."""
+
+    policy_id: str
+    disabled_tools: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
 class ExtensionContributionSnapshot:
     agent_tool_defaults: Mapping[str, frozenset[str]]
     agent_artifact_defaults: Mapping[str, frozenset[str]]
@@ -113,6 +121,7 @@ class ExtensionContributionSnapshot:
     platform_model_policies: Mapping[str, ExtensionPlatformModelPolicyContribution]
     streaming_tags: Mapping[str, ExtensionStreamingTagsContribution]
     catalog_exposure_policies: Mapping[str, CatalogExposurePolicyContribution]
+    tool_runtime_policies: Mapping[str, ToolRuntimePolicyContribution]
 
 
 class ExtensionContributionRegistry:
@@ -132,7 +141,34 @@ class ExtensionContributionRegistry:
         self._platform_model_policies: dict[str, ExtensionPlatformModelPolicyContribution] = {}
         self._streaming_tags: dict[str, ExtensionStreamingTagsContribution] = {}
         self._catalog_exposure_policies: dict[str, CatalogExposurePolicyContribution] = {}
+        self._tool_runtime_policies: dict[str, ToolRuntimePolicyContribution] = {}
+        self._disabled_runtime_tools: frozenset[str] = frozenset()
         self._lock = threading.RLock()
+
+    def register_tool_runtime_policy(self, policy_id: str, *, disabled_tools: Iterable[str]) -> None:
+        """Add an installation restriction, independent of catalog visibility or assignments."""
+        if not isinstance(policy_id, str) or not _HOOK_ID_RE.fullmatch(policy_id):
+            raise ExtensionContributionError("policy_id must be a lowercase identifier using dots or dashes")
+        if isinstance(disabled_tools, str):
+            raise ExtensionContributionError("disabled_tools must be an iterable of exact names")
+        names = tuple(disabled_tools)
+        if not names or any(not isinstance(name, str) or not _TOOL_NAME_RE.fullmatch(name) for name in names):
+            raise ExtensionContributionError("disabled_tools must contain lowercase snake_case tool names")
+        if len(names) != len(set(names)):
+            raise ExtensionContributionError("disabled_tools must not contain duplicates")
+        contribution = ToolRuntimePolicyContribution(policy_id, frozenset(names))
+        with self._lock:
+            existing = self._tool_runtime_policies.get(policy_id)
+            if existing == contribution:
+                return
+            if existing is not None:
+                raise ExtensionContributionError(f"tool runtime policy {policy_id!r} is already registered")
+            self._tool_runtime_policies[policy_id] = contribution
+            self._disabled_runtime_tools = self._disabled_runtime_tools | contribution.disabled_tools
+
+    def is_tool_runtime_enabled(self, tool_name: str) -> bool:
+        """Check the immutable union without persistence or per-call rebuilding."""
+        return tool_name not in self._disabled_runtime_tools
 
     def register_catalog_exposure_policy(
         self,
@@ -763,6 +799,7 @@ class ExtensionContributionRegistry:
                 platform_model_policies=dict(self._platform_model_policies),
                 streaming_tags=dict(self._streaming_tags),
                 catalog_exposure_policies=dict(self._catalog_exposure_policies),
+                tool_runtime_policies=dict(self._tool_runtime_policies),
             )
 
     def restore(self, snapshot: ExtensionContributionSnapshot) -> None:
@@ -793,6 +830,10 @@ class ExtensionContributionRegistry:
             self._streaming_tags.update(snapshot.streaming_tags)
             self._catalog_exposure_policies.clear()
             self._catalog_exposure_policies.update(snapshot.catalog_exposure_policies)
+            self._tool_runtime_policies = dict(snapshot.tool_runtime_policies)
+            self._disabled_runtime_tools = frozenset(
+                name for policy in self._tool_runtime_policies.values() for name in policy.disabled_tools
+            )
 
 
 extension_contribution_registry = ExtensionContributionRegistry()
@@ -801,6 +842,11 @@ extension_contribution_registry = ExtensionContributionRegistry()
 def register_agent_tool_defaults(agent_name: str, tool_names: Iterable[str]) -> None:
     """Add default tool assignments for a code-registered extension agent."""
     extension_contribution_registry.register_agent_tool_defaults(agent_name, tool_names)
+
+
+def register_tool_runtime_policy(policy_id: str, *, disabled_tools: Iterable[str]) -> None:
+    """Disable exact tool names throughout this installation, including existing assignments."""
+    extension_contribution_registry.register_tool_runtime_policy(policy_id, disabled_tools=disabled_tools)
 
 
 def register_catalog_exposure_policy(
@@ -908,6 +954,7 @@ def register_extension_platform_model_policy(
 
 __all__ = [
     "CatalogExposurePolicyContribution",
+    "ToolRuntimePolicyContribution",
     "ExtensionApiRouterContribution",
     "ExtensionApiRouterMount",
     "ExtensionContributionError",
@@ -923,6 +970,7 @@ __all__ = [
     "register_agent_relationship_defaults",
     "register_agent_tool_defaults",
     "register_catalog_exposure_policy",
+    "register_tool_runtime_policy",
     "register_extension_api_router",
     "register_extension_client",
     "register_extension_readiness_check",

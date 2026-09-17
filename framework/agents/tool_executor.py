@@ -1515,6 +1515,11 @@ class ToolExecutor:
         ):
             raise ValueError(f"Executable '{tool_name}' is not available in this execution scope")
 
+        if tool_obj.role not in (ExecutionType.AGENT, ExecutionType.SUB_AGENT):
+            from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
+
+            require_tool_runtime_enabled(tool_obj.name)
+
         tool_call_signature = (tool_name, _canonical_tool_call_arguments(raw_args))
         return tool_obj, tool_call_signature, self._failed_tool_call_results.get(tool_call_signature)
 

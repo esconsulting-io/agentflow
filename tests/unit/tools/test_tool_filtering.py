@@ -194,6 +194,28 @@ class TestAgentSelectedToolResolution:
         mock_tool.get_tool_definition.return_value = tool_definition
         self.agent.tool_manager.register_tool(mock_tool)
 
+    def test_installation_policy_filters_cached_and_explicit_tool_selection(self):
+        from framework.extensions import register_tool_runtime_policy
+        from framework.extensions.contributions import extension_contribution_registry
+
+        snapshot = extension_contribution_registry.snapshot()
+        cached = self.agent.tool_definitions
+        try:
+            register_tool_runtime_policy("test.runtime", disabled_tools={"search_web"})
+            for selected in (None, ["search_web", "list_tasks"], ["search-web-123", "list-tasks-789"]):
+                definitions = self.agent._resolve_selected_tool_definitions(selected)
+                names = [entry["function"]["name"] for entry in definitions]
+                expected = ["send_slack_message", "list_tasks"] if selected is None else ["list_tasks"]
+                assert sorted(names) == sorted(expected)
+            assert sorted(entry["function"]["name"] for entry in cached) == [
+                "list_tasks",
+                "search_web",
+                "send_slack_message",
+            ]
+        finally:
+            extension_contribution_registry.restore(snapshot)
+        assert self.agent._resolve_selected_tool_definitions(None) == cached
+
     def _register_goal_mode_tool(self) -> None:
         self._register_tool("wait_until", "goal-tool-123", runtime_visibility="goal_mode")
 

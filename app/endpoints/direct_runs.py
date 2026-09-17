@@ -424,6 +424,16 @@ async def run_tool_directly(
             resource_name=tool.name,
         ):
             raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")
+        from framework.exceptions import ToolExecutionError
+        from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
+
+        try:
+            require_tool_runtime_enabled(tool.name)
+        except ToolExecutionError as exc:
+            raise HTTPException(
+                status_code=403,
+                detail={"error_type": exc.error_type, "message": exc.message, "retryable": False},
+            ) from exc
         _reject_direct_tool_non_blocking(request)
         try:
             require_tool_runtime_policy(

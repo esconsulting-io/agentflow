@@ -799,3 +799,19 @@ Startup emits a one-line summary log:
 ```
 
 Any `agent=[...]` target that doesn't match a registered agent surfaces as a `[validation]` WARN with a did-you-mean suggestion. Invalid descriptor content roots fail extension loading before discovery. Invalid configured `AGENTFLOW_BASE_CONTENT_PATHS` entries fail fast because base content defines the installation baseline.
+
+
+### Installation-wide tool restrictions
+
+Register `register_tool_runtime_policy("installation-tools", disabled_tools={"tool_name"})`
+from `framework.extensions` in the extension registration callback to prevent exact tool names
+from being offered to models or executed throughout that installation. Policies are additive;
+an assignment or request-scoped allow cannot override a disabled tool. Other installations are
+unaffected. Names may refer to tools introduced by a future core release.
+
+The restriction is checked when preparing each model request, before chat dispatch, and at
+`Tool.run`, including queued execution. Cached agents and existing assignments remain subject
+to it. Rejected execution raises a non-retryable `ToolExecutionError` with
+`error_type="TOOL_DISABLED_BY_POLICY"` before tool side effects. No assignment migration is needed.
+This policy does not change catalog visibility, artifact history, or sub-agent availability.
+`register_catalog_exposure_policy` continues to control catalog presentation only.

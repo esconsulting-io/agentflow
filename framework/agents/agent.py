@@ -1399,6 +1399,8 @@ class Agent(PromptMixin, Executable):
         *,
         request_context: RuntimeContext | None,
     ) -> list[dict[str, Any]]:
+        from framework.extensions.contributions import extension_contribution_registry
+
         fixture_set = request_context.eval_fixture_set if request_context is not None else None
         goal_mode_active = request_context is not None and request_context.goal_mode_active
         from framework.execution.scoped_runtime import (
@@ -1416,6 +1418,10 @@ class Agent(PromptMixin, Executable):
                 continue
             tool_name = self.tool_manager.resolve_tool_name(provider_name)
             tool = self.tool_manager.get_tool(tool_name)
+            if (tool is None or tool.role not in (ExecutionType.AGENT, ExecutionType.SUB_AGENT)) and not (
+                extension_contribution_registry.is_tool_runtime_enabled(tool_name)
+            ):
+                continue
             if fixture_set is not None:
                 if tool is None:
                     continue
