@@ -1,7 +1,7 @@
 """Initialize saved tenant funding in the existing financial reconciliation lane."""
 
 from config import settings as config
-from framework.budget.deployment_activation import inspect_tenant_activation
+from framework.budget.deployment_activation import inspect_tenant_activation, retire_rejected_activation_deliveries
 from framework.budget.funder_authority import FunderRedisAuthority
 from framework.budget.funder_cutover import cutover_funder
 from framework.budget.funder_delivery import SessionFactory, require_tenant
@@ -18,7 +18,8 @@ async def reconcile_missing_tenant_budget(sessions: SessionFactory, authority: F
 
     An existing authority belongs to normal reconciliation, including interrupted
     enrollment. No provider call, policy creation, cap reset or outbox replay is
-    performed here. One rebuild page bounds the first run; later runs resume it.
+    performed here. Proven rejected receipts are archived before inspection.
+    One rebuild page bounds the first run; later runs resume it.
     """
     tenant = get_current_tenant()
     require_tenant(tenant)
@@ -34,6 +35,7 @@ async def reconcile_missing_tenant_budget(sessions: SessionFactory, authority: F
         tenant_name=tenant,
         scope_path=None,
     )
+    await retire_rejected_activation_deliveries(sessions, context=context)
     fence, inventory = await inspect_tenant_activation(
         sessions, environment=config.settings.ENVIRONMENT, context=context
     )

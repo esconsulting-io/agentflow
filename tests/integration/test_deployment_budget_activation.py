@@ -15,6 +15,113 @@ from tests.integration.test_funder_cutover import cutover_stack, historical_even
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
+@pytest.mark.parametrize("entrypoint", ["deployment", "worker"])
+async def test_activation_retires_only_proven_rejected_delivery_and_is_repeatable(monkeypatch, entrypoint):
+    from config import settings as config
+    from framework.billing.attempt_evidence import transition_attempt_in_session
+    from framework.budget import funder_enrollment
+    from framework.budget.deployment_activation import activate_tenant_budget, inspect_tenant_activation
+    from framework.services.outbox_service import enqueue_outbox_in_session
+    from tests.integration.test_funder_admission import prepared
+    from tests.integration.test_rejected_admission_usage import install_archive, synthetic_payload
+
+    monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
+    async with cutover_stack(monkeypatch) as (sessions, database, _, _, authority):
+        await install_archive(database)
+        context = tenant_budget_context("es268-disposable")
+        attempt = await prepared(context, dispatchable=False)
+        payload = synthetic_payload(attempt, error_type="BudgetLimitReached")
+        async with sessions() as session:
+            await transition_attempt_in_session(
+                session,
+                attempt_id=attempt.attempt_id,
+                tenant_id=attempt.tenant_id,
+                usage_event_key=attempt.usage_event_key,
+                phase="rejected",
+                payload={"reason": "admission_did_not_authorize_dispatch"},
+            )
+            await enqueue_outbox_in_session(session, "record_llm_usage", payload)
+            await session.execute(sa.text("UPDATE persistence_outbox SET attempts=1,next_retry_at='infinity'"))
+            await session.commit()
+        # Inspection stays read-only. Mutation belongs to deployment/worker recovery.
+        with pytest.raises(AuthorityUnavailable, match="Pending tenant accounting"):
+            await inspect_tenant_activation(sessions, environment="test", context=context)
+
+        async def resolve(**kwargs):
+            return context
+
+        monkeypatch.setattr(funder_enrollment, "resolve_budget_primary_context", resolve)
+
+        async def activate():
+            if entrypoint == "worker":
+                return await funder_enrollment.reconcile_missing_tenant_budget(sessions, authority)
+            return await activate_tenant_budget(
+                sessions, authority, environment="test", writers_quiesced=True, actor="qa", context=context
+            )
+
+        await activate()
+        await activate()
+        async with sessions() as session:
+            assert await session.scalar(sa.text("SELECT count(*) FROM persistence_outbox")) == 0
+            assert await session.scalar(sa.text("SELECT payload FROM rejected_admission_usage_archive")) == payload
+            assert await session.scalar(sa.text("SELECT count(*) FROM llm_usage_events")) == 0
+            assert await session.scalar(sa.text("SELECT status FROM funder_authorities")) == "active"
+            assert await session.scalar(sa.text("SELECT count(*) FROM funder_rebuild_runs")) == 1
+        fence, _ = await inspect_tenant_activation(sessions, environment="test", context=context)
+        state = await authority.read(fence)
+        assert state.settled_usd == 0
+        assert state.reserved_usd == 0
+        keys = [key async for key in authority.redis.scan_iter(match=f"{fence.prefix}:*")]
+        if keys:
+            await authority.redis.delete(*keys)
+
+
+@pytest.mark.parametrize("failure", ["tokens", "archive_rollback"])
+async def test_activation_retirement_preserves_uncertain_or_uncommitted_deliveries(monkeypatch, failure):
+    from framework.billing.attempt_evidence import transition_attempt_in_session
+    from framework.budget import deployment_activation
+    from framework.services.outbox_service import enqueue_outbox_in_session
+    from tests.integration.test_funder_admission import prepared
+    from tests.integration.test_rejected_admission_usage import install_archive, synthetic_payload
+
+    async with cutover_stack(monkeypatch) as (sessions, database, _, _, _):
+        await install_archive(database)
+        context = tenant_budget_context("es268-disposable")
+        attempt = await prepared(context, dispatchable=False)
+        payload = synthetic_payload(
+            attempt, error_type="BudgetLimitReached", **({"input_tokens": 1} if failure == "tokens" else {})
+        )
+        async with sessions() as session:
+            await transition_attempt_in_session(
+                session,
+                attempt_id=attempt.attempt_id,
+                tenant_id=attempt.tenant_id,
+                usage_event_key=attempt.usage_event_key,
+                phase="rejected",
+                payload={"reason": "admission_did_not_authorize_dispatch"},
+            )
+            await enqueue_outbox_in_session(session, "record_llm_usage", payload)
+            await session.commit()
+        if failure == "archive_rollback":
+            original = deployment_activation.archive_rejected_admission_usage
+
+            async def fail_after_archive(*args):
+                assert await original(*args)
+                raise RuntimeError("injected rollback")
+
+            monkeypatch.setattr(deployment_activation, "archive_rejected_admission_usage", fail_after_archive)
+            with pytest.raises(RuntimeError, match="injected rollback"):
+                await deployment_activation.retire_rejected_activation_deliveries(sessions, context=context)
+        else:
+            assert await deployment_activation.retire_rejected_activation_deliveries(sessions, context=context) == 0
+        async with sessions() as session:
+            assert await session.scalar(sa.text("SELECT count(*) FROM persistence_outbox")) == 1
+            assert await session.scalar(sa.text("SELECT count(*) FROM rejected_admission_usage_archive")) == 0
+            assert await session.scalar(sa.text("SELECT count(*) FROM llm_usage_events")) == 0
+        with pytest.raises(AuthorityUnavailable, match="Pending tenant accounting"):
+            await deployment_activation.inspect_tenant_activation(sessions, environment="test", context=context)
+
+
 async def test_deployment_recovery_role_provisioning_is_idempotent(monkeypatch):
     from framework.budget.deployment_activation import provision_deployment_recovery_role
 
