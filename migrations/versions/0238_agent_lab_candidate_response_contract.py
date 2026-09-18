@@ -74,6 +74,12 @@ def _assert_upgrade_shape() -> None:
                     HAVING count(*) > 1
                )
                OR EXISTS (
+                    SELECT lane.value->>'conversation_id'
+                    FROM jsonb_array_elements(lanes) AS lane(value)
+                    GROUP BY lane.value->>'conversation_id'
+                    HAVING count(*) > 1
+               )
+               OR EXISTS (
                     SELECT 1
                     FROM jsonb_array_elements(candidates) AS candidate(value)
                     WHERE NOT EXISTS (
