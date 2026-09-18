@@ -2992,6 +2992,37 @@ async def test_internal_eval_chat_skips_title_and_memory_side_effects(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_internal_eval_chat_rejects_existing_user_conversation(monkeypatch):
+    """An eval continuation cannot append to an ordinary user conversation."""
+    from app.endpoints import execution as exec_mod
+
+    _patch_common_chat_dependencies(
+        monkeypatch,
+        exec_mod,
+        lock_acquired=True,
+        ensure_conversation_result=exec_mod.ConversationResolveResult(
+            was_created=False,
+            conversation=SimpleNamespace(
+                id="conv-lock",
+                agent_id="AnyAgent",
+                origin_type="user_chat",
+                title=None,
+                metadata={},
+            ),
+        ),
+    )
+
+    with pytest.raises(HTTPException, match="eval-owned conversation"):
+        await exec_mod._chat_with_agent_impl(
+            request=_build_request(exec_mod, stream=False),
+            id="AnyAgent",
+            current_user=TEST_USER,
+            credentials=None,
+            eval_attempt_id=str(uuid4()),
+        )
+
+
+@pytest.mark.asyncio
 async def test_workflow_chat_non_stream_titles_at_kickoff_not_completion(monkeypatch):
     """Live workflow-chat contract: the title task is scheduled when the
     kickoff turn starts, not when the blocking non-stream run finishes — the

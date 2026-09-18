@@ -2737,6 +2737,15 @@ async def _chat_with_agent_impl(
         stamp_preflight("resolve_conversation", step_at)
         is_new_conversation = resolve_result.was_created
         conversation = resolve_result.conversation
+        if (
+            eval_attempt_id is not None
+            and not is_new_conversation
+            and getattr(conversation, "origin_type", None) != EVAL_ATTEMPT_ORIGIN_TYPE
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Internal eval turns require an eval-owned conversation.",
+            )
         conversation_id = conversation.id
         previous_agent_id = getattr(conversation, "agent_id", None)
         root_agent_switch_requested = (
