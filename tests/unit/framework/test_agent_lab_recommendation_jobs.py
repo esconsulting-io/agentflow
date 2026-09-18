@@ -1,7 +1,7 @@
 """Regression coverage for recommendation queue terminal states."""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -86,42 +86,6 @@ async def test_recommendation_failure_publishes_safe_provider_error(monkeypatch)
         "provider credentials unavailable",
     )
     mark_failed.assert_awaited_once_with(ownership, "provider credentials unavailable")
-
-
-@pytest.mark.asyncio
-async def test_legacy_recommendation_job_completes_without_writing_session_state(monkeypatch):
-    ownership = SimpleNamespace(job_id="job-1")
-    mark_completed = AsyncMock()
-    remove_evidence = AsyncMock()
-    update_auto = AsyncMock()
-    monkeypatch.setattr(jobs, "mark_processing", AsyncMock(return_value=ownership))
-    monkeypatch.setattr(jobs, "mark_completed", mark_completed)
-    monkeypatch.setattr(jobs, "remove_agent_lab_recommendation_evidence", remove_evidence)
-    monkeypatch.setattr(jobs, "agent_lab_auto_state", Mock(side_effect=AssertionError("legacy state was read")))
-    monkeypatch.setattr(jobs, "update_agent_lab_auto_state", update_auto)
-    monkeypatch.setattr(
-        jobs.ConversationService,
-        "get_conversation",
-        AsyncMock(
-            return_value=SimpleNamespace(
-                metadata={"agent_lab": {"record_type": "session", "targets": [], "lanes": []}},
-            )
-        ),
-    )
-
-    await jobs.process_agent_lab_recommendation_job(
-        job_id="job-1",
-        request_payload={
-            "session_id": "lab-session",
-            "attempt_id": "attempt-1",
-            "evidence_part_id": "evidence-1",
-        },
-        tenant_id="tenant-1",
-    )
-
-    mark_completed.assert_awaited_once_with(ownership)
-    remove_evidence.assert_awaited_once_with("lab-session", "evidence-1", "job-1")
-    update_auto.assert_not_awaited()
 
 
 @pytest.mark.asyncio

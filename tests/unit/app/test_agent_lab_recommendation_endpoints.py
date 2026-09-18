@@ -21,7 +21,16 @@ def _session_with_seed() -> ConversationData:
         origin_type="agent_lab",
         metadata={
             "agent_lab": {
-                "record_type": "session",
+                "candidates": [
+                    {
+                        "id": "agent-1",
+                        "kind": "agent",
+                        "agent_id": "agent-1",
+                        "name": "Test Agent",
+                        "display_name": "Test Agent",
+                        "conversation_id": "agent-1-conversation",
+                    }
+                ],
                 "source_seed": {
                     "source_conversation_id": "source-conversation",
                     "source_assistant_part_id": "assistant-candidate",

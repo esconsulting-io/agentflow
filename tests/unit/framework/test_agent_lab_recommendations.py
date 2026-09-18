@@ -227,16 +227,6 @@ async def test_recommendations_use_tenant_reflection_model_and_strict_json(monke
 
 
 @pytest.mark.asyncio
-async def test_auto_state_update_rejects_legacy_target_sessions() -> None:
-    conversation = SimpleNamespace(
-        metadata={AGENT_LAB_METADATA_KEY: {"record_type": "session", "targets": [], "lanes": []}},
-    )
-
-    with pytest.raises(ValueError, match="legacy target format"):
-        await update_agent_lab_auto_state(conversation, AgentLabAutoState.model_validate({}))
-
-
-@pytest.mark.asyncio
 async def test_auto_state_compare_and_swap_uses_the_stored_snapshot(monkeypatch) -> None:
     raw_auto = {
         "mode": "auto",
