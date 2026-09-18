@@ -1,0 +1,10 @@
+{
+  "id": "demo",
+  "initial_state": {
+    "wiki_pages": {
+      "projects/launch.md": {
+        "content": "# Launch checklist\n\n- Finalize release notes\n- Run accessibility smoke test\n- Publish customer announcement"
+      }
+    }
+  }
+}

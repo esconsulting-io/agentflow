@@ -148,6 +148,32 @@ async def test_resolve_eval_auth_user_mode_uses_bearer_token() -> None:
 
 
 @pytest.mark.asyncio
+async def test_resolve_eval_auth_dev_bypass_uses_internal_eval_route_without_credentials() -> None:
+    client = AsyncMock()
+    client.post = AsyncMock()
+
+    auth = await eval_run._resolve_eval_auth(client, _args(auth_mode="dev-bypass"))
+
+    assert auth == eval_run.EvalRequestAuth(mode="dev-bypass")
+    context = eval_run._auth_context_from_eval_auth(auth)
+    assert context.endpoint_prefix == "/internal/evals"
+    assert context.headers == {}
+    client.post.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_check_graphql_skips_only_for_local_dev_bypass(monkeypatch, capsys) -> None:
+    monkeypatch.delenv("GRAPHQL_DEFAULT_URL", raising=False)
+    monkeypatch.delenv("TASKS_GRAPHQL_URL", raising=False)
+
+    assert await eval_run._check_graphql(eval_run.EvalRequestAuth(mode="dev-bypass")) is True
+    assert "not checked in local dev-bypass mode" in capsys.readouterr().out
+
+    assert await eval_run._check_graphql(eval_run.EvalRequestAuth(mode="none")) is False
+    assert "GRAPHQL_DEFAULT_URL not set" in capsys.readouterr().out
+
+
+@pytest.mark.asyncio
 async def test_resolve_eval_auth_explicit_m2m_requires_complete_config(monkeypatch) -> None:
     for key in (
         "EVAL_M2M_TOKEN",
@@ -1094,9 +1120,12 @@ async def test_replay_turn_maps_terminal_outcome_to_eval_status(
         async def aiter_lines(self):
             yield f"data: {json.dumps(end_event)}"
 
+    request: dict[str, object] = {}
+
     class _FakeClient:
         @asynccontextmanager
-        async def stream(self, *_args, **_kwargs):
+        async def stream(self, *_args, **kwargs):
+            request.update(kwargs)
             yield _FakeStreamResponse()
 
     auth = eval_run.AuthContext(mode="none", endpoint_prefix="/api/v1/agents", headers={})
@@ -1120,6 +1149,7 @@ async def test_replay_turn_maps_terminal_outcome_to_eval_status(
     assert result.status == expected_status
     assert result.error == expected_error
     assert result.response == ""
+    assert "debug" not in request["json"]
 
 
 @pytest.mark.asyncio

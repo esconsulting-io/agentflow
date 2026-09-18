@@ -109,6 +109,7 @@ from framework.context.tool_context import (
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
+    EVAL_ATTEMPT_ORIGIN_TYPE,
     ConversationData,
     compare_variant_group,
     conversation_access_satisfies,
@@ -398,12 +399,19 @@ def _conversation_creation_payload_from_request(
     default_origin_type: str,
     default_surface: str | None = None,
     extra_metadata: dict[str, Any] | None = None,
+    origin_override: tuple[str, str, dict[str, Any] | None] | None = None,
 ) -> tuple[dict[str, Any], str, str | None, dict[str, Any] | None, list[dict[str, Any]], list[dict[str, Any]] | None]:
-    origin_type, origin_id, origin_metadata = _conversation_origin_from_request(
-        request,
-        default_origin_type=default_origin_type,
-        default_surface=default_surface,
-    )
+    if origin_override is None:
+        origin_type, origin_id, origin_metadata = _conversation_origin_from_request(
+            request,
+            default_origin_type=default_origin_type,
+            default_surface=default_surface,
+        )
+    else:
+        origin_type, origin_id, origin_metadata = origin_override
+        origin_metadata = dict(origin_metadata or {})
+        if default_surface and "surface" not in origin_metadata:
+            origin_metadata["surface"] = default_surface
     metadata: dict[str, Any] = {
         "auto_created": True,
         "first_message_at": datetime.now(timezone.utc).isoformat(),
@@ -2553,6 +2561,7 @@ async def _chat_with_agent_impl(
     machine_scope_overrides: tuple[str, ...] | None = None,
     eval_fixture_set: str | None = None,
     eval_guardrails_enabled: bool | None = None,
+    eval_attempt_id: str | None = None,
     allow_root_agent_switch: bool = False,
     request_started_at: float | None = None,
 ) -> Any:
@@ -2681,6 +2690,18 @@ async def _chat_with_agent_impl(
             request,
             default_origin_type="user_chat",
             default_surface="playground",
+            origin_override=(
+                (
+                    EVAL_ATTEMPT_ORIGIN_TYPE,
+                    eval_attempt_id,
+                    {
+                        "surface": "internal_eval",
+                        **({"fixture_set": eval_fixture_set} if eval_fixture_set is not None else {}),
+                    },
+                )
+                if eval_attempt_id is not None
+                else None
+            ),
         )
         tool_preflight = _ToolPreflightState()
         # A fresh thread cannot have a goal, so reject invalid tool controls before creating it.

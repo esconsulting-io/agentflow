@@ -5,7 +5,7 @@ from collections.abc import Awaitable
 from typing import TypeVar
 
 from framework.cancellation import OperationCancelled
-from framework.database.base import ConversationRecallMatch
+from framework.database.base import EVAL_ATTEMPT_ORIGIN_TYPE, ConversationRecallMatch
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.recall import ArchivalRecallMatch
 from framework.models.memory_policy import MemoryPolicy
@@ -119,7 +119,7 @@ async def auto_recall_conversations(
             agent_id=agent_id,
             limit=memory_policy.conversation_limit + CONVERSATION_RECALL_OVERFETCH_BUFFER,
             min_score=memory_policy.min_score,
-            exclude_origin_type=SYSTEM_CHAT_ORIGIN_TYPE,
+            exclude_origin_type=f"{SYSTEM_CHAT_ORIGIN_TYPE},{EVAL_ATTEMPT_ORIGIN_TYPE}",
             exclude_conversation_id=exclude_conversation_id,
         )
         return matches if matches else None

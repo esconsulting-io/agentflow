@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -86,6 +87,7 @@ def test_internal_eval_chat_allows_machine_principal(monkeypatch):
     assert kwargs["id"] == "agent-123"
     assert kwargs["current_user"].principal_type == "machine"
     assert kwargs["eval_fixture_set"] is None
+    assert UUID(kwargs["eval_attempt_id"]).version == 4
 
 
 def test_internal_eval_chat_accepts_core_fixture_header(monkeypatch):

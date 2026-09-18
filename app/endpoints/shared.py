@@ -56,6 +56,7 @@ from framework.database.base import (
     CONVERSATION_ORIGIN_TYPE_MAX_CHARS,
     CONVERSATION_ORIGIN_TYPES,
     CONVERSATION_RUN_TERMINAL_STATUSES,
+    EVAL_ATTEMPT_ORIGIN_TYPE,
     ConversationPartData,
     validate_conversation_grant_values,
 )
@@ -1291,6 +1292,8 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     def validate_origin_type(cls, v: str | None):
         if v is not None and v not in CONVERSATION_ORIGIN_TYPES:
             raise ValueError(f"'origin_type' must be one of: {', '.join(sorted(CONVERSATION_ORIGIN_TYPES))}")
+        if v == EVAL_ATTEMPT_ORIGIN_TYPE:
+            raise ValueError("'eval_attempt' origin is reserved for internal evals.")
         return v
 
     @field_validator("origin_metadata")
@@ -1476,6 +1479,8 @@ class ToolCallRequest(BaseModel):
     def validate_origin_type(cls, v: str | None):
         if v is not None and v not in CONVERSATION_ORIGIN_TYPES:
             raise ValueError(f"'origin_type' must be one of: {', '.join(sorted(CONVERSATION_ORIGIN_TYPES))}")
+        if v == EVAL_ATTEMPT_ORIGIN_TYPE:
+            raise ValueError("'eval_attempt' origin is reserved for internal evals.")
         return v
 
     @field_validator("origin_metadata")

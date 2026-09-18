@@ -21,6 +21,10 @@ from framework.budget.context import BudgetContext
 
 PrincipalKind = Literal["human", "service", "system"]
 
+LOCAL_DEV_PROVIDER = "agentflow-dev"
+LOCAL_DEV_ISSUER = "agentflow://local-development"
+DEFAULT_LOCAL_DEV_SUBJECT = "dev|local-dev-user"
+
 
 def _optional_profile_text(value: object) -> str | None:
     if not isinstance(value, str):
@@ -114,6 +118,16 @@ class PrincipalRef(BaseModel):
             subject=self.subject,
             kind=self.kind,
         )
+
+
+def local_dev_principal_ref(*, subject: str = DEFAULT_LOCAL_DEV_SUBJECT) -> PrincipalRef:
+    """Return the principal used by the local development auth bypass."""
+    return PrincipalRef(
+        provider=LOCAL_DEV_PROVIDER,
+        issuer=LOCAL_DEV_ISSUER,
+        subject=subject,
+        kind="human",
+    )
 
 
 class DelegatedActor(BaseModel):

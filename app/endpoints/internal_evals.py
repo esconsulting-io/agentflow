@@ -1,6 +1,7 @@
 """Internal eval endpoints for agent chat and agent listing."""
 
 from typing import Any
+from uuid import uuid4
 
 from fastapi import Depends, Header, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials
@@ -110,6 +111,7 @@ async def chat_with_agent_internal(
         machine_scope_overrides=(MACHINE_EVAL_CHAT_SCOPE,),
         eval_fixture_set=fixture_set,
         eval_guardrails_enabled=eval_guardrails_enabled_from_header(eval_guardrails, fixture_set=fixture_set),
+        eval_attempt_id=str(uuid4()),
         request_started_at=(
             http_request.scope.get(REQUEST_RECEIVED_AT_SCOPE_KEY) if http_request is not None else None
         ),

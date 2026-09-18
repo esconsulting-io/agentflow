@@ -536,7 +536,7 @@ def test_list_all_conversations_returns_paginated_results():
         feedback=None,
         origin_type=None,
         context_ref_filter=None,
-        exclude_origin_type=None,
+        exclude_origin_type="eval_attempt",
         attention_status="needs_review",
         attention_user_id=canonical_test_user_id("auth0|user_test"),
         access_level=None,
@@ -550,7 +550,7 @@ def test_list_all_conversations_returns_paginated_results():
         feedback=None,
         origin_type=None,
         context_ref_filter=None,
-        exclude_origin_type=None,
+        exclude_origin_type="eval_attempt",
         attention_status="needs_review",
         attention_user_id=canonical_test_user_id("auth0|user_test"),
         access_level=None,
@@ -963,7 +963,7 @@ def test_search_conversations_returns_trimmed_query_text():
         "renewal",
         limit=5,
         user_id=canonical_test_user_id("auth0|user_test"),
-        exclude_origin_type=None,
+        exclude_origin_type="eval_attempt",
         attention_user_id=canonical_test_user_id("auth0|user_test"),
     )
 

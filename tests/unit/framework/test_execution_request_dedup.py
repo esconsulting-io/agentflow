@@ -6,6 +6,7 @@ import logging
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock, call
+from uuid import uuid4
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -2951,6 +2952,42 @@ async def test_workflow_chat_origin_titles_but_skips_memory_by_default(monkeypat
         "generate conversation title",
         "in-progress non-stream chat execution conv-lock",
     ]
+    schedule_memory_mock.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_internal_eval_chat_skips_title_and_memory_side_effects(monkeypatch):
+    """Eval conversations stay headless and never seed ordinary user memory."""
+    from app.endpoints import execution as exec_mod
+
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    _patch_automated_in_progress_response(monkeypatch, exec_mod)
+    scheduled: list[str] = []
+
+    def _capture_fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
+        scheduled.append(description)
+        coro.close()
+        return None
+
+    schedule_memory_mock = Mock()
+    monkeypatch.setattr(exec_mod, "fire_and_forget", _capture_fire_and_forget)
+    monkeypatch.setattr(exec_mod, "schedule_memory_creation", schedule_memory_mock)
+
+    response = await exec_mod._chat_with_agent_impl(
+        request=_build_request(exec_mod, stream=False),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+        eval_attempt_id=str(uuid4()),
+    )
+
+    _assert_non_stream_response(
+        response,
+        conversation_id="conv-lock",
+        message_id="msg-lock",
+        run_status="running",
+    )
+    assert scheduled == ["in-progress non-stream chat execution conv-lock"]
     schedule_memory_mock.assert_not_called()
 
 

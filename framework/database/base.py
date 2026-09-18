@@ -126,6 +126,7 @@ class ConversationInboxCountsData(TypedDict):
 
 SLACK_THREAD_ORIGIN_TYPE = "slack_thread"
 AGENT_LAB_ORIGIN_TYPE = "agent_lab"
+EVAL_ATTEMPT_ORIGIN_TYPE = "eval_attempt"
 WORKFLOW_CHAT_ORIGIN_TYPE = "workflow_chat"
 CONVERSATION_ORIGIN_TYPES = frozenset(
     {
@@ -136,6 +137,7 @@ CONVERSATION_ORIGIN_TYPES = frozenset(
         "direct_tool_chat",
         "direct_sub_agent_chat",
         AGENT_LAB_ORIGIN_TYPE,
+        EVAL_ATTEMPT_ORIGIN_TYPE,
         SLACK_THREAD_ORIGIN_TYPE,
     }
 )
@@ -147,6 +149,7 @@ ConversationOriginType: TypeAlias = Literal[
     "direct_tool_chat",
     "direct_sub_agent_chat",
     "agent_lab",
+    "eval_attempt",
     "slack_thread",
 ]
 # Origin types whose conversations are surfaced to a human in the chat UI and

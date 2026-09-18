@@ -25,10 +25,12 @@ from framework.context.tool_context import set_auth_principal, set_tenant_contex
 from framework.database.connection import set_current_tenant, validate_tenant_name
 from framework.execution.scoped_runtime import validate_runtime_effective_config
 from framework.identity.principal import (
+    DEFAULT_LOCAL_DEV_SUBJECT,
     AuthenticatedPrincipal,
     DelegatedActor,
     PrincipalRef,
     extract_standard_profile_name,
+    local_dev_principal_ref,
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import AuthPrincipal
@@ -1565,7 +1567,7 @@ async def _get_dev_user(request: Request | None = None) -> AuthenticatedPrincipa
     principal's display name and email.
     """
     tenant_name = os.environ.get("DEV_TENANT_NAME")
-    user_id = "dev|local-dev-user"
+    user_id = DEFAULT_LOCAL_DEV_SUBJECT
     if request is not None and local_development_features_enabled():
         requested_tenant = request.headers.get(SNC_TENANT_HEADER)
         if requested_tenant is not None:
@@ -1580,12 +1582,7 @@ async def _get_dev_user(request: Request | None = None) -> AuthenticatedPrincipa
         )
     return await _bind_principal_with_budget_identity(
         AuthenticatedPrincipal(
-            identity=PrincipalRef(
-                provider="agentflow-dev",
-                issuer="agentflow://local-development",
-                subject=user_id,
-                kind="human",
-            ),
+            identity=local_dev_principal_ref(subject=user_id),
             email=os.environ.get("DEV_USER_EMAIL", "dev@localhost"),
             tenant_name=tenant_name,
             name=os.environ.get("DEV_USER_NAME", "Dev User"),

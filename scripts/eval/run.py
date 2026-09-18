@@ -25,6 +25,12 @@ Usage:
         --output tmp/evals/demo_smoke.tsv
 
     uv run python -m scripts.eval.run \
+        --dataset-file eval_datasets/local/demo_smoke.json \
+        --scenario-id wiki_launch_checklist \
+        --auth-mode dev-bypass \
+        --output tmp/evals/demo_smoke-dev-bypass.tsv
+
+    uv run python -m scripts.eval.run \
         --dataset-file eval_datasets/local/core_100.json \
         --fixture-set core \
         --concurrency 4 \
@@ -392,6 +398,9 @@ async def _resolve_eval_auth(client: httpx.AsyncClient, args: argparse.Namespace
     m2m_config = _m2m_config_from_args(args)
     mode = _resolve_requested_auth_mode(args, m2m_config)
 
+    if mode == "dev-bypass":
+        return EvalRequestAuth(mode="dev-bypass")
+
     if mode == "none":
         return EvalRequestAuth(mode="none")
 
@@ -475,7 +484,7 @@ def _build_request_headers(auth: EvalRequestAuth, *, content_type: str | None = 
 
 
 def _auth_context_from_eval_auth(auth: EvalRequestAuth) -> AuthContext:
-    endpoint_prefix = "/internal/evals" if auth.mode == "m2m" else "/api/v1/agent"
+    endpoint_prefix = "/internal/evals" if auth.mode in {"m2m", "dev-bypass"} else "/api/v1/agent"
     headers = _build_request_headers(auth, content_type=None)
     return AuthContext(
         mode=auth.mode,
@@ -679,6 +688,9 @@ async def _wait_for_server(
 
 async def _check_graphql(auth: EvalRequestAuth) -> bool:
     """Verify the GraphQL API is reachable and the bearer token is valid when required."""
+    if auth.mode == "dev-bypass":
+        print(f"  {_WARN} GraphQL API: not checked in local dev-bypass mode")
+        return True
     if auth.mode == "m2m" and not os.getenv("INTERNAL_API_TOKEN"):
         print(f"  {_PASS} GraphQL API: skipped in m2m mode (server-side credentials expected)")
         return True
@@ -1258,9 +1270,6 @@ async def _replay_turn(
         "message_id": message_id,
         "stream": True,
         "verbose": True,
-        # Eval runs are trace investigations, so persist the exact AgentFlow
-        # request payload even when the provider returns an error or empty turn.
-        "debug": True,
     }
     normalized_timezone = client_timezone.strip() if isinstance(client_timezone, str) else ""
     if normalized_timezone:
@@ -2104,9 +2113,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--auth-mode",
-        choices=["auto", "none", "user", "m2m"],
+        choices=["auto", "none", "user", "m2m", "dev-bypass"],
         default=DEFAULT_AUTH_MODE,
-        help="Auth mode for eval replay",
+        help="Auth mode for eval replay; dev-bypass targets /internal/evals on a local DEV_AUTH_BYPASS server",
     )
     parser.add_argument("--auth-token", default=None, help="Bearer token for user-auth replay or pre-minted M2M token")
     parser.add_argument("--m2m-tenant", default=None, help=f"Tenant header value for M2M mode ({SNC_TENANT_HEADER})")
@@ -2270,6 +2279,8 @@ async def main():
             print(f"Auth: m2m tenant={eval_auth.tenant} user={eval_auth.user_id}")
         elif eval_auth.mode == "user":
             print("Auth: user bearer token")
+        elif eval_auth.mode == "dev-bypass":
+            print("Auth: dev-bypass (requires DEV_AUTH_BYPASS on the local server)")
         else:
             print("Auth: none (requires DEV_AUTH_BYPASS or public endpoints)")
         print(f"Selection: {args.agent_selection} | Scope: {args.agent_scope} | Roots: {root_names}")
