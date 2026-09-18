@@ -5,9 +5,13 @@ from __future__ import annotations
 import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
+from jsonschema.exceptions import SchemaError
+from jsonschema.validators import validator_for
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator
 
 from framework.artifacts.state_models import ArtifactStreamStatus
+from framework.tools.sandbox.deno_argv import deno_executable_ready
+from framework.tools.sandbox.registration import DenoToolRegistrationError, resolve_deno_tool_registration
 
 _EXPORTED_FUNCTION_RE = re.compile(
     r"\bexport\s+(?:(?:async\s+)?function\s+([a-z][a-z0-9_]*)\s*\(|"
@@ -77,4 +81,46 @@ class ToolDraftState(BaseModel):
     assigned: StrictBool = False
 
 
-__all__ = ["ToolDraftContent", "ToolDraftState"]
+class ToolDraftGenerationError(ValueError):
+    """Safe, user-facing explanation for a generated draft that cannot be reviewed."""
+
+
+def validate_generated_tool_draft(content: dict[str, Any]) -> None:
+    """Check generated output without executing code or registering a tool.
+
+    Deno discovery is blocking; async callers must run this outside the event loop.
+    Editable draft persistence keeps its shape-only contract so users can still save
+    intermediate edits. Generation must additionally satisfy registration.
+    """
+    try:
+        draft = ToolDraftContent.model_validate(content)
+    except ValidationError as exc:
+        raise ToolDraftGenerationError("The generated code or tool details are incomplete or invalid.") from exc
+    try:
+        validator_for(draft.args_schema).check_schema(draft.args_schema)
+    except SchemaError as exc:
+        raise ToolDraftGenerationError("The generated input rules are not a valid JSON Schema.") from exc
+    if not deno_executable_ready():
+        raise ToolDraftGenerationError("The tool validation service is unavailable. Please try again when it recovers.")
+    try:
+        resolve_deno_tool_registration(
+            name=draft.name,
+            description=draft.description,
+            function_code=draft.function_code,
+            sandbox_mode=draft.sandbox_mode,
+            export_name=draft.export_name,
+            args_schema=draft.args_schema,
+        )
+    except DenoToolRegistrationError as exc:
+        # Never expose Deno diagnostics: they can include source code and local paths.
+        if str(exc).startswith("args_schema"):
+            reason = (
+                "The code's parameters do not match its input rules. Each top-level input needs a matching named "
+                "parameter, and required inputs must match required parameters."
+            )
+        else:
+            reason = "The generated code could not pass the JavaScript tool registration checks."
+        raise ToolDraftGenerationError(reason) from exc
+
+
+__all__ = ["ToolDraftContent", "ToolDraftState", "ToolDraftGenerationError", "validate_generated_tool_draft"]

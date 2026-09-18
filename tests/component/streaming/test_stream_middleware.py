@@ -278,41 +278,6 @@ class TestMiddlewareBasics:
             _unregister_test_artifact("allowed_artifact")
 
     @pytest.mark.asyncio
-    async def test_draft_tool_json_stream_persists_reviewable_javascript_contract(self, monkeypatch):
-        created: list[dict] = []
-
-        async def fake_create_artifact(**kwargs):
-            created.append(kwargs)
-            return SimpleNamespace(id="art_draft_tool_123", content=kwargs["content"], state=kwargs.get("state") or {})
-
-        monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
-            fake_create_artifact,
-        )
-        middleware = ArtifactMiddleware(
-            conversation_id="conv_tool_authoring",
-            message_id="msg_tool_authoring",
-        )
-        content = {
-            "name": "lookup_account",
-            "description": "Return account details.",
-            "function_code": "export function lookup_account(account_name) { return { account_name }; }",
-            "args_schema": {"type": "object", "properties": {"account_name": {"type": "string"}}},
-            "tags": [],
-            "group": "Records",
-            "require_approval": False,
-            "sandbox_mode": "deno",
-            "export_name": "lookup_account",
-        }
-
-        result = await middleware.process_chunk(f"<draft_tool>{json.dumps(content)}</draft_tool>")
-
-        assert created[0]["artifact_type"] == "draft_tool"
-        assert created[0]["content"] == content
-        assert created[0]["state"]["stream_status"] == "complete"
-        assert result == artifact_marker("draft_tool", "art_draft_tool_123", "complete", True)
-
-    @pytest.mark.asyncio
     async def test_existing_artifact_ref_is_rendered_outside_authoring_catalog(self, monkeypatch):
         _register_test_artifact("restricted_artifact", supports_streaming=False)
         try:

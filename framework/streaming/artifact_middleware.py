@@ -59,6 +59,7 @@ from framework.streaming.artifact_parsers import (
     get_streaming_artifact_types,
     parse_artifact_xml,
 )
+from framework.tools.draft import ToolDraftGenerationError, validate_generated_tool_draft
 from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
@@ -344,6 +345,7 @@ class ArtifactMiddleware:
                 artifact lifecycle and live-delta plumbing.
         """
         self.conversation_id = conversation_id
+        self._tool_draft_rejected = False
         self.message_id = message_id
         self.expand_cache_refs = expand_cache_refs
         self.allowed_artifact_types = frozenset(allowed_artifact_types) if allowed_artifact_types is not None else None
@@ -500,6 +502,8 @@ class ArtifactMiddleware:
             Processed chunk to emit to frontend. May return empty string
             while buffering tag content.
         """
+        if self._tool_draft_rejected:
+            return ""
         previous_buffer_size = len(self.buffer)
         self.buffer += chunk
 
@@ -1461,6 +1465,22 @@ class ArtifactMiddleware:
                         output = artifact_ref
                     else:
                         output = await self._create_or_update_artifact(tag_xml)
+                except ToolDraftGenerationError as exc:
+                    logger.warning(
+                        "Generated tool draft rejected before presentation",
+                        event="artifact.tool_draft.validation_failed",
+                        data={"conversation_id": self.conversation_id, "message_id": self.message_id},
+                    )
+                    # A rejected draft must not escape through the agent's raw-content
+                    # rescue path, nor be followed by the model's stale readiness claim.
+                    self._tool_draft_rejected = True
+                    self.buffer = ""
+                    self._reset_current_tag_state()
+                    return (
+                        "\n\nI couldn't prepare this tool draft for review. "
+                        f"{exc} Nothing was registered, and any earlier draft is unchanged. "
+                        "Ask me to revise the draft using the agreed inputs and constraints.\n\n"
+                    )
                 except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
                     if isinstance(e, (ArtifactFinalizationError, SQLAlchemyError)):
                         failure_reason = ARTIFACT_PERSISTENCE_FAILURE_REASON
@@ -1762,6 +1782,8 @@ class ArtifactMiddleware:
 
     def _raise_if_parse_error(self, artifact_type: str, content: dict[str, Any]) -> None:
         if isinstance(content, dict) and content.get("parse_error"):
+            if artifact_type == "draft_tool":
+                raise ToolDraftGenerationError("The generated tool details are not valid JSON.")
             raise ValueError(f"Failed to parse {artifact_type} artifact: {content['parse_error']}")
 
     def _normalize_parsed_artifact_content(self, artifact_type: str, content: dict[str, Any]) -> dict[str, Any]:
@@ -2551,6 +2573,9 @@ class ArtifactMiddleware:
         content = parse_artifact_xml(self.tag_type, artifact_xml)
         self._raise_if_parse_error(self.tag_type, content)
         content = self._normalize_parsed_artifact_content(self.tag_type, content)
+
+        if self.tag_type == "draft_tool":
+            await asyncio.to_thread(validate_generated_tool_draft, content)
 
         # Enrich draft-artifact attachments with file metadata + auto-materialize art_id refs.
         if self.tag_type in _ATTACHMENT_CARRIER_TYPES:
