@@ -643,7 +643,7 @@ async def test_replace_candidate_keeps_slot_identity_and_clears_overrides_for_ne
 
 
 @pytest.mark.asyncio
-async def test_remove_candidate_deletes_only_the_candidate_lane_and_preserves_seed_lane(monkeypatch):
+async def test_remove_candidate_deletes_only_the_candidate_and_preserves_seed_response(monkeypatch):
     main = _mutation_candidate("main")
     research = _mutation_candidate("research")
     lanes = [
@@ -658,15 +658,16 @@ async def test_remove_candidate_deletes_only_the_candidate_lane_and_preserves_se
         ]
     )
     parent_updates = []
-    seed_updates = []
     deleted = []
 
     async def fake_update(_session_id, *, metadata):
         parent_updates.append(metadata)
         return conversation.model_copy(update={"metadata": metadata})
 
-    async def fake_replace(_parts, next_lanes):
-        seed_updates.append(next_lanes)
+    async def fake_add_system_event_part(*, part_id, extra_metadata, **_kwargs):
+        assert part_id == message_part.id
+        message_part.extra_metadata = extra_metadata
+        return message_part
 
     monkeypatch.setattr(
         "app.endpoints.agent_lab._require_configurable_agent_lab_session",
@@ -677,7 +678,7 @@ async def test_remove_candidate_deletes_only_the_candidate_lane_and_preserves_se
         "app.endpoints.agent_lab.ConversationService.delete_conversation",
         AsyncMock(side_effect=lambda conversation_id: deleted.append(conversation_id) or True),
     )
-    monkeypatch.setattr("app.endpoints.agent_lab._replace_seeded_message_responses", fake_replace)
+    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", fake_add_system_event_part)
     monkeypatch.setattr("app.endpoints.agent_lab._agent_lab_session_response", AsyncMock(return_value=object()))
 
     await remove_agent_lab_candidate(
@@ -688,7 +689,7 @@ async def test_remove_candidate_deletes_only_the_candidate_lane_and_preserves_se
 
     assert deleted == ["lane-research"]
     assert [candidate["id"] for candidate in parent_updates[0][AGENT_LAB_METADATA_KEY]["candidates"]] == ["main"]
-    assert [lane.candidate_id for lane in seed_updates[0]] == ["main"]
+    assert [response["candidate_id"] for response in message_part.extra_metadata["responses"]] == ["main"]
 
 
 @pytest.mark.asyncio
