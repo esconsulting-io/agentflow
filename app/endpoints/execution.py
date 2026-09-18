@@ -2017,6 +2017,24 @@ async def _resolve_chat_conversation(
     return resolve_result, False
 
 
+def _require_eval_conversation_origin(
+    conversation: Any,
+    *,
+    is_new_conversation: bool,
+    eval_attempt_id: str | None,
+) -> None:
+    if (
+        is_new_conversation
+        or eval_attempt_id is None
+        or getattr(conversation, "origin_type", None) == EVAL_ATTEMPT_ORIGIN_TYPE
+    ):
+        return
+    raise HTTPException(
+        status_code=409,
+        detail="Internal eval turns require an eval-owned conversation.",
+    )
+
+
 def _stamp_preflight_step(timings: dict[str, float], name: str, started_at: float) -> None:
     """Record the duration of one preflight operation."""
     timings[name] = round((time.perf_counter() - started_at) * 1000, 1)
@@ -2737,15 +2755,11 @@ async def _chat_with_agent_impl(
         stamp_preflight("resolve_conversation", step_at)
         is_new_conversation = resolve_result.was_created
         conversation = resolve_result.conversation
-        if (
-            eval_attempt_id is not None
-            and not is_new_conversation
-            and getattr(conversation, "origin_type", None) != EVAL_ATTEMPT_ORIGIN_TYPE
-        ):
-            raise HTTPException(
-                status_code=409,
-                detail="Internal eval turns require an eval-owned conversation.",
-            )
+        _require_eval_conversation_origin(
+            conversation,
+            is_new_conversation=is_new_conversation,
+            eval_attempt_id=eval_attempt_id,
+        )
         conversation_id = conversation.id
         previous_agent_id = getattr(conversation, "agent_id", None)
         root_agent_switch_requested = (
