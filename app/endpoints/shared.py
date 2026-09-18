@@ -1186,7 +1186,7 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     # Opt into detailed debug capture for this turn: phase-trace rows and durable
     # LLM request snapshots (as-sent system prompt + tool schema + params). Off by
     # default so normal traffic persists no debug telemetry; the trace-view
-    # endpoints only have data for debug (or Agent Lab) turns.
+    # endpoints only have data for debug turns.
     debug: StrictBool = False
     mcp_use_user_credential: StrictBool = False
 

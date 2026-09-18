@@ -281,6 +281,29 @@ async def test_completion_phase_covers_chat_payload_handoff_before_assessment(mo
     assert (assessment_start.timestamp - phase_end.timestamp).total_seconds() < 0.005
 
 
+@pytest.mark.asyncio
+async def test_terminal_payload_handoff_does_not_persist_completion_phase_as_failed(monkeypatch):
+    queued_events: list[Event] = []
+    monkeypatch.setattr(
+        "framework.agents.agent.queue_trace_phase_persistence",
+        lambda _context, event: queued_events.append(event),
+    )
+
+    await _run_finish_reason_turn(
+        monkeypatch,
+        _FinishReasonLLMService("stop"),
+        persist_trace_phases=True,
+    )
+
+    completion_events = [
+        event
+        for event in queued_events
+        if event.metadata and event.metadata.additional_data.get("phase_name") == "complete_chat_turn"
+    ]
+    assert len(completion_events) == 1
+    assert completion_events[0].content["success"] is True
+
+
 def test_live_stream_metadata_marks_live_output_without_mutating_base():
     base = EventMetadata(display_name="MainAgent", additional_data={"existing": True})
 

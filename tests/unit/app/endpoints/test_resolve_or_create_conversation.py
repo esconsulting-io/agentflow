@@ -18,10 +18,10 @@ import pytest
 from app.endpoints import chat_configuration_events, execution as execution_module
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.services.agent_lab_conversations import (
-    AGENT_LAB_CHILD_RECORD_TYPE,
+    AGENT_LAB_CANDIDATE_ID_KEY,
+    AGENT_LAB_CANDIDATES_KEY,
+    AGENT_LAB_EXPERIMENT_ID_KEY,
     AGENT_LAB_METADATA_KEY,
-    AGENT_LAB_RECORD_TYPE_KEY,
-    AGENT_LAB_SESSION_RECORD_TYPE,
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -43,9 +43,7 @@ def _conversation(**kwargs: Any) -> SimpleNamespace:
 def _agent_lab_session_metadata() -> dict[str, object]:
     return {
         AGENT_LAB_METADATA_KEY: {
-            AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE,
-            "candidates": [],
-            "lanes": [],
+            AGENT_LAB_CANDIDATES_KEY: [],
         }
     }
 
@@ -1053,7 +1051,7 @@ async def test_agent_lab_continuation_rejects_non_lane_conversation_with_400(mon
         )
 
     assert exc.value.status_code == 400
-    assert exc.value.detail == "Conversation conv_abc12345 is not an Agent Lab lane conversation."
+    assert exc.value.detail == "Conversation conv_abc12345 is not an Agent Lab candidate conversation."
 
 
 @pytest.mark.asyncio
@@ -1080,7 +1078,7 @@ async def test_existing_agent_lab_session_rejects_non_agent_lab_continuation_wit
         )
 
     assert exc.value.status_code == 400
-    assert exc.value.detail == "Conversation conv_abc12345 is not an Agent Lab lane conversation."
+    assert exc.value.detail == "Conversation conv_abc12345 is not an Agent Lab candidate conversation."
 
 
 @pytest.mark.asyncio
@@ -1092,8 +1090,8 @@ async def test_existing_historical_agent_lab_lane_cannot_be_reused_for_execution
         origin_type="agent_lab",
         metadata={
             AGENT_LAB_METADATA_KEY: {
-                AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_CHILD_RECORD_TYPE,
-                "session_id": "lab_parent",
+                AGENT_LAB_EXPERIMENT_ID_KEY: "lab_parent",
+                AGENT_LAB_CANDIDATE_ID_KEY: "candidate-main",
             }
         },
     )

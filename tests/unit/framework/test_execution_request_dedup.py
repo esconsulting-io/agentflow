@@ -597,6 +597,41 @@ def _patch_common_chat_dependencies(
     return try_lock_mock, release_lock_mock
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("request_debug", [False, True])
+async def test_chat_request_debug_is_the_only_trace_capture_gate(monkeypatch, request_debug):
+    from app.endpoints import execution as exec_mod
+
+    fake_agent = _FakeAgent()
+    fake_agent._db_agent_id = "agent-db-id"
+    agent_lab_lane = exec_mod.ConversationResolveResult(
+        was_created=True,
+        conversation=SimpleNamespace(
+            id="conv-lock",
+            agent_id="agent-db-id",
+            origin_type="agent_lab",
+            title=None,
+            metadata={"agent_lab": {"record_type": "lane", "session_id": "lab-session"}},
+        ),
+    )
+    _patch_common_chat_dependencies(
+        monkeypatch,
+        exec_mod,
+        fake_agent=fake_agent,
+        ensure_conversation_result=agent_lab_lane,
+    )
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, debug=request_debug),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
+    assert fake_agent.run_kwargs[0]["persist_trace_phases"] is request_debug
+
+
 def _patch_direct_subagent_lock_dependencies(
     monkeypatch,
     exec_mod,

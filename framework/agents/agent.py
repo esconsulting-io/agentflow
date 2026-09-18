@@ -1773,6 +1773,8 @@ class Agent(PromptMixin, Executable):
                 return None
 
         def _schedule_context_usage_snapshot() -> None:
+            if not context.persist_trace_phases:
+                return
             task = fire_and_forget(
                 _build_context_usage_snapshot(
                     messages=create_response_kwargs["messages"],
@@ -2025,7 +2027,7 @@ class Agent(PromptMixin, Executable):
             _persist_aborted_phase(prepare_stream_phase, exc)
             raise
         open_stream_result = {"attempts": 0}
-        # Debug / agent-lab streams deliver open-window diagnostics live so the
+        # Debug streams deliver open-window diagnostics live so the
         # provider-connect window is not silent. The default path keeps the inline
         # await (those events are filtered at the SSE boundary anyway) and never
         # registers a channel, so it pays no extra cost.
@@ -2623,9 +2625,14 @@ class Agent(PromptMixin, Executable):
                 if processed_buffer and context.persist_trace_phases
                 else None
             )
+            turn_completion_payload_handed_off = False
             try:
                 if turn_completion_phase is not None:
                     yield turn_completion_phase.start_event(), None
+                # Once the terminal payload is yielded, _process_chat_turn owns
+                # completion of this phase. Its aclosing() of this generator is
+                # an intentional handoff, not an aborted chat turn.
+                turn_completion_payload_handed_off = True
                 yield (
                     record_phase.end_event(
                         context,
@@ -2664,7 +2671,8 @@ class Agent(PromptMixin, Executable):
                     queue_trace_phase_persistence(context, turn_completion_end)
                     yield turn_completion_end, None
             except BaseException as exc:
-                _persist_aborted_phase(turn_completion_phase, exc)
+                if not turn_completion_payload_handed_off:
+                    _persist_aborted_phase(turn_completion_phase, exc)
                 raise
 
     def _processed_content_events(

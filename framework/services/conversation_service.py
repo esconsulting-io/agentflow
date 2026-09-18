@@ -53,9 +53,9 @@ from framework.prompts.context_aggregation import (
     extract_turn_input_content,
 )
 from framework.services.agent_lab_conversations import (
+    AGENT_LAB_CANDIDATES_KEY,
+    AGENT_LAB_CONVERSATION_ID_KEY,
     AGENT_LAB_METADATA_KEY,
-    AGENT_LAB_RECORD_TYPE_KEY,
-    AGENT_LAB_SESSION_RECORD_TYPE,
 )
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_naive
@@ -503,7 +503,7 @@ class ConversationService:
         session_metadata: dict[str, Any],
         expected_agent_lab_metadata: dict[str, Any],
         message_id: str,
-        message_lanes: list[dict[str, Any]],
+        message_responses: list[dict[str, Any]],
     ) -> tuple[ConversationData, ConversationData] | None:
         db = await get_database()
         return await db.commit_agent_lab_recommendation_approval(
@@ -517,7 +517,7 @@ class ConversationService:
             session_metadata=session_metadata,
             expected_agent_lab_metadata=expected_agent_lab_metadata,
             message_id=message_id,
-            message_lanes=message_lanes,
+            message_responses=message_responses,
         )
 
     @staticmethod
@@ -694,29 +694,35 @@ class ConversationService:
         )
 
     @staticmethod
-    def _agent_lab_child_conversation_ids(conversation: ConversationData | None) -> list[str]:
+    def _agent_lab_candidate_conversation_ids(conversation: ConversationData | None) -> list[str]:
         if conversation is None or conversation.origin_type != AGENT_LAB_ORIGIN_TYPE:
             return []
         metadata = conversation.metadata if isinstance(conversation.metadata, Mapping) else {}
         payload = metadata.get(AGENT_LAB_METADATA_KEY)
         if not isinstance(payload, Mapping):
             return []
-        if payload.get(AGENT_LAB_RECORD_TYPE_KEY) != AGENT_LAB_SESSION_RECORD_TYPE:
+        if AGENT_LAB_CANDIDATES_KEY not in payload:
             return []
-        raw_lanes = payload.get("lanes")
-        if not isinstance(raw_lanes, Sequence) or isinstance(raw_lanes, (str, bytes)):
-            return []
-        lane_ids: list[str] = []
+        raw_candidates = payload.get(AGENT_LAB_CANDIDATES_KEY)
+        if not isinstance(raw_candidates, list):
+            raise ValueError("Agent Lab experiment candidates metadata must be a list")
+        candidate_conversation_ids: list[str] = []
         seen: set[str] = set()
-        for lane in raw_lanes:
-            if not isinstance(lane, Mapping):
-                continue
-            lane_id = lane.get("conversation_id")
-            if not isinstance(lane_id, str) or not lane_id or lane_id == conversation.id or lane_id in seen:
-                continue
-            seen.add(lane_id)
-            lane_ids.append(lane_id)
-        return lane_ids
+        for candidate in raw_candidates:
+            if not isinstance(candidate, Mapping):
+                raise ValueError("Agent Lab experiment candidate metadata must be an object")
+            candidate_conversation_id = candidate.get(AGENT_LAB_CONVERSATION_ID_KEY)
+            if not isinstance(candidate_conversation_id, str) or not candidate_conversation_id:
+                raise ValueError("Agent Lab experiment candidate conversation_id must be a non-empty string")
+            if candidate_conversation_id == conversation.id:
+                raise ValueError("Agent Lab experiment candidate cannot reference its parent conversation")
+            if candidate_conversation_id in seen:
+                raise ValueError(
+                    f"Agent Lab experiment references candidate conversation '{candidate_conversation_id}' twice"
+                )
+            seen.add(candidate_conversation_id)
+            candidate_conversation_ids.append(candidate_conversation_id)
+        return candidate_conversation_ids
 
     @staticmethod
     async def delete_conversation(conversation_id: str) -> bool:
@@ -727,10 +733,10 @@ class ConversationService:
         db = await get_database()
         conversation = await db.get_conversation(conversation_id)
         result_cache = get_result_cache()
-        for lane_conversation_id in ConversationService._agent_lab_child_conversation_ids(conversation):
-            await result_cache.clear_conversation(lane_conversation_id)
-            await invalidate_history_caches(lane_conversation_id)
-            await db.delete_conversation(lane_conversation_id)
+        for candidate_conversation_id in ConversationService._agent_lab_candidate_conversation_ids(conversation):
+            await result_cache.clear_conversation(candidate_conversation_id)
+            await invalidate_history_caches(candidate_conversation_id)
+            await db.delete_conversation(candidate_conversation_id)
         await result_cache.clear_conversation(conversation_id)
         await invalidate_history_caches(conversation_id)
         return await db.delete_conversation(conversation_id)

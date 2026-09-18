@@ -35,6 +35,7 @@ from framework.guardrails.review import (
 from framework.llm.model_registry import get_model_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
+from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.services.agent_chat_error_classifier import classification_from_error_info
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
@@ -404,6 +405,8 @@ def build_assistant_metadata(
     context_usage = public_context_usage_from_metrics(cm)
     if context_usage is not None:
         result["context_usage"] = context_usage
+    if cm.get(DEBUG_CAPTURE_METRIC_KEY) is True:
+        result[DEBUG_CAPTURE_METRIC_KEY] = True
     reasoning = cm.get("primary_reasoning_effort")
     if reasoning is not None:
         result["reasoning_effort"] = reasoning

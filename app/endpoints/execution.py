@@ -147,7 +147,7 @@ from framework.services.access_control_service import require_conversation_acces
 from framework.services.agent_chat_error_classifier import (
     enrich_error_info,
 )
-from framework.services.agent_lab_conversations import is_agent_lab_child_conversation
+from framework.services.agent_lab_conversations import is_agent_lab_candidate_conversation
 from framework.services.conversation_service import (
     COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR,
     ConversationService,
@@ -703,7 +703,7 @@ async def _require_existing_origin_conversation_access(
         allow_root_agent_switch=allow_root_agent_switch,
     ):
         require_conversation_agent_scope(conversation, agent_id)
-    if is_agent_lab_child_conversation(conversation):
+    if is_agent_lab_candidate_conversation(conversation):
         from app.endpoints.agent_lab import _require_writable_agent_lab_conversation
 
         await _require_writable_agent_lab_conversation(conversation)
@@ -819,12 +819,14 @@ async def _resolve_or_create_conversation(
             require_conversation_agent_scope(existing, agent_id)
         requested_agent_lab_origin = origin_type == AGENT_LAB_ORIGIN_TYPE
         existing_agent_lab_origin = getattr(existing, "origin_type", None) == AGENT_LAB_ORIGIN_TYPE
-        if (requested_agent_lab_origin or existing_agent_lab_origin) and not is_agent_lab_child_conversation(existing):
+        if (requested_agent_lab_origin or existing_agent_lab_origin) and not is_agent_lab_candidate_conversation(
+            existing
+        ):
             raise HTTPException(
                 status_code=400,
-                detail=f"Conversation {requested_conversation_id} is not an Agent Lab lane conversation.",
+                detail=f"Conversation {requested_conversation_id} is not an Agent Lab candidate conversation.",
             )
-        if is_agent_lab_child_conversation(existing):
+        if is_agent_lab_candidate_conversation(existing):
             from app.endpoints.agent_lab import _require_writable_agent_lab_conversation
 
             await _require_writable_agent_lab_conversation(existing)
@@ -2720,11 +2722,11 @@ async def _chat_with_agent_impl(
             not is_new_conversation and allow_root_agent_switch and previous_agent_id != agent_db_id
         )
         # Detailed debug capture (phase-trace rows + durable LLM request
-        # snapshots) is opt-in: only for Agent Lab child lanes or when the
-        # request explicitly asks for it. The same effective flag propagates to
+        # snapshots) is opt-in: only when the request explicitly asks for it.
+        # The same effective flag propagates to
         # the snapshot recorder at the LLM choke point via the request-scoped
         # contextvar, which the detached run + sub-agent tasks inherit.
-        persist_trace_phases = is_agent_lab_child_conversation(conversation) or request.debug
+        persist_trace_phases = request.debug
         request_debug_capture.set(persist_trace_phases)
         tag_span("conversation_id", conversation_id)
         # A just-created conversation cannot already hold this turn's part, so

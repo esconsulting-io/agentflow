@@ -112,9 +112,13 @@ from framework.guardrails.review import (
 )
 from framework.identity.principal import parse_canonical_principal_id
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.observability.tracing import tag_span
 from framework.services.access_control_service import require_conversation_access
-from framework.services.agent_lab_conversations import contains_agent_lab_metadata, is_agent_lab_child_conversation
+from framework.services.agent_lab_conversations import (
+    contains_agent_lab_metadata,
+    is_agent_lab_candidate_conversation,
+)
 from framework.services.conversation_info_service import get_conversation_info
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_stream_signatures import pending_execution_signature
@@ -3605,7 +3609,12 @@ async def get_conversation_context_usage_detail(
     call_id: str = Path(..., description="The assistant execution call ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> ConversationContextUsageDetailResponse:
-    """Return raw Agent Lab context detail for a single assistant response."""
+    """Return raw captured context detail for a single assistant response.
+
+    Agent Lab candidate conversations remain addressable by their ownership
+    contract. Ordinary conversations must prove that the
+    execution was explicitly captured with ``request.debug``.
+    """
     await require_conversation_access(
         conversation_id,
         current_user.user_id,
@@ -3613,10 +3622,11 @@ async def get_conversation_context_usage_detail(
     conversation = await ConversationService.get_conversation(conversation_id)
     if conversation is None:
         raise HTTPException(status_code=404, detail=f"Conversation '{conversation_id}' not found")
-    if not is_agent_lab_child_conversation(conversation):
+    is_agent_lab_candidate = is_agent_lab_candidate_conversation(conversation)
+    if getattr(conversation, "origin_type", None) == AGENT_LAB_ORIGIN_TYPE and not is_agent_lab_candidate:
         raise HTTPException(
             status_code=404,
-            detail=f"Conversation '{conversation_id}' is not an Agent Lab lane",
+            detail=f"Conversation '{conversation_id}' is not an Agent Lab candidate conversation",
         )
 
     db = await get_database()
@@ -3626,6 +3636,11 @@ async def get_conversation_context_usage_detail(
         raise HTTPException(status_code=404, detail=f"Context usage for call {call_id} not found")
 
     custom_metrics = metric.custom_metrics or {}
+    if not is_agent_lab_candidate and custom_metrics.get(DEBUG_CAPTURE_METRIC_KEY) is not True:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Context usage for call {call_id} was not captured in debug mode",
+        )
     summary = public_context_usage_from_metrics(custom_metrics)
     detail = context_usage_detail_from_metrics(custom_metrics)
     if summary is None or detail is None:

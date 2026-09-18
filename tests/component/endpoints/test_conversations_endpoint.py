@@ -37,11 +37,12 @@ from framework.goals.models import (
     GoalRunStatus,
     GoalSnapshot,
 )
+from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.services.agent_lab_conversations import (
-    AGENT_LAB_CHILD_RECORD_TYPE,
+    AGENT_LAB_CANDIDATE_ID_KEY,
+    AGENT_LAB_CANDIDATES_KEY,
+    AGENT_LAB_EXPERIMENT_ID_KEY,
     AGENT_LAB_METADATA_KEY,
-    AGENT_LAB_RECORD_TYPE_KEY,
-    AGENT_LAB_SESSION_RECORD_TYPE,
 )
 from framework.services.conversation_info_service import ConversationInfo
 from framework.services.goal_service import GoalServiceError, GoalVersionConflictError
@@ -53,8 +54,8 @@ pytestmark = [
 ]
 
 
-def _agent_lab_metadata(record_type: str, **payload):
-    return {AGENT_LAB_METADATA_KEY: {AGENT_LAB_RECORD_TYPE_KEY: record_type, **payload}}
+def _agent_lab_metadata(**payload):
+    return {AGENT_LAB_METADATA_KEY: {AGENT_LAB_CANDIDATES_KEY: payload.pop("candidates", []), **payload}}
 
 
 @pytest.fixture(autouse=True)
@@ -1137,7 +1138,7 @@ def test_create_conversation_rejects_agent_lab_origin_metadata_keys():
         "/conversations",
         json={
             "origin_type": "user_chat",
-            "origin_metadata": {AGENT_LAB_METADATA_KEY: {"session_id": "conv_lab", "candidates": [], "lanes": []}},
+            "origin_metadata": {AGENT_LAB_METADATA_KEY: {"session_id": "conv_lab", "candidates": []}},
         },
     )
 
@@ -3322,29 +3323,33 @@ def test_update_conversation_part_feedback_sets_assistant_feedback():
     )
 
 
-def test_update_conversation_part_feedback_rejects_historical_agent_lab_lane():
+def test_update_conversation_part_feedback_rejects_unavailable_agent_lab_candidate():
     app = _build_test_app(_test_user)
     client = TestClient(app)
-    lane_conversation = _make_conversation(
+    candidate_conversation = _make_conversation(
         conversation_id="conv_feedback",
         origin_type="agent_lab",
-        metadata=_agent_lab_metadata(AGENT_LAB_CHILD_RECORD_TYPE, session_id="lab_parent"),
+        metadata={
+            AGENT_LAB_METADATA_KEY: {
+                AGENT_LAB_EXPERIMENT_ID_KEY: "lab_parent",
+                AGENT_LAB_CANDIDATE_ID_KEY: "removed-agent",
+            }
+        },
     )
     session_conversation = _make_conversation(
         conversation_id="lab_parent",
         origin_type="agent_lab",
         metadata=_agent_lab_metadata(
-            AGENT_LAB_SESSION_RECORD_TYPE,
-            targets=[
+            candidates=[
                 {
                     "id": "removed-agent",
                     "kind": "agent",
                     "agent_id": "removed-agent",
                     "name": "RemovedAgent",
                     "display_name": "Removed target",
+                    "conversation_id": "candidate-removed",
                 }
             ],
-            lanes=[],
         ),
     )
     mock_db = AsyncMock()
@@ -3354,7 +3359,7 @@ def test_update_conversation_part_feedback_rejects_historical_agent_lab_lane():
         patch.object(
             conversations.ConversationService,
             "get_conversation",
-            new=AsyncMock(side_effect=[lane_conversation, session_conversation]),
+            new=AsyncMock(side_effect=[candidate_conversation, session_conversation]),
         ),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
         patch(
@@ -4053,7 +4058,12 @@ def test_get_conversation_context_usage_detail_returns_metric_snapshot():
             new=AsyncMock(
                 return_value=_make_conversation(
                     origin_type="agent_lab",
-                    metadata=_agent_lab_metadata(AGENT_LAB_CHILD_RECORD_TYPE, session_id="conv_parent"),
+                    metadata={
+                        AGENT_LAB_METADATA_KEY: {
+                            AGENT_LAB_EXPERIMENT_ID_KEY: "conv_parent",
+                            AGENT_LAB_CANDIDATE_ID_KEY: "candidate-main",
+                        }
+                    },
                 )
             ),
         ) as get_conversation_mock,
@@ -4075,6 +4085,64 @@ def test_get_conversation_context_usage_detail_returns_metric_snapshot():
     assert body["detail"]["categories"][0]["items"][0]["content"] == "Follow the system prompt."
     assert body["detail"]["ordered_items"][0]["id"] == "instructions-1"
     assert body["detail"]["ordered_items"][0]["render_order"] == 0
+
+
+def test_get_conversation_context_usage_detail_returns_debug_captured_regular_chat_snapshot():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    metric = _make_metric(
+        call_id="call_debug_context",
+        custom_metrics={
+            DEBUG_CAPTURE_METRIC_KEY: True,
+            "primary_input_tokens": 3400,
+            "primary_context_window_size": 200_000,
+            CONTEXT_USAGE_SUMMARY_METRIC_KEY: {
+                "version": 1,
+                "context_window_tokens": 200_000,
+                "detail_available": True,
+                "categories": [{"id": "instructions", "label": "System instructions", "tokens": 3400, "item_count": 1}],
+            },
+            CONTEXT_USAGE_DETAIL_METRIC_KEY: {
+                "version": 1,
+                "model": "openai/gpt-5.4",
+                "categories": [
+                    {
+                        "id": "instructions",
+                        "label": "System instructions",
+                        "tokens": 3400,
+                        "items": [
+                            {
+                                "id": "instructions-1",
+                                "label": "System instructions 1",
+                                "source_type": "system_message",
+                                "tokens": 3400,
+                                "content": "Follow the system prompt.",
+                                "metadata": {},
+                                "render_order": 0,
+                            }
+                        ],
+                    }
+                ],
+            },
+        },
+    )
+    mock_db = AsyncMock()
+    mock_db.get_execution_metrics = AsyncMock(return_value=[metric])
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(origin_type="user_chat")),
+        ),
+        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+    ):
+        response = client.get("/conversations/conv_1/context-usage/call_debug_context")
+
+    assert response.status_code == 200
+    assert response.json()["call_id"] == "call_debug_context"
+    assert response.json()["detail"]["ordered_items"][0]["content"] == "Follow the system prompt."
 
 
 def test_get_conversation_context_usage_detail_requires_conversation_scope_before_loading_metrics():
@@ -4120,11 +4188,11 @@ def test_get_conversation_context_usage_detail_requires_conversation_access_befo
     mock_db.get_execution_metrics.assert_not_awaited()
 
 
-def test_get_conversation_context_usage_detail_requires_agent_lab_child_before_loading_metrics():
+def test_get_conversation_context_usage_detail_requires_debug_capture_for_regular_conversation():
     app = _build_test_app(_test_user)
     client = TestClient(app)
     mock_db = AsyncMock()
-    mock_db.get_execution_metrics = AsyncMock()
+    mock_db.get_execution_metrics = AsyncMock(return_value=[_make_metric(call_id="call_context")])
 
     with (
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
@@ -4138,10 +4206,10 @@ def test_get_conversation_context_usage_detail_requires_agent_lab_child_before_l
         response = client.get("/conversations/conv_1/context-usage/call_context")
 
     assert response.status_code == 404
-    assert "not an Agent Lab lane" in response.json()["detail"]
+    assert "not captured in debug mode" in response.json()["detail"]
     access_mock.assert_awaited_once_with("conv_1", canonical_test_user_id("auth0|user_test"))
     get_conversation_mock.assert_awaited_once_with("conv_1")
-    mock_db.get_execution_metrics.assert_not_awaited()
+    mock_db.get_execution_metrics.assert_awaited_once_with("call_context")
 
 
 def test_get_conversation_context_usage_detail_rejects_agent_lab_session_before_loading_metrics():
@@ -4158,7 +4226,7 @@ def test_get_conversation_context_usage_detail_rejects_agent_lab_session_before_
             new=AsyncMock(
                 return_value=_make_conversation(
                     origin_type="agent_lab",
-                    metadata=_agent_lab_metadata(AGENT_LAB_SESSION_RECORD_TYPE, candidates=[], lanes=[]),
+                    metadata=_agent_lab_metadata(candidates=[]),
                 )
             ),
         ) as get_conversation_mock,
@@ -4167,7 +4235,7 @@ def test_get_conversation_context_usage_detail_rejects_agent_lab_session_before_
         response = client.get("/conversations/conv_session/context-usage/call_context")
 
     assert response.status_code == 404
-    assert "not an Agent Lab lane" in response.json()["detail"]
+    assert "not an Agent Lab candidate conversation" in response.json()["detail"]
     access_mock.assert_awaited_once_with("conv_session", canonical_test_user_id("auth0|user_test"))
     get_conversation_mock.assert_awaited_once_with("conv_session")
     mock_db.get_execution_metrics.assert_not_awaited()
@@ -4329,7 +4397,7 @@ def test_update_conversation_rejects_agent_lab_metadata_keys():
 
     response = client.put(
         "/conversations/conv_upd",
-        json={"metadata": _agent_lab_metadata(AGENT_LAB_SESSION_RECORD_TYPE, candidates=[], lanes=[])},
+        json={"metadata": _agent_lab_metadata(candidates=[])},
     )
 
     assert response.status_code == 422
@@ -4603,7 +4671,7 @@ def test_check_now_conversation_goal_rejects_historical_agent_lab_before_enqueue
     guard = AsyncMock(
         side_effect=HTTPException(
             status_code=409,
-            detail="Agent Lab session is read-only because these targets are no longer available: Removed target",
+            detail="Agent Lab session is read-only because these candidates are no longer available: Removed candidate",
         )
     )
 

@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.services import timeline_service
 from framework.services.timeline_service import _terminal_outcome_metadata, build_assistant_metadata
 
@@ -28,6 +29,7 @@ def test_build_assistant_metadata_includes_provider_tokens_costs_and_context_usa
         total_cost=0.037,
         duration_ms=1240,
         custom_metrics={
+            DEBUG_CAPTURE_METRIC_KEY: True,
             "primary_provider": "openai",
             "primary_model": "openai/gpt-5.4-mini-2026-08-01",
             "primary_requested_model": "openai/gpt-5.4-mini",
@@ -96,6 +98,7 @@ def test_build_assistant_metadata_includes_provider_tokens_costs_and_context_usa
     assert metadata["context_usage"]["categories"] == [
         {"id": "tools", "label": "Tools", "tokens": 1200, "item_count": 3}
     ]
+    assert metadata[DEBUG_CAPTURE_METRIC_KEY] is True
     assert "primary_context_usage_detail" not in metadata
 
 

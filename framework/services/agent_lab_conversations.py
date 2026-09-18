@@ -8,9 +8,10 @@ from framework.database.base import AGENT_LAB_ORIGIN_TYPE
 
 AGENT_LAB_METADATA_KEY = "agent_lab"
 AGENT_LAB_METADATA_KEYS = frozenset({AGENT_LAB_METADATA_KEY})
-AGENT_LAB_RECORD_TYPE_KEY = "record_type"
-AGENT_LAB_SESSION_RECORD_TYPE = "session"
-AGENT_LAB_CHILD_RECORD_TYPE = "lane"
+AGENT_LAB_CANDIDATES_KEY = "candidates"
+AGENT_LAB_CONVERSATION_ID_KEY = "conversation_id"
+AGENT_LAB_EXPERIMENT_ID_KEY = "experiment_id"
+AGENT_LAB_CANDIDATE_ID_KEY = "candidate_id"
 
 
 def _conversation_metadata(conversation: object) -> Mapping[str, object]:
@@ -33,61 +34,38 @@ def contains_agent_lab_metadata(metadata: Mapping[str, object] | None) -> bool:
     return isinstance(metadata, Mapping) and any(key in metadata for key in AGENT_LAB_METADATA_KEYS)
 
 
-def agent_lab_uses_legacy_target_format(conversation: object) -> bool:
-    """Whether an Agent Lab session still contains pre-candidate identifiers."""
-    metadata = _conversation_metadata(conversation)
-    session_metadata = metadata.get(AGENT_LAB_METADATA_KEY)
-    if not isinstance(session_metadata, Mapping):
-        return False
-    if "targets" in session_metadata:
-        return True
-    raw_lanes = session_metadata.get("lanes")
-    if isinstance(raw_lanes, list) and any(
-        isinstance(lane, Mapping) and "target_id" in lane and "candidate_id" not in lane for lane in raw_lanes
-    ):
-        return True
-    auto = session_metadata.get("auto")
-    raw_proposals = auto.get("proposals") if isinstance(auto, Mapping) else None
-    return isinstance(raw_proposals, list) and any(
-        isinstance(proposal, Mapping) and "approved_target_id" in proposal and "approved_candidate_id" not in proposal
-        for proposal in raw_proposals
-    )
-
-
 def is_agent_lab_session_conversation(conversation: object) -> bool:
     """Whether this conversation is the Agent Lab parent session record."""
     metadata = _conversation_metadata(conversation)
     session_metadata = metadata.get(AGENT_LAB_METADATA_KEY)
     if not isinstance(session_metadata, Mapping):
         return False
-    candidates = session_metadata.get("candidates")
-    if "candidates" not in session_metadata:
-        candidates = session_metadata.get("targets")
-    lanes = session_metadata.get("lanes")
-    return (
-        _conversation_origin_type(conversation) == AGENT_LAB_ORIGIN_TYPE
-        and session_metadata.get(AGENT_LAB_RECORD_TYPE_KEY) == AGENT_LAB_SESSION_RECORD_TYPE
-        and isinstance(candidates, list)
-        and isinstance(lanes, list)
-    )
+    candidates = session_metadata.get(AGENT_LAB_CANDIDATES_KEY)
+    return _conversation_origin_type(conversation) == AGENT_LAB_ORIGIN_TYPE and isinstance(candidates, list)
 
 
-def is_agent_lab_child_conversation(conversation: object) -> bool:
-    """Whether this conversation stores one Agent Lab lane's chat history."""
-    return agent_lab_child_session_id(conversation) is not None
+def is_agent_lab_candidate_conversation(conversation: object) -> bool:
+    """Whether this conversation stores one Agent Lab candidate's chat history."""
+    return agent_lab_candidate_experiment_id(conversation) is not None
 
 
-def agent_lab_child_session_id(conversation: object) -> str | None:
-    """Return the parent session ID for a valid Agent Lab lane conversation."""
+def agent_lab_candidate_experiment_id(conversation: object) -> str | None:
+    """Return the parent experiment ID for a valid Agent Lab candidate conversation."""
     metadata = _conversation_metadata(conversation)
-    lane_metadata = metadata.get(AGENT_LAB_METADATA_KEY)
-    lane_session_id = lane_metadata.get("session_id") if isinstance(lane_metadata, Mapping) else None
+    candidate_metadata = metadata.get(AGENT_LAB_METADATA_KEY)
+    experiment_id = (
+        candidate_metadata.get(AGENT_LAB_EXPERIMENT_ID_KEY) if isinstance(candidate_metadata, Mapping) else None
+    )
+    candidate_id = (
+        candidate_metadata.get(AGENT_LAB_CANDIDATE_ID_KEY) if isinstance(candidate_metadata, Mapping) else None
+    )
     if (
         _conversation_origin_type(conversation) != AGENT_LAB_ORIGIN_TYPE
-        or not isinstance(lane_metadata, Mapping)
-        or lane_metadata.get(AGENT_LAB_RECORD_TYPE_KEY) != AGENT_LAB_CHILD_RECORD_TYPE
-        or not isinstance(lane_session_id, str)
-        or not lane_session_id
+        or not isinstance(candidate_metadata, Mapping)
+        or not isinstance(experiment_id, str)
+        or not experiment_id
+        or not isinstance(candidate_id, str)
+        or not candidate_id
     ):
         return None
-    return lane_session_id
+    return experiment_id

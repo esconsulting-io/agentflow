@@ -831,14 +831,14 @@ class PostgreSQLDatabase(
         session_metadata: dict[str, Any],
         expected_agent_lab_metadata: dict[str, Any],
         message_id: str,
-        message_lanes: list[dict[str, Any]],
+        message_responses: list[dict[str, Any]],
     ) -> tuple[ConversationData, ConversationData] | None:
-        """Commit one recommendation approval and its lane as one transaction.
+        """Commit one recommendation approval and its response as one transaction.
 
-        The parent CAS, child lane, and seeded message update must either all
-        become visible or none of them may persist. The stable child origin
-        also lets a retry reuse a child created by an interrupted older
-        attempt instead of creating a second lane.
+        The parent CAS, child candidate, and seeded message update must either
+        all become visible or none of them may persist. The stable child origin
+        also lets a retry reuse a child created by an interrupted older attempt
+        instead of creating a second candidate conversation.
         """
         now = utc_now_naive()
         async with self.async_session_factory() as session, session.begin():
@@ -909,7 +909,7 @@ class PostgreSQLDatabase(
                 or typing_cast(str, child.agent_id) != agent_id
                 or typing_cast(str, child.owner_user_id) != owner_user_id
             ):
-                raise ValueError("Agent Lab approval origin belongs to a different lane")
+                raise ValueError("Agent Lab approval origin belongs to a different candidate conversation")
 
             next_agent_lab_metadata = session_metadata.get(AGENT_LAB_ORIGIN_TYPE)
             if not isinstance(next_agent_lab_metadata, dict):
@@ -918,7 +918,7 @@ class PostgreSQLDatabase(
             parent.extra_metadata = parent_metadata
             parent.updated_at = now
             message_metadata = dict(message_part.extra_metadata or {})
-            message_metadata["lanes"] = message_lanes
+            message_metadata["responses"] = message_responses
             message_part.extra_metadata = message_metadata
             message_part.completed_at = now
 

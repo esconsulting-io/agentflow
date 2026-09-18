@@ -465,7 +465,7 @@ class DiagnosticPhaseChannel:
     ``finish`` as they happen and the agent drains them into trace-phase events within
     their own await window.
 
-    Only registered for debug / agent-lab streams (``persist_trace_phases``); the
+    Only registered for debug streams (``persist_trace_phases``); the
     default path never creates a channel and the span helpers pay no cost.
     """
 
