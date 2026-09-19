@@ -60,7 +60,7 @@ The local acceptance flow must be documented in the PR and must cover:
 2. Seeded eval data in the existing database schema.
 3. One authenticated eval request through the production chat path.
 4. The existing `load_wiki` implementation reading the seeded row rather than a dispatcher response.
-5. A server-owned `eval_attempt` origin on the persisted conversation so PostgreSQL does not classify it as a
+5. A server-owned `experiment` origin on the persisted conversation so PostgreSQL does not classify it as a
    normal `user_chat`.
 6. A replay result written by the existing local runner.
 
@@ -89,7 +89,7 @@ uv run python -m scripts.eval.run \
   --output tmp/evals/pr1-wiki-launch.tsv
 ```
 
-After inspecting the persisted `eval_attempt` row and replay output, clean only the seeded page. The eval conversation is
+After inspecting the persisted `experiment` row and replay output, clean only the seeded page. The eval conversation is
 deliberately retained as evidence; deleting it is a separate explicit database operation.
 
 ```bash
@@ -102,7 +102,7 @@ uv run python -m scripts.eval.seed_demo_data cleanup --tenant "$TENANT" --owner-
 - The current `eval_environment_scope` causes `Tool._execute_with_retry()` to route most tools to the process-local fixture
   dispatcher. A green fixture-dispatch test is not proof that the production tool implementation works. PR1 must
   explicitly keep `load_wiki` on its normal implementation.
-- The internal eval route now assigns a server-owned `eval_attempt` origin and passes the request through the ordinary
+- The internal eval route now assigns a server-owned `experiment` origin and passes the request through the ordinary
   chat implementation. The component tests alone do not prove that persistence; the real PostgreSQL round-trip and
   local provider-backed replay below are the acceptance evidence for this slice.
 - Existing local replay tooling is broad and dashboard-oriented; it should be reused or narrowed, not duplicated.
@@ -115,18 +115,19 @@ uv run python -m scripts.eval.seed_demo_data cleanup --tenant "$TENANT" --owner-
 
 Implemented, but not yet committed:
 
-- `app/endpoints/internal_evals.py` creates the attempt UUID at the internal route boundary.
+- `app/endpoints/internal_evals.py` creates the experiment UUID at the internal route boundary.
 - `app/endpoints/execution.py` forces the persisted conversation origin and ignores client origin fields for that route.
 - `framework/database/base.py`, `framework/database/migration_models.py`, and
-  `migrations/versions/0240_eval_attempt_origin.py` define and persist `eval_attempt` after PR #1530's
-  `0239_remove_retired_detected_timezone` migration.
+  `migrations/versions/0240_eval_attempt_origin.py` and `migrations/versions/0241_experiment_origin.py` define and
+  persist the staged origin contract. `0240` follows PR #1530's `0239_remove_retired_detected_timezone` head and adds
+  the first runnable origin; `0241` renames persisted rows to `experiment` and removes the old value.
 - `app/endpoints/conversations.py`, `app/endpoints/chat_preparation.py`, and `framework/memory/auto_recall.py` keep
-  eval attempts out of ordinary conversation listings, inbox counts, search, and memory recall by default.
+  experiments out of ordinary conversation listings, inbox counts, search, and memory recall by default.
 - `eval_environments/demo/ENVIRONMENT.json` and `scripts/eval/seed_demo_data.py` define the clear PR1 seed source and
   seed/clean the existing wiki table with changed-row protection.
 - `scripts/eval/run.py --auth-mode dev-bypass` targets `/internal/evals`, skips only the unavailable GraphQL preflight,
   and leaves debug-only trace persistence disabled so the replay follows the normal chat persistence path.
-- `tests/integration/test_eval_attempt_origin_persistence.py` covers the real PostgreSQL origin round-trip when a
+- `tests/integration/test_experiment_origin_persistence.py` covers the real PostgreSQL origin round-trip when a
   database is configured; focused component/unit coverage is runnable without one.
 
 The implementation intentionally does not pass `X-AgentFlow-Eval-Environment` in the first database-backed case. The
@@ -136,10 +137,10 @@ stage after this first slice is manually accepted.
 
 Current verification in this worktree: the focused component/unit gate passed **368 tests with one existing
 Starlette/httpx deprecation warning**, the real PostgreSQL origin round-trip passed, Ruff passed, and the disposable
-database reached `0240_eval_attempt_origin` as its only Alembic head. The provider-backed local replay passed with the
+database reached `0241_experiment_origin` as its only Alembic head. The provider-backed local replay passed with the
 primary `.env` OpenAI key: preflight authenticated OpenAI, one `wiki_launch_checklist` turn completed through
 `/internal/evals/{agent_id}/chat`, `load_wiki` returned the seeded PostgreSQL page, the runner wrote TSV/log/trace
-sidecars, and the persisted conversation had `origin_type=eval_attempt` with a server UUID. Cleanup left zero seeded
+sidecars, and the persisted conversation had `origin_type=experiment` with a server UUID. Cleanup left zero seeded
 wiki rows and the disposable PostgreSQL/Redis services were removed; shared services were left running.
 
 The core-only checkout still logs two environment limitations during manual startup: Slack availability has no Syncly

@@ -1,4 +1,4 @@
-"""Real PostgreSQL coverage for the server-owned eval conversation origin."""
+"""Real PostgreSQL coverage for the server-owned experiment conversation origin."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 
-from framework.database.base import EVAL_ATTEMPT_ORIGIN_TYPE, ConversationData
+from framework.database.base import EXPERIMENT_ORIGIN_TYPE, ConversationData
 from framework.database.connection import parse_database_url
 from framework.database.postgresql import PostgreSQLDatabase
 
@@ -19,10 +19,10 @@ pytestmark = [
 ]
 
 
-async def test_eval_attempt_origin_round_trips_through_conversations() -> None:
-    """The eval route's origin survives the same database API used by chat."""
+async def test_experiment_origin_round_trips_through_conversations() -> None:
+    """The eval route's experiment origin survives the same database API used by chat."""
     database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
-    conversation_id = f"eval-origin-{uuid4().hex}"
+    conversation_id = f"experiment-origin-{uuid4().hex}"
     origin_id = str(uuid4())
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     conversation = ConversationData(
@@ -32,7 +32,7 @@ async def test_eval_attempt_origin_round_trips_through_conversations() -> None:
         agent_id=None,
         created_at=now,
         updated_at=now,
-        origin_type=EVAL_ATTEMPT_ORIGIN_TYPE,
+        origin_type=EXPERIMENT_ORIGIN_TYPE,
         origin_id=origin_id,
         origin_metadata={"surface": "internal_eval"},
     )
@@ -47,7 +47,7 @@ async def test_eval_attempt_origin_round_trips_through_conversations() -> None:
         persisted = await database.get_conversation(conversation_id)
 
         assert persisted is not None
-        assert persisted.origin_type == EVAL_ATTEMPT_ORIGIN_TYPE
+        assert persisted.origin_type == EXPERIMENT_ORIGIN_TYPE
         assert persisted.origin_id == origin_id
         assert persisted.origin_metadata == {"surface": "internal_eval"}
     finally:

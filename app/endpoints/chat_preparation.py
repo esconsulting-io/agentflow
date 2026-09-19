@@ -42,7 +42,7 @@ from framework.context.tool_context import (
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.base import (
     ATTACHMENT_REFERENCE_IDS_METADATA_KEY,
-    EVAL_ATTEMPT_ORIGIN_TYPE,
+    EXPERIMENT_ORIGIN_TYPE,
     USER_VISIBLE_CHAT_ORIGIN_TYPES,
     WORKFLOW_CHAT_ORIGIN_TYPE,
     AttachmentLinkingError,
@@ -963,7 +963,7 @@ def _conversation_history_for_query_rewrite(history: list[dict[str, Any]] | None
 # for different reasons: it is user-visible (gets a title) yet its autonomous
 # kickoff turn is machine-authored (no memory write by default).
 _MEMORY_SUPPRESSED_BY_DEFAULT_ORIGIN_TYPES = frozenset(
-    {SYSTEM_CHAT_ORIGIN_TYPE, WORKFLOW_CHAT_ORIGIN_TYPE, EVAL_ATTEMPT_ORIGIN_TYPE}
+    {SYSTEM_CHAT_ORIGIN_TYPE, WORKFLOW_CHAT_ORIGIN_TYPE, EXPERIMENT_ORIGIN_TYPE}
 )
 
 

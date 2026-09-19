@@ -109,7 +109,7 @@ from framework.context.tool_context import (
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
-    EVAL_ATTEMPT_ORIGIN_TYPE,
+    EXPERIMENT_ORIGIN_TYPE,
     ConversationData,
     compare_variant_group,
     conversation_access_satisfies,
@@ -2017,16 +2017,16 @@ async def _resolve_chat_conversation(
     return resolve_result, False
 
 
-def _require_eval_conversation_origin(
+def _require_experiment_conversation_origin(
     conversation: ConversationData,
     *,
-    eval_attempt_id: str | None,
+    experiment_id: str | None,
 ) -> None:
-    if eval_attempt_id is None or conversation.origin_type == EVAL_ATTEMPT_ORIGIN_TYPE:
+    if experiment_id is None or conversation.origin_type == EXPERIMENT_ORIGIN_TYPE:
         return
     raise HTTPException(
         status_code=409,
-        detail="Internal eval turns require an eval-owned conversation.",
+        detail="Internal experiment turns require an experiment-owned conversation.",
     )
 
 
@@ -2574,7 +2574,7 @@ async def _chat_with_agent_impl(
     machine_scope_overrides: tuple[str, ...] | None = None,
     eval_environment: str | None = None,
     eval_guardrails_enabled: bool | None = None,
-    eval_attempt_id: str | None = None,
+    experiment_id: str | None = None,
     allow_root_agent_switch: bool = False,
     request_started_at: float | None = None,
 ) -> Any:
@@ -2705,14 +2705,14 @@ async def _chat_with_agent_impl(
             default_surface="playground",
             origin_override=(
                 (
-                    EVAL_ATTEMPT_ORIGIN_TYPE,
-                    eval_attempt_id,
+                    EXPERIMENT_ORIGIN_TYPE,
+                    experiment_id,
                     {
                         "surface": "internal_eval",
                         **({"eval_environment": eval_environment} if eval_environment is not None else {}),
                     },
                 )
-                if eval_attempt_id is not None
+                if experiment_id is not None
                 else None
             ),
         )
@@ -2750,9 +2750,9 @@ async def _chat_with_agent_impl(
         stamp_preflight("resolve_conversation", step_at)
         is_new_conversation = resolve_result.was_created
         conversation = resolve_result.conversation
-        _require_eval_conversation_origin(
+        _require_experiment_conversation_origin(
             conversation,
-            eval_attempt_id=eval_attempt_id,
+            experiment_id=experiment_id,
         )
         conversation_id = conversation.id
         previous_agent_id = getattr(conversation, "agent_id", None)

@@ -73,22 +73,22 @@ def test_creation_payload_forced_origin_ignores_client_origin_fields() -> None:
         origin_id="client-origin-id",
         origin_metadata={"surface": "playground"},
     )
-    eval_attempt_id = str(uuid4())
+    experiment_id = str(uuid4())
 
     _, origin_type, origin_id, origin_metadata, _, _ = _conversation_creation_payload_from_request(
         request,
         default_origin_type="user_chat",
         default_surface="playground",
-        origin_override=("eval_attempt", eval_attempt_id, {"eval_environment": "demo"}),
+        origin_override=("experiment", experiment_id, {"eval_environment": "demo"}),
     )
 
-    assert (origin_type, origin_id) == ("eval_attempt", eval_attempt_id)
+    assert (origin_type, origin_id) == ("experiment", experiment_id)
     assert origin_metadata == {"eval_environment": "demo", "surface": "playground"}
 
 
-def test_client_cannot_submit_eval_attempt_origin() -> None:
-    with pytest.raises(ValidationError, match="reserved for internal evals"):
-        BaseAgentRequest(message="hello", message_id="msg_1", origin_type="eval_attempt")
+def test_client_cannot_submit_experiment_origin() -> None:
+    with pytest.raises(ValidationError, match="reserved for internal experiments"):
+        BaseAgentRequest(message="hello", message_id="msg_1", origin_type="experiment")
 
 
 @pytest.mark.asyncio
@@ -260,13 +260,13 @@ async def test_list_all_conversations_validates_agent_id_filter(monkeypatch) -> 
     get_agent_by_id.assert_awaited_once_with("agent-db-id")
     assert list_conversations.await_args.kwargs["agent_id"] == "agent-db-id"
     assert count_conversations.await_args.kwargs["agent_id"] == "agent-db-id"
-    assert list_conversations.await_args.kwargs["exclude_origin_type"] == "eval_attempt"
-    assert count_conversations.await_args.kwargs["exclude_origin_type"] == "eval_attempt"
+    assert list_conversations.await_args.kwargs["exclude_origin_type"] == "experiment"
+    assert count_conversations.await_args.kwargs["exclude_origin_type"] == "experiment"
     assert response.total == 0
 
 
 @pytest.mark.asyncio
-async def test_agent_conversation_titles_hide_eval_attempts(monkeypatch) -> None:
+async def test_agent_conversation_titles_hide_experiments(monkeypatch) -> None:
     list_conversations = AsyncMock(return_value=[SimpleNamespace(id="conv_1", title="Visible")])
     monkeypatch.setattr(conversations_endpoint.ConversationService, "list_conversations", list_conversations)
 
@@ -279,7 +279,7 @@ async def test_agent_conversation_titles_hide_eval_attempts(monkeypatch) -> None
         user_id="auth0|alice",
         limit=1000,
         offset=0,
-        exclude_origin_type="eval_attempt",
+        exclude_origin_type="experiment",
     )
 
 
@@ -533,7 +533,7 @@ async def test_count_conversation_inbox_tenant_scope_requires_tenant_guard(monke
         agent_id=None,
         origin_type=None,
         context_ref_filter=None,
-        exclude_origin_type="eval_attempt",
+        exclude_origin_type="experiment",
         attention_user_id="auth0|alice",
         access_level=None,
         unread=None,

@@ -366,7 +366,7 @@ class Conversation(Base):
             "'direct_sub_agent_chat', "
             "'slack_thread', "
             "'agent_lab', "
-            "'eval_attempt'"
+            "'experiment'"
             ")",
             name="check_conversation_origin_type",
         ),

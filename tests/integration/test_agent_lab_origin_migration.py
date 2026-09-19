@@ -33,6 +33,7 @@ def test_upgrade_canonicalizes_legacy_agent_lab_lane_rows_and_constraint(
     prefix = f"migration-{uuid4().hex}"
     legacy_id = f"{prefix}-legacy-lane"
     old_migration_id = f"{prefix}-0113-lane"
+    legacy_experiment_id = f"{prefix}-eval-attempt"
     session_id = f"{prefix}-session"
     chat_id = f"{prefix}-chat"
 
@@ -58,6 +59,13 @@ def test_upgrade_canonicalizes_legacy_agent_lab_lane_rows_and_constraint(
                         now()
                     ),
                     (
+                        :legacy_experiment_id,
+                        'eval_attempt',
+                        '{"surface":"internal_eval"}'::jsonb,
+                        now(),
+                        now()
+                    ),
+                    (
                         :session_id,
                         'agent_lab',
                         CAST(:session_metadata AS JSONB),
@@ -76,6 +84,7 @@ def test_upgrade_canonicalizes_legacy_agent_lab_lane_rows_and_constraint(
             {
                 "legacy_id": legacy_id,
                 "old_migration_id": old_migration_id,
+                "legacy_experiment_id": legacy_experiment_id,
                 "session_id": session_id,
                 "chat_id": chat_id,
                 "session_metadata": json.dumps(
@@ -114,15 +123,41 @@ def test_upgrade_canonicalizes_legacy_agent_lab_lane_rows_and_constraint(
             {"prefix": prefix},
         )
 
-        eval_migration = importlib.import_module("migrations.versions.0240_eval_attempt_origin")
-        monkeypatch.setattr(eval_migration, "op", Operations(MigrationContext.configure(connection)))
-        eval_migration.upgrade()
+        eval_origin_migration = importlib.import_module("migrations.versions.0240_eval_attempt_origin")
+        monkeypatch.setattr(eval_origin_migration, "op", Operations(MigrationContext.configure(connection)))
+        eval_origin_migration.upgrade()
+        connection.execute(
+            sa.text(
+                """
+                INSERT INTO conversations (id, origin_type, extra_metadata, created_at, updated_at)
+                VALUES (:conversation_id, 'eval_attempt', '{"surface":"internal_eval"}'::jsonb, now(), now())
+                """
+            ),
+            {"conversation_id": legacy_experiment_id},
+        )
+        experiment_migration = importlib.import_module("migrations.versions.0241_experiment_origin")
+        monkeypatch.setattr(experiment_migration, "op", Operations(MigrationContext.configure(connection)))
+        experiment_migration.upgrade()
+        migrated_origin = connection.execute(
+            sa.text("SELECT origin_type FROM conversations WHERE id = :conversation_id"),
+            {"conversation_id": legacy_experiment_id},
+        ).scalar_one()
+        constraint = connection.execute(
+            sa.text(
+                """
+                SELECT pg_get_constraintdef(oid)
+                FROM pg_constraint
+                WHERE conname = 'check_conversation_origin_type'
+                """
+            )
+        ).scalar_one()
 
     engine.dispose()
 
     assert origins == {
         legacy_id: "agent_lab",
         old_migration_id: "agent_lab",
+        legacy_experiment_id: "eval_attempt",
         session_id: "agent_lab",
         chat_id: "user_chat",
     }
@@ -141,6 +176,9 @@ def test_upgrade_canonicalizes_legacy_agent_lab_lane_rows_and_constraint(
         }
     }
     assert "agent_lab_lane" not in constraint
+    assert migrated_origin == "experiment"
+    assert "experiment" in constraint
+    assert "eval_attempt" not in constraint
 
 
 def test_downgrade_fails_closed_for_lossy_metadata_rewrite() -> None:

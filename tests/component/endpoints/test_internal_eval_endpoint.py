@@ -87,7 +87,7 @@ def test_internal_eval_chat_allows_machine_principal(monkeypatch):
     assert kwargs["id"] == "agent-123"
     assert kwargs["current_user"].principal_type == "machine"
     assert kwargs["eval_environment"] is None
-    assert UUID(kwargs["eval_attempt_id"]).version == 4
+    assert UUID(kwargs["experiment_id"]).version == 4
 
 
 def test_internal_eval_chat_accepts_core_environment_header(monkeypatch):

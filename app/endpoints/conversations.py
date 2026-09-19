@@ -80,7 +80,7 @@ from framework.database.base import (
     CONVERSATION_RUN_OPEN_STATUSES,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
-    EVAL_ATTEMPT_ORIGIN_TYPE,
+    EXPERIMENT_ORIGIN_TYPE,
     ConversationData,
     ConversationGrantData,
     ConversationMarkerData,
@@ -347,8 +347,8 @@ class ConversationCreateRequest(BaseModel):
             raise ValueError(f"'origin_type' must be one of: {', '.join(sorted(CONVERSATION_ORIGIN_TYPES))}")
         if v == AGENT_LAB_ORIGIN_TYPE:
             raise ValueError("'origin_type' is reserved for Agent Lab endpoints")
-        if v == EVAL_ATTEMPT_ORIGIN_TYPE:
-            raise ValueError("'origin_type' is reserved for internal evals")
+        if v == EXPERIMENT_ORIGIN_TYPE:
+            raise ValueError("'origin_type' is reserved for internal experiments")
         # Agent Lab-owned metadata keys are rejected for metadata and origin_metadata below.
         return v
 
@@ -2197,7 +2197,7 @@ async def list_all_conversations(
     if agent_id is not None:
         await get_agent_by_id(agent_id)
     effective_exclude_origin_type = (
-        exclude_origin_type if origin_type is not None or exclude_origin_type is not None else EVAL_ATTEMPT_ORIGIN_TYPE
+        exclude_origin_type if origin_type is not None or exclude_origin_type is not None else EXPERIMENT_ORIGIN_TYPE
     )
     context_ref_filter = _conversation_context_ref_filter(
         ref_system=context_ref_system,
@@ -2312,7 +2312,7 @@ async def count_conversation_inbox(
             exclude_origin_type=(
                 exclude_origin_type
                 if origin_type is not None or exclude_origin_type is not None
-                else EVAL_ATTEMPT_ORIGIN_TYPE
+                else EXPERIMENT_ORIGIN_TYPE
             ),
             attention_user_id=current_user.user_id,
             access_level=access_level,
@@ -2343,7 +2343,7 @@ async def search_conversations(
         search_text,
         limit=limit,
         user_id=current_user.user_id,
-        exclude_origin_type=exclude_origin_type or EVAL_ATTEMPT_ORIGIN_TYPE,
+        exclude_origin_type=exclude_origin_type or EXPERIMENT_ORIGIN_TYPE,
         attention_user_id=current_user.user_id,
     )
     return ConversationSearchResponse(
@@ -3820,7 +3820,7 @@ async def get_all_conversation_titles(current_user: AuthenticatedPrincipal = Dep
         user_id=current_user.user_id,
         limit=1000,
         offset=0,
-        exclude_origin_type=EVAL_ATTEMPT_ORIGIN_TYPE,
+        exclude_origin_type=EXPERIMENT_ORIGIN_TYPE,
     )
 
     # Return as dict keyed by conversation_id
@@ -3855,7 +3855,7 @@ async def list_conversations(
         limit=fetch_limit,
         offset=offset,
         agent_id=agent_id,
-        exclude_origin_type=EVAL_ATTEMPT_ORIGIN_TYPE,
+        exclude_origin_type=EXPERIMENT_ORIGIN_TYPE,
         attention_status=attention_status,
         attention_user_id=current_user.user_id,
     )
@@ -3867,7 +3867,7 @@ async def list_conversations(
         total = await ConversationService.count_conversations(
             user_id=current_user.user_id,
             agent_id=agent_id,
-            exclude_origin_type=EVAL_ATTEMPT_ORIGIN_TYPE,
+            exclude_origin_type=EXPERIMENT_ORIGIN_TYPE,
             attention_status=attention_status,
             attention_user_id=current_user.user_id,
         )

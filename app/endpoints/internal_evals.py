@@ -111,7 +111,7 @@ async def chat_with_agent_internal(
         machine_scope_overrides=(MACHINE_EVAL_CHAT_SCOPE,),
         eval_environment=eval_environment,
         eval_guardrails_enabled=eval_guardrails_enabled_from_header(eval_guardrails, eval_environment=eval_environment),
-        eval_attempt_id=str(uuid4()),
+        experiment_id=str(uuid4()),
         request_started_at=(
             http_request.scope.get(REQUEST_RECEIVED_AT_SCOPE_KEY) if http_request is not None else None
         ),

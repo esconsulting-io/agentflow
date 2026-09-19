@@ -2978,7 +2978,7 @@ async def test_internal_eval_chat_skips_title_and_memory_side_effects(monkeypatc
         id="AnyAgent",
         current_user=TEST_USER,
         credentials=None,
-        eval_attempt_id=str(uuid4()),
+        experiment_id=str(uuid4()),
     )
 
     _assert_non_stream_response(
@@ -3012,13 +3012,13 @@ async def test_internal_eval_chat_rejects_existing_user_conversation(monkeypatch
         ),
     )
 
-    with pytest.raises(HTTPException, match="eval-owned conversation"):
+    with pytest.raises(HTTPException, match="experiment-owned conversation"):
         await exec_mod._chat_with_agent_impl(
             request=_build_request(exec_mod, stream=False),
             id="AnyAgent",
             current_user=TEST_USER,
             credentials=None,
-            eval_attempt_id=str(uuid4()),
+            experiment_id=str(uuid4()),
         )
 
 

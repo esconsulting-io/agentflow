@@ -93,8 +93,8 @@ Start from current `main`.
 - Let the existing `load_wiki` registration, schema validation, `ToolExecutor`, result capture, conversation
   persistence, and response path execute unchanged. The only eval-specific tool behavior is choosing controlled data
   at the data boundary.
-- Assign a server-generated UUID and persist `origin_type=eval_attempt` on the created conversation, with no client
-  control over the value. Keep eval attempts out of normal user-chat visibility and default listings.
+- Assign a server-generated UUID and persist `origin_type=experiment` on the created conversation, with no client
+  control over the value. Keep experiments out of normal user-chat visibility and default listings.
 - Reuse the existing local replay runner and write its result file. Add only the seed/cleanup command needed to make
   the local case repeatable and isolated.
 - Remove or defer work that belongs to the future run coordinator.
@@ -105,7 +105,7 @@ Manual acceptance:
 2. Apply migrations and seed one uniquely identified eval wiki page.
 3. Run the documented `wiki_launch_checklist` case through `/internal/evals/{agent_id}/chat`.
 4. Confirm the tool call reads the seeded database row and the replay result is written.
-5. Query the conversation and confirm its origin is `eval_attempt` with a UUID origin id, not `user_chat`.
+5. Query the conversation and confirm its origin is `experiment` with a UUID origin id, not `user_chat`.
 6. Confirm the seeded row can be cleaned up without touching unrelated tenant data; retain the eval conversation as evidence.
 7. Confirm startup works without an extension.
 
@@ -134,17 +134,21 @@ Harden the first slice's admission and evidence contract after PR1 is manually a
 - Reuse existing execution services.
 - Add the minimum eval admission and authorization required by the agreed contract.
 - Prevent eval routes from bypassing admission.
-- Assign the eval attempt at the server-owned execution boundary and persist it as the canonical `eval_attempt`
+- Assign the experiment at the server-owned execution boundary and persist it as the canonical `experiment`
   conversation origin, with an exact execution UUID as `origin_id`; callers may not spoof this value.
-- Ensure normal user-chat listing, memory, usage, and visibility paths do not treat eval attempts as user chats.
-- Persist the minimum turn/evidence/usage state required for this slice.
+- Ensure normal user-chat listing, memory, and visibility paths do not treat experiments as user chats. Keep provider
+  spend in the canonical usage and budget accounting; do not silently exclude experiment cost from billing. An
+  origin-aware usage presentation needs an explicit product contract before it becomes another reporting path.
+- Verify that the existing conversation, run, part, and LLM-usage persistence is reached for an experiment turn; do
+  not create parallel eval tables or a second evidence writer for this slice.
 - Do not create a parallel eval-specific agent executor.
 
 Manual acceptance:
 
 1. Submit one documented eval request using the configured local model/provider.
-2. Confirm tenant, eval environment, candidate, and policy binding.
-3. Confirm the turn completes and required control-plane records exist.
+2. Confirm the tenant and policy binding used by the existing execution path; defer candidate binding until the
+   experiment-run contract exists.
+3. Confirm the turn completes and the existing conversation, run, message-part, and LLM-usage records are present.
 4. Confirm invalid or expired authorization is rejected before model/tool execution.
 
 ### PR 4: Interaction capture and evidence
