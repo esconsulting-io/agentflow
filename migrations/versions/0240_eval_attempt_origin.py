@@ -3,8 +3,8 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0238_eval_attempt_origin"
-down_revision = "0237_non_dispatch_retirement"
+revision = "0240_eval_attempt_origin"
+down_revision = "0239_remove_retired_detected_timezone"
 branch_labels = None
 depends_on = None
 

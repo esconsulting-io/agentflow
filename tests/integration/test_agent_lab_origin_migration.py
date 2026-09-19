@@ -114,7 +114,7 @@ def test_upgrade_canonicalizes_legacy_agent_lab_lane_rows_and_constraint(
             {"prefix": prefix},
         )
 
-        eval_migration = importlib.import_module("migrations.versions.0238_eval_attempt_origin")
+        eval_migration = importlib.import_module("migrations.versions.0240_eval_attempt_origin")
         monkeypatch.setattr(eval_migration, "op", Operations(MigrationContext.configure(connection)))
         eval_migration.upgrade()
 

@@ -119,7 +119,8 @@ Implemented, but not yet committed:
 - `app/endpoints/internal_evals.py` creates the attempt UUID at the internal route boundary.
 - `app/endpoints/execution.py` forces the persisted conversation origin and ignores client origin fields for that route.
 - `framework/database/base.py`, `framework/database/migration_models.py`, and
-  `migrations/versions/0238_eval_attempt_origin.py` define and persist `eval_attempt`.
+  `migrations/versions/0240_eval_attempt_origin.py` define and persist `eval_attempt` after PR #1530's
+  `0239_remove_retired_detected_timezone` migration.
 - `app/endpoints/conversations.py`, `app/endpoints/chat_preparation.py`, and `framework/memory/auto_recall.py` keep
   eval attempts out of ordinary conversation listings, inbox counts, search, and memory recall by default.
 - `eval_environments/demo/ENVIRONMENT.json` and `scripts/eval/seed_demo_data.py` define the clear PR1 seed source and
@@ -136,7 +137,7 @@ stage after this first slice is manually accepted.
 
 Current verification in this worktree: the focused component/unit gate passed **368 tests with one existing
 Starlette/httpx deprecation warning**, the real PostgreSQL origin round-trip passed, Ruff passed, and the disposable
-database reached `0238_eval_attempt_origin` as its only Alembic head. The provider-backed local replay passed with the
+database reached `0240_eval_attempt_origin` as its only Alembic head. The provider-backed local replay passed with the
 primary `.env` OpenAI key: preflight authenticated OpenAI, one `wiki_launch_checklist` turn completed through
 `/internal/evals/{agent_id}/chat`, `load_wiki` returned the seeded PostgreSQL page, the runner wrote TSV/log/trace
 sidecars, and the persisted conversation had `origin_type=eval_attempt` with a server UUID. Cleanup left zero seeded
