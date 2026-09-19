@@ -247,6 +247,8 @@ coordinator:
 - Each candidate attempt points to the existing AgentFlow conversation created by the ordinary chat executor.
 - The first slice runs one attempt per question-agent pair, with bounded concurrency across the complete matrix and
   a bounded matrix size. Candidate completion order must not change persisted question or agent order.
+- The Agent Lab editor now accepts multiple question and expected-answer pairs in one run and sends the same
+  structured question array the API persists.
 - Repeated candidate attempts, judge attempts, verdict persistence, scoring, and background recovery remain deferred
   until this candidate-attempt path is accepted.
 

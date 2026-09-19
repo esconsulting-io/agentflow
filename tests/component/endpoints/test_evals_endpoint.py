@@ -155,43 +155,54 @@ def test_eval_run_executes_each_question_against_each_selected_agent(monkeypatch
     monkeypatch.setattr(evals, "get_execution_principal", AsyncMock(return_value=principal))
 
     now = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)
-    pending_attempts = [
+    pending_questions = [
         SimpleNamespace(
-            id="attempt-a",
-            question_id="question-1",
-            agent_id="agent-a",
-            agent_position=0,
-            attempt_number=1,
-            status="pending",
-            conversation_id=None,
-            error=None,
+            id="question-1",
+            position=0,
+            question="What changed?",
+            expected_answer="The release added evaluations.",
+            candidate_attempts=[
+                SimpleNamespace(
+                    id=f"attempt-1-{agent_id}",
+                    question_id="question-1",
+                    agent_id=agent_id,
+                    agent_position=agent_position,
+                    attempt_number=1,
+                    status="pending",
+                    conversation_id=None,
+                    error=None,
+                )
+                for agent_position, agent_id in enumerate(("agent-a", "agent-b"))
+            ],
         ),
         SimpleNamespace(
-            id="attempt-b",
-            question_id="question-1",
-            agent_id="agent-b",
-            agent_position=1,
-            attempt_number=1,
-            status="pending",
-            conversation_id=None,
-            error=None,
+            id="question-2",
+            position=1,
+            question="What should I review next?",
+            expected_answer="Review the new evaluation flows.",
+            candidate_attempts=[
+                SimpleNamespace(
+                    id=f"attempt-2-{agent_id}",
+                    question_id="question-2",
+                    agent_id=agent_id,
+                    agent_position=agent_position,
+                    attempt_number=1,
+                    status="pending",
+                    conversation_id=None,
+                    error=None,
+                )
+                for agent_position, agent_id in enumerate(("agent-a", "agent-b"))
+            ],
         ),
     ]
+    pending_attempts = [attempt for question in pending_questions for attempt in question.candidate_attempts]
     pending_run = SimpleNamespace(
         id="eval-1",
         owner_user_id=principal.user_id,
         status="running",
         created_at=now,
         updated_at=now,
-        questions=[
-            SimpleNamespace(
-                id="question-1",
-                position=0,
-                question="What changed?",
-                expected_answer="The release added evaluations.",
-                candidate_attempts=pending_attempts,
-            )
-        ],
+        questions=pending_questions,
     )
     completed_run = SimpleNamespace(
         id="eval-1",
@@ -201,21 +212,21 @@ def test_eval_run_executes_each_question_against_each_selected_agent(monkeypatch
         updated_at=now,
         questions=[
             SimpleNamespace(
-                id="question-1",
-                position=0,
-                question="What changed?",
-                expected_answer="The release added evaluations.",
-                candidate_attempts=[
-                    SimpleNamespace(
-                        **{
-                            **attempt.__dict__,
-                            "status": "completed",
-                            "conversation_id": f"conv-{attempt.agent_id}",
-                        }
-                    )
-                    for attempt in pending_attempts
-                ],
+                **{
+                    **question.__dict__,
+                    "candidate_attempts": [
+                        SimpleNamespace(
+                            **{
+                                **attempt.__dict__,
+                                "status": "completed",
+                                "conversation_id": f"conv-{question.question}-{attempt.agent_id}",
+                            }
+                        )
+                        for attempt in question.candidate_attempts
+                    ],
+                }
             )
+            for question in pending_questions
         ],
     )
 
@@ -227,12 +238,11 @@ def test_eval_run_executes_each_question_against_each_selected_agent(monkeypatch
             )
         )
     )
-    chat_mock = AsyncMock(
-        side_effect=[
-            {"conversation_id": "conv-agent-a"},
-            {"conversation_id": "conv-agent-b"},
-        ]
-    )
+
+    async def fake_chat(**kwargs):
+        return {"conversation_id": f"conv-{kwargs['request'].message}-{kwargs['id']}"}
+
+    chat_mock = AsyncMock(side_effect=fake_chat)
     monkeypatch.setattr(evals, "get_agent_registry", lambda: registry)
     monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
     monkeypatch.setattr(evals.EvaluationRunService, "create_run", AsyncMock(return_value="eval-1"))
@@ -247,7 +257,11 @@ def test_eval_run_executes_each_question_against_each_selected_agent(monkeypatch
                 {
                     "question": "What changed?",
                     "expected_answer": "The release added evaluations.",
-                }
+                },
+                {
+                    "question": "What should I review next?",
+                    "expected_answer": "Review the new evaluation flows.",
+                },
             ],
             "agent_ids": ["agent-a", "agent-b"],
         },
@@ -256,15 +270,28 @@ def test_eval_run_executes_each_question_against_each_selected_agent(monkeypatch
     assert response.status_code == 200
     payload = response.json()
     assert payload["status"] == "completed"
-    assert payload["questions"][0]["expected_answer"] == "The release added evaluations."
-    assert [attempt["agent_id"] for attempt in payload["questions"][0]["candidate_attempts"]] == ["agent-a", "agent-b"]
-    assert [attempt["conversation_id"] for attempt in payload["questions"][0]["candidate_attempts"]] == [
-        "conv-agent-a",
-        "conv-agent-b",
+    assert [question["expected_answer"] for question in payload["questions"]] == [
+        "The release added evaluations.",
+        "Review the new evaluation flows.",
     ]
-    calls_by_agent = {call.kwargs["id"]: call for call in chat_mock.await_args_list}
-    assert set(calls_by_agent) == {"agent-a", "agent-b"}
-    assert {call.kwargs["request"].message for call in calls_by_agent.values()} == {"What changed?"}
+    assert [
+        (question["question"], attempt["agent_id"], attempt["conversation_id"])
+        for question in payload["questions"]
+        for attempt in question["candidate_attempts"]
+    ] == [
+        (question.question, attempt.agent_id, f"conv-{question.question}-{attempt.agent_id}")
+        for question in pending_questions
+        for attempt in question.candidate_attempts
+    ]
+    calls_by_key = {(call.kwargs["request"].message, call.kwargs["id"]): call for call in chat_mock.await_args_list}
+    assert set(calls_by_key) == {
+        (question.question, attempt.agent_id)
+        for question in pending_questions
+        for attempt in question.candidate_attempts
+    }
+    assert {call.kwargs["experiment_id"] for call in calls_by_key.values()} == {
+        attempt.id for attempt in pending_attempts
+    }
     finish_mock.assert_awaited_once()
 
 
