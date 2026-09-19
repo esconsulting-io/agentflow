@@ -117,6 +117,8 @@ must preserve the accepted PR1 local workflow.
 - Rename remaining eval-only `fixture` and `world` implementation terms to `eval environment` and `eval session`.
 - Keep each packaged environment at `eval_environments/<name>/ENVIRONMENT.json`.
 - Use the concrete terms `tool call`, `tool result`, and `data update` for observable behavior.
+- In an environment interaction, `data_updates` is the patch applied after a successful write; the runtime
+  session's accumulated `state` is an internal implementation detail, not a second content contract.
 - Remove eval-environment-specific aliases rather than carrying both vocabularies forward on this unreleased branch; keep
   `fixture` only for ordinary test fixtures.
 - Do not add an eval tool handler or fake data-change mechanism. Existing tools, schemas, executor, and persistence

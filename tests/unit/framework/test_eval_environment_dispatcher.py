@@ -57,6 +57,32 @@ def test_goal_state_tool_classification_is_explicit_and_complete():
     } == GOAL_STATE_TOOL_NAMES
 
 
+def test_environment_interactions_use_data_updates_not_legacy_state_updates():
+    with pytest.raises(ValueError, match="invalid shape"):
+        dispatcher._parse_interaction(
+            0,
+            {
+                "tool": "write_data",
+                "arguments": {},
+                "result": {"ok": True},
+                "access": "write",
+                "state_updates": {"status": "done"},
+            },
+        )
+
+    interaction = dispatcher._parse_interaction(
+        0,
+        {
+            "tool": "write_data",
+            "arguments": {},
+            "result": {"ok": True},
+            "access": "write",
+            "data_updates": {"status": "done"},
+        },
+    )
+    assert interaction.data_updates == {"status": "done"}
+
+
 async def _events(tool: Tool, *, context: RuntimeContext, conversation_id: str, input: dict):
     runtime = build_tool_runtime_context(
         call_id=f"call-{conversation_id}",
@@ -187,7 +213,7 @@ async def test_environment_write_updates_session_state_and_unsupported_write_is_
         arguments={"value": "done"},
         result={"ok": True},
         access="write",
-        state_updates={"status": "done"},
+        data_updates={"status": "done"},
     )
     dispatcher._environment_cache["state-test"] = dispatcher.EvalEnvironment(
         eval_environment="state-test",
@@ -209,7 +235,7 @@ async def test_environment_write_updates_session_state_and_unsupported_write_is_
     dispatcher._environment_cache["bad-write"] = replace(
         dispatcher._environment_cache["state-test"],
         eval_environment="bad-write",
-        interactions=(replace(interaction, state_updates={}),),
+        interactions=(replace(interaction, data_updates={}),),
     )
     with pytest.raises(dispatcher.EvalEnvironmentDispatchError) as exc_info:
         await dispatcher.dispatch_eval_environment_tool(
@@ -614,7 +640,7 @@ async def test_core_environment_weekly_triage_view_and_default_search_include_al
 
 
 @pytest.mark.asyncio
-async def test_core_environment_write_defaults_apply_state_updates():
+async def test_core_environment_write_defaults_apply_data_updates():
     result = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-write-test",

@@ -1,5 +1,5 @@
 {
-  "description": "Canonical eval email fixtures. Evaluators: use search_queries to find the right email via the emails tool, or email_id for get_email.",
+  "description": "Canonical eval email data. Evaluators: use search_queries to find the right email via the emails tool, or email_id for get_email.",
   "threads": {
     "thread-adams-001": {
       "eval_description": "Adams Group pricing thread with Sarah Chen (1 message; em-adams-001)",

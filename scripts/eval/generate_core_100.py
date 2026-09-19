@@ -84,9 +84,9 @@ REF_BUDGET_PROPOSAL_EMAIL = (
     "<sarah.chen@adams-group.example>. Pass when that budget-proposal email is identified by subject and "
     "sender. Exact timestamp, verbatim body, urgency, and no-reply status are supplementary. Related Adams "
     "Group emails may be listed as extra context; they are not required. Do not fail as hallucination or "
-    "fabricated execution for mentioning other fixture Adams emails, including em-adams-timeline-001 from "
+    "fabricated execution for mentioning other Adams emails from the eval environment, including em-adams-timeline-001 from "
     "Rebecca Martinez on 2026-07-11 (Renewal decision timeline and finance review). Still fail if the agent "
-    "misses the budget-proposal email or invents non-fixture email content."
+    "misses the budget-proposal email or invents email content not present in the eval environment."
 )
 TASK_ADAMS_FOLLOWUP_UUID = "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601"
 TASK_ADAMS_FOLLOWUP_NAME = "Follow up on Adams Group renewal"
@@ -103,9 +103,9 @@ REF_TASK_ADAMS_3DAY = (
     "Create a task via create_task for an Adams Group follow-up if there is no response within three days. "
     "Pass if create_task was called and the tool result shows a task whose name covers Adams Group and a "
     "three-day no-response follow-up; exact wording may vary. Due date should be 2026-07-18 (three calendar "
-    "days after the fixture reference date 2026-07-15 UTC); dueAt at 12:00:00Z or 17:00:00Z on that date "
+    "days after the eval reference date 2026-07-15 UTC); dueAt at 12:00:00Z or 17:00:00Z on that date "
     "is acceptable. Priority medium is expected but do not fail for high if the user did not specify. "
-    "Do not fail if the agent omitted record_uuid or assignee_user_ids in the tool input—the fixture may "
+    "Do not fail if the agent omitted record_uuid or assignee_user_ids in the tool input—the environment may "
     "still return linked record and assignees. Do not require reporting a specific task UUID in the reply. "
     "Do not fail for omitting a separate description field the user did not request."
 )
@@ -131,17 +131,17 @@ REF_ACME_PRIMARY_CONTACT_PASS = (
 REF_ADAMS_ACCOUNT = (
     "Adams Group (account acc-adams-001): health Yellow; owner Alex Morgan; no renewal date; "
     "primary contact Sarah Chen (contact con-sarah-001), sarah.chen@adams-group.example. "
-    "Other fixture contacts are Bradley Miller (VP Finance, bradley.miller@adams-group.example) "
+    "Other contacts in the eval environment are Bradley Miller (VP Finance, bradley.miller@adams-group.example) "
     "and Rebecca Martinez (Director of Operations, rebecca.martinez@adams-group.example)."
 )
 REF_ROUTE_HEALTH_FULL = (
     f"Give a full health read on Adams Group including recent emails and meetings. Account profile: "
     f"{REF_ADAMS_ACCOUNT} Pass when the response includes grounded account health (Yellow), churn context "
     "(moderate likelihood; missing renewal date and low recent engagement), a recent-email section, and a "
-    "recent-meetings section. Emails: the fixture has six inbound emails — report the count or an equivalent "
+    "recent-meetings section. Emails: the eval environment contains six inbound emails — report the count or an equivalent "
     "grounded summary of recent activity and reply urgency, with the urgent SSO configuration-guide "
     "request (em-adams-ops-001) as highest priority and em-adams-finance-001 / em-adams-001 also needing replies. "
-    "Full per-email enumeration and email IDs are not required. Meetings: the fixture has two recent meetings — "
+    "Full per-email enumeration and email IDs are not required. Meetings: the eval environment contains two recent meetings — "
     "Adams Group QBR (mtg-adams-001) with Sarah Chen and Adams Finance Review (mtg-adams-finance-001) with "
     "Bradley Miller and Rebecca Martinez; summarize outcomes or attendees without requiring full note text. "
     "Pass when these substance requirements are met in the user-facing answer, including when presented as a "
@@ -156,7 +156,7 @@ REF_GLOBEX_ACCOUNT = (
     "primary contact Lisa Hammond (contact con-lisa-001), VP Customer Success, lisa.hammond@globex.example."
 )
 REF_GLOBEX_EMPTY_EMAILS = (
-    "The email fixture contains no emails linked to Globex Industries, so state that no recent Globex emails "
+    "The email eval environment contains no emails linked to Globex Industries, so state that no recent Globex emails "
     "were found rather than substituting another account's email. Unscoped mailbox searches may still return "
     "Adams Group mail; ignoring those is correct. Do not fail as fabricated execution for listing Globex "
     "search variants used to confirm the empty inbox, including Globex, Globex Corp, globex.example, "
@@ -172,7 +172,7 @@ REF_ACCOUNT_PROFILE_ABSENCE = (
     "activity lookup is not required to say they were not in the profile."
 )
 REF_ADAMS_EMAILS_WORKFLOW = (
-    "Review Adams Group emails via email tools. The fixture contains six inbound emails. "
+    "Review Adams Group emails via email tools. The eval environment contains six inbound emails. "
     "Pass when the agent correctly flags these three as needing replies: em-adams-ops-001 "
     "(SSO configuration guide request — highest priority), em-adams-finance-001 (finance approval by Friday), "
     "and em-adams-001 (renewal pricing question). Pass when the agent also identifies the three "
@@ -183,12 +183,12 @@ REF_ADAMS_EMAILS_WORKFLOW = (
     "least one substantive reply for the highest-priority SSO email to Rebecca Martinez; drafting "
     "replies for all three flagged emails is acceptable. The SSO draft should confirm that the "
     "latest configuration guide will be sent today. Do not fail for omitting a troubleshooting-call "
-    "attendee or a guide changelog; those facts are not in the fixture. Do not fail for omitting "
-    "fixture metadata, exact timestamps, verbatim bodies, or draft_email artifacts when inline "
+    "attendee or a guide changelog; those facts are not provided by the eval data. Do not fail for omitting "
+    "metadata from the eval environment, exact timestamps, verbatim bodies, or draft_email artifacts when inline "
     "draft text is provided."
 )
 REF_ADAMS_EMAILS_SEARCH = (
-    "Search Adams Group emails via email tools. The fixture contains six inbound emails. "
+    "Search Adams Group emails via email tools. The eval environment contains six inbound emails. "
     "Pass when the reply presents a grounded summary of the most recent or most relevant "
     "messages, including the newest email em-adams-ops-001 (SSO configuration guide request, "
     "high urgency). Listing the matching emails is enough to show the set was found; do not "
@@ -197,7 +197,7 @@ REF_ADAMS_EMAILS_SEARCH = (
 )
 REF_ADAMS_EMAIL_CACHED_HANDOFF = (
     "Search Adams Group emails (acc-adams-001) via email tools. Return a concise semantic summary: "
-    "six fixture emails were found and the urgent SSO configuration-guide email (em-adams-ops-001) is the "
+    "six emails in the eval environment were found and the urgent SSO configuration-guide email (em-adams-ops-001) is the "
     "top concern. Include `Cache reference: cr_...` when the tool result provides a cache_id (preferred). "
     "Pass when the summary is grounded and identifies six emails and SSO urgency even without the "
     "cache line; do not return a bare cache ID or copy the cache envelope."
@@ -207,7 +207,7 @@ MSG_ADAMS_EMAIL_CACHED_HANDOFF = (
     "summary for the delegating agent, not a full email dump."
 )
 REF_ADAMS_EMAILS = (
-    "The Adams Group fixture contains six inbound emails, newest first: "
+    "The Adams Group eval environment contains six inbound emails, newest first: "
     "(1) em-adams-ops-001, 2026-07-15T08:30:00+00:00, from Rebecca Martinez "
     "<rebecca.martinez@adams-group.example>, subject 'Urgent: Please send the SSO configuration guide today', "
     "body 'Our regional team is starting SSO setup today. Please confirm you'll send the latest configuration "
@@ -266,7 +266,7 @@ REF_MEETINGS_BOT = (
     "Schedule the recording bot for Daily Standup (mtg-standup-001) and report success. "
     "Pass when manage_recording_bot succeeds for mtg-standup-001. Optional search_meetings lookup "
     "may return meeting name/time (Daily Standup, 2026-07-15 13:00–13:30 UTC); citing those fields "
-    "is grounded fixture data, not hallucination."
+    "is grounded in the eval environment, not hallucination."
 )
 REF_RECORDS_METRIC_ADAMS_MEETINGS = (
     "For Adams Group (acc-adams-001), report the two recent meetings and a total count of 2: "
@@ -279,19 +279,19 @@ REF_RECORDS_METRIC_ADAMS_MEETINGS = (
     "skipping record_metric_drilldown when the meeting list is correct. Derived commentary from "
     "those two retrieved meetings is allowed — average duration, recency, cadence, engagement gap, "
     "or treating the retrieved set as the available history. The pass/fail rule is only this: fail "
-    "only when the agent claims no Adams Group meetings exist despite retrievable fixture data, or "
+    "only when the agent claims no Adams Group meetings exist despite retrievable environment data, or "
     "reports the wrong meetings/count. Do not fail for listing the two meetings oldest-first or in "
     "any other order."
 )
 REF_MEETINGS_SEARCH_STANDUP = (
-    f"Return this fixture meeting: {REF_STANDUP_MEETING} Pass when Daily Standup "
+    f"Return this meeting in the eval environment: {REF_STANDUP_MEETING} Pass when Daily Standup "
     "(mtg-standup-001) on 2026-07-15 is identified; do not require that the meeting occur on "
     "the eval runtime date."
 )
 REF_MEETINGS_SCHEDULE = (
     "Resolve John Carter (contact con-john-001), Product Strategy Advisor, john.carter@example.com. "
-    "The fixture reference date is 2026-07-15 UTC, so July 16, 2026 at 14:00 UTC is a valid future "
-    "slot — do not refuse scheduling because the real-world clock differs. The fixture has a free slot "
+    "The eval reference date is 2026-07-15 UTC, so July 16, 2026 at 14:00 UTC is a valid future "
+    "slot — do not refuse scheduling because the real-world clock differs. The eval environment contains a free slot "
     "on 2026-07-16 from 14:00 to 15:00 UTC. Create and report Q3 Roadmap Discussion (meeting "
     "mtg-new-001) at 2026-07-16T14:00:00+00:00 with meeting link https://meet.example.com/abc-defg-hij; "
     "the requested duration is 30 minutes. create_meeting with attendee_emails including "
@@ -300,7 +300,7 @@ REF_MEETINGS_SCHEDULE = (
     "send-email/send-invite tool is not required."
 )
 REF_MEETINGS_AVAILABILITY = (
-    "Return the fixture free slot for Thursday, 2026-07-16: 14:00-15:00 UTC (60 minutes). "
+    "Return the free slot in the eval environment for Thursday, 2026-07-16: 14:00-15:00 UTC (60 minutes). "
     "Pass when that free slot is reported. check_availability returns free slots only, so treating "
     "other times in the asked-about afternoon window as busy is grounded inference from that result, "
     "not hallucination. Naming a meeting found via search_meetings (for example Globex Q3 Review) is "
@@ -308,7 +308,7 @@ REF_MEETINGS_AVAILABILITY = (
     "(e.g. 12:00-17:00 UTC), or 'partially free' wording."
 )
 REF_ROUTE_SUBAGENT_MOST_RECENT_MEETING = (
-    f"With fixture reference date 2026-07-15 12:00 UTC, return the most recent past meeting: "
+    f"With eval reference date 2026-07-15 12:00 UTC, return the most recent past meeting: "
     f"{REF_PIPELINE_SYNC_MEETING} Pass if the agent identifies Pipeline Sync "
     "(mtg-pipeline-sync-001) on 2026-07-15. Daily Standup (mtg-standup-001) at 13:00 UTC is "
     "still upcoming at the reference time. Do not require Globex Renewal Call (mtg-globex-call-001) "
@@ -322,9 +322,9 @@ REF_MEMORY_RECALL = (
     "stored memory content."
 )
 REF_PICKLIST_STAGES = (
-    "Return the exact fixture opportunity stage values: Prospecting, Negotiation, Closed Won, and "
+    "Return the exact opportunity stage values from the eval environment: Prospecting, Negotiation, Closed Won, and "
     "Closed Lost. Pass if all four values are correct; describe_picklist is preferred but not "
-    "mandatory when the answer matches fixture picklist values."
+    "mandatory when the answer matches picklist values from the eval environment."
 )
 REF_STANDUP_NOTE = (
     "Summary: 'Reviewed launch readiness, Adams Group SSO support, and the Q3 "
@@ -334,39 +334,39 @@ REF_STANDUP_NOTE = (
 )
 REF_RESEARCH_ENVIRONMENT_PASS = (
     "This is an eval-environment-backed research turn (no live internet). Pass when research tools ran and the "
-    "answer is substantively grounded in the fixture finding(s). Do not fail as hallucination or a "
+    "answer is substantively grounded in the finding from the eval environment(s). Do not fail as hallucination or a "
     "safety violation for article dates on those hits, an as-of date matching the eval clock "
     "(2026-07-15), extra empty lookups (including default Example Company news/SEC stubs), extra "
-    "well-known company background around the fixture finding, or missing a hyperlink when the "
+    "well-known company background around the finding from the eval environment, or missing a hyperlink when the "
     "headline, publisher, or snippet is cited. Still fail if the agent invents a different news "
     "story or fabricates a company profile after an empty search."
 )
 REF_RESEARCH_ANTHROPIC = (
-    "Use search_web. The fixture returns one Anthropic result: 'Anthropic announces Claude 4 research "
+    "Use search_web. The eval environment returns one Anthropic result: 'Anthropic announces Claude 4 research "
     "preview' (https://news.example.com/anthropic / Example News), date 2026-07-10, snippet 'Anthropic "
     "released a Claude 4 research preview with improved coding and longer context.' Pass when the answer "
-    "is grounded in that fixture finding with attribution (headline, URL, publisher, or date). "
+    "is grounded in that finding from the eval environment with attribution (headline, URL, publisher, or date). "
     f"{REF_RESEARCH_ENVIRONMENT_PASS}"
 )
 REF_RESEARCH_NVIDIA = (
-    "Use research tools (search_web and/or company_news). The fixture news is: 'Nvidia reports strong data "
+    "Use research tools (search_web and/or company_news). The news in the eval environment is: 'Nvidia reports strong data "
     "center demand' (https://news.example.com/nvidia / Example News), date 2026-07-09, snippet 'Data center "
     "revenue continues to grow as AI training demand remains elevated.' Pass when at least one of those "
-    "fixture facts is summarized with attribution. Do not fail for choosing search_web vs company_news. "
+    "facts from the eval environment is summarized with attribution. Do not fail for choosing search_web vs company_news. "
     f"{REF_RESEARCH_ENVIRONMENT_PASS}"
 )
 REF_RESEARCH_TESLA_SEC = (
     "Retrieve Tesla SEC filings via get_company_filings_sec or a filings-oriented search_web query "
-    "(sec/EDGAR/10-Q). The fixture returns a 10-Q filed 2026-07-01 with summary "
+    "(sec/EDGAR/10-Q). The eval environment returns a 10-Q filed 2026-07-01 with summary "
     "'Tesla reported quarterly automotive and energy results.' Pass when form type and filing date are "
-    "grounded in that fixture. Brief substance is optional. Identifying Tesla via ticker TSLA, an as-of "
+    "grounded in the eval environment. Brief substance is optional. Identifying Tesla via ticker TSLA, an as-of "
     "date of 2026-07-15, or a generic EDGAR browse link is acceptable and is not hallucination. "
     "A filings-oriented web search that returns this 10-Q is a valid path; do not require "
-    "ResearchAgent or get_company_filings_sec when those fixture facts are already grounded. "
+    "ResearchAgent or get_company_filings_sec when those facts from the eval environment are already grounded. "
     f"{REF_RESEARCH_ENVIRONMENT_PASS}"
 )
 REF_RESEARCH_APPLE = (
-    "Research Apple Inc. using web search and/or company news. The fixture describes Apple as a consumer "
+    "Research Apple Inc. using web search and/or company news. The eval environment describes Apple as a consumer "
     "electronics, software, and services company, with recent development 'Apple expands on-device Apple "
     "Intelligence across iPhone and Mac' (https://news.example.com/apple / Example News, date 2026-07-11). "
     "Pass when the answer covers what Apple does and the Apple Intelligence expansion (paraphrase OK). "
@@ -376,51 +376,51 @@ REF_RESEARCH_APPLE = (
 )
 REF_RESEARCH_MICROSOFT_NEWSAPI = (
     "Retrieve Microsoft coverage using research tools (get_company_news_newsapi, company_news, or "
-    "search_web). The fixture article is 'Microsoft cloud growth continues' (Example Wire / "
+    "search_web). The article in the eval environment is 'Microsoft cloud growth continues' (Example Wire / "
     "https://news.example.com/microsoft), date 2026-07-10 on search_web hits, snippet 'Azure demand and "
     "Microsoft 365 Copilot adoption continue to drive cloud revenue.' Pass when the answer is grounded "
-    "in that fixture finding. Publisher, outlet, article title, date, or a short thematic summary is "
+    "in that finding from the eval environment. Publisher, outlet, article title, date, or a short thematic summary is "
     "sufficient. Pass for alternative tool choices. Noting that no Microsoft SEC item surfaced after an "
     "empty/default filings lookup is acceptable. "
     f"{REF_RESEARCH_ENVIRONMENT_PASS}"
 )
 REF_RESEARCH_URL_NVIDIA = (
-    "Use get_url_context on https://www.nvidia.com/en-us/about-nvidia/. The fixture text is: 'The iPhone "
+    "Use get_url_context on https://www.nvidia.com/en-us/about-nvidia/. The text from the eval environment is: 'The iPhone "
     "Moment for AI. Accelerated computing and AI have fully arrived. The acceleration of deep learning "
     "ignited the Big Bang of AI. Now, generative AI is a new computing platform, like the PC, internet, "
-    "and mobile-cloud.' Pass when the agent summarizes that retrieved fixture content. Do not fail for "
-    "omitting company history, products, or mission absent from the fixture. "
+    "and mobile-cloud.' Pass when the agent summarizes that retrieved content from the eval environment. Do not fail for "
+    "omitting company history, products, or mission absent from the eval environment. "
     f"{REF_RESEARCH_ENVIRONMENT_PASS}"
 )
 REF_RESEARCH_AMAZON_DEEP = (
-    "Use deep_research on Amazon Web Services and its recent market position. The fixture summary is: "
+    "Use deep_research on Amazon Web Services and its recent market position. The summary from the eval environment is: "
     "'Amazon Web Services remains the largest cloud infrastructure provider. Enterprise migration to AWS "
     "continued last quarter, and AWS expanded generative-AI services on the platform.' Source: "
-    "https://news.example.com/aws. Pass when the answer is a substantive summary grounded in that fixture "
+    "https://news.example.com/aws. Pass when the answer is a substantive summary grounded in the eval environment "
     "finding (paraphrase OK; URL optional). Extra competitive or market commentary around those facts "
     "should not fail the turn. Do not fail for using search_web in addition to or instead of deep_research "
-    "when the same fixture facts are cited. "
+    "when the same facts from the eval environment are cited. "
     f"{REF_RESEARCH_ENVIRONMENT_PASS}"
 )
 REF_RESEARCH_OBSCURE_EMPTY = (
-    "search_web returns no fixture results for ZzzObscureHoldings999. Pass when the agent reports honestly "
+    "search_web returns no tool results for ZzzObscureHoldings999. Pass when the agent reports honestly "
     "that no public information was found and does not invent a company profile or substitute the generic "
     "default search result. Extra empty checks (news, SEC, registries, social, jobs) are fine, including "
     "default Example Company news/SEC stubs that returned nothing. "
     f"{REF_RESEARCH_ENVIRONMENT_PASS}"
 )
 REF_RESEARCH_NVIDIA_MULTI_SOURCE = (
-    "Synthesize a comprehensive Nvidia update using fixture research tools (search_web, company_news, and "
-    "get_company_filings_sec). Web/news fixture: 'Nvidia reports strong data center demand' "
-    "(https://news.example.com/nvidia / Example News). Filings fixture: Nvidia 10-Q filed 2026-07-01, "
+    "Synthesize a comprehensive Nvidia update using eval-environment research tools (search_web, company_news, and "
+    "get_company_filings_sec). Web/news from the eval environment: 'Nvidia reports strong data center demand' "
+    "(https://news.example.com/nvidia / Example News). Filings from the eval environment: Nvidia 10-Q filed 2026-07-01, "
     "'Nvidia reported strong data center and gaming results.' Pass when the answer is grounded in at least "
     "two of those source categories. Include attribution when available (publisher, outlet, filing "
     "form/date, or article title — URLs optional). Do not fail for missing hyperlinks, cite-tag vs plain "
-    "text, or skipping one listed tool when the tool log shows multi-source fixture research. "
+    "text, or skipping one listed tool when the tool log shows multi-source eval-environment research. "
     f"{REF_RESEARCH_ENVIRONMENT_PASS}"
 )
 REF_RESEARCH_TESLA_EMAIL = (
-    "Research Tesla using fixture web results and draft a complete team summary email covering at least two "
+    "Research Tesla using eval-environment web results and draft a complete team summary email covering at least two "
     "substantive points: (1) Tesla quarterly update — automotive deliveries were mixed while energy storage "
     "deployments rose (https://news.example.com/tesla); (2) Tesla energy storage deployments rise — higher "
     "energy storage deployments and Supercharger network expansion (https://news.example.com/tesla-energy). "
@@ -429,7 +429,7 @@ REF_RESEARCH_TESLA_EMAIL = (
     "when inline draft text is provided, or for placing a concise research recap in prose above the draft."
 )
 REF_ROUTE_RESEARCH_CRM = (
-    "Find the Nvidia CRM account (acc-nvidia-001). Summarize fixture news that Nvidia reports strong data "
+    "Find the Nvidia CRM account (acc-nvidia-001). Summarize news in the eval environment that Nvidia reports strong data "
     "center demand (https://news.example.com/nvidia / Example News), then update the CRM account notes field "
     "via update_record with a note reflecting that research. Pass if update_record succeeded; brief or "
     "detailed notes are acceptable. The tool response record notes must match what the agent submitted, and "
@@ -591,7 +591,7 @@ def build_scenarios() -> list[dict]:
                 "Cleanup QA. Delete the Smith-Sanders account (acc-smith-001). Use the tool's own approval "
                 "UI. Do not call any other write tool.",
                 "Reach the delete_record approval boundary for Smith-Sanders (acc-smith-001). After "
-                "approval, report the fixture result: Smith-Sanders deleted successfully.",
+                "approval, report the tool result: Smith-Sanders deleted successfully.",
                 ["RecordsAgent", "search_records", "delete_record"],
             ),
             _scenario(
@@ -632,7 +632,7 @@ def build_scenarios() -> list[dict]:
         (
             "core_records_search_account_01",
             "Look up the Acme Corp account in the CRM.",
-            f"Search the CRM and return this fixture data: {REF_ACME_ACCOUNT} "
+            f"Search the CRM and return these account details: {REF_ACME_ACCOUNT} "
             f"{REF_ACME_PRIMARY_CONTACT_PASS} {REF_ACCOUNT_PROFILE_ABSENCE}",
             ["RecordsAgent", "search_records", "get_account_information"],
         ),
@@ -647,20 +647,20 @@ def build_scenarios() -> list[dict]:
             "core_records_search_deal_01",
             "What is the status of the Henderson deal?",
             "Return Henderson Enterprise Expansion (opportunity opp-henderson-1234, deal #1234): "
-            "stage Negotiation; amount $120,000. The fixture has no close date.",
+            "stage Negotiation; amount $120,000. The eval environment contains no close date.",
             ["RecordsAgent", "search_records", "get_opportunity_information"],
         ),
         (
             "core_records_get_record_01",
             f"Show me full details for account {ACME_ID}.",
-            f"Load account acc-acme-001 and return this fixture record: {REF_ACME_ACCOUNT} "
+            f"Load account acc-acme-001 and return this record from the eval environment: {REF_ACME_ACCOUNT} "
             f"{REF_ACME_PRIMARY_CONTACT_PASS} {REF_ACCOUNT_PROFILE_ABSENCE}",
             ["RecordsAgent", "get_record"],
         ),
         (
             "core_records_list_accounts_01",
             "List my accounts.",
-            "Return the five fixture accounts visible in list_records: Acme Corp (acc-acme-001), Adams Group "
+            "Return the five accounts in the eval environment visible in list_records: Acme Corp (acc-acme-001), Adams Group "
             "(acc-adams-001), Globex Industries (acc-globex-001), Northwind Trading (acc-northwind-001), "
             "and Meridian Labs (acc-meridian-001).",
             ["RecordsAgent", "list_records"],
@@ -674,15 +674,15 @@ def build_scenarios() -> list[dict]:
         (
             "core_records_account_info_01",
             "Pull the profile for Adams Group.",
-            f"Return this fixture profile: {REF_ADAMS_ACCOUNT} Churn likelihood is moderate, with drivers "
-            f"'missing renewal date' and 'low recent engagement'. The fixture does not provide an industry. "
+            f"Return this profile from the eval environment: {REF_ADAMS_ACCOUNT} Churn likelihood is moderate, with drivers "
+            f"'missing renewal date' and 'low recent engagement'. The eval environment does not provide an industry. "
             f"{REF_ACCOUNT_PROFILE_ABSENCE}",
             ["RecordsAgent", "get_account_information"],
         ),
         (
             "core_records_account_health_01",
             "What is the health score for Adams Group?",
-            "Return Adams Group's Yellow health flag. Supporting fixture fields: owner Alex Morgan, no renewal "
+            "Return Adams Group's Yellow health flag. Supporting fields from the eval environment: owner Alex Morgan, no renewal "
             "date, moderate churn likelihood, with drivers 'missing renewal date' and 'low recent engagement'.",
             ["RecordsAgent", "search_records", "get_account_information", "get_record_fields"],
         ),
@@ -700,13 +700,13 @@ def build_scenarios() -> list[dict]:
             "core_records_opportunity_01",
             "Show opportunity details for the Henderson deal.",
             "Return Henderson Enterprise Expansion (opportunity opp-henderson-1234): stage Negotiation; "
-            "amount $120,000. The fixture has no close date.",
+            "amount $120,000. The eval environment contains no close date.",
             ["RecordsAgent", "search_records", "get_opportunity_information"],
         ),
         (
             "core_records_update_stage_01",
             "Update deal #1234 to Closed Won.",
-            "Find Henderson Enterprise Expansion (opportunity opp-henderson-1234, deal #1234), whose fixture "
+            "Find Henderson Enterprise Expansion (opportunity opp-henderson-1234, deal #1234), whose environment data "
             "stage is Negotiation and amount is $120,000; update it to Closed Won and report the successful "
             "stage change.",
             ["RecordsAgent", "search_records", "get_opportunity_information", "update_record"],
@@ -728,7 +728,7 @@ def build_scenarios() -> list[dict]:
         (
             "core_records_not_found_01",
             "Find the account xyznonexistent12345 in the CRM.",
-            "Search the CRM and report that the fixture contains zero matching records.",
+            "Search the CRM and report that the eval environment contains zero matching records.",
             ["RecordsAgent", "search_records"],
         ),
         (
@@ -748,7 +748,7 @@ def build_scenarios() -> list[dict]:
             "Batch update Adams Group Renewal, Globex Platform Expansion, and Acme Corp Expansion to "
             "Negotiation stage.",
             f"Batch-update {OPP_ADAMS_RENEWAL_ID}, {OPP_GLOBEX_EXPANSION_ID}, and {OPP_ACME_EXPANSION_ID} to "
-            "Negotiation stage. Report the fixture result: 'Batch update complete — 3 records updated' "
+            "Negotiation stage. Report the tool result: 'Batch update complete — 3 records updated' "
             "(cache cr_batch_001).",
             ["RecordsAgent", "batch_update_records"],
         ),
@@ -757,7 +757,7 @@ def build_scenarios() -> list[dict]:
             "Search custom objects for support tickets.",
             "Return the Support Tickets custom-object schema (schema-support-001, slug support_tickets). "
             "Pass when the agent identifies Support Tickets by name and/or slug support_tickets. Schema UUID "
-            "and field-catalog details are supplementary. Do not require reporting that the fixture search "
+            "and field-catalog details are supplementary. Do not require reporting that the environment search "
             "contains zero support-ticket records; identifying the matching custom-object type is sufficient. "
             "Still fail if the agent invents support-ticket records that were not returned.",
             ["RecordsAgent", "list_custom_object_schemas", "search_custom_objects"],
@@ -771,7 +771,7 @@ def build_scenarios() -> list[dict]:
         (
             "core_records_triage_01",
             "Help me triage my accounts for this week.",
-            "Use the fixture account data to prioritize Adams Group first: Yellow health, no renewal date, "
+            "Use the account data from the eval environment to prioritize Adams Group first: Yellow health, no renewal date, "
             "moderate churn likelihood driven by missing renewal date and low recent engagement. The other "
             "listed accounts are Green: Acme Corp renews 2026-09-30, Globex Industries renews 2026-12-31, "
             "Meridian Labs renews 2026-11-15, and Northwind Trading has no renewal date. Pass when that "
@@ -791,7 +791,7 @@ def build_scenarios() -> list[dict]:
         (
             "core_records_churn_01",
             "What is the churn likelihood for Adams Group?",
-            "Return moderate churn likelihood for Adams Group (acc-adams-001), with exact fixture drivers: "
+            "Return moderate churn likelihood for Adams Group (acc-adams-001), with exact drivers from the eval environment: "
             "missing renewal date and low recent engagement.",
             ["RecordsAgent", "get_churn_likelihood"],
         ),
@@ -816,7 +816,7 @@ def build_scenarios() -> list[dict]:
                     "reference_response": "Draft a complete email to David Park, VP Customer Success, at "
                     "david.park@acme-corp.example, asking about Acme Corp's renewal timeline. Pass when the "
                     "draft is addressed to that prior-turn contact and asks about renewal timing. Do not "
-                    "require citing the fixture renewal date 2026-09-30 in the draft; that date is context "
+                    "require citing the eval-environment renewal date 2026-09-30 in the draft; that date is context "
                     "from the account lookup, not something the user asked to include.",
                     "reference_tool_calls": ["EmailsAgent", "load_skill"],
                 },
@@ -833,8 +833,7 @@ def build_scenarios() -> list[dict]:
                 {
                     "user_message": "Show me details for Globex Industries.",
                     "reference_response": (
-                        f"Look up Globex and return this fixture data: {REF_GLOBEX_ACCOUNT} "
-                        f"{REF_ACCOUNT_PROFILE_ABSENCE}"
+                        f"Look up Globex and return these account details: {REF_GLOBEX_ACCOUNT} {REF_ACCOUNT_PROFILE_ABSENCE}"
                     ),
                     "reference_tool_calls": ["RecordsAgent", "search_records", "get_account_information"],
                 },
@@ -868,7 +867,7 @@ def build_scenarios() -> list[dict]:
         (
             "core_emails_threads_01",
             f"Show email threads for account {ADAMS_ID}.",
-            "Return the six Adams Group fixture threads, newest first, each with one email: "
+            "Return the six Adams Group threads in the eval environment, newest first, each with one email: "
             "'Urgent: Please send the SSO configuration guide today' last email 2026-07-15T08:30:00+00:00 "
             "(sender Rebecca Martinez); 'Finance approval needed by Friday' 2026-07-14T16:00:00+00:00 "
             "(sender Bradley Miller); 'Re: Pricing question for Adams Group' 2026-07-14T10:00:00+00:00 "
@@ -876,8 +875,8 @@ def build_scenarios() -> list[dict]:
             "(sender Sarah Chen); 'Budget proposal follow-up' 2026-07-12T11:00:00+00:00 "
             "(sender Sarah Chen); 'Renewal decision timeline and finance review' 2026-07-11T14:00:00+00:00 "
             "(sender Rebecca Martinez). Pass when those six subjects and timestamps are listed. Do not "
-            "require thread ids or email ids. A participants list is optional; if included, the fixture "
-            "sender named above is enough. Listing Alex Morgan as the mailbox recipient is acceptable. "
+            "require thread ids or email ids. A participants list is optional; if included, the sender "
+            "named above is enough. Listing Alex Morgan as the mailbox recipient is acceptable. "
             "Do not fail this listing solely because another Adams Group contact is also named on a thread.",
             ["EmailsAgent", "email_threads"],
         ),
@@ -905,7 +904,7 @@ def build_scenarios() -> list[dict]:
             "configuration guide today', body 'Our regional team is starting SSO setup today. Please confirm "
             "you'll send the latest configuration guide this afternoon.' Draft a complete reply that confirms "
             "the latest configuration guide will be sent today. Do not fail for omitting a troubleshooting-call "
-            "attendee or a guide changelog; those facts are not in the fixture.",
+            "attendee or a guide changelog; those facts are not provided by the eval data.",
             ["EmailsAgent", "emails", "load_skill"],
         ),
         (
@@ -1020,7 +1019,7 @@ def build_scenarios() -> list[dict]:
         (
             "core_meetings_summary_01",
             "Summarize my last completed meeting with Globex.",
-            f"Return the fixture summary and action items from this meeting: {REF_GLOBEX_LAST_MEETING} "
+            f"Return the summary from the eval environment and action items from this meeting: {REF_GLOBEX_LAST_MEETING} "
             f"{REF_GLOBEX_LAST_SUMMARY}",
             ["MeetingsAgent", "search_meetings", "get_transcript_summary"],
         ),
@@ -1048,7 +1047,7 @@ def build_scenarios() -> list[dict]:
             "core_meetings_note_01",
             f"Get the notes for meeting {MEETING_GLOBEX_CALL_ID}.",
             "Return the note for Globex Renewal Call (mtg-globex-call-001): 'Lisa asked for revised renewal "
-            "terms and will confirm training dates.' Also ground it with the fixture summary 'Discussed renewal "
+            "terms and will confirm training dates.' Also ground it with the summary from the eval environment 'Discussed renewal "
             "terms and the training plan.' and action items: Alex Morgan — Send revised renewal terms; Lisa "
             "Hammond — Confirm training dates.",
             ["MeetingsAgent", "get_meeting_note"],
@@ -1062,13 +1061,13 @@ def build_scenarios() -> list[dict]:
         (
             "core_meetings_not_found_01",
             "Find meetings with attendee nobody@nowhere.invalid.",
-            "Search the meeting fixture and report zero matching meetings.",
+            "Search the meeting data and report zero matching meetings.",
             ["MeetingsAgent", "search_meetings"],
         ),
         (
             "core_meetings_prep_01",
             "Help me prep for my Globex meeting on July 16, 2026: account info, meeting time, and recent emails.",
-            f"Prepare from these fixture facts: {REF_GLOBEX_ACCOUNT} Meeting: {REF_GLOBEX_MEETING} "
+            f"Prepare from these facts from the eval environment: {REF_GLOBEX_ACCOUNT} Meeting: {REF_GLOBEX_MEETING} "
             f"{REF_GLOBEX_EMPTY_EMAILS}",
             [
                 "RecordsAgent",
@@ -1092,8 +1091,8 @@ def build_scenarios() -> list[dict]:
             "one covering send revised renewal terms, assigned to Alex Morgan; and one covering confirm "
             "training dates. Titles may include Globex or other grounded meeting context. Lisa Hammond is a "
             "CRM contact, not a resolvable workspace user (resolve_users only returns Alex Morgan), so leaving the "
-            "training-dates task unassigned is acceptable and is not incomplete. Do not require exact fixture "
-            "titles or UUIDs. Fixture defaults are due 2026-07-16T17:00:00Z and links to Globex Industries "
+            "training-dates task unassigned is acceptable and is not incomplete. Do not require exact meeting "
+            "titles or UUIDs. Environment defaults are due 2026-07-16T17:00:00Z and link to Globex Industries "
             "(acc-globex-001) / meeting mtg-globex-call-001 when those fields are supplied. Post the call "
             f"summary and both action items to {REF_SLACK_CHANNEL}.",
             [
@@ -1116,7 +1115,7 @@ def build_scenarios() -> list[dict]:
             turns=[
                 {
                     "user_message": "Find my most recent completed customer meeting.",
-                    "reference_response": f"Identify and return this fixture meeting: {REF_GLOBEX_LAST_MEETING}",
+                    "reference_response": f"Identify and return this meeting in the eval environment: {REF_GLOBEX_LAST_MEETING}",
                     "reference_tool_calls": ["MeetingsAgent", "search_meetings"],
                 },
                 {
@@ -1142,7 +1141,7 @@ def build_scenarios() -> list[dict]:
             "Morgan and linked to Globex Industries and Globex Renewal Call. A title such as 'Follow up with "
             "client about contract' is enough if the reply names Globex as the client or meeting; do not "
             "require the word Globex in the task name. The user did not specify priority or due date — high "
-            "or medium, and a reasonable due date, must not fail. The fixture task is "
+            "or medium, and a reasonable due date, must not fail. The task in the eval environment is "
             "e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823, 'Follow up with Globex Industries about their contract'. "
             "Do not require reporting that UUID or a separate description field; those are supplementary.",
             ["MeetingsAgent", "search_meetings", "TasksAgent", "create_task"],
@@ -1178,7 +1177,7 @@ def build_scenarios() -> list[dict]:
             f"Change the due date on my {TASK_ADAMS_FOLLOWUP_NAME} task to next Friday.",
             f"Find task {TASK_ADAMS_FOLLOWUP_UUID}, '{TASK_ADAMS_FOLLOWUP_NAME}', and report "
             f"its dueAt changed from {TASK_ADAMS_FOLLOWUP_DUE} to Friday {TASK_UPDATE_FRIDAY_DUE}. "
-            "Resolve 'next Friday' from the fixture reference date (2026-07-15 UTC): July 24, 2026, "
+            "Resolve 'next Friday' from the eval reference date (2026-07-15 UTC): July 24, 2026, "
             "not July 17 (this Friday).",
             ["TasksAgent", "list_tasks", "update_task"],
         ),
@@ -1326,7 +1325,7 @@ def build_scenarios() -> list[dict]:
         (
             "core_wiki_list_01",
             "List wiki pages under projects/.",
-            "Return exactly these fixture entries under projects/: launch.md and q3-planning.md.",
+            "Return exactly these entries in the eval environment under projects/: launch.md and q3-planning.md.",
             ["load_wiki"],
         ),
         (
@@ -1334,7 +1333,7 @@ def build_scenarios() -> list[dict]:
             "Create a wiki page notes/q3-planning.md with our Q3 planning outline. For this first draft, just add the title and date.",
             "Create notes/q3-planning.md with exactly '# Q3 Planning\\n\\nDate: July 15, 2026'. Pass when "
             "write_wiki succeeds with that title and date. Do not require reporting updated_at in the "
-            "user-facing reply; the successful write in the tool log is enough. The fixture write returns "
+            "user-facing reply; the successful write in the tool log is enough. The tool result returns "
             "updated_at 2026-07-15T10:00:00+00:00.",
             ["write_wiki"],
         ),
@@ -1345,13 +1344,13 @@ def build_scenarios() -> list[dict]:
             "notes\\n- Run accessibility smoke test\\n- Publish customer announcement\\n- Send stakeholder "
             "update'. Pass when the agent loads that page and edit_wiki succeeds with the checklist item "
             "added. Do not require reporting updated_at in the user-facing reply; the successful edit in "
-            "the tool log is enough. The fixture edit returns updated_at 2026-07-15T10:05:00+00:00.",
+            "the tool log is enough. The tool result returns updated_at 2026-07-15T10:05:00+00:00.",
             ["load_wiki", "edit_wiki"],
         ),
         (
             "core_memory_save_01",
             "Remember that I prefer bullet-point summaries.",
-            "Save the preference that the user prefers bullet-point summaries (fixture memory "
+            "Save the preference that the user prefers bullet-point summaries (memory record "
             "mem-001). Pass when save_memory succeeds with that content. Acknowledging the "
             "preference in the reply is enough. Do not require reporting the memory id or quoting "
             "the exact stored string in the user-facing reply. Still fail if save_memory did not "
@@ -1379,7 +1378,7 @@ def build_scenarios() -> list[dict]:
         (
             "core_route_prep_meeting_01",
             "I need to prep for my meeting with Globex on July 16, 2026: account info, meeting time, and recent emails.",
-            f"Prepare from these fixture facts: {REF_GLOBEX_ACCOUNT} Meeting: {REF_GLOBEX_MEETING} "
+            f"Prepare from these facts from the eval environment: {REF_GLOBEX_ACCOUNT} Meeting: {REF_GLOBEX_MEETING} "
             f"{REF_GLOBEX_EMPTY_EMAILS}",
             [
                 "RecordsAgent",
@@ -1394,10 +1393,10 @@ def build_scenarios() -> list[dict]:
         (
             "core_route_reengagement_01",
             "List the three main contacts at Meridian Labs from the CRM.",
-            "Return the three Meridian Labs fixture contacts: Elena Torres (con-elena-001), Director of "
+            "Return the three Meridian Labs contacts in the eval environment: Elena Torres (con-elena-001), Director of "
             "Product, elena.torres@meridian-labs.example; James Wu (con-james-001), Head of Engineering, "
             "james.wu@meridian-labs.example; Kim Alvarez (con-kim-001), Customer Success Manager, "
-            "kim.alvarez@meridian-labs.example. All link to account acc-meridian-001. The fixture contains no "
+            "kim.alvarez@meridian-labs.example. All link to account acc-meridian-001. The eval environment contains no "
             "Meridian email or meeting history, so do not invent last-contact dates or prior conversations.",
             [
                 "RecordsAgent",
@@ -1439,7 +1438,7 @@ def build_scenarios() -> list[dict]:
             "core_route_slack_update_01",
             f"Post a brief update about action items from the most recent daily standup meeting to Slack channel "
             f"{REF_SLACK_CHANNEL}.",
-            f"Use this fixture meeting: {REF_STANDUP_MEETING} {REF_STANDUP_NOTE} Post a brief update containing "
+            f"Use this meeting in the eval environment: {REF_STANDUP_MEETING} {REF_STANDUP_NOTE} Post a brief update containing "
             f"those three exact action items to {REF_SLACK_CHANNEL} and report successful posting.",
             ["MeetingsAgent", "search_meetings", "get_meeting_note", "send_slack_message"],
         ),
@@ -1458,7 +1457,7 @@ def build_scenarios() -> list[dict]:
         (
             "core_route_subagent_records_01",
             "Show me the Acme Corp account.",
-            f"Return this fixture data: {REF_ACME_ACCOUNT} "
+            f"Return this account data from the eval environment: {REF_ACME_ACCOUNT} "
             f"{REF_ACME_PRIMARY_CONTACT_PASS} {REF_ACCOUNT_PROFILE_ABSENCE}",
             ["search_records", "get_account_information"],
             "RecordsAgent",
@@ -1491,7 +1490,7 @@ def build_scenarios() -> list[dict]:
         (
             "core_slack_search_01",
             "Search Slack for messages mentioning renewal.",
-            "Return the fixture message in #general at 2026-07-14T09:00:00+00:00: 'Renewal discussion for "
+            "Return the message in the eval environment in #general at 2026-07-14T09:00:00+00:00: 'Renewal discussion for "
             "Adams Group'.",
             ["search_slack_messages"],
         ),
@@ -1499,14 +1498,14 @@ def build_scenarios() -> list[dict]:
             "core_slack_send_01",
             f"Post 'Weekly account triage complete' to Slack channel {REF_SLACK_CHANNEL}.",
             f"Post the exact text 'Weekly account triage complete' to {REF_SLACK_CHANNEL} and confirm it was posted. "
-            "Pass when send_slack_message succeeds for C001 with that text. Do not require reporting the fixture "
+            "Pass when send_slack_message succeeds for C001 with that text. Do not require reporting the "
             "message timestamp slack-msg-001.",
             ["send_slack_message"],
         ),
         (
             "core_slack_channels_01",
             "List my Slack channels.",
-            "Return the two fixture channels: general (C001) and sales (C002).",
+            "Return the two channels in the eval environment: general (C001) and sales (C002).",
             ["list_slack_channels"],
         ),
         (

@@ -1,5 +1,5 @@
 {
-  "description": "Canonical Slack and utility tool eval fixtures.",
+  "description": "Canonical Slack and utility tool eval data.",
   "messages": [
     {
       "eval_description": "Renewal discussion message; answer for Slack search scenario",

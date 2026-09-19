@@ -1,5 +1,5 @@
 {
-  "description": "Canonical knowledge base, wiki, and memory eval fixtures.",
+  "description": "Canonical knowledge base, wiki, and memory eval data.",
   "knowledge_bases": [
     {
       "id": "kb-sales-001",

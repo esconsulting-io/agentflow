@@ -56,7 +56,7 @@ class EvalInteraction:
     arguments: dict[str, Any]
     result: Any
     access: str
-    state_updates: dict[str, Any] = field(default_factory=dict)
+    data_updates: dict[str, Any] = field(default_factory=dict)
     match_arguments: dict[str, Any] | None = None
     match_query_contains: str | None = None
     is_default: bool = False
@@ -93,7 +93,7 @@ def _parse_interaction(index: int, item: dict[str, Any]) -> EvalInteraction:
         "arguments",
         "result",
         "access",
-        "state_updates",
+        "data_updates",
         "match_arguments",
         "match_query_contains",
         "is_default",
@@ -104,12 +104,12 @@ def _parse_interaction(index: int, item: dict[str, Any]) -> EvalInteraction:
     tool = _exact_string(item["tool"], f"interactions[{index}].tool")
     arguments = item["arguments"]
     access = item["access"]
-    state_updates = item.get("state_updates", {})
+    data_updates = item.get("data_updates", {})
     match_arguments = item.get("match_arguments")
     match_query_contains = item.get("match_query_contains")
     is_default = bool(item.get("is_default", False))
-    if not isinstance(arguments, dict) or not isinstance(state_updates, dict):
-        raise ValueError(f"interactions[{index}] arguments/state_updates must be objects")
+    if not isinstance(arguments, dict) or not isinstance(data_updates, dict):
+        raise ValueError(f"interactions[{index}] arguments/data_updates must be objects")
     if match_arguments is not None and not isinstance(match_arguments, dict):
         raise ValueError(f"interactions[{index}] match_arguments must be an object")
     if match_query_contains is not None:
@@ -119,8 +119,8 @@ def _parse_interaction(index: int, item: dict[str, Any]) -> EvalInteraction:
         )
     if access not in {"read", "write"}:
         raise ValueError(f"interactions[{index}].access must be read or write")
-    if access != "write" and state_updates:
-        raise ValueError(f"interactions[{index}] read interaction cannot update state")
+    if access != "write" and data_updates:
+        raise ValueError(f"interactions[{index}] read interaction cannot include data updates")
     if is_default and arguments.get("_default") is not True:
         arguments = {**arguments, "_default": True}
     raises = item.get("raises")
@@ -134,7 +134,7 @@ def _parse_interaction(index: int, item: dict[str, Any]) -> EvalInteraction:
         arguments=copy.deepcopy(arguments),
         result=copy.deepcopy(item["result"]),
         access=access,
-        state_updates=copy.deepcopy(state_updates),
+        data_updates=copy.deepcopy(data_updates),
         match_arguments=copy.deepcopy(match_arguments) if match_arguments is not None else None,
         match_query_contains=match_query_contains,
         is_default=is_default or arguments.get("_default") is True,
@@ -421,7 +421,7 @@ def _interaction_outcome_key(interaction: EvalInteraction) -> str:
     payload = {
         "access": interaction.access,
         "result": interaction.result,
-        "state_updates": interaction.state_updates,
+        "data_updates": interaction.data_updates,
     }
     return json.dumps(payload, sort_keys=True, default=str)
 
@@ -776,19 +776,19 @@ def _apply_record_write_echo(
     tool_name: str,
     arguments: dict[str, Any],
     result: Any,
-    state_updates: dict[str, Any],
+    data_updates: dict[str, Any],
 ) -> tuple[Any, dict[str, Any]]:
     """Echo submitted record fields in environment write responses and session state."""
     if tool_name not in {"update_record", "update_record_field"}:
-        return result, state_updates
+        return result, data_updates
     request_fields = _record_fields_from_arguments(tool_name, arguments)
     if not request_fields:
-        return result, state_updates
+        return result, data_updates
     if not isinstance(result, dict):
-        return result, state_updates
+        return result, data_updates
 
     echoed = copy.deepcopy(result)
-    echoed_state = copy.deepcopy(state_updates)
+    updated_data = copy.deepcopy(data_updates)
 
     record_id = arguments.get("record_id")
     if not isinstance(record_id, str):
@@ -797,7 +797,7 @@ def _apply_record_write_echo(
     object_type = arguments.get("object_type")
     if not isinstance(object_type, str) or object_type not in _RECORD_OBJECT_TYPES:
         for candidate in _RECORD_OBJECT_TYPES:
-            if candidate in echoed_state:
+            if candidate in updated_data:
                 object_type = candidate
                 break
 
@@ -808,10 +808,10 @@ def _apply_record_write_echo(
         echoed["record"] = {"id": record_id, **request_fields}
 
     if isinstance(object_type, str) and isinstance(record_id, str):
-        bucket = echoed_state.setdefault(object_type, {})
+        bucket = updated_data.setdefault(object_type, {})
         if not isinstance(bucket, dict):
             bucket = {}
-            echoed_state[object_type] = bucket
+            updated_data[object_type] = bucket
         entry = bucket.get(record_id)
         if isinstance(entry, dict):
             entry.update(request_fields)
@@ -821,7 +821,7 @@ def _apply_record_write_echo(
     if tool_name == "update_record_field" and "value" in arguments:
         echoed["value"] = arguments["value"]
 
-    return echoed, echoed_state
+    return echoed, updated_data
 
 
 def _apply_meeting_write_echo(
@@ -829,18 +829,18 @@ def _apply_meeting_write_echo(
     tool_name: str,
     arguments: dict[str, Any],
     result: Any,
-    state_updates: dict[str, Any],
+    data_updates: dict[str, Any],
 ) -> tuple[Any, dict[str, Any]]:
     """Echo submitted attendees on create_meeting, matching the live tool contract."""
     if tool_name != "create_meeting" or not isinstance(result, dict):
-        return result, state_updates
+        return result, data_updates
     emails = arguments.get("attendee_emails")
     if not isinstance(emails, list):
-        return result, state_updates
+        return result, data_updates
     echoed = copy.deepcopy(result)
     echoed["attendeeEmails"] = [email for email in emails if isinstance(email, str)]
     echoed.setdefault("sendUpdates", "all")
-    return echoed, state_updates
+    return echoed, data_updates
 
 
 def _apply_task_write_echo(
@@ -848,29 +848,29 @@ def _apply_task_write_echo(
     tool_name: str,
     arguments: dict[str, Any],
     result: Any,
-    state_updates: dict[str, Any],
+    data_updates: dict[str, Any],
 ) -> tuple[Any, dict[str, Any]]:
     """Echo submitted task fields in environment write responses and session state."""
     if tool_name not in {"create_task", "update_task"}:
-        return result, state_updates
+        return result, data_updates
     request_fields = _task_request_fields_from_arguments(tool_name, arguments)
     if not request_fields:
-        return result, state_updates
+        return result, data_updates
     if not isinstance(result, dict):
-        return result, state_updates
+        return result, data_updates
 
     echoed = copy.deepcopy(result)
-    echoed_state = copy.deepcopy(state_updates)
+    updated_data = copy.deepcopy(data_updates)
     task = echoed.get("task")
     if not isinstance(task, dict):
-        return echoed, echoed_state
+        return echoed, updated_data
 
     task_id = task.get("uuid")
     if tool_name == "update_task" and isinstance(arguments.get("uuid"), str):
         task_id = arguments["uuid"]
 
     base_entry: dict[str, Any] = {"status": "open"}
-    tasks_state = echoed_state.get("tasks")
+    tasks_state = updated_data.get("tasks")
     if isinstance(tasks_state, dict) and isinstance(task_id, str) and isinstance(tasks_state.get(task_id), dict):
         base_entry = copy.deepcopy(tasks_state[task_id])
     merged_entry = {**base_entry, **request_fields}
@@ -887,7 +887,7 @@ def _apply_task_write_echo(
     if isinstance(tasks_state, dict) and isinstance(task_id, str):
         tasks_state[task_id] = merged_entry
 
-    return echoed, echoed_state
+    return echoed, updated_data
 
 
 def _apply_task_state_to_result(
@@ -998,34 +998,34 @@ def _apply_interaction(
     arguments: dict[str, Any],
 ) -> Any:
     _maybe_raise_eval_environment_error(expected, tool_name, arguments)
-    if expected.access == "write" and not expected.state_updates:
+    if expected.access == "write" and not expected.data_updates:
         raise EvalEnvironmentDispatchError(
             f"Write tool {tool_name!r} has no supported environment data update.",
             tool_name=tool_name,
             error_type="EVAL_ENVIRONMENT_UNSUPPORTED_WRITE",
         )
     result = copy.deepcopy(expected.result)
-    state_updates = copy.deepcopy(expected.state_updates)
-    result, state_updates = _apply_task_write_echo(
+    data_updates = copy.deepcopy(expected.data_updates)
+    result, data_updates = _apply_task_write_echo(
         tool_name=tool_name,
         arguments=arguments,
         result=result,
-        state_updates=state_updates,
+        data_updates=data_updates,
     )
-    result, state_updates = _apply_meeting_write_echo(
+    result, data_updates = _apply_meeting_write_echo(
         tool_name=tool_name,
         arguments=arguments,
         result=result,
-        state_updates=state_updates,
+        data_updates=data_updates,
     )
-    result, state_updates = _apply_record_write_echo(
+    result, data_updates = _apply_record_write_echo(
         tool_name=tool_name,
         arguments=arguments,
         result=result,
-        state_updates=state_updates,
+        data_updates=data_updates,
     )
     if expected.access == "write":
-        _deep_merge_state(session.state, state_updates)
+        _deep_merge_state(session.state, data_updates)
     return _apply_task_state_to_result(
         tool_name=tool_name,
         arguments=arguments,

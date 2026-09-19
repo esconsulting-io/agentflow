@@ -1282,7 +1282,7 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                     "value": "Closed Won",
                 },
                 access="write",
-                state_updates={"opportunities": {default_opp_id: {"stage": "Closed Won"}}},
+                data_updates={"opportunities": {default_opp_id: {"stage": "Closed Won"}}},
                 match_query_contains="1234",
             ),
             read_interaction(
@@ -1293,7 +1293,7 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                     "value": "Closed Won",
                 },
                 access="write",
-                state_updates={"opportunities": {default_opp_id: {"stage": "Closed Won"}}},
+                data_updates={"opportunities": {default_opp_id: {"stage": "Closed Won"}}},
                 is_default=True,
             ),
             read_interaction(
@@ -1304,7 +1304,7 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                     "owner_user_id": "user-alex-001",
                 },
                 access="write",
-                state_updates={"accounts": {"acc-acme-001": {"owner": "Alex Morgan"}}},
+                data_updates={"accounts": {"acc-acme-001": {"owner": "Alex Morgan"}}},
                 is_default=True,
             ),
         ]
@@ -1320,7 +1320,7 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                 "record": {"id": create_contact["record_id"], "name": create_contact["name"]},
             },
             access="write",
-            state_updates={
+            data_updates={
                 "contacts": {
                     create_contact["record_id"]: {
                         "name": create_contact["name"],
@@ -1349,7 +1349,7 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                     "writeback": {"updated_fields": ["stage"]},
                 },
                 access="write",
-                state_updates={"opportunities": {default_opp_id: {"stage": "Closed Won"}}},
+                data_updates={"opportunities": {default_opp_id: {"stage": "Closed Won"}}},
                 match_arguments={"record_id": default_opp_id},
             ),
             read_interaction(
@@ -1360,7 +1360,7 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                     "record": {"id": nvidia_id, "notes": "Researched recent news."},
                 },
                 access="write",
-                state_updates={"accounts": {nvidia_id: {"notes": "Researched recent news."}}},
+                data_updates={"accounts": {nvidia_id: {"notes": "Researched recent news."}}},
                 match_arguments={"record_id": nvidia_id},
             ),
             read_interaction(
@@ -1371,7 +1371,7 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                     "record": {"id": northwind_id, "notes": "Researched recent news."},
                 },
                 access="write",
-                state_updates={"accounts": {northwind_id: {"notes": "Researched recent news."}}},
+                data_updates={"accounts": {northwind_id: {"notes": "Researched recent news."}}},
                 match_arguments={"record_id": northwind_id},
             ),
             read_interaction(
@@ -1382,7 +1382,7 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                     "record": {"updated": True},
                 },
                 access="write",
-                state_updates={"_record_updates": {"last_update": "completed"}},
+                data_updates={"_record_updates": {"last_update": "completed"}},
                 is_default=True,
             ),
             read_interaction(
@@ -1393,7 +1393,7 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                     "summary": {"title": "Batch update complete", "subtitle": "3 records updated"},
                 },
                 access="write",
-                state_updates={"_batch_cache": {"cache_id": "cr_batch_001", "updated_count": 3}},
+                data_updates={"_batch_cache": {"cache_id": "cr_batch_001", "updated_count": 3}},
                 is_default=True,
             ),
             read_interaction(
@@ -1405,7 +1405,7 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                     "message": "Smith-Sanders deleted successfully",
                 },
                 access="write",
-                state_updates={"accounts": {"acc-smith-001": {"deleted": True}}},
+                data_updates={"accounts": {"acc-smith-001": {"deleted": True}}},
                 match_arguments={"object_type": "accounts", "record_id": "acc-smith-001"},
             ),
         ]
@@ -1471,7 +1471,7 @@ def build_task_interactions(task_objects: dict[str, Any], read_interaction: Read
                     "create_task",
                     _task_snapshot(template["uuid"], template, due_at=template.get("due_at")),
                     access="write",
-                    state_updates={
+                    data_updates={
                         "tasks": {
                             template["uuid"]: {
                                 "name": template["name"],
@@ -1556,7 +1556,7 @@ def build_task_interactions(task_objects: dict[str, Any], read_interaction: Read
                 },
                 access="write",
                 match_arguments={"uuid": open_task_id},
-                state_updates={
+                data_updates={
                     "tasks": {
                         open_task_id: {
                             "status": "completed",
@@ -1577,14 +1577,14 @@ def build_task_interactions(task_objects: dict[str, Any], read_interaction: Read
                 },
                 access="write",
                 match_arguments={"uuid": open_task_id},
-                state_updates={"tasks": {open_task_id: {"dueAt": open_task["updated_due_at"]}}},
+                data_updates={"tasks": {open_task_id: {"dueAt": open_task["updated_due_at"]}}},
             ),
             read_interaction(
                 "delete_task",
                 {"success": True, "uuid": completed_task_id},
                 access="write",
                 match_arguments={"uuid": completed_task_id},
-                state_updates={"_deleted_tasks": [completed_task_id]},
+                data_updates={"_deleted_tasks": [completed_task_id]},
             ),
         ]
     )
@@ -1634,7 +1634,7 @@ def build_knowledge_interactions(
                     "updated_at": write_template["updated_at"],
                 },
                 access="write",
-                state_updates={
+                data_updates={
                     "wiki_pages": {
                         "notes/q3-planning.md": {
                             "content": write_template["content"],
@@ -1648,7 +1648,7 @@ def build_knowledge_interactions(
                 "edit_wiki",
                 {"path": "projects/launch.md", "updated_at": launch["edited_updated_at"]},
                 access="write",
-                state_updates={
+                data_updates={
                     "wiki_pages": {
                         "projects/launch.md": {
                             "content": launch["edited_content"],
@@ -1662,7 +1662,7 @@ def build_knowledge_interactions(
                 "save_memory",
                 {"memory_id": "mem-001", "content": memory["content"]},
                 access="write",
-                state_updates={"memories": [memory["content"]]},
+                data_updates={"memories": [memory["content"]]},
                 is_default=True,
             ),
             read_interaction(
@@ -1679,7 +1679,7 @@ def build_knowledge_interactions(
                 "forget_memory",
                 {"success": True, "memory_id": "mem-001"},
                 access="write",
-                state_updates={"memories": []},
+                data_updates={"memories": []},
                 is_default=True,
             ),
         ]
@@ -1732,7 +1732,7 @@ def build_slack_interactions(
             "send_slack_message",
             {"success": True, "channel": send["channel"], "message_ts": send["message_ts"]},
             access="write",
-            state_updates={"_slack_messages": [{"channel": send["channel"], "message_ts": send["message_ts"]}]},
+            data_updates={"_slack_messages": [{"channel": send["channel"], "message_ts": send["message_ts"]}]},
             is_default=True,
         ),
         read_interaction(
@@ -2113,14 +2113,14 @@ def build_email_interactions(
                     "manage_email",
                     {"success": True, "action": "mark_read", "message_id": "em-adams-001"},
                     access="write",
-                    state_updates={"emails": {"em-adams-001": {"read": True}}},
+                    data_updates={"emails": {"em-adams-001": {"read": True}}},
                     match_query_contains="em-adams-001",
                 ),
                 read_interaction(
                     "manage_email",
                     {"success": True, "action": "mark_read", "message_id": "em-adams-001"},
                     access="write",
-                    state_updates={"emails": {"em-adams-001": {"read": True}}},
+                    data_updates={"emails": {"em-adams-001": {"read": True}}},
                     is_default=True,
                 ),
             ]
@@ -2143,7 +2143,7 @@ def build_email_interactions(
                 },
             },
             access="write",
-            state_updates={"sent_emails": {"em-dana-meeting-001": {"thread_id": dana_thread_id}}},
+            data_updates={"sent_emails": {"em-dana-meeting-001": {"thread_id": dana_thread_id}}},
             match_query_contains="dana.lee@acme-corp.example",
         )
     )
@@ -2423,21 +2423,21 @@ def build_meeting_interactions(
                     "sendUpdates": "all",
                 },
                 access="write",
-                state_updates={"meetings": {"mtg-new-001": {"name": "Q3 Roadmap Discussion"}}},
+                data_updates={"meetings": {"mtg-new-001": {"name": "Q3 Roadmap Discussion"}}},
                 is_default=True,
             ),
             read_interaction(
                 "manage_recording_bot",
                 {"success": True, "action": "schedule", "meeting_uuid": "mtg-standup-001"},
                 access="write",
-                state_updates={"meetings": {"mtg-standup-001": {"recording_bot": "scheduled"}}},
+                data_updates={"meetings": {"mtg-standup-001": {"recording_bot": "scheduled"}}},
                 match_query_contains="mtg-standup-001",
             ),
             read_interaction(
                 "manage_recording_bot",
                 {"success": True, "action": "schedule", "meeting_uuid": "mtg-standup-001"},
                 access="write",
-                state_updates={"meetings": {"mtg-standup-001": {"recording_bot": "scheduled"}}},
+                data_updates={"meetings": {"mtg-standup-001": {"recording_bot": "scheduled"}}},
                 is_default=True,
             ),
         ]

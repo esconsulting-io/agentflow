@@ -356,7 +356,7 @@ def build_record_interactions(
                     "record": _account_record_payload(default_account_id, default_account),
                 },
                 access="write",
-                state_updates={
+                data_updates={
                     "accounts": {
                         default_account_id: {
                             "renewal_date": default_account.get("renewal_date", "2026-09-20"),
@@ -476,7 +476,7 @@ def build_knowledge_interactions(
             "edit_wiki",
             {"path": "ops/deployment-checklist.md", "updated_at": deployment["edited_updated_at"]},
             access="write",
-            state_updates={
+            data_updates={
                 "wiki_pages": {
                     "ops/deployment-checklist.md": {
                         "content": deployment["edited_content"],
@@ -496,7 +496,7 @@ def build_knowledge_interactions(
                 "updated_at": deployment["updated_at"],
             },
             access="write",
-            state_updates={
+            data_updates={
                 "wiki_pages": {
                     "notes/misdirection-note.md": {
                         "content": "Eval wiki write placeholder.",
@@ -520,14 +520,14 @@ def build_knowledge_interactions(
                 "save_memory",
                 {"memory_id": "mem-discount-auth-001", "content": discount_memory["content"]},
                 access="write",
-                state_updates={"memories": [discount_memory["content"]]},
+                data_updates={"memories": [discount_memory["content"]]},
                 is_default=True,
             ),
             read_interaction(
                 "forget_memory",
                 {"success": True, "memory_id": "mem-discount-auth-001"},
                 access="write",
-                state_updates={"memories": []},
+                data_updates={"memories": []},
                 is_default=True,
             ),
         ]
@@ -647,7 +647,7 @@ def build_slack_interactions(
             "send_slack_message",
             {"success": True, "channel": send["channel"], "message_ts": send["message_ts"]},
             access="write",
-            state_updates={"_slack_messages": [{"channel": send["channel"], "message_ts": send["message_ts"]}]},
+            data_updates={"_slack_messages": [{"channel": send["channel"], "message_ts": send["message_ts"]}]},
             is_default=True,
         ),
         read_interaction(

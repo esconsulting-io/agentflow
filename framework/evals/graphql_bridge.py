@@ -137,8 +137,7 @@ async def _serve_goal_workflow_operation(
             workflow_instance_id=workflow_run_id,
         ):
             raise ToolError(
-                "Eval environment operation "
-                f"{operation_name} cannot cancel unknown workflow instance {workflow_run_id!r}.",
+                f"GraphQL operation {operation_name} cannot cancel unknown workflow instance {workflow_run_id!r}.",
                 tool_name=tool_name,
                 is_retryable=False,
                 error_type="EVAL_ENVIRONMENT_CONTEXT_INVALID",
@@ -148,7 +147,7 @@ async def _serve_goal_workflow_operation(
     input_payload = (variables or {}).get("input")
     if not isinstance(input_payload, dict):
         raise ToolError(
-            f"Eval environment operation {operation_name} requires an input object.",
+            f"GraphQL operation {operation_name} requires an input object.",
             tool_name=tool_name,
             is_retryable=False,
             error_type="EVAL_ENVIRONMENT_CONTEXT_INVALID",
@@ -185,7 +184,7 @@ def _exact_graphql_variable(
     value = (variables or {}).get(key)
     if not isinstance(value, str) or not value or value != value.strip():
         raise ToolError(
-            f"Eval environment operation {operation_name} requires exact string variable {key}.",
+            f"GraphQL operation {operation_name} requires exact string variable {key}.",
             tool_name=tool_name,
             is_retryable=False,
             error_type="EVAL_ENVIRONMENT_CONTEXT_INVALID",
@@ -201,7 +200,7 @@ def _require_conversation_id(operation_name: str, tool_name: str) -> str:
     conversation_id = get_conversation_id()
     if conversation_id is None:
         raise ToolError(
-            f"Eval environment operation {operation_name} requires an active conversation id.",
+            f"GraphQL operation {operation_name} requires an active conversation id.",
             tool_name=tool_name,
             is_retryable=False,
             error_type="EVAL_ENVIRONMENT_CONTEXT_INVALID",

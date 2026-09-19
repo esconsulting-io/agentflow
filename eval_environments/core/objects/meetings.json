@@ -1,5 +1,5 @@
 {
-  "description": "Canonical eval meeting fixtures. Evaluators: use search_queries for search_meetings, or uuid for transcript/note tools.",
+  "description": "Canonical eval meeting data. Evaluators: use search_queries for search_meetings, or uuid for transcript/note tools.",
   "meetings": {
     "mtg-pipeline-sync-001": {
       "eval_description": "Earlier internal meeting on July 15; not the latest meeting that day",
@@ -77,7 +77,7 @@
       "note": "Lisa asked for revised renewal terms and will confirm training dates."
     },
     "mtg-adams-001": {
-      "eval_description": "Older Adams Group QBR (before Globex meeting); no transcript in fixture",
+      "eval_description": "Older Adams Group QBR (before Globex meeting); no transcript in eval data",
       "name": "Adams Group QBR",
       "start": "2026-07-10T14:00:00+00:00",
       "end": "2026-07-10T15:00:00+00:00",
