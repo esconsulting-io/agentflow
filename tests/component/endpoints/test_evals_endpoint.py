@@ -1,0 +1,146 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import UUID
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.endpoints import evals
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.database.base import EXPERIMENT_ORIGIN_TYPE
+from framework.identity.principal import PrincipalRef
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+
+
+def _user_principal() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|eval-user"),
+        tenant_name="syncly",
+        name="Eval User",
+    )
+
+
+def _machine_principal() -> AuthenticatedPrincipal:
+    identity = PrincipalRef(
+        provider="agentflow-test",
+        issuer="https://identity.agentflow.test",
+        subject="eval-service",
+        kind="service",
+    )
+    return authenticated_principal_fixture(
+        identity=identity,
+        credential_identity=identity,
+        tenant_name="syncly",
+        principal_type="machine",
+    )
+
+
+def _build_test_app(principal: AuthenticatedPrincipal) -> FastAPI:
+    app = FastAPI()
+    app.include_router(evals.router, prefix="/api/v1")
+    app.dependency_overrides[evals.get_current_principal] = lambda: principal
+    return app
+
+
+def _conversation(conversation_id: str, *, owner_user_id: str) -> SimpleNamespace:
+    now = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)
+    return SimpleNamespace(
+        id=conversation_id,
+        title="Evaluation",
+        agent_id="agent-123",
+        owner_user_id=owner_user_id,
+        created_at=now,
+        updated_at=now,
+        is_active=True,
+        metadata={},
+        origin_type=EXPERIMENT_ORIGIN_TYPE,
+        origin_id="experiment-123",
+        origin_metadata=None,
+        last_read_at=None,
+        last_message_at=None,
+        has_active_generation=False,
+        message_count=2,
+        has_positive_feedback=False,
+        has_negative_feedback=False,
+        access_level="owner",
+    )
+
+
+def test_eval_chat_uses_user_auth_and_server_owned_experiment(monkeypatch) -> None:
+    principal = _user_principal()
+    app = _build_test_app(principal)
+    client = TestClient(app)
+    chat_mock = AsyncMock(return_value={"events": [{"type": "end"}]})
+    monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
+
+    response = client.post(
+        "/api/v1/evals/agent-123/chat",
+        json={
+            "message": "Read the launch checklist.",
+            "message_id": "message-123",
+            "origin_type": "system_chat",
+            "origin_id": "caller-controlled-origin",
+            "stream": False,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"events": [{"type": "end"}]}
+    chat_mock.assert_awaited_once()
+    kwargs = chat_mock.await_args.kwargs
+    assert kwargs["current_user"] == principal
+    assert kwargs["id"] == "agent-123"
+    assert UUID(kwargs["experiment_id"]).version == 4
+
+
+def test_eval_chat_rejects_machine_principal_before_execution(monkeypatch) -> None:
+    app = _build_test_app(_machine_principal())
+    client = TestClient(app)
+    chat_mock = AsyncMock()
+    monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
+
+    response = client.post(
+        "/api/v1/evals/agent-123/chat",
+        json={"message": "Run an evaluation.", "message_id": "message-machine", "stream": False},
+    )
+
+    assert response.status_code == 403
+    chat_mock.assert_not_awaited()
+
+
+def test_eval_list_uses_experiment_filter_and_pagination(monkeypatch) -> None:
+    principal = _user_principal()
+    app = _build_test_app(principal)
+    client = TestClient(app)
+    list_mock = AsyncMock(
+        return_value=[
+            _conversation("conversation-1", owner_user_id=principal.user_id),
+            _conversation("conversation-2", owner_user_id=principal.user_id),
+        ]
+    )
+    count_mock = AsyncMock(return_value=7)
+    monkeypatch.setattr(evals.ConversationService, "list_conversations", list_mock)
+    monkeypatch.setattr(evals.ConversationService, "count_conversations", count_mock)
+
+    response = client.get("/api/v1/evals?limit=2&offset=4")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert [item["id"] for item in payload["conversations"]] == ["conversation-1", "conversation-2"]
+    assert payload["has_more"] is True
+    assert payload["total"] == 7
+    list_mock.assert_awaited_once_with(
+        user_id=principal.user_id,
+        viewer_user_id=principal.user_id,
+        origin_type=EXPERIMENT_ORIGIN_TYPE,
+        limit=2,
+        offset=4,
+    )
+    count_mock.assert_awaited_once_with(
+        user_id=principal.user_id,
+        viewer_user_id=principal.user_id,
+        origin_type=EXPERIMENT_ORIGIN_TYPE,
+    )

@@ -25,6 +25,7 @@ from app.endpoints.conversations import (
     router as conversations_router,
 )
 from app.endpoints.document_viewer import router as document_viewer_router
+from app.endpoints.evals import router as evals_router
 from app.endpoints.execution import internal_router as internal_execution_router, router as execution_router
 from app.endpoints.files import router as files_router
 from app.endpoints.goal_continuations import router as goal_continuations_internal_router
@@ -99,6 +100,7 @@ __all__ = [
     "artifact_types_router",
     "context_blocks_router",
     "document_viewer_router",
+    "evals_router",
     "brand_profile_router",
     "tenant_settings_router",
     "toolkits_router",

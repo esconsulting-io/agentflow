@@ -134,6 +134,9 @@ Harden the first slice's admission and evidence contract after PR1 is manually a
 - Reuse existing execution services.
 - Add the minimum eval admission and authorization required by the agreed contract.
 - Prevent eval routes from bypassing admission.
+- Expose the first user-facing `/api/v1/evals` admission and replay-list surface so the SPA can exercise the
+  database-backed slice. Keep the existing `/internal/evals` route for machine-authenticated replay jobs; both routes
+  must call the same chat executor.
 - Assign the experiment at the server-owned execution boundary and persist it as the canonical `experiment`
   conversation origin, with an exact execution UUID as `origin_id`; callers may not spoof this value.
 - Ensure normal user-chat listing, memory, and visibility paths do not treat experiments as user chats. Keep provider
@@ -150,6 +153,12 @@ Manual acceptance:
    experiment-run contract exists.
 3. Confirm the turn completes and the existing conversation, run, message-part, and LLM-usage records are present.
 4. Confirm invalid or expired authorization is rejected before model/tool execution.
+5. From an authenticated local app session, submit the same question through `/api/v1/evals/{agent_id}/chat`, list it
+   through `/api/v1/evals`, and open the returned conversation through the existing conversation/timeline endpoints.
+
+The first user-facing route deliberately remains on the database-backed path and does not accept an eval-environment
+selector yet. The current process-local environment dispatcher is not durable enough to become the UI's source of
+truth; environment selection belongs after the durable eval-session/data path is accepted.
 
 ### PR 4: Interaction capture and evidence
 
