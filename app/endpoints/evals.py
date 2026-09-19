@@ -19,6 +19,7 @@ from app.endpoints.principal_guards import require_user_principal
 from app.endpoints.shared import MESSAGE_MAX_CHARS, BaseAgentRequest, get_agent_registry
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
+from config.settings import EVALUATION_CANDIDATE_CONCURRENCY_LIMIT
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
@@ -153,46 +154,51 @@ async def _execute_evaluation_run(
     if run is None:
         raise RuntimeError(f"Evaluation run '{run_id}' was not created")
 
-    attempt_updates: list[EvaluationCandidateAttemptUpdate] = []
+    candidate_concurrency = asyncio.Semaphore(EVALUATION_CANDIDATE_CONCURRENCY_LIMIT)
+
+    async def execute_attempt(question: Any, attempt: Any) -> EvaluationCandidateAttemptUpdate:
+        async with candidate_concurrency:
+            try:
+                response = await _chat_with_agent_impl(
+                    request=BaseAgentRequest(
+                        message=question.question,
+                        message_id=f"message_{attempt.id}",
+                        stream=False,
+                        automated=False,
+                    ),
+                    id=attempt.agent_id,
+                    current_user=current_user,
+                    credentials=credentials,
+                    experiment_id=attempt.id,
+                )
+                conversation_id = response.get("conversation_id") if isinstance(response, dict) else None
+                if not isinstance(conversation_id, str) or not conversation_id:
+                    raise RuntimeError("Evaluation attempt response is missing conversation_id")
+                return EvaluationCandidateAttemptUpdate(
+                    attempt_id=attempt.id,
+                    status="completed",
+                    conversation_id=conversation_id,
+                )
+            except Exception as exc:  # noqa: BLE001 - one failed candidate must not hide other attempts
+                return EvaluationCandidateAttemptUpdate(
+                    attempt_id=attempt.id,
+                    status="failed",
+                    error=redact_text(f"{type(exc).__name__}: {exc}", max_chars=500),
+                )
+
+    attempts = [(question, attempt) for question in run.questions for attempt in question.candidate_attempts]
+    attempt_tasks = [asyncio.create_task(execute_attempt(question, attempt)) for question, attempt in attempts]
     try:
-        for question in run.questions:
-            for attempt in question.candidate_attempts:
-                try:
-                    response = await _chat_with_agent_impl(
-                        request=BaseAgentRequest(
-                            message=question.question,
-                            message_id=f"message_{attempt.id}",
-                            stream=False,
-                            automated=False,
-                        ),
-                        id=attempt.agent_id,
-                        current_user=current_user,
-                        credentials=credentials,
-                        experiment_id=attempt.id,
-                    )
-                    conversation_id = response.get("conversation_id") if isinstance(response, dict) else None
-                    if not isinstance(conversation_id, str) or not conversation_id:
-                        raise RuntimeError("Evaluation attempt response is missing conversation_id")
-                    attempt_updates.append(
-                        EvaluationCandidateAttemptUpdate(
-                            attempt_id=attempt.id,
-                            status="completed",
-                            conversation_id=conversation_id,
-                        )
-                    )
-                except Exception as exc:  # noqa: BLE001 - one failed candidate must not hide other attempts
-                    attempt_updates.append(
-                        EvaluationCandidateAttemptUpdate(
-                            attempt_id=attempt.id,
-                            status="failed",
-                            error=redact_text(f"{type(exc).__name__}: {exc}", max_chars=500),
-                        )
-                    )
+        attempt_updates = list(await asyncio.gather(*attempt_tasks))
     except asyncio.CancelledError:
-        completed_attempt_ids = {update.attempt_id for update in attempt_updates}
+        for task in attempt_tasks:
+            task.cancel()
+        task_results = await asyncio.gather(*attempt_tasks, return_exceptions=True)
+        attempt_updates = [result for result in task_results if isinstance(result, EvaluationCandidateAttemptUpdate)]
+        terminal_attempt_ids = {update.attempt_id for update in attempt_updates}
         for question in run.questions:
             for attempt in question.candidate_attempts:
-                if attempt.id not in completed_attempt_ids:
+                if attempt.id not in terminal_attempt_ids:
                     attempt_updates.append(
                         EvaluationCandidateAttemptUpdate(
                             attempt_id=attempt.id,

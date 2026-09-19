@@ -261,6 +261,9 @@ DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG: dict[str, Any] = {"model": _AGENT_LLM.mod
 
 # ============ CONCURRENCY DEFAULTS ============
 DEFAULT_CONCURRENCY_LIMIT = 10  # asyncio.Semaphore bound for parallel I/O
+# Bound candidate executions within one evaluation run so a matrix does not
+# turn into an unbounded burst of full agent requests.
+EVALUATION_CANDIDATE_CONCURRENCY_LIMIT = _positive_int_env("EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", "4")
 
 # ============ TOOL THREADPOOL SIZING ============
 # Blocking sync tools run on threads so they don't pin the event loop. They
@@ -925,6 +928,7 @@ __all__ = [
     "LLMConfig",
     # Concurrency defaults
     "DEFAULT_CONCURRENCY_LIMIT",
+    "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT",
     "TOOL_THREADPOOL_MAX_WORKERS",
     "SANDBOX_TOOL_THREADPOOL_MAX_WORKERS",
     "DEFAULT_LLM_CONCURRENCY_LIMIT",

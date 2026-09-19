@@ -251,12 +251,68 @@ def test_eval_run_executes_each_question_against_each_selected_agent(monkeypatch
         "conv-agent-a",
         "conv-agent-b",
     ]
-    assert [call.kwargs["id"] for call in chat_mock.await_args_list] == ["agent-a", "agent-b"]
-    assert [call.kwargs["request"].message for call in chat_mock.await_args_list] == [
-        "What changed?",
-        "What changed?",
-    ]
+    calls_by_agent = {call.kwargs["id"]: call for call in chat_mock.await_args_list}
+    assert set(calls_by_agent) == {"agent-a", "agent-b"}
+    assert {call.kwargs["request"].message for call in calls_by_agent.values()} == {"What changed?"}
     finish_mock.assert_awaited_once()
+
+
+async def test_eval_run_limits_candidate_concurrency(monkeypatch) -> None:
+    principal = _user_principal()
+    now = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)
+    pending_attempts = [SimpleNamespace(id=f"attempt-{index}", agent_id=f"agent-{index}") for index in range(5)]
+    pending_run = SimpleNamespace(
+        id="eval-1",
+        owner_user_id=principal.user_id,
+        status="running",
+        created_at=now,
+        updated_at=now,
+        questions=[SimpleNamespace(question="What changed?", candidate_attempts=pending_attempts)],
+    )
+    started_at_limit = asyncio.Event()
+    release_candidates = asyncio.Event()
+    active_candidates = 0
+    peak_candidates = 0
+
+    async def fake_chat(**kwargs):
+        nonlocal active_candidates, peak_candidates
+        active_candidates += 1
+        peak_candidates = max(peak_candidates, active_candidates)
+        if active_candidates == 2:
+            started_at_limit.set()
+        try:
+            await release_candidates.wait()
+            return {"conversation_id": f"conv-{kwargs['id']}"}
+        finally:
+            active_candidates -= 1
+
+    monkeypatch.setattr(evals, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 2)
+    monkeypatch.setattr(evals, "_chat_with_agent_impl", fake_chat)
+    monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(return_value=pending_run))
+    finish_mock = AsyncMock()
+    monkeypatch.setattr(evals.EvaluationRunService, "finish_run", finish_mock)
+
+    evaluation_task = asyncio.create_task(
+        evals._execute_evaluation_run(
+            run_id="eval-1",
+            owner_user_id=principal.user_id,
+            current_user=principal,
+            credentials=None,
+        )
+    )
+    try:
+        await asyncio.wait_for(started_at_limit.wait(), timeout=1)
+        assert active_candidates == 2
+        assert not evaluation_task.done()
+    finally:
+        release_candidates.set()
+
+    await evaluation_task
+
+    assert peak_candidates == 2
+    finish_mock.assert_awaited_once()
+    updates = finish_mock.await_args.kwargs["attempt_updates"]
+    assert [update.attempt_id for update in updates] == [attempt.id for attempt in pending_attempts]
 
 
 def test_eval_run_rejects_duplicate_agents_before_persistence_or_execution(monkeypatch) -> None:

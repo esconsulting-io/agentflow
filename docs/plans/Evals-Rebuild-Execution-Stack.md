@@ -243,7 +243,8 @@ coordinator:
 - An evaluation run owns one or more questions.
 - Each question owns one candidate attempt for each selected agent.
 - Each candidate attempt points to the existing AgentFlow conversation created by the ordinary chat executor.
-- The first slice runs one attempt per question-agent pair, synchronously, with a bounded matrix size.
+- The first slice runs one attempt per question-agent pair, with bounded concurrency across the complete matrix and
+  a bounded matrix size. Candidate completion order must not change persisted question or agent order.
 - Repeated candidate attempts, judge attempts, verdict persistence, scoring, and background recovery remain deferred
   until this candidate-attempt path is accepted.
 
