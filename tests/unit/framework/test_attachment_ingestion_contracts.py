@@ -1192,3 +1192,130 @@ async def test_cleanup_old_attachments_deletes_all_matches_in_batches(monkeypatc
     assert deleted_ids == [f"file-{index}" for index in range(205)]
     assert [call["limit"] for call in search_calls] == [100, 100, 100, 100]
     assert all(call["uploaded_before"] == cutoff_now - timedelta(days=30) for call in search_calls)
+
+
+@pytest.mark.asyncio
+async def test_ingest_file_estimates_instead_of_tokenizing_an_unbounded_preview(monkeypatch, tmp_path):
+    """Defence in depth behind the parsers' own preview bounds.
+
+    Token counting is CPU-bound and linear in input length, and it runs inside
+    the upload request. Every preview parser bounds its text far below this
+    guard, so text past it means a parser lost its bound — estimate rather than
+    spend minutes in the tokenizer. This caps CPU only: the parser has already
+    allocated the string by the time it arrives here.
+    """
+    source_path = tmp_path / "unbounded.csv"
+    source_path.write_text("original")
+    oversized_text = "E" * (ingestion_module.MAX_TOKENIZER_INPUT_CHARS + 1)
+    stored_rows = []
+    tokenizer_calls = []
+
+    class _FakeParser:
+        async def parse(self, _file_path: str):
+            return {"text": oversized_text, "summary": "Unbounded preview"}
+
+        async def parse_full(self, _file_path: str):
+            return await self.parse(_file_path)
+
+    class _FakeS3:
+        async def upload_file(self, *_args, **_kwargs):
+            return "attachments/unbounded.csv"
+
+    class _FakeDb:
+        async def create_attachment(self, attachment_data):
+            stored_rows.append(attachment_data)
+            return attachment_data
+
+        async def update_attachment_metadata(self, _file_id, metadata):
+            stored_rows[-1].metadata = metadata
+            return True
+
+    async def _count_tokens(text: str, model: str | None = None):  # noqa: ARG001
+        tokenizer_calls.append(len(text))
+        return 1
+
+    async def _get_database():
+        return _FakeDb()
+
+    @asynccontextmanager
+    async def _tenant_context(_tenant: str):
+        yield
+
+    monkeypatch.setattr(ingestion_module, "get_parser", lambda _path: _FakeParser())
+    monkeypatch.setattr(ingestion_module, "count_attachment_tokens", _count_tokens)
+    monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
+    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
+    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+
+    result = await ingestion_module.ingest_file(
+        file_path=str(source_path),
+        original_filename="unbounded.csv",
+        agent_id="universal",
+        conversation_id="conv-1",
+        tenant="tenant-a",
+        uploaded_by_user_id="user-1",
+    )
+
+    assert tokenizer_calls == []
+    assert result["metadata"]["estimated_tokens"] == len(oversized_text.encode("utf-8"))
+    assert result["metadata"]["content_preview_truncated"] is True
+    assert result["metadata"]["processing_status"] == "ready"
+
+
+@pytest.mark.asyncio
+async def test_ingest_file_still_tokenizes_a_preview_within_the_guard(monkeypatch, tmp_path):
+    """The guard is a backstop for a lost bound, not a new cap on real previews."""
+    source_path = tmp_path / "bounded.csv"
+    source_path.write_text("original")
+    parsed_text = "E" * ingestion_module.MAX_TOKENIZER_INPUT_CHARS
+    stored_rows = []
+    tokenizer_calls = []
+
+    class _FakeParser:
+        async def parse(self, _file_path: str):
+            return {"text": parsed_text, "summary": "Bounded preview"}
+
+        async def parse_full(self, _file_path: str):
+            return await self.parse(_file_path)
+
+    class _FakeS3:
+        async def upload_file(self, *_args, **_kwargs):
+            return "attachments/bounded.csv"
+
+    class _FakeDb:
+        async def create_attachment(self, attachment_data):
+            stored_rows.append(attachment_data)
+            return attachment_data
+
+        async def update_attachment_metadata(self, _file_id, metadata):
+            stored_rows[-1].metadata = metadata
+            return True
+
+    async def _count_tokens(text: str, model: str | None = None):  # noqa: ARG001
+        tokenizer_calls.append(len(text))
+        return 42
+
+    async def _get_database():
+        return _FakeDb()
+
+    @asynccontextmanager
+    async def _tenant_context(_tenant: str):
+        yield
+
+    monkeypatch.setattr(ingestion_module, "get_parser", lambda _path: _FakeParser())
+    monkeypatch.setattr(ingestion_module, "count_attachment_tokens", _count_tokens)
+    monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
+    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
+    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+
+    result = await ingestion_module.ingest_file(
+        file_path=str(source_path),
+        original_filename="bounded.csv",
+        agent_id="universal",
+        conversation_id="conv-1",
+        tenant="tenant-a",
+        uploaded_by_user_id="user-1",
+    )
+
+    assert tokenizer_calls == [len(parsed_text)]
+    assert result["metadata"]["estimated_tokens"] == 42

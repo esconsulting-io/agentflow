@@ -728,6 +728,44 @@ MUTATIONS: tuple[Mutation, ...] = (
         ),
     ),
     Mutation(
+        "M51-attachment-preview-row-bound",
+        "framework/attachments/parsers.py",
+        "                chunk, truncated_by_bytes = _read_bounded_preview_chunk(file_path)\n"
+        "                df = pd.read_csv(io.BytesIO(chunk), nrows=MAX_PREVIEW_ROWS + 1)\n",
+        "                truncated_by_bytes = False\n"
+        "                df = pd.read_csv(file_path, nrows=MAX_PREVIEW_ROWS + 1)\n",
+        "A CSV preview is bounded by rows again, so a file with no row boundary is read whole, rendered into "
+        "a padded table several times its size, and tokenized inside the upload request.",
+        (
+            "tests/unit/framework/test_attachment_parsers.py::"
+            "test_csv_preview_bounds_a_file_with_no_row_boundary",
+        ),
+    ),
+    Mutation(
+        "M52-attachment-preview-truncation-flag",
+        "framework/attachments/parsers.py",
+        "                    truncated_by_bytes or len(df) > MAX_PREVIEW_ROWS or len(raw_text) > MAX_TEXT_LENGTH,",
+        "                    len(df) > MAX_PREVIEW_ROWS,",
+        "A preview cut short by the byte bound reports itself complete, so the agent treats a fraction of a "
+        "large file as the whole of it and the UI offers no truncation affordance.",
+        (
+            "tests/unit/framework/test_attachment_parsers.py::"
+            "test_csv_preview_bounds_a_file_with_no_row_boundary",
+        ),
+    ),
+    Mutation(
+        "M53-attachment-tokenizer-guard",
+        "framework/attachments/ingestion.py",
+        "        if isinstance(parsed_text, str) and len(parsed_text) > MAX_TOKENIZER_INPUT_CHARS:",
+        "        if False:",
+        "The backstop behind the parsers' preview bounds is gone, so any parser that loses its bound hands an "
+        "unbounded string to a CPU-bound tokenizer on the request path.",
+        (
+            "tests/unit/framework/test_attachment_ingestion_contracts.py::"
+            "test_ingest_file_estimates_instead_of_tokenizing_an_unbounded_preview",
+        ),
+    ),
+    Mutation(
         "M54-attachment-excerpt-whole-text-normalization",
         "framework/attachments/ingestion.py",
         '    normalized = _normalize_excerpt_prefix(str(text or ""))\n',

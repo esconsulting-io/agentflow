@@ -6,6 +6,7 @@ injected into LLM context. Parsers follow a common async protocol.
 """
 
 import asyncio
+import io
 import json
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -26,6 +27,24 @@ logger = get_logger()
 MAX_PREVIEW_ROWS = 10
 MAX_TEXT_LENGTH = 100_000
 
+# Byte-domain twin of ``MAX_TEXT_LENGTH``. ``TextParser``, ``JSONParser``, and
+# ``HTMLParser`` bound a preview by reading at most ``max_length`` characters
+# before doing any work. The tabular parsers cannot express that bound in rows:
+# a file with no row boundary is a single row of whatever size it happens to
+# be, so a row limit reads all of it. They bound the read in bytes instead.
+MAX_PREVIEW_BYTES = MAX_TEXT_LENGTH
+
+# Rendered width of one preview cell. Table rendering pads every line to the
+# widest cell in its column, so a single wide cell inflates the whole table by
+# roughly its own width times the row count.
+MAX_PREVIEW_CELL_CHARS = 200
+
+# Columns pulled into a spreadsheet preview. Rows are bounded by
+# ``MAX_PREVIEW_ROWS``; a worksheet is bounded in the other dimension too so a
+# small, highly compressible workbook cannot materialize a frame orders of
+# magnitude larger than the upload it came from.
+MAX_PREVIEW_COLUMNS = 50
+
 
 def _truncate_context_text(text: str, max_length: int | None = MAX_TEXT_LENGTH) -> str:
     if max_length is None or len(text) <= max_length:
@@ -37,6 +56,58 @@ def _mark_preview_truncated(result: dict[str, Any], truncated: bool) -> dict[str
     if truncated:
         result["content_preview_truncated"] = True
     return result
+
+
+def _truncate_preview_cell(value: Any) -> Any:
+    """Bound one rendered cell so a wide value cannot inflate an entire table."""
+    if not isinstance(value, str) or len(value) <= MAX_PREVIEW_CELL_CHARS:
+        return value
+    return value[:MAX_PREVIEW_CELL_CHARS] + "[...]"
+
+
+def _preview_display_frame(frame: Any) -> Any:
+    """Return ``frame`` with every rendered value and header bounded in width.
+
+    Only the rendering is bounded; the caller keeps the original frame for the
+    schema and the counts it reports.
+    """
+    display_frame = frame.map(_truncate_preview_cell)
+    display_frame.columns = [_truncate_preview_cell(str(column)) for column in frame.columns]
+    return display_frame
+
+
+def _drop_partial_utf8_tail(chunk: bytes) -> bytes:
+    """Trim a trailing character that the byte bound cut in half."""
+    for offset in range(1, min(4, len(chunk)) + 1):
+        byte = chunk[-offset]
+        if byte < 0x80:  # ASCII: the tail is already a complete character
+            return chunk
+        if byte >= 0xC0:  # Lead byte: keep it only when its whole character fits
+            expected_length = 2 if byte < 0xE0 else 3 if byte < 0xF0 else 4
+            return chunk if expected_length == offset else chunk[:-offset]
+    return chunk
+
+
+def _read_bounded_preview_chunk(file_path: str) -> tuple[bytes, bool]:
+    """Read at most ``MAX_PREVIEW_BYTES`` of ``file_path``, ending on a row boundary.
+
+    Returns the chunk and whether the file was cut short by the byte bound.
+    """
+    with open(file_path, "rb") as handle:
+        chunk = handle.read(MAX_PREVIEW_BYTES + 1)
+
+    if len(chunk) <= MAX_PREVIEW_BYTES:
+        return chunk, False
+
+    chunk = chunk[:MAX_PREVIEW_BYTES]
+    # A byte cut lands mid-row, so drop the trailing partial line and the last
+    # row is never silently malformed. A file with no row boundary inside the
+    # budget has no line to drop; keep the chunk as the single row it is and
+    # only shed a split multi-byte character.
+    head, separator, _ = chunk.rpartition(b"\n")
+    if separator:
+        return head, True
+    return _drop_partial_utf8_tail(chunk), True
 
 
 def _parse_text_file(file_path: str, max_length: int | None = MAX_TEXT_LENGTH) -> dict[str, Any]:
@@ -249,19 +320,21 @@ class CSVParser:
                         "summary": "CSV file",
                     }
 
-                df = pd.read_csv(file_path, nrows=MAX_PREVIEW_ROWS + 1)
+                chunk, truncated_by_bytes = _read_bounded_preview_chunk(file_path)
+                df = pd.read_csv(io.BytesIO(chunk), nrows=MAX_PREVIEW_ROWS + 1)
                 schema = {col: str(dtype) for col, dtype in df.dtypes.items()}
                 preview_df = df.head(MAX_PREVIEW_ROWS)
-                markdown_table = preview_df.to_markdown(index=False, tablefmt="grid")
+                markdown_table = _preview_display_frame(preview_df).to_markdown(index=False, tablefmt="grid")
                 text_parts = [
                     f"CSV File: {Path(file_path).name}",
                     f"Preview rows: {len(preview_df):,}, Columns: {len(df.columns)}",
                     "Schema:",
-                    *[f"- {col}: {dtype}" for col, dtype in schema.items()],
+                    *[f"- {_truncate_preview_cell(str(col))}: {dtype}" for col, dtype in schema.items()],
                     "\nPreview:",
                     markdown_table,
                 ]
-                text = "\n".join(text_parts)
+                raw_text = "\n".join(text_parts)
+                text = _truncate_context_text(raw_text)
                 return _mark_preview_truncated(
                     {
                         "text": text,
@@ -272,7 +345,7 @@ class CSVParser:
                         },
                         "summary": f"CSV preview with up to {len(preview_df):,} rows, {len(df.columns)} columns",
                     },
-                    len(df) > MAX_PREVIEW_ROWS,
+                    truncated_by_bytes or len(df) > MAX_PREVIEW_ROWS or len(raw_text) > MAX_TEXT_LENGTH,
                 )
 
             return await run_with_timeout(
@@ -408,22 +481,37 @@ class ExcelParser:
                     sheet_names = excel_file.sheet_names if full else excel_file.sheet_names[:3]
                     preview_truncated = not full and len(excel_file.sheet_names) > 3
                     for sheet_name in sheet_names:
+                        if full:
+                            df = pd.read_excel(excel_file, sheet_name=sheet_name, nrows=None)
+                            text_parts.append(f"\n--- Sheet: {sheet_name} ---")
+                            text_parts.append(df.to_string(index=False))
+                            continue
+
+                        # Read the header alone first so the column budget is known
+                        # before any cell values are materialized. ``usecols``
+                        # rejects out-of-bounds indices, so it is only narrowed to
+                        # what the sheet actually has.
+                        header = pd.read_excel(excel_file, sheet_name=sheet_name, nrows=0)
+                        column_budget = min(len(header.columns), MAX_PREVIEW_COLUMNS)
                         df = pd.read_excel(
                             excel_file,
                             sheet_name=sheet_name,
-                            nrows=None if full else MAX_PREVIEW_ROWS + 1,
+                            nrows=MAX_PREVIEW_ROWS + 1,
+                            usecols=range(column_budget) if column_budget else None,
+                        )
+                        preview_truncated = (
+                            preview_truncated or len(df) > MAX_PREVIEW_ROWS or len(header.columns) > MAX_PREVIEW_COLUMNS
                         )
                         text_parts.append(f"\n--- Sheet: {sheet_name} ---")
-                        if full:
-                            text_parts.append(df.to_string(index=False))
-                        else:
-                            preview_truncated = preview_truncated or len(df) > MAX_PREVIEW_ROWS
-                            text_parts.append(df.head(MAX_PREVIEW_ROWS).to_string(index=False))
+                        text_parts.append(_preview_display_frame(df.head(MAX_PREVIEW_ROWS)).to_string(index=False))
+                        if len(header.columns) > MAX_PREVIEW_COLUMNS:
+                            text_parts.append(f"[... {len(header.columns) - MAX_PREVIEW_COLUMNS} more columns ...]")
 
                     if not full and len(excel_file.sheet_names) > 3:
                         text_parts.append(f"\n[... {len(excel_file.sheet_names) - 3} more sheets ...]")
 
-                    text = "\n".join(text_parts)
+                    raw_text = "\n".join(text_parts)
+                    text = raw_text if full else _truncate_context_text(raw_text)
 
                     return _mark_preview_truncated(
                         {
@@ -431,7 +519,7 @@ class ExcelParser:
                             "structured": {"sheets": excel_file.sheet_names},
                             "summary": f"Excel file with {len(excel_file.sheet_names)} sheets",
                         },
-                        preview_truncated,
+                        preview_truncated or (not full and len(raw_text) > MAX_TEXT_LENGTH),
                     )
                 finally:
                     excel_file.close()

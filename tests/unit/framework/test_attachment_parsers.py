@@ -14,8 +14,15 @@ from types import SimpleNamespace
 import pytest
 
 from framework.attachments.parsers import (
+    MAX_PREVIEW_BYTES,
+    MAX_PREVIEW_CELL_CHARS,
+    MAX_PREVIEW_COLUMNS,
+    MAX_PREVIEW_ROWS,
     MAX_TEXT_LENGTH,
+    PARSER_REGISTRY,
+    CSVParser,
     DocxParser,
+    ExcelParser,
     HTMLParser,
     JSONParser,
     PDFParser,
@@ -289,3 +296,209 @@ async def test_xls_parser_reads_legacy_workbook() -> None:
 def test_filetype_enum_includes_legacy_excel() -> None:
     assert FileType.is_supported(".xls")
     assert ".xls" in FileType.get_supported_extensions()
+
+
+# ---------------------------------------------------------------------------
+# Tabular previews are bounded by bytes, not rows.
+#
+# ``MAX_PREVIEW_ROWS`` describes how many rows a reader should see, not how much
+# work the preview may cost. A file with no row boundary is one row of whatever
+# size it happens to be, so a row limit reads all of it, renders it into a
+# padded table several times the original size, and hands that string to a
+# CPU-bound tokenizer inside the upload request.
+# ---------------------------------------------------------------------------
+
+PIPELINE_CSV = (
+    "date,account,type,amount,stage\n"
+    "2026-09-19,acct-000123,Renewal,48210.55,closed-won\n"
+    "2026-09-18,acct-000124,New,1200.00,open\n"
+    "2026-09-17,acct-000125,Expansion,9950.25,closed-won\n"
+)
+
+# The exact preview ``CSVParser`` produced before the byte bound existed. A
+# normal file must render identically, character for character — that is what
+# proves the bound is a cost ceiling and not a change in what readers see.
+PIPELINE_CSV_PREVIEW = (
+    "CSV File: pipeline.csv\n"
+    "Preview rows: 3, Columns: 5\n"
+    "Schema:\n"
+    "- date: str\n"
+    "- account: str\n"
+    "- type: str\n"
+    "- amount: float64\n"
+    "- stage: str\n"
+    "\n"
+    "Preview:\n"
+    "+------------+-------------+-----------+----------+------------+\n"
+    "| date       | account     | type      |   amount | stage      |\n"
+    "+============+=============+===========+==========+============+\n"
+    "| 2026-09-19 | acct-000123 | Renewal   | 48210.6  | closed-won |\n"
+    "+------------+-------------+-----------+----------+------------+\n"
+    "| 2026-09-18 | acct-000124 | New       |  1200    | open       |\n"
+    "+------------+-------------+-----------+----------+------------+\n"
+    "| 2026-09-17 | acct-000125 | Expansion |  9950.25 | closed-won |\n"
+    "+------------+-------------+-----------+----------+------------+"
+)
+
+
+@pytest.mark.asyncio
+async def test_csv_preview_is_byte_for_byte_unchanged_for_a_normal_file(tmp_path) -> None:
+    csv_path = tmp_path / "pipeline.csv"
+    csv_path.write_text(PIPELINE_CSV, encoding="utf-8")
+
+    result = await CSVParser().parse(str(csv_path))
+
+    assert result["text"] == PIPELINE_CSV_PREVIEW
+    assert result["structured"] == {
+        "schema": {"date": "str", "account": "str", "type": "str", "amount": "float64", "stage": "str"},
+        "row_count": 3,
+        "column_count": 5,
+    }
+    assert "content_preview_truncated" not in result
+
+
+@pytest.mark.asyncio
+async def test_csv_preview_bounds_a_file_with_no_row_boundary(tmp_path) -> None:
+    """A row limit reads a row-boundary-free file whole; a byte limit does not."""
+    csv_path = tmp_path / "degenerate.csv"
+    csv_path.write_bytes(b"E" * (MAX_PREVIEW_BYTES * 4))
+
+    result = await CSVParser().parse(str(csv_path))
+
+    # Exactly the byte budget reached pandas: the whole file collapses into one
+    # column whose name is the chunk that was read, so its length is the bound.
+    (column_name,) = result["structured"]["schema"]
+    assert len(column_name) == MAX_PREVIEW_BYTES
+    assert len(result["text"]) <= MAX_PREVIEW_BYTES
+    assert result["content_preview_truncated"] is True
+
+
+@pytest.mark.asyncio
+async def test_csv_preview_still_reports_row_count_truncation(tmp_path) -> None:
+    """The byte bound is added alongside the row bound, not in place of it."""
+    rows = "".join(f"{index},row-{index}\n" for index in range(MAX_PREVIEW_ROWS + 5))
+    csv_path = tmp_path / "many-rows.csv"
+    csv_path.write_text(f"id,label\n{rows}", encoding="utf-8")
+
+    result = await CSVParser().parse(str(csv_path))
+
+    assert csv_path.stat().st_size < MAX_PREVIEW_BYTES  # nothing here is cut by bytes
+    assert result["structured"]["row_count"] == MAX_PREVIEW_ROWS
+    assert result["content_preview_truncated"] is True
+
+
+@pytest.mark.asyncio
+async def test_csv_preview_drops_the_row_the_byte_bound_cut_in_half(tmp_path) -> None:
+    """A byte cut lands mid-row; the last preview row must not be malformed."""
+    row = "2026-09-19,acct-000123,Renewal,48210.55,closed-won\n"
+    csv_path = tmp_path / "wide.csv"
+    csv_path.write_text(
+        "date,account,type,amount,stage\n" + row * ((MAX_PREVIEW_BYTES * 3) // len(row)),
+        encoding="utf-8",
+    )
+
+    result = await CSVParser().parse(str(csv_path))
+
+    # Every rendered row is complete: the partial trailing line was dropped
+    # rather than parsed into a short, silently wrong final row.
+    assert result["structured"]["row_count"] == MAX_PREVIEW_ROWS
+    assert result["text"].count("closed-won") == MAX_PREVIEW_ROWS
+    assert result["content_preview_truncated"] is True
+
+
+@pytest.mark.asyncio
+async def test_csv_preview_keeps_a_multibyte_character_whole_at_the_byte_bound(tmp_path) -> None:
+    """The bound counts bytes, so it can land inside a character; it must not split one."""
+    csv_path = tmp_path / "unicode.csv"
+    # "é" is two bytes, so an odd-length budget always cuts one in half.
+    csv_path.write_bytes("é".encode() * MAX_PREVIEW_BYTES)
+
+    result = await CSVParser().parse(str(csv_path))
+
+    assert result["content_preview_truncated"] is True
+    assert "�" not in result["text"]
+
+
+@pytest.mark.asyncio
+async def test_csv_preview_caps_a_cell_too_wide_to_render(tmp_path) -> None:
+    """Grid rendering pads every line to the widest cell, so width is capped too."""
+    csv_path = tmp_path / "wide-cell.csv"
+    csv_path.write_text(f"note,id\n{'E' * (MAX_PREVIEW_CELL_CHARS * 20)},1\n", encoding="utf-8")
+
+    result = await CSVParser().parse(str(csv_path))
+
+    widest_line = max(len(line) for line in result["text"].splitlines())
+    assert widest_line <= MAX_PREVIEW_CELL_CHARS * 2
+    # The full value stays in the stored original; only the rendering is cut.
+    assert "E" * (MAX_PREVIEW_CELL_CHARS * 20) not in result["text"]
+
+
+@pytest.mark.asyncio
+async def test_excel_preview_bounds_a_worksheet_too_wide_to_render(tmp_path) -> None:
+    """A small, highly compressible workbook must not expand without limit."""
+    from openpyxl import Workbook
+
+    cell = "E" * 32_767  # Excel's own per-cell ceiling
+    workbook = Workbook(write_only=True)
+    sheet = workbook.create_sheet("Big")
+    sheet.append([f"c{index}" for index in range(MAX_PREVIEW_COLUMNS * 4)])
+    for _ in range(MAX_PREVIEW_ROWS + 2):
+        sheet.append([cell] * (MAX_PREVIEW_COLUMNS * 4))
+    xlsx_path = tmp_path / "wide.xlsx"
+    workbook.save(xlsx_path)
+
+    result = await ExcelParser().parse(str(xlsx_path))
+
+    # Cell text in the preview window dwarfs the upload it arrived in, because
+    # the sheet compresses. That ratio is the hazard; the preview must not track it.
+    cell_text_in_preview_window = (MAX_PREVIEW_COLUMNS * 4) * MAX_PREVIEW_ROWS * len(cell)
+    assert xlsx_path.stat().st_size < cell_text_in_preview_window // 100
+    assert len(result["text"]) <= MAX_TEXT_LENGTH + len("\n[... content truncated ...]")
+    assert result["content_preview_truncated"] is True
+
+
+@pytest.mark.asyncio
+async def test_excel_preview_bounds_the_columns_it_reads(tmp_path) -> None:
+    """Rows are capped; the other dimension of a worksheet is capped as well."""
+    from openpyxl import Workbook
+
+    columns = MAX_PREVIEW_COLUMNS + 7
+    workbook = Workbook(write_only=True)
+    sheet = workbook.create_sheet("Wide")
+    sheet.append([f"c{index}" for index in range(columns)])
+    sheet.append([f"v{index}" for index in range(columns)])
+    xlsx_path = tmp_path / "many-columns.xlsx"
+    workbook.save(xlsx_path)
+
+    result = await ExcelParser().parse(str(xlsx_path))
+
+    assert f"c{MAX_PREVIEW_COLUMNS - 1}" in result["text"]
+    assert f"c{MAX_PREVIEW_COLUMNS}" not in result["text"]
+    assert f"[... {columns - MAX_PREVIEW_COLUMNS} more columns ...]" in result["text"]
+    assert result["content_preview_truncated"] is True
+
+
+@pytest.mark.asyncio
+async def test_excel_preview_is_unchanged_for_a_normal_worksheet(tmp_path) -> None:
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Summary"
+    sheet.append(["account", "amount"])
+    sheet.append(["acct-000123", 48210.55])
+    sheet.append(["acct-000124", 1200.0])
+    xlsx_path = tmp_path / "summary.xlsx"
+    workbook.save(xlsx_path)
+
+    result = await ExcelParser().parse(str(xlsx_path))
+
+    assert result["text"] == (
+        "Excel File: summary.xlsx\n"
+        "\n--- Sheet: Summary ---\n"
+        "    account   amount\n"
+        "acct-000123 48210.55\n"
+        "acct-000124  1200.00"
+    )
+    assert result["structured"] == {"sheets": ["Summary"]}
+    assert "content_preview_truncated" not in result

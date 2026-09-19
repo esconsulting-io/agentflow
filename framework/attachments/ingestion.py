@@ -19,7 +19,7 @@ import litellm
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL
-from framework.attachments.parsers import FileParser, TextParser, get_parser
+from framework.attachments.parsers import MAX_TEXT_LENGTH, FileParser, TextParser, get_parser
 from framework.attachments.policy import (
     ATTACHMENT_ERROR_IMAGE_TOO_LARGE_FOR_VISION,
     ATTACHMENT_ERROR_PARSE_FAILED,
@@ -81,6 +81,15 @@ def _normalize_excerpt_prefix(text: str) -> str:
         words.append(word)
         used += len(word)
     return " ".join(words)
+
+
+# Token counting is CPU-bound and linear in input length, and it runs inside the
+# upload request. Every preview parser bounds its text far below this, so text
+# past the guard means a parser lost its bound rather than a legitimate
+# document. Estimate conservatively instead of spending minutes in the
+# tokenizer. This bounds CPU only: by the time the string is here the parser has
+# already allocated it, which is why the parsers own the real bound.
+MAX_TOKENIZER_INPUT_CHARS = 10 * MAX_TEXT_LENGTH
 
 
 def build_attachment_excerpt(text: str) -> tuple[str, bool]:
@@ -385,20 +394,29 @@ async def ingest_file(
         # inline limit remains a valid stored original; the prompt formatter
         # bounds its inline body and read_attachment provides full paginated access.
         parsed_text = parsed_content["text"]
-        try:
-            token_count = await count_attachment_tokens(parsed_text)
-        except Exception as token_error:  # noqa: BLE001 - preserve parsed content on tokenizer outages
-            is_token_count_failure = (
-                isinstance(token_error, RuntimeError) and str(token_error).startswith("Token counting failed")
-            ) or is_litellm_exception(token_error)
-            if not is_token_count_failure or not isinstance(parsed_text, str):
-                raise
+        if isinstance(parsed_text, str) and len(parsed_text) > MAX_TOKENIZER_INPUT_CHARS:
             token_count = _conservative_attachment_token_estimate(parsed_text)
+            parsed_content["content_preview_truncated"] = True
             logger.warning(
-                f"Attachment token counting failed for {file_id}; using a conservative character estimate",
-                event="attachment.ingest.token_count_fallback",
-                data={"error_type": type(token_error).__name__},
+                f"Attachment {file_id} parsed to an unbounded preview; estimating tokens instead of counting them",
+                event="attachment.ingest.token_count_guarded",
+                data={"parsed_chars": len(parsed_text), "limit_chars": MAX_TOKENIZER_INPUT_CHARS},
             )
+        else:
+            try:
+                token_count = await count_attachment_tokens(parsed_text)
+            except Exception as token_error:  # noqa: BLE001 - preserve parsed content on tokenizer outages
+                is_token_count_failure = (
+                    isinstance(token_error, RuntimeError) and str(token_error).startswith("Token counting failed")
+                ) or is_litellm_exception(token_error)
+                if not is_token_count_failure or not isinstance(parsed_text, str):
+                    raise
+                token_count = _conservative_attachment_token_estimate(parsed_text)
+                logger.warning(
+                    f"Attachment token counting failed for {file_id}; using a conservative character estimate",
+                    event="attachment.ingest.token_count_fallback",
+                    data={"error_type": type(token_error).__name__},
+                )
         text_excerpt, text_excerpt_truncated = build_attachment_excerpt(parsed_content["text"])
         processing_status = ATTACHMENT_STATUS_READY
         processing_error_code = None
