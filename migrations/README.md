@@ -89,6 +89,13 @@ created them; do not collapse, stamp, or update those rows manually. If the
 single marker is any other unknown revision, stop and inspect the database
 history instead of modifying `alembic_version`.
 
+The deployed `0214_agent_run_conversation_origin` revision is retained as a
+no-op compatibility marker for tenant databases from the former agent-run
+migration line. It rejoins the current accounting chain at
+`0216_daily_usage_reporting`, so those databases replay the missing
+`0215_attempt_price_snapshots` migration before continuing normally. Do not
+remove the marker or stamp over it manually.
+
 ## Reviewing a migration
 
 Before merging a migration PR:

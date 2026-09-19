@@ -7,7 +7,7 @@ invalidation records; it never locks or increments a shared reporting bucket.
 from alembic import op
 
 revision = "0216_daily_usage_reporting"
-down_revision = "0215_attempt_price_snapshots"
+down_revision = ("0215_attempt_price_snapshots", "0214_agent_run_conversation_origin")
 branch_labels = None
 depends_on = None
 
