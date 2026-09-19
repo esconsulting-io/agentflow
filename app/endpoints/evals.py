@@ -154,39 +154,60 @@ async def _execute_evaluation_run(
         raise RuntimeError(f"Evaluation run '{run_id}' was not created")
 
     attempt_updates: list[EvaluationCandidateAttemptUpdate] = []
-    for question in run.questions:
-        for attempt in question.candidate_attempts:
-            try:
-                response = await _chat_with_agent_impl(
-                    request=BaseAgentRequest(
-                        message=question.question,
-                        message_id=f"message_{attempt.id}",
-                        stream=False,
-                        automated=False,
-                    ),
-                    id=attempt.agent_id,
-                    current_user=current_user,
-                    credentials=credentials,
-                    experiment_id=attempt.id,
-                )
-                conversation_id = response.get("conversation_id") if isinstance(response, dict) else None
-                if not isinstance(conversation_id, str) or not conversation_id:
-                    raise RuntimeError("Evaluation attempt response is missing conversation_id")
-                attempt_updates.append(
-                    EvaluationCandidateAttemptUpdate(
-                        attempt_id=attempt.id,
-                        status="completed",
-                        conversation_id=conversation_id,
+    try:
+        for question in run.questions:
+            for attempt in question.candidate_attempts:
+                try:
+                    response = await _chat_with_agent_impl(
+                        request=BaseAgentRequest(
+                            message=question.question,
+                            message_id=f"message_{attempt.id}",
+                            stream=False,
+                            automated=False,
+                        ),
+                        id=attempt.agent_id,
+                        current_user=current_user,
+                        credentials=credentials,
+                        experiment_id=attempt.id,
                     )
-                )
-            except Exception as exc:  # noqa: BLE001 - one failed candidate must not hide other attempts
-                attempt_updates.append(
-                    EvaluationCandidateAttemptUpdate(
-                        attempt_id=attempt.id,
-                        status="failed",
-                        error=redact_text(f"{type(exc).__name__}: {exc}", max_chars=500),
+                    conversation_id = response.get("conversation_id") if isinstance(response, dict) else None
+                    if not isinstance(conversation_id, str) or not conversation_id:
+                        raise RuntimeError("Evaluation attempt response is missing conversation_id")
+                    attempt_updates.append(
+                        EvaluationCandidateAttemptUpdate(
+                            attempt_id=attempt.id,
+                            status="completed",
+                            conversation_id=conversation_id,
+                        )
                     )
-                )
+                except Exception as exc:  # noqa: BLE001 - one failed candidate must not hide other attempts
+                    attempt_updates.append(
+                        EvaluationCandidateAttemptUpdate(
+                            attempt_id=attempt.id,
+                            status="failed",
+                            error=redact_text(f"{type(exc).__name__}: {exc}", max_chars=500),
+                        )
+                    )
+    except asyncio.CancelledError:
+        completed_attempt_ids = {update.attempt_id for update in attempt_updates}
+        for question in run.questions:
+            for attempt in question.candidate_attempts:
+                if attempt.id not in completed_attempt_ids:
+                    attempt_updates.append(
+                        EvaluationCandidateAttemptUpdate(
+                            attempt_id=attempt.id,
+                            status="failed",
+                            error="Evaluation request was cancelled before completion",
+                        )
+                    )
+        await asyncio.shield(
+            EvaluationRunService.finish_run(
+                run_id=run_id,
+                owner_user_id=owner_user_id,
+                attempt_updates=attempt_updates,
+            )
+        )
+        raise
 
     await EvaluationRunService.finish_run(
         run_id=run_id,

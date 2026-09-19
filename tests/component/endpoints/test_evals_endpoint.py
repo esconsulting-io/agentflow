@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -7,6 +8,7 @@ from uuid import UUID
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import pytest
 
 from app.endpoints import evals
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
@@ -278,3 +280,38 @@ def test_eval_run_rejects_duplicate_agents_before_persistence_or_execution(monke
     registry.get_agents_by_id.assert_not_awaited()
     create_mock.assert_not_awaited()
     chat_mock.assert_not_awaited()
+
+
+async def test_eval_run_finalizes_all_attempts_when_request_is_cancelled(monkeypatch) -> None:
+    principal = _user_principal()
+
+    now = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)
+    pending_attempts = [
+        SimpleNamespace(id="attempt-a", agent_id="agent-a"),
+        SimpleNamespace(id="attempt-b", agent_id="agent-b"),
+    ]
+    pending_run = SimpleNamespace(
+        id="eval-1",
+        owner_user_id=principal.user_id,
+        status="running",
+        created_at=now,
+        updated_at=now,
+        questions=[SimpleNamespace(question="What changed?", candidate_attempts=pending_attempts)],
+    )
+    monkeypatch.setattr(evals, "_chat_with_agent_impl", AsyncMock(side_effect=asyncio.CancelledError()))
+    monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(return_value=pending_run))
+    finish_mock = AsyncMock()
+    monkeypatch.setattr(evals.EvaluationRunService, "finish_run", finish_mock)
+
+    with pytest.raises(asyncio.CancelledError):
+        await evals._execute_evaluation_run(
+            run_id="eval-1",
+            owner_user_id=principal.user_id,
+            current_user=principal,
+            credentials=None,
+        )
+
+    finish_mock.assert_awaited_once()
+    updates = finish_mock.await_args.kwargs["attempt_updates"]
+    assert [update.attempt_id for update in updates] == ["attempt-a", "attempt-b"]
+    assert all(update.status == "failed" for update in updates)
