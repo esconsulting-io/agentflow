@@ -144,3 +144,137 @@ def test_eval_list_uses_experiment_filter_and_pagination(monkeypatch) -> None:
         viewer_user_id=principal.user_id,
         origin_type=EXPERIMENT_ORIGIN_TYPE,
     )
+
+
+def test_eval_run_executes_each_question_against_each_selected_agent(monkeypatch) -> None:
+    principal = _user_principal()
+    app = _build_test_app(principal)
+    client = TestClient(app)
+    monkeypatch.setattr(evals, "get_execution_principal", AsyncMock(return_value=principal))
+
+    now = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)
+    pending_attempts = [
+        SimpleNamespace(
+            id="attempt-a",
+            question_id="question-1",
+            agent_id="agent-a",
+            agent_position=0,
+            attempt_number=1,
+            status="pending",
+            conversation_id=None,
+            error=None,
+        ),
+        SimpleNamespace(
+            id="attempt-b",
+            question_id="question-1",
+            agent_id="agent-b",
+            agent_position=1,
+            attempt_number=1,
+            status="pending",
+            conversation_id=None,
+            error=None,
+        ),
+    ]
+    pending_run = SimpleNamespace(
+        id="eval-1",
+        owner_user_id=principal.user_id,
+        status="running",
+        created_at=now,
+        updated_at=now,
+        questions=[
+            SimpleNamespace(
+                id="question-1",
+                position=0,
+                question="What changed?",
+                candidate_attempts=pending_attempts,
+            )
+        ],
+    )
+    completed_run = SimpleNamespace(
+        id="eval-1",
+        owner_user_id=principal.user_id,
+        status="completed",
+        created_at=now,
+        updated_at=now,
+        questions=[
+            SimpleNamespace(
+                id="question-1",
+                position=0,
+                question="What changed?",
+                candidate_attempts=[
+                    SimpleNamespace(
+                        **{
+                            **attempt.__dict__,
+                            "status": "completed",
+                            "conversation_id": f"conv-{attempt.agent_id}",
+                        }
+                    )
+                    for attempt in pending_attempts
+                ],
+            )
+        ],
+    )
+
+    registry = SimpleNamespace(
+        get_agents_by_id=AsyncMock(
+            return_value=SimpleNamespace(
+                agents_by_id={"agent-a": object(), "agent-b": object()},
+                errors_by_id={},
+            )
+        )
+    )
+    chat_mock = AsyncMock(
+        side_effect=[
+            {"conversation_id": "conv-agent-a"},
+            {"conversation_id": "conv-agent-b"},
+        ]
+    )
+    monkeypatch.setattr(evals, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
+    monkeypatch.setattr(evals.EvaluationRunService, "create_run", AsyncMock(return_value="eval-1"))
+    monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(side_effect=[pending_run, completed_run]))
+    finish_mock = AsyncMock()
+    monkeypatch.setattr(evals.EvaluationRunService, "finish_run", finish_mock)
+
+    response = client.post(
+        "/api/v1/evals/runs",
+        json={"questions": ["What changed?"], "agent_ids": ["agent-a", "agent-b"]},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "completed"
+    assert [attempt["agent_id"] for attempt in payload["questions"][0]["candidate_attempts"]] == ["agent-a", "agent-b"]
+    assert [attempt["conversation_id"] for attempt in payload["questions"][0]["candidate_attempts"]] == [
+        "conv-agent-a",
+        "conv-agent-b",
+    ]
+    assert [call.kwargs["id"] for call in chat_mock.await_args_list] == ["agent-a", "agent-b"]
+    assert [call.kwargs["request"].message for call in chat_mock.await_args_list] == [
+        "What changed?",
+        "What changed?",
+    ]
+    finish_mock.assert_awaited_once()
+
+
+def test_eval_run_rejects_duplicate_agents_before_persistence_or_execution(monkeypatch) -> None:
+    principal = _user_principal()
+    app = _build_test_app(principal)
+    client = TestClient(app)
+    registry = SimpleNamespace(get_agents_by_id=AsyncMock())
+    create_mock = AsyncMock()
+    chat_mock = AsyncMock()
+    monkeypatch.setattr(evals, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(evals.EvaluationRunService, "create_run", create_mock)
+    monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
+
+    response = client.post(
+        "/api/v1/evals/runs",
+        json={"questions": ["What changed?"], "agent_ids": ["agent-a", "agent-a"]},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["msg"] == "Value error, agent_ids must not contain duplicates"
+    registry.get_agents_by_id.assert_not_awaited()
+    create_mock.assert_not_awaited()
+    chat_mock.assert_not_awaited()

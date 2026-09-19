@@ -1,0 +1,181 @@
+"""Persistence for evaluation runs and their candidate attempts."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Literal, cast
+import uuid
+
+from sqlalchemy import func, select, update
+from sqlalchemy.orm import selectinload
+
+from framework.database.connection import get_database
+from framework.database.migration_models import EvaluationCandidateAttempt, EvaluationQuestion, EvaluationRun
+from framework.utils.datetime_utils import utc_now_naive
+
+
+@dataclass(frozen=True)
+class EvaluationCandidateAttemptUpdate:
+    """Terminal state captured for one candidate execution."""
+
+    attempt_id: str
+    status: Literal["completed", "failed"]
+    conversation_id: str | None = None
+    error: str | None = None
+
+
+class EvaluationRunService:
+    """Own evaluation-run persistence without owning agent execution."""
+
+    @staticmethod
+    def _new_id(prefix: str) -> str:
+        return f"{prefix}_{uuid.uuid4().hex[:24]}"
+
+    @staticmethod
+    async def create_run(
+        *,
+        owner_user_id: str,
+        questions: Sequence[str],
+        agent_ids: Sequence[str],
+    ) -> str:
+        """Create one run and its complete question-agent attempt matrix."""
+        if not questions or not agent_ids:
+            raise ValueError("Evaluation run must contain at least one question and one agent")
+
+        now = utc_now_naive()
+        run_id = EvaluationRunService._new_id("eval")
+
+        async with (await get_database()).async_session_factory() as session, session.begin():
+            run = EvaluationRun(
+                id=run_id,
+                owner_user_id=owner_user_id,
+                status="running",
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(run)
+
+            question_rows = [
+                EvaluationQuestion(
+                    id=EvaluationRunService._new_id("question"),
+                    run_id=run_id,
+                    position=position,
+                    question=question,
+                )
+                for position, question in enumerate(questions)
+            ]
+            session.add_all(question_rows)
+            await session.flush()
+
+            session.add_all(
+                [
+                    EvaluationCandidateAttempt(
+                        id=EvaluationRunService._new_id("attempt"),
+                        question_id=question.id,
+                        agent_id=agent_id,
+                        agent_position=agent_position,
+                        attempt_number=1,
+                        status="pending",
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    for question in question_rows
+                    for agent_position, agent_id in enumerate(agent_ids)
+                ]
+            )
+
+        return run_id
+
+    @staticmethod
+    async def finish_run(
+        *,
+        run_id: str,
+        owner_user_id: str,
+        attempt_updates: Sequence[EvaluationCandidateAttemptUpdate],
+    ) -> None:
+        """Persist all candidate outcomes and close the run in one transaction."""
+        if not attempt_updates:
+            raise ValueError("Evaluation run must contain at least one attempt outcome")
+
+        now = utc_now_naive()
+        statuses = {update.status for update in attempt_updates}
+        run_status = "completed" if statuses == {"completed"} else "failed"
+        database = await get_database()
+        async with database.async_session_factory() as session, session.begin():
+            run = await session.scalar(
+                select(EvaluationRun)
+                .where(
+                    EvaluationRun.id == run_id,
+                    EvaluationRun.owner_user_id == owner_user_id,
+                )
+                .with_for_update()
+            )
+            if run is None:
+                raise ValueError(f"Evaluation run '{run_id}' was not found")
+            current_status = cast(str, run.status)
+            if current_status != "running":
+                raise ValueError(f"Evaluation run '{run_id}' is already {current_status}")
+
+            attempt_ids = [item.attempt_id for item in attempt_updates]
+            if len(set(attempt_ids)) != len(attempt_ids):
+                raise ValueError("Evaluation run outcome updates must contain each attempt exactly once")
+            expected_attempt_ids = set(
+                await session.scalars(
+                    select(EvaluationCandidateAttempt.id)
+                    .join(EvaluationQuestion, EvaluationQuestion.id == EvaluationCandidateAttempt.question_id)
+                    .where(EvaluationQuestion.run_id == run_id)
+                )
+            )
+            if set(attempt_ids) != expected_attempt_ids:
+                raise ValueError("Evaluation run outcome updates must match the run's attempts exactly")
+
+            await session.execute(
+                update(EvaluationCandidateAttempt),
+                [
+                    {
+                        "id": item.attempt_id,
+                        "status": item.status,
+                        "conversation_id": item.conversation_id,
+                        "error": item.error,
+                        "updated_at": now,
+                    }
+                    for item in attempt_updates
+                ],
+            )
+            run.status = run_status
+            run.updated_at = now
+
+    @staticmethod
+    async def get_run(*, run_id: str, owner_user_id: str) -> EvaluationRun | None:
+        database = await get_database()
+        async with database.async_session_factory() as session:
+            return await session.scalar(
+                select(EvaluationRun)
+                .where(
+                    EvaluationRun.id == run_id,
+                    EvaluationRun.owner_user_id == owner_user_id,
+                )
+                .options(selectinload(EvaluationRun.questions).selectinload(EvaluationQuestion.candidate_attempts))
+            )
+
+    @staticmethod
+    async def list_runs(
+        *,
+        owner_user_id: str,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[EvaluationRun], int]:
+        database = await get_database()
+        async with database.async_session_factory() as session:
+            where_clause = EvaluationRun.owner_user_id == owner_user_id
+            total = int(await session.scalar(select(func.count()).select_from(EvaluationRun).where(where_clause)) or 0)
+            result = await session.scalars(
+                select(EvaluationRun)
+                .where(where_clause)
+                .options(selectinload(EvaluationRun.questions).selectinload(EvaluationQuestion.candidate_attempts))
+                .order_by(EvaluationRun.created_at.desc(), EvaluationRun.id.desc())
+                .limit(limit)
+                .offset(offset)
+            )
+            return list(result), total

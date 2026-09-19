@@ -284,6 +284,89 @@ class Agent(Base):
     )
 
 
+class EvaluationRun(Base):
+    """Durable parent record for one evaluation matrix execution."""
+
+    __tablename__ = "evaluation_runs"
+
+    id = Column(String(255), primary_key=True)
+    owner_user_id = Column(String(255), nullable=False)
+    status = Column(String(32), nullable=False, server_default="running")
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+
+    questions = orm_relationship(
+        "EvaluationQuestion",
+        back_populates="run",
+        cascade="all, delete-orphan",
+        order_by="EvaluationQuestion.position",
+    )
+
+    __table_args__ = (
+        CheckConstraint("status IN ('running', 'completed', 'failed')", name="check_evaluation_run_status"),
+        Index("idx_evaluation_runs_owner_created", "owner_user_id", "created_at"),
+    )
+
+
+class EvaluationQuestion(Base):
+    """One question in an evaluation run."""
+
+    __tablename__ = "evaluation_questions"
+
+    id = Column(String(255), primary_key=True)
+    run_id = Column(String(255), ForeignKey("evaluation_runs.id", ondelete="CASCADE"), nullable=False)
+    position = Column(Integer, nullable=False)
+    question = Column(Text, nullable=False)
+
+    run = orm_relationship("EvaluationRun", back_populates="questions")
+    candidate_attempts = orm_relationship(
+        "EvaluationCandidateAttempt",
+        back_populates="question",
+        cascade="all, delete-orphan",
+        order_by="EvaluationCandidateAttempt.agent_position, EvaluationCandidateAttempt.attempt_number, "
+        "EvaluationCandidateAttempt.id",
+    )
+
+    __table_args__ = (
+        UniqueConstraint("run_id", "position", name="uq_evaluation_questions_run_position"),
+        Index("idx_evaluation_questions_run", "run_id", "position"),
+    )
+
+
+class EvaluationCandidateAttempt(Base):
+    """One candidate agent execution for one evaluation question."""
+
+    __tablename__ = "evaluation_candidate_attempts"
+
+    id = Column(String(255), primary_key=True)
+    question_id = Column(String(255), ForeignKey("evaluation_questions.id", ondelete="CASCADE"), nullable=False)
+    agent_id = Column(String(255), nullable=False)
+    agent_position = Column(Integer, nullable=False)
+    attempt_number = Column(Integer, nullable=False, server_default="1")
+    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True)
+    status = Column(String(32), nullable=False, server_default="pending")
+    error = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+
+    question = orm_relationship("EvaluationQuestion", back_populates="candidate_attempts")
+
+    __table_args__ = (
+        CheckConstraint("attempt_number >= 1", name="check_evaluation_attempt_number"),
+        CheckConstraint(
+            "status IN ('pending', 'running', 'completed', 'failed')",
+            name="check_evaluation_attempt_status",
+        ),
+        UniqueConstraint(
+            "question_id",
+            "agent_id",
+            "attempt_number",
+            name="uq_evaluation_candidate_attempt_question_agent_number",
+        ),
+        Index("idx_evaluation_candidate_attempts_question", "question_id", "agent_position", "attempt_number"),
+    )
+
+
 class Conversation(Base):
     """Conversation table storing chat sessions."""
 

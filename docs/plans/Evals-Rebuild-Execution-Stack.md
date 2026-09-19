@@ -237,6 +237,19 @@ Do not implement run/slot coordination, reservations, scoring, reporting, or sta
 boundary is accepted. If those capabilities are required for the first usable slice, add only the minimum durable
 model needed and update this plan before coding.
 
+The first approved Phase 1 slice is the durable evaluation run matrix. It is intentionally narrower than a full
+coordinator:
+
+- An evaluation run owns one or more questions.
+- Each question owns one candidate attempt for each selected agent.
+- Each candidate attempt points to the existing AgentFlow conversation created by the ordinary chat executor.
+- The first slice runs one attempt per question-agent pair, synchronously, with a bounded matrix size.
+- Repeated candidate attempts, judge attempts, verdict persistence, scoring, and background recovery remain deferred
+  until this candidate-attempt path is accepted.
+
+The judge is a normal registered AgentFlow agent. It will consume one candidate attempt at a time; a later slice may
+create multiple judge attempts for the same question-agent attempt without changing the candidate conversation path.
+
 ## Verification layers
 
 - Focused unit tests for pure validators and local state transitions.
