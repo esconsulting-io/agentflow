@@ -283,13 +283,12 @@ def test_eval_run_executes_each_question_against_each_selected_agent(monkeypatch
         for question in pending_questions
         for attempt in question.candidate_attempts
     ]
-    calls_by_key = {(call.kwargs["request"].message, call.kwargs["id"]): call for call in chat_mock.await_args_list}
-    assert set(calls_by_key) == {
+    assert {(call.kwargs["request"].message, call.kwargs["id"]) for call in chat_mock.await_args_list} == {
         (question.question, attempt.agent_id)
         for question in pending_questions
         for attempt in question.candidate_attempts
     }
-    assert {call.kwargs["experiment_id"] for call in calls_by_key.values()} == {
+    assert {call.kwargs["experiment_id"] for call in chat_mock.await_args_list} == {
         attempt.id for attempt in pending_attempts
     }
     finish_mock.assert_awaited_once()
