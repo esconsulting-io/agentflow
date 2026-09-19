@@ -209,10 +209,12 @@ async def _execute_evaluation_run(
         )
         raise
 
-    await EvaluationRunService.finish_run(
-        run_id=run_id,
-        owner_user_id=owner_user_id,
-        attempt_updates=attempt_updates,
+    await asyncio.shield(
+        EvaluationRunService.finish_run(
+            run_id=run_id,
+            owner_user_id=owner_user_id,
+            attempt_updates=attempt_updates,
+        )
     )
 
 
