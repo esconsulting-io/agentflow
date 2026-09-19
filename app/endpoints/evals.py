@@ -23,7 +23,11 @@ from config.settings import EVALUATION_CANDIDATE_CONCURRENCY_LIMIT
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
-from framework.services.evaluation_run_service import EvaluationCandidateAttemptUpdate, EvaluationRunService
+from framework.services.evaluation_run_service import (
+    EvaluationCandidateAttemptUpdate,
+    EvaluationQuestionInput,
+    EvaluationRunService,
+)
 
 router = APIRouter(prefix="/evals", tags=["Evaluations"])
 
@@ -31,23 +35,31 @@ EvaluationRunStatus = Literal["running", "completed", "failed"]
 EvaluationCandidateAttemptStatus = Literal["pending", "running", "completed", "failed"]
 
 
-class EvaluationRunCreateRequest(BaseModel):
-    """Questions and target agents for one evaluation matrix."""
+class EvaluationQuestionCreateRequest(BaseModel):
+    """One evaluation prompt and the answer it should be judged against."""
 
     model_config = ConfigDict(extra="forbid")
 
-    questions: list[StrictStr] = Field(..., min_length=1, max_length=10)
-    agent_ids: list[StrictStr] = Field(..., min_length=1, max_length=10)
+    question: StrictStr
+    expected_answer: StrictStr
 
-    @field_validator("questions")
+    @field_validator("question", "expected_answer")
     @classmethod
-    def validate_questions(cls, value: list[str]) -> list[str]:
-        for question in value:
-            if not question or question != question.strip():
-                raise ValueError("questions must contain non-empty strings without surrounding whitespace")
-            if len(question) > MESSAGE_MAX_CHARS:
-                raise ValueError(f"questions cannot exceed {MESSAGE_MAX_CHARS} characters")
+    def validate_text(cls, value: str) -> str:
+        if not value or value != value.strip():
+            raise ValueError("question and expected_answer must be non-empty strings without surrounding whitespace")
+        if len(value) > MESSAGE_MAX_CHARS:
+            raise ValueError(f"question and expected_answer cannot exceed {MESSAGE_MAX_CHARS} characters")
         return value
+
+
+class EvaluationRunCreateRequest(BaseModel):
+    """Questions with expected answers and target agents for one evaluation matrix."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    questions: list[EvaluationQuestionCreateRequest] = Field(..., min_length=1, max_length=10)
+    agent_ids: list[StrictStr] = Field(..., min_length=1, max_length=10)
 
     @field_validator("agent_ids")
     @classmethod
@@ -81,6 +93,7 @@ class EvaluationQuestionResponse(BaseModel):
     id: str
     position: int
     question: str
+    expected_answer: str | None
     candidate_attempts: list[EvaluationCandidateAttemptResponse]
 
 
@@ -111,6 +124,7 @@ def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
                 id=question.id,
                 position=question.position,
                 question=question.question,
+                expected_answer=question.expected_answer,
                 candidate_attempts=[
                     EvaluationCandidateAttemptResponse(
                         id=attempt.id,
@@ -237,7 +251,13 @@ async def create_evaluation_run(
     current_user = await get_execution_principal(http_request, current_user)
     run_id = await EvaluationRunService.create_run(
         owner_user_id=current_user.user_id,
-        questions=request.questions,
+        questions=[
+            EvaluationQuestionInput(
+                question=item.question,
+                expected_answer=item.expected_answer,
+            )
+            for item in request.questions
+        ],
         agent_ids=request.agent_ids,
     )
     await _execute_evaluation_run(

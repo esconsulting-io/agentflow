@@ -317,6 +317,7 @@ class EvaluationQuestion(Base):
     run_id = Column(String(255), ForeignKey("evaluation_runs.id", ondelete="CASCADE"), nullable=False)
     position = Column(Integer, nullable=False)
     question = Column(Text, nullable=False)
+    expected_answer = Column(Text, nullable=True)
 
     run = orm_relationship("EvaluationRun", back_populates="questions")
     candidate_attempts = orm_relationship(

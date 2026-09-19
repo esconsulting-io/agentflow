@@ -241,6 +241,8 @@ The first approved Phase 1 slice is the durable evaluation run matrix. It is int
 coordinator:
 
 - An evaluation run owns one or more questions.
+- Each new question includes the prompt and a required expected answer; historical rows created before this contract
+  may retain a null expected answer rather than receiving invented content.
 - Each question owns one candidate attempt for each selected agent.
 - Each candidate attempt points to the existing AgentFlow conversation created by the ordinary chat executor.
 - The first slice runs one attempt per question-agent pair, with bounded concurrency across the complete matrix and

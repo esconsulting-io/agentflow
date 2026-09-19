@@ -13,7 +13,11 @@ from framework.database.connection import parse_database_url
 from framework.database.migration_models import Conversation
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.services import evaluation_run_service
-from framework.services.evaluation_run_service import EvaluationCandidateAttemptUpdate, EvaluationRunService
+from framework.services.evaluation_run_service import (
+    EvaluationCandidateAttemptUpdate,
+    EvaluationQuestionInput,
+    EvaluationRunService,
+)
 
 pytestmark = [
     pytest.mark.integration,
@@ -37,7 +41,16 @@ async def test_evaluation_run_persists_question_agent_matrix_and_outcomes(monkey
     try:
         run_id = await EvaluationRunService.create_run(
             owner_user_id=owner_user_id,
-            questions=["What changed?", "What should we review next?"],
+            questions=[
+                EvaluationQuestionInput(
+                    question="What changed?",
+                    expected_answer="The release added evaluations.",
+                ),
+                EvaluationQuestionInput(
+                    question="What should we review next?",
+                    expected_answer="Review the candidate conversations.",
+                ),
+            ],
             agent_ids=["agent-a", "agent-b"],
         )
         run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
@@ -46,6 +59,10 @@ async def test_evaluation_run_persists_question_agent_matrix_and_outcomes(monkey
         assert [question.question for question in run.questions] == [
             "What changed?",
             "What should we review next?",
+        ]
+        assert [question.expected_answer for question in run.questions] == [
+            "The release added evaluations.",
+            "Review the candidate conversations.",
         ]
         assert [[attempt.agent_id for attempt in question.candidate_attempts] for question in run.questions] == [
             ["agent-a", "agent-b"],

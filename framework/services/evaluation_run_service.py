@@ -25,6 +25,14 @@ class EvaluationCandidateAttemptUpdate:
     error: str | None = None
 
 
+@dataclass(frozen=True)
+class EvaluationQuestionInput:
+    """Question content captured when a new evaluation run is created."""
+
+    question: str
+    expected_answer: str
+
+
 class EvaluationRunService:
     """Own evaluation-run persistence without owning agent execution."""
 
@@ -36,7 +44,7 @@ class EvaluationRunService:
     async def create_run(
         *,
         owner_user_id: str,
-        questions: Sequence[str],
+        questions: Sequence[EvaluationQuestionInput],
         agent_ids: Sequence[str],
     ) -> str:
         """Create one run and its complete question-agent attempt matrix."""
@@ -61,7 +69,8 @@ class EvaluationRunService:
                     id=EvaluationRunService._new_id("question"),
                     run_id=run_id,
                     position=position,
-                    question=question,
+                    question=question.question,
+                    expected_answer=question.expected_answer,
                 )
                 for position, question in enumerate(questions)
             ]

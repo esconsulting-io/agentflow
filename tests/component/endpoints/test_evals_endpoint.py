@@ -188,6 +188,7 @@ def test_eval_run_executes_each_question_against_each_selected_agent(monkeypatch
                 id="question-1",
                 position=0,
                 question="What changed?",
+                expected_answer="The release added evaluations.",
                 candidate_attempts=pending_attempts,
             )
         ],
@@ -203,6 +204,7 @@ def test_eval_run_executes_each_question_against_each_selected_agent(monkeypatch
                 id="question-1",
                 position=0,
                 question="What changed?",
+                expected_answer="The release added evaluations.",
                 candidate_attempts=[
                     SimpleNamespace(
                         **{
@@ -240,12 +242,21 @@ def test_eval_run_executes_each_question_against_each_selected_agent(monkeypatch
 
     response = client.post(
         "/api/v1/evals/runs",
-        json={"questions": ["What changed?"], "agent_ids": ["agent-a", "agent-b"]},
+        json={
+            "questions": [
+                {
+                    "question": "What changed?",
+                    "expected_answer": "The release added evaluations.",
+                }
+            ],
+            "agent_ids": ["agent-a", "agent-b"],
+        },
     )
 
     assert response.status_code == 200
     payload = response.json()
     assert payload["status"] == "completed"
+    assert payload["questions"][0]["expected_answer"] == "The release added evaluations."
     assert [attempt["agent_id"] for attempt in payload["questions"][0]["candidate_attempts"]] == ["agent-a", "agent-b"]
     assert [attempt["conversation_id"] for attempt in payload["questions"][0]["candidate_attempts"]] == [
         "conv-agent-a",
@@ -267,7 +278,13 @@ async def test_eval_run_limits_candidate_concurrency(monkeypatch) -> None:
         status="running",
         created_at=now,
         updated_at=now,
-        questions=[SimpleNamespace(question="What changed?", candidate_attempts=pending_attempts)],
+        questions=[
+            SimpleNamespace(
+                question="What changed?",
+                expected_answer="The release added evaluations.",
+                candidate_attempts=pending_attempts,
+            )
+        ],
     )
     started_at_limit = asyncio.Event()
     release_candidates = asyncio.Event()
@@ -328,11 +345,45 @@ def test_eval_run_rejects_duplicate_agents_before_persistence_or_execution(monke
 
     response = client.post(
         "/api/v1/evals/runs",
-        json={"questions": ["What changed?"], "agent_ids": ["agent-a", "agent-a"]},
+        json={
+            "questions": [
+                {
+                    "question": "What changed?",
+                    "expected_answer": "The release added evaluations.",
+                }
+            ],
+            "agent_ids": ["agent-a", "agent-a"],
+        },
     )
 
     assert response.status_code == 422
     assert response.json()["detail"][0]["msg"] == "Value error, agent_ids must not contain duplicates"
+    registry.get_agents_by_id.assert_not_awaited()
+    create_mock.assert_not_awaited()
+    chat_mock.assert_not_awaited()
+
+
+def test_eval_run_rejects_missing_expected_answer_before_execution(monkeypatch) -> None:
+    principal = _user_principal()
+    app = _build_test_app(principal)
+    client = TestClient(app)
+    registry = SimpleNamespace(get_agents_by_id=AsyncMock())
+    create_mock = AsyncMock()
+    chat_mock = AsyncMock()
+    monkeypatch.setattr(evals, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(evals.EvaluationRunService, "create_run", create_mock)
+    monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
+
+    response = client.post(
+        "/api/v1/evals/runs",
+        json={
+            "questions": [{"question": "What changed?"}],
+            "agent_ids": ["agent-a"],
+        },
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "questions", 0, "expected_answer"]
     registry.get_agents_by_id.assert_not_awaited()
     create_mock.assert_not_awaited()
     chat_mock.assert_not_awaited()
@@ -352,7 +403,13 @@ async def test_eval_run_finalizes_all_attempts_when_request_is_cancelled(monkeyp
         status="running",
         created_at=now,
         updated_at=now,
-        questions=[SimpleNamespace(question="What changed?", candidate_attempts=pending_attempts)],
+        questions=[
+            SimpleNamespace(
+                question="What changed?",
+                expected_answer="The release added evaluations.",
+                candidate_attempts=pending_attempts,
+            )
+        ],
     )
     monkeypatch.setattr(evals, "_chat_with_agent_impl", AsyncMock(side_effect=asyncio.CancelledError()))
     monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(return_value=pending_run))
