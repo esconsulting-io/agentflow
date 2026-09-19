@@ -736,10 +736,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         "                df = pd.read_csv(file_path, nrows=MAX_PREVIEW_ROWS + 1)\n",
         "A CSV preview is bounded by rows again, so a file with no row boundary is read whole, rendered into "
         "a padded table several times its size, and tokenized inside the upload request.",
-        (
-            "tests/unit/framework/test_attachment_parsers.py::"
-            "test_csv_preview_bounds_a_file_with_no_row_boundary",
-        ),
+        ("tests/unit/framework/test_attachment_parsers.py::test_csv_preview_bounds_a_file_with_no_row_boundary",),
     ),
     Mutation(
         "M52-attachment-preview-truncation-flag",
@@ -748,10 +745,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         "                    len(df) > MAX_PREVIEW_ROWS,",
         "A preview cut short by the byte bound reports itself complete, so the agent treats a fraction of a "
         "large file as the whole of it and the UI offers no truncation affordance.",
-        (
-            "tests/unit/framework/test_attachment_parsers.py::"
-            "test_csv_preview_bounds_a_file_with_no_row_boundary",
-        ),
+        ("tests/unit/framework/test_attachment_parsers.py::test_csv_preview_bounds_a_file_with_no_row_boundary",),
     ),
     Mutation(
         "M53-attachment-tokenizer-guard",
