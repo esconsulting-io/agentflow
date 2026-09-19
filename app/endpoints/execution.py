@@ -2018,16 +2018,11 @@ async def _resolve_chat_conversation(
 
 
 def _require_eval_conversation_origin(
-    conversation: Any,
+    conversation: ConversationData,
     *,
-    is_new_conversation: bool,
     eval_attempt_id: str | None,
 ) -> None:
-    if (
-        is_new_conversation
-        or eval_attempt_id is None
-        or getattr(conversation, "origin_type", None) == EVAL_ATTEMPT_ORIGIN_TYPE
-    ):
+    if eval_attempt_id is None or conversation.origin_type == EVAL_ATTEMPT_ORIGIN_TYPE:
         return
     raise HTTPException(
         status_code=409,
@@ -2757,7 +2752,6 @@ async def _chat_with_agent_impl(
         conversation = resolve_result.conversation
         _require_eval_conversation_origin(
             conversation,
-            is_new_conversation=is_new_conversation,
             eval_attempt_id=eval_attempt_id,
         )
         conversation_id = conversation.id
