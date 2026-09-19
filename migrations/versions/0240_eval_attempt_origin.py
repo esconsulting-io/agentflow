@@ -14,6 +14,9 @@ _ORIGIN_TYPES_WITH_EVAL_ATTEMPT = (
     "embedded_chat",
     "workflow_chat",
     "system_chat",
+    # Preserve the legacy headless origin admitted by migration 0214 while
+    # tightening the constraint for the new experiment origin.
+    "agent_chat",
     "direct_tool_chat",
     "direct_sub_agent_chat",
     "slack_thread",
