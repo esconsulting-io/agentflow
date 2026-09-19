@@ -1,6 +1,6 @@
 {
   "format_version": 2,
-  "fixture_set": "core",
+  "eval_environment": "core",
   "initial_state": {
     "goal_workflow_boundary": {
       "journeyEventCatalog": {

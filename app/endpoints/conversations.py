@@ -95,7 +95,7 @@ from framework.database.base import (
     validate_conversation_origin_type_filter,
 )
 from framework.database.connection import get_database
-from framework.evals.context import fixture_scope
+from framework.evals.context import eval_environment_scope
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.goals.feature_policy import GoalFeatureDisabledError, require_goal_feature_enabled
@@ -2604,9 +2604,9 @@ async def start_conversation_goal(
     payload: GoalStartRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
-    eval_fixture_set: Annotated[
+    eval_environment: Annotated[
         Literal["demo", "core", "misdirection"] | None,
-        Header(alias="X-AgentFlow-Eval-Fixture-Set"),
+        Header(alias="X-AgentFlow-Eval-Environment"),
     ] = None,
 ) -> GoalOverviewResponse:
     """Start and activate a goal for the conversation side panel."""
@@ -2621,11 +2621,11 @@ async def start_conversation_goal(
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
     if not conversation.agent_id:
         raise HTTPException(status_code=400, detail="Conversation goal start requires an agent.")
-    if eval_fixture_set is not None:
+    if eval_environment is not None:
         require_scoped_machine_principal(
             current_user,
             required_scope=MACHINE_EVAL_CHAT_SCOPE,
-            detail="Fixture-backed goal seed requires a machine eval principal.",
+            detail="Eval-backed goal seed requires a machine eval principal.",
         )
 
     try:
@@ -2644,7 +2644,7 @@ async def start_conversation_goal(
     except GoalServiceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    if eval_fixture_set is None:
+    if eval_environment is None:
         fire_and_forget(
             _generate_title_background(conversation_id, _goal_title_seed(snapshot)),
             description="generate conversation title",
@@ -2652,7 +2652,7 @@ async def start_conversation_goal(
         )
 
     try:
-        if eval_fixture_set is None:
+        if eval_environment is None:
             await create_and_enqueue_goal_start_follow_up(
                 snapshot=snapshot,
                 user_id=current_user.user_id,
@@ -2666,7 +2666,7 @@ async def start_conversation_goal(
             )
             if run.root_call_id is None:
                 raise RuntimeError("Goal start driver run is missing its root call id.")
-            with fixture_scope(eval_fixture_set):
+            with eval_environment_scope(eval_environment):
                 result = await run_goal_start_follow_up(
                     snapshot,
                     conversation_run_id=run.id,
@@ -2688,7 +2688,7 @@ async def start_conversation_goal(
         )
         if failure_snapshot is not None:
             snapshot = failure_snapshot
-        if eval_fixture_set is not None:
+        if eval_environment is not None:
             raise
 
     return await _goal_overview_for_snapshot(

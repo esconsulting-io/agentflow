@@ -1597,10 +1597,10 @@ async def _dev_bypass_principal_for_request(request: Request | None) -> Authenti
     Eval remapping may change identity, name, and email. It must not change the
     tenant already resolved for this request.
     """
-    from framework.evals.actor import principal_for_eval_fixture_request
+    from framework.evals.actor import principal_for_eval_environment_request
 
     base_user = await _get_dev_user(request)
-    dev_user = principal_for_eval_fixture_request(base_user, request)
+    dev_user = principal_for_eval_environment_request(base_user, request)
     if dev_user.tenant_name != base_user.tenant_name:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

@@ -60,13 +60,13 @@ def test_dataset_sources_are_required_and_mutually_exclusive() -> None:
         [
             "--dataset-file",
             "local.json",
-            "--fixture-set",
+            "--eval-environment",
             "demo",
             "--auth-mode",
             "none",
-            "--allow-unauthenticated-fixtures",
+            "--allow-unauthenticated-eval-environment",
         ]
-    ).allow_unauthenticated_fixtures
+    ).allow_unauthenticated_eval_environment
 
 
 def test_non_tsv_output_uses_consistent_trace_sidecar_stem() -> None:
@@ -324,24 +324,24 @@ def test_trace_record_includes_run_and_goal_state() -> None:
     }
 
 
-def test_goal_behavior_dataset_matches_fixture_turns() -> None:
+def test_goal_behavior_dataset_matches_environment_turns() -> None:
     datasets = eval_run.load_local_eval_scenarios(str(PROJECT_ROOT / "eval_datasets" / "local" / "goal_behavior.json"))
-    goal_turns = eval_run.get_fixture_initial_state_value("core", "goal_turns")
+    goal_turns = eval_run.get_eval_environment_initial_state_value("core", "goal_turns")
     dataset_turn_counts = {dataset.id: len(dataset.turns) for dataset in datasets}
-    fixture_turn_counts = {
+    environment_turn_counts = {
         scenario_id: len(turns)
         for scenario_id, turns in goal_turns.items()
         if scenario_id.startswith("local/goal_behavior/")
     }
 
-    assert fixture_turn_counts == dataset_turn_counts
+    assert environment_turn_counts == dataset_turn_counts
     for scenario_id, turn_count in dataset_turn_counts.items():
         triggers = [turn["trigger"] for turn in goal_turns[scenario_id]]
         assert triggers == ["start"] + ["continuation"] * (turn_count - 1)
 
 
 @pytest.mark.asyncio
-async def test_local_goal_mode_dataset_replays_fixture_through_unattended_endpoint(
+async def test_local_goal_mode_dataset_replays_environment_turns_through_unattended_endpoint(
     monkeypatch,
     tmp_path,
 ) -> None:
@@ -454,7 +454,7 @@ async def test_local_goal_mode_dataset_replays_fixture_through_unattended_endpoi
         auth_context=eval_run.AuthContext(
             mode="m2m",
             endpoint_prefix="/internal/evals",
-            headers={eval_run.EVAL_FIXTURE_SET_HEADER: "core"},
+            headers={eval_run.EVAL_ENVIRONMENT_HEADER: "core"},
         ),
         by_id={root_target.id: root_target},
         by_name={root_target.name.casefold(): root_target},
@@ -488,7 +488,7 @@ async def test_local_goal_mode_dataset_replays_fixture_through_unattended_endpoi
         "trigger": "start",
         "conversation_id": conversation_id,
     }
-    assert client.post.await_args_list[1].kwargs["headers"][eval_run.EVAL_FIXTURE_SET_HEADER] == "core"
+    assert client.post.await_args_list[1].kwargs["headers"][eval_run.EVAL_ENVIRONMENT_HEADER] == "core"
     assert client.post.await_args_list[1].kwargs["json"].get("autonomy") is None
     trace = json.loads(trace_path.read_text(encoding="utf-8"))
     assert trace["final_response"] == "I prepared the next step and am waiting for review."
@@ -517,7 +517,7 @@ async def test_autonomous_goal_eval_grants_autonomy_only_through_public_goal_see
         auth_context=eval_run.AuthContext(
             mode="m2m",
             endpoint_prefix="/internal/evals",
-            headers={eval_run.EVAL_FIXTURE_SET_HEADER: "core"},
+            headers={eval_run.EVAL_ENVIRONMENT_HEADER: "core"},
         ),
         agent_id="agent-123",
         agent_name="MainAgent",
@@ -525,7 +525,7 @@ async def test_autonomous_goal_eval_grants_autonomy_only_through_public_goal_see
         conversation_id=None,
         user_message="Start the autonomous goal.",
         eval_id="local/goal_behavior/goal_outreach_pacing_autonomous__root_mainagent_t0",
-        fixture_scenario_id="local/goal_behavior/goal_outreach_pacing_autonomous",
+        scenario_id="local/goal_behavior/goal_outreach_pacing_autonomous",
         turn_index=0,
         run_index=0,
         tag="test",
@@ -562,7 +562,7 @@ async def test_replay_unattended_goal_turn_rejects_malformed_server_response() -
         auth_context=eval_run.AuthContext(
             mode="m2m",
             endpoint_prefix="/internal/evals",
-            headers={eval_run.EVAL_FIXTURE_SET_HEADER: "core"},
+            headers={eval_run.EVAL_ENVIRONMENT_HEADER: "core"},
         ),
         agent_id="agent-123",
         agent_name="MainAgent",
@@ -570,7 +570,7 @@ async def test_replay_unattended_goal_turn_rejects_malformed_server_response() -
         conversation_id=None,
         user_message="Start the seeded Acme goal.",
         eval_id=scenario_id,
-        fixture_scenario_id=scenario_id,
+        scenario_id=scenario_id,
         turn_index=0,
         run_index=0,
         tag="test",
@@ -584,15 +584,15 @@ async def test_replay_unattended_goal_turn_rejects_malformed_server_response() -
 
 
 @pytest.mark.asyncio
-async def test_replay_unattended_goal_turn_does_not_mutate_shared_fixture_turn(monkeypatch) -> None:
-    fixture_turn = {
+async def test_replay_unattended_goal_turn_does_not_mutate_shared_environment_turn(monkeypatch) -> None:
+    environment_turn = {
         "trigger": "continuation",
         "continuation": {"idempotency_key": "wake-1"},
     }
     monkeypatch.setattr(
         eval_run,
-        "get_fixture_initial_state_value",
-        lambda _fixture_set, _key: {"scenario": [fixture_turn]},
+        "get_eval_environment_initial_state_value",
+        lambda _eval_environment, _key: {"scenario": [environment_turn]},
     )
     client = AsyncMock()
     client.post = AsyncMock(return_value=_FakeResponse(200, {"conversation_id": "conv-only"}))
@@ -603,7 +603,7 @@ async def test_replay_unattended_goal_turn_does_not_mutate_shared_fixture_turn(m
         auth_context=eval_run.AuthContext(
             mode="m2m",
             endpoint_prefix="/internal/evals",
-            headers={eval_run.EVAL_FIXTURE_SET_HEADER: "core"},
+            headers={eval_run.EVAL_ENVIRONMENT_HEADER: "core"},
         ),
         agent_id="agent-123",
         agent_name="MainAgent",
@@ -611,13 +611,13 @@ async def test_replay_unattended_goal_turn_does_not_mutate_shared_fixture_turn(m
         conversation_id="conv-123",
         user_message="Continue the goal.",
         eval_id="scenario_t1",
-        fixture_scenario_id="scenario",
+        scenario_id="scenario",
         turn_index=0,
         run_index=0,
         tag="test",
     )
 
-    assert "conversation_id" not in fixture_turn
+    assert "conversation_id" not in environment_turn
     assert client.post.await_args.kwargs["json"]["conversation_id"] == "conv-123"
 
 

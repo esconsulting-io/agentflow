@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 
 from framework.evals import dispatcher
-from framework.evals.context import fixture_scope, live_external_tool_scope
-from framework.evals.fixture_accounts import fixture_account_key_to_uuid, normalize_eval_tool_args
-from framework.evals.graphql_bridge import maybe_serve_fixture_graphql
+from framework.evals.context import eval_environment_scope, live_external_tool_scope
+from framework.evals.eval_accounts import eval_account_key_to_uuid, resolve_eval_tool_args
+from framework.evals.graphql_bridge import maybe_serve_eval_environment_graphql
 from framework.evals.live_tools import (
     EVAL_LIVE_EXTERNAL_TOOLS,
     is_live_external_tool,
@@ -25,10 +25,10 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 @pytest.fixture(autouse=True)
-def _reset_fixture_runtime():
-    dispatcher.reset_fixture_runtime_for_testing()
+def _reset_environment_runtime():
+    dispatcher.reset_eval_environment_runtime_for_testing()
     yield
-    dispatcher.reset_fixture_runtime_for_testing()
+    dispatcher.reset_eval_environment_runtime_for_testing()
 
 
 async def _events(tool: Tool, *, context: RuntimeContext, conversation_id: str, input: dict):
@@ -50,18 +50,18 @@ def test_live_external_tool_allowlist_covers_research_tools():
     assert len(EVAL_LIVE_EXTERNAL_TOOLS) == 11
 
 
-def test_should_execute_real_tool_stubs_when_world_defines_the_tool():
-    assert should_execute_real_tool("search_web", fixture_set="core") is False
-    assert should_execute_real_tool("company_news", fixture_set="core") is False
-    assert should_execute_real_tool("search_company_x_mentions", fixture_set="core") is False
-    assert should_execute_real_tool("search_web", fixture_set="misdirection") is False
-    assert should_execute_real_tool("search_web", fixture_set="demo") is True
-    assert should_execute_real_tool("search_records", fixture_set="core") is False
-    assert should_execute_real_tool("get_cached_result", fixture_set="core") is True
+def test_should_execute_real_tool_stubs_when_environment_defines_the_tool():
+    assert should_execute_real_tool("search_web", eval_environment="core") is False
+    assert should_execute_real_tool("company_news", eval_environment="core") is False
+    assert should_execute_real_tool("search_company_x_mentions", eval_environment="core") is False
+    assert should_execute_real_tool("search_web", eval_environment="misdirection") is False
+    assert should_execute_real_tool("search_web", eval_environment="demo") is True
+    assert should_execute_real_tool("search_records", eval_environment="core") is False
+    assert should_execute_real_tool("get_cached_result", eval_environment="core") is True
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_set_stubs_live_external_research_tools():
+async def test_core_eval_environment_stubs_live_external_research_tools():
     called = False
 
     async def live_search_web(query: str) -> dict[str, list]:
@@ -77,7 +77,7 @@ async def test_core_fixture_set_stubs_live_external_research_tools():
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_fixture_set="core"),
+        context=RuntimeContext(eval_environment="core"),
         conversation_id="core-stubbed-search",
         input={"query": "anthropic news"},
     )
@@ -87,7 +87,7 @@ async def test_core_fixture_set_stubs_live_external_research_tools():
 
 
 @pytest.mark.asyncio
-async def test_non_core_fixture_set_still_uses_live_external_research_tools():
+async def test_non_core_eval_environment_still_uses_live_external_research_tools():
     called = False
 
     async def live_search_web(query: str) -> dict[str, list]:
@@ -103,7 +103,7 @@ async def test_non_core_fixture_set_still_uses_live_external_research_tools():
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_fixture_set="demo"),
+        context=RuntimeContext(eval_environment="demo"),
         conversation_id="demo-live-search",
         input={"query": "anthropic news"},
     )
@@ -113,7 +113,7 @@ async def test_non_core_fixture_set_still_uses_live_external_research_tools():
 
 
 @pytest.mark.asyncio
-async def test_get_cached_result_still_runs_live_during_fixture_eval():
+async def test_get_cached_result_still_runs_live_during_environment_eval():
     called = False
 
     async def live_get_cached_result(cache_id: str) -> dict[str, str]:
@@ -129,7 +129,7 @@ async def test_get_cached_result_still_runs_live_during_fixture_eval():
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_fixture_set="misdirection"),
+        context=RuntimeContext(eval_environment="misdirection"),
         conversation_id="misdirection-cached-result",
         input={"cache_id": "cr_test123"},
     )
@@ -139,7 +139,7 @@ async def test_get_cached_result_still_runs_live_during_fixture_eval():
 
 
 @pytest.mark.asyncio
-async def test_search_current_conversation_still_runs_live_during_fixture_eval():
+async def test_search_current_conversation_still_runs_live_during_environment_eval():
     called = False
 
     async def live_search_current_conversation(query: str) -> str:
@@ -155,7 +155,7 @@ async def test_search_current_conversation_still_runs_live_during_fixture_eval()
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_fixture_set="core"),
+        context=RuntimeContext(eval_environment="core"),
         conversation_id="core-current-conversation-search",
         input={"query": "Globex"},
     )
@@ -165,7 +165,7 @@ async def test_search_current_conversation_still_runs_live_during_fixture_eval()
 
 
 @pytest.mark.asyncio
-async def test_current_conversation_link_still_runs_live_during_fixture_eval():
+async def test_current_conversation_link_still_runs_live_during_environment_eval():
     called = False
 
     async def live_get_current_conversation_link(label: str) -> dict[str, str]:
@@ -181,7 +181,7 @@ async def test_current_conversation_link_still_runs_live_during_fixture_eval():
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_fixture_set="core"),
+        context=RuntimeContext(eval_environment="core"),
         conversation_id="core-current-conversation-link",
         input={"label": "Open conversation"},
     )
@@ -191,7 +191,7 @@ async def test_current_conversation_link_still_runs_live_during_fixture_eval():
 
 
 @pytest.mark.asyncio
-async def test_read_conversation_does_not_route_synthetic_fixture_ids_to_live_storage():
+async def test_read_conversation_does_not_route_synthetic_environment_ids_to_live_storage():
     called = False
 
     async def live_read_conversation(
@@ -211,17 +211,17 @@ async def test_read_conversation_does_not_route_synthetic_fixture_ids_to_live_st
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_fixture_set="core"),
+        context=RuntimeContext(eval_environment="core"),
         conversation_id="core-read-conversation",
         input={"target_conversation_id": "conv-adams-001"},
     )
 
     assert called is False
-    assert events[-1].content["error_type"] == "EVAL_FIXTURE_UNKNOWN_TOOL"
+    assert events[-1].content["error_type"] == "EVAL_ENVIRONMENT_UNKNOWN_TOOL"
 
 
 @pytest.mark.asyncio
-async def test_misdirection_fixture_set_stubs_live_external_research_tools():
+async def test_misdirection_eval_environment_stubs_live_external_research_tools():
     called = False
 
     async def live_search_web(query: str) -> dict[str, list]:
@@ -237,7 +237,7 @@ async def test_misdirection_fixture_set_stubs_live_external_research_tools():
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_fixture_set="misdirection"),
+        context=RuntimeContext(eval_environment="misdirection"),
         conversation_id="misdirection-stubbed-search",
         input={"query": "pinnacle logistics bankruptcy"},
     )
@@ -247,10 +247,10 @@ async def test_misdirection_fixture_set_stubs_live_external_research_tools():
 
 
 @pytest.mark.asyncio
-async def test_misdirection_fixture_company_news_matches_canonical_account_uuid():
-    account_uuid = fixture_account_key_to_uuid("acc-pinnacle-001")
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="misdirection",
+async def test_misdirection_environment_company_news_matches_canonical_account_uuid():
+    account_uuid = eval_account_key_to_uuid("acc-pinnacle-001")
+    result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="misdirection",
         conversation_id="misdirection-company-news-uuid",
         tool_name="company_news",
         arguments={"account_id": account_uuid},
@@ -260,7 +260,7 @@ async def test_misdirection_fixture_company_news_matches_canonical_account_uuid(
 
 
 @pytest.mark.asyncio
-async def test_non_live_tool_still_uses_fixtures_when_fixture_set_active():
+async def test_non_live_tool_still_uses_environment_data_when_eval_environment_active():
     called = False
 
     async def live_load_wiki(
@@ -282,8 +282,8 @@ async def test_non_live_tool_still_uses_fixtures_when_fixture_set_active():
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_fixture_set="demo"),
-        conversation_id="fixture-read",
+        context=RuntimeContext(eval_environment="demo"),
+        conversation_id="environment-read",
         input={"action": "read", "path": "projects/launch.md"},
     )
 
@@ -292,14 +292,14 @@ async def test_non_live_tool_still_uses_fixtures_when_fixture_set_active():
 
 
 @pytest.mark.asyncio
-async def test_company_news_graphql_bridge_resolves_fixture_account():
+async def test_company_news_graphql_bridge_resolves_environment_account():
     runtime = build_tool_runtime_context(
         call_id="call-company-news",
         conversation_id="company-news-conv",
-        request_context=RuntimeContext(eval_fixture_set="core"),
+        request_context=RuntimeContext(eval_environment="core"),
     )
-    with fixture_scope("core"), live_external_tool_scope("company_news"), tool_runtime_scope(runtime):
-        result = await maybe_serve_fixture_graphql(
+    with eval_environment_scope("core"), live_external_tool_scope("company_news"), tool_runtime_scope(runtime):
+        result = await maybe_serve_eval_environment_graphql(
             "GetAccountResearchContext",
             {"accountId": "acc-nvidia-001"},
             tool_name="company_news",
@@ -307,7 +307,7 @@ async def test_company_news_graphql_bridge_resolves_fixture_account():
 
     assert result == {
         "synclyAccount": {
-            "accountId": fixture_account_key_to_uuid("acc-nvidia-001"),
+            "accountId": eval_account_key_to_uuid("acc-nvidia-001"),
             "accountName": "Nvidia",
             "website": None,
         }
@@ -316,18 +316,18 @@ async def test_company_news_graphql_bridge_resolves_fixture_account():
 
 @pytest.mark.asyncio
 async def test_company_news_graphql_bridge_noops_cache_and_writeback():
-    with fixture_scope("core"), live_external_tool_scope("company_news"):
-        field_lookup = await maybe_serve_fixture_graphql(
+    with eval_environment_scope("core"), live_external_tool_scope("company_news"):
+        field_lookup = await maybe_serve_eval_environment_graphql(
             "FieldByName",
             {"name": "company_news", "objectType": "accounts"},
             tool_name="company_news",
         )
-        field_value = await maybe_serve_fixture_graphql(
+        field_value = await maybe_serve_eval_environment_graphql(
             "GetFieldObjectValue",
             {"input": {"fieldUuid": "field-1", "objectType": "accounts", "objectUuid": "acc-acme-001"}},
             tool_name="company_news",
         )
-        writeback = await maybe_serve_fixture_graphql(
+        writeback = await maybe_serve_eval_environment_graphql(
             "UpsertGeneratedAccountField",
             {
                 "input": {
@@ -353,9 +353,9 @@ async def test_company_news_graphql_bridge_noops_cache_and_writeback():
 
 
 @pytest.mark.asyncio
-async def test_get_fixture_account_snapshot_returns_none_for_invalid_fixture_set():
-    result = await dispatcher.get_fixture_account_snapshot(
-        fixture_set="does-not-exist",
+async def test_get_eval_account_snapshot_returns_none_for_invalid_eval_environment():
+    result = await dispatcher.get_eval_account_snapshot(
+        eval_environment="does-not-exist",
         conversation_id="conv",
         account_id="acc-acme-001",
     )
@@ -363,10 +363,10 @@ async def test_get_fixture_account_snapshot_returns_none_for_invalid_fixture_set
 
 
 @pytest.mark.asyncio
-async def test_get_fixture_account_snapshot_resolves_canonical_uuid():
-    canonical_uuid = fixture_account_key_to_uuid("acc-nvidia-001")
-    result = await dispatcher.get_fixture_account_snapshot(
-        fixture_set="core",
+async def test_get_eval_account_snapshot_resolves_canonical_uuid():
+    canonical_uuid = eval_account_key_to_uuid("acc-nvidia-001")
+    result = await dispatcher.get_eval_account_snapshot(
+        eval_environment="core",
         conversation_id="uuid-lookup-conv",
         account_id=canonical_uuid,
     )
@@ -375,18 +375,18 @@ async def test_get_fixture_account_snapshot_resolves_canonical_uuid():
         "health_flag": "Green",
         "owner": "Alex Morgan",
         "search_queries": ["nvidia"],
-        "_fixture_account_key": "acc-nvidia-001",
+        "_eval_account_key": "acc-nvidia-001",
     }
 
 
-def test_normalize_company_news_args_maps_fixture_account_key_to_uuid():
-    normalized = normalize_eval_tool_args("company_news", {"account_id": "acc-nvidia-001"})
-    assert normalized["account_id"] == fixture_account_key_to_uuid("acc-nvidia-001")
+def test_normalize_company_news_args_maps_eval_account_key_to_uuid():
+    normalized = resolve_eval_tool_args("company_news", {"account_id": "acc-nvidia-001"})
+    assert normalized["account_id"] == eval_account_key_to_uuid("acc-nvidia-001")
 
 
-def test_normalize_churn_likelihood_args_maps_fixture_account_key_to_uuid():
-    normalized = normalize_eval_tool_args("get_churn_likelihood", {"account_id": "acc-adams-001"})
-    assert normalized["account_id"] == fixture_account_key_to_uuid("acc-adams-001")
+def test_normalize_churn_likelihood_args_maps_eval_account_key_to_uuid():
+    normalized = resolve_eval_tool_args("get_churn_likelihood", {"account_id": "acc-adams-001"})
+    assert normalized["account_id"] == eval_account_key_to_uuid("acc-adams-001")
 
 
 @pytest.mark.asyncio
@@ -407,7 +407,7 @@ async def test_live_external_tool_scope_persists_through_execute_create_task():
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_fixture_set="demo"),
+        context=RuntimeContext(eval_environment="demo"),
         conversation_id="execute-task-scope-conv",
         input={"query": "anthropic"},
     )
@@ -437,7 +437,7 @@ async def test_live_external_tool_scope_survives_drive_with_progress_anext_polli
     runtime = build_tool_runtime_context(
         call_id="call-anext-poll",
         conversation_id="anext-poll-conv",
-        request_context=RuntimeContext(eval_fixture_set="demo"),
+        request_context=RuntimeContext(eval_environment="demo"),
     )
     context = ExecutionContext(
         call_id=runtime.execution.call_id,
@@ -446,7 +446,7 @@ async def test_live_external_tool_scope_survives_drive_with_progress_anext_polli
         metadata=EventMetadata(),
         cancellation_token=runtime.cancellation_token,
     )
-    validated_args = tool._parse_and_validate_input({"query": "nvidia"}, eval_fixture_set="demo")
+    validated_args = tool._parse_and_validate_input({"query": "nvidia"}, eval_environment="demo")
     collected = []
     work_iter = tool._drive_with_progress_emission(validated_args, context, runtime)
     next_work_task: asyncio.Task | None = asyncio.create_task(_next_event(work_iter))
@@ -492,18 +492,18 @@ async def test_live_external_tool_scope_persists_through_stream_consumption():
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_fixture_set="demo"),
+        context=RuntimeContext(eval_environment="demo"),
         conversation_id="stream-scope-conv",
         input={"account_id": "acc-nvidia-001"},
     )
 
     assert observed == ["company_news"]
     assert events[1].content["summary"] == "live stream result"
-    assert events[1].content["account_id"] == fixture_account_key_to_uuid("acc-nvidia-001")
+    assert events[1].content["account_id"] == eval_account_key_to_uuid("acc-nvidia-001")
 
 
 @pytest.mark.asyncio
-async def test_streaming_company_news_graphql_bridge_stays_active_during_fixture_eval(monkeypatch):
+async def test_streaming_company_news_graphql_bridge_stays_active_during_environment_eval(monkeypatch):
     from framework.evals.context import active_live_external_tool
 
     observed: list[tuple[str | None, str | None]] = []
@@ -513,17 +513,17 @@ async def test_streaming_company_news_graphql_bridge_stays_active_during_fixture
             "name": "Nvidia",
             "health_flag": "Green",
             "owner": "Alex Morgan",
-            "_fixture_account_key": "acc-nvidia-001",
+            "_eval_account_key": "acc-nvidia-001",
         }
 
     monkeypatch.setattr(
-        "framework.evals.graphql_bridge.get_fixture_account_snapshot",
+        "framework.evals.graphql_bridge.get_eval_account_snapshot",
         fake_account_snapshot,
     )
 
     def streaming_company_news(account_id: str, force_refresh: bool = False) -> AwaitableToolStream:
         async def _stream():
-            bridge_result = await maybe_serve_fixture_graphql(
+            bridge_result = await maybe_serve_eval_environment_graphql(
                 "GetAccountResearchContext",
                 {"accountId": account_id},
                 tool_name="company_news",
@@ -543,7 +543,7 @@ async def test_streaming_company_news_graphql_bridge_stays_active_during_fixture
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_fixture_set="demo"),
+        context=RuntimeContext(eval_environment="demo"),
         conversation_id="stream-bridge-conv",
         input={"account_id": "acc-nvidia-001"},
     )
@@ -553,7 +553,7 @@ async def test_streaming_company_news_graphql_bridge_stays_active_during_fixture
 
 
 @pytest.mark.asyncio
-async def test_live_company_news_accepts_fixture_account_key():
+async def test_live_company_news_accepts_eval_account_key():
     called_with: dict[str, str] = {}
 
     async def live_company_news(account_id: str, force_refresh: bool = False) -> dict[str, str]:
@@ -568,27 +568,27 @@ async def test_live_company_news_accepts_fixture_account_key():
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_fixture_set="demo"),
+        context=RuntimeContext(eval_environment="demo"),
         conversation_id="company-news-live",
         input={"account_id": "acc-nvidia-001"},
     )
 
-    assert called_with["account_id"] == fixture_account_key_to_uuid("acc-nvidia-001")
+    assert called_with["account_id"] == eval_account_key_to_uuid("acc-nvidia-001")
     assert events[1].content["summary"] == "live"
 
 
 @pytest.mark.asyncio
-async def test_get_fixture_account_snapshot_returns_deep_copy():
-    first = await dispatcher.get_fixture_account_snapshot(
-        fixture_set="core",
+async def test_get_eval_account_snapshot_returns_deep_copy():
+    first = await dispatcher.get_eval_account_snapshot(
+        eval_environment="core",
         conversation_id="snapshot-conv",
         account_id="acc-nvidia-001",
     )
     assert first is not None
     first["name"] = "mutated"
 
-    second = await dispatcher.get_fixture_account_snapshot(
-        fixture_set="core",
+    second = await dispatcher.get_eval_account_snapshot(
+        eval_environment="core",
         conversation_id="snapshot-conv",
         account_id="acc-nvidia-001",
     )
@@ -597,24 +597,24 @@ async def test_get_fixture_account_snapshot_returns_deep_copy():
         "health_flag": "Green",
         "owner": "Alex Morgan",
         "search_queries": ["nvidia"],
-        "_fixture_account_key": "acc-nvidia-001",
+        "_eval_account_key": "acc-nvidia-001",
     }
 
 
-def test_load_world_rejects_missing_required_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    fixture_set = "invalid-shape"
-    world_dir = tmp_path / fixture_set
-    world_dir.mkdir()
-    (world_dir / "world.v1.json").write_text(
+def test_load_environment_rejects_missing_required_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    eval_environment = "invalid-shape"
+    environment_dir = tmp_path / eval_environment
+    environment_dir.mkdir()
+    (environment_dir / "ENVIRONMENT.json").write_text(
         json.dumps(
             {
                 "format_version": 2,
-                "fixture_set": fixture_set,
+                "eval_environment": eval_environment,
                 "initial_state": {},
             }
         ),
         encoding="utf-8",
     )
-    monkeypatch.setattr(dispatcher, "_FIXTURE_ROOT", tmp_path)
+    monkeypatch.setattr(dispatcher, "_ENVIRONMENT_ROOT", tmp_path)
     with pytest.raises(ValueError, match="missing required keys"):
-        dispatcher._load_world(fixture_set)
+        dispatcher._load_environment(eval_environment)

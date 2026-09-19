@@ -437,27 +437,27 @@ async def test_replay_turn_preserves_root_error_as_turn_failure():
     assert result.status == "crash"
 
 
-def test_fixture_set_header_uses_protected_internal_eval_chat():
+def test_eval_environment_header_uses_protected_internal_eval_chat():
     m2m = run_module.AuthContext(
         mode="m2m",
         endpoint_prefix="/internal/evals",
         headers={"Authorization": "Bearer token"},
     )
-    fixture_context = run_module._with_fixture_set(m2m, "demo")
-    assert fixture_context.headers[run_module.EVAL_FIXTURE_SET_HEADER] == "demo"
+    eval_context = run_module._with_eval_environment(m2m, "demo")
+    assert eval_context.headers[run_module.EVAL_ENVIRONMENT_HEADER] == "demo"
 
     local_dev = run_module.AuthContext(
         mode="none",
         endpoint_prefix="/api/v1/agent",
         headers={},
     )
-    with pytest.raises(ValueError, match="--allow-unauthenticated-fixtures"):
-        run_module._with_fixture_set(local_dev, "demo")
+    with pytest.raises(ValueError, match="--allow-unauthenticated-eval-environment"):
+        run_module._with_eval_environment(local_dev, "demo")
 
-    local_fixture_context = run_module._with_fixture_set(local_dev, "demo", allow_unauthenticated=True)
-    assert local_fixture_context.mode == "none"
-    assert local_fixture_context.endpoint_prefix == "/internal/evals"
-    assert local_fixture_context.headers == {run_module.EVAL_FIXTURE_SET_HEADER: "demo"}
+    local_eval_context = run_module._with_eval_environment(local_dev, "demo", allow_unauthenticated=True)
+    assert local_eval_context.mode == "none"
+    assert local_eval_context.endpoint_prefix == "/internal/evals"
+    assert local_eval_context.headers == {run_module.EVAL_ENVIRONMENT_HEADER: "demo"}
 
     user = run_module.AuthContext(
         mode="user",
@@ -465,20 +465,20 @@ def test_fixture_set_header_uses_protected_internal_eval_chat():
         headers={"Authorization": "Bearer user"},
     )
     with pytest.raises(ValueError, match="requires scoped M2M auth"):
-        run_module._with_fixture_set(user, "demo")
+        run_module._with_eval_environment(user, "demo")
 
 
-def test_agent_lookup_uses_rewritten_local_fixture_endpoint():
+def test_agent_lookup_uses_rewritten_local_eval_endpoint():
     context = run_module.AuthContext(
         mode="none",
         endpoint_prefix="/internal/evals",
-        headers={run_module.EVAL_FIXTURE_SET_HEADER: "demo"},
+        headers={run_module.EVAL_ENVIRONMENT_HEADER: "demo"},
     )
 
     endpoint, headers = run_module._headers_for_agent_lookup(context)
 
     assert endpoint == "/internal/evals/agents"
-    assert headers == {run_module.EVAL_FIXTURE_SET_HEADER: "demo"}
+    assert headers == {run_module.EVAL_ENVIRONMENT_HEADER: "demo"}
 
 
 class _BrokenStreamResponse(_FakeStreamResponse):
@@ -563,12 +563,12 @@ async def test_list_available_agents_uses_internal_endpoint_for_m2m():
 
 
 @pytest.mark.asyncio
-async def test_list_available_agents_uses_internal_endpoint_for_local_fixture_mode():
+async def test_list_available_agents_uses_internal_endpoint_for_local_eval_mode():
     client = _FakeListAgentsClient()
     auth_ctx = run_module.AuthContext(
         mode="none",
         endpoint_prefix="/internal/evals",
-        headers={run_module.EVAL_FIXTURE_SET_HEADER: "demo"},
+        headers={run_module.EVAL_ENVIRONMENT_HEADER: "demo"},
     )
 
     agents = await run_module._list_available_agents(client, "http://localhost:8002", auth_ctx)
@@ -576,7 +576,7 @@ async def test_list_available_agents_uses_internal_endpoint_for_local_fixture_mo
     assert [a.id for a in agents] == ["a-main", "a-records"]
     assert client.last_get is not None
     assert client.last_get["url"] == "http://localhost:8002/internal/evals/agents"
-    assert client.last_get["headers"] == {run_module.EVAL_FIXTURE_SET_HEADER: "demo"}
+    assert client.last_get["headers"] == {run_module.EVAL_ENVIRONMENT_HEADER: "demo"}
 
 
 @pytest.mark.asyncio

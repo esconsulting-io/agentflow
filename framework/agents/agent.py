@@ -81,7 +81,7 @@ from framework.context.tool_context import (
 from framework.context_usage import attach_context_usage_snapshot, build_context_usage_snapshot
 from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE
 from framework.database.connection import get_current_tenant, get_database
-from framework.evals.live_tools import is_fixture_tool_usable
+from framework.evals.live_tools import is_eval_environment_tool_usable
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.guardrails.execution import (
@@ -1404,7 +1404,7 @@ class Agent(PromptMixin, Executable):
     ) -> list[dict[str, Any]]:
         from framework.extensions.contributions import extension_contribution_registry
 
-        fixture_set = request_context.eval_fixture_set if request_context is not None else None
+        eval_environment = request_context.eval_environment if request_context is not None else None
         goal_mode_active = request_context is not None and request_context.goal_mode_active
         from framework.execution.scoped_runtime import (
             executable_is_enabled_by_runtime_decisions,
@@ -1425,12 +1425,13 @@ class Agent(PromptMixin, Executable):
                 extension_contribution_registry.is_tool_runtime_enabled(tool_name)
             ):
                 continue
-            if fixture_set is not None:
+            if eval_environment is not None:
                 if tool is None:
                     continue
-                if tool.role not in (ExecutionType.AGENT, ExecutionType.SUB_AGENT) and not is_fixture_tool_usable(
-                    tool_name, fixture_set=fixture_set
-                ):
+                if tool.role not in (
+                    ExecutionType.AGENT,
+                    ExecutionType.SUB_AGENT,
+                ) and not is_eval_environment_tool_usable(tool_name, eval_environment=eval_environment):
                     continue
             if not executable_is_enabled_by_runtime_decisions(
                 resource_decisions,
@@ -3776,7 +3777,7 @@ class Agent(PromptMixin, Executable):
             # Resolve the catalog once. ``_prepare_request_context`` returns a
             # copy of this runtime context and only rewrites prompt-block state;
             # the two fields the runtime tool filter reads --
-            # ``eval_fixture_set`` and ``goal_mode_active`` -- round-trip through
+            # ``eval_environment`` and ``goal_mode_active`` -- round-trip through
             # ``RuntimeContext.copy()`` unchanged, so re-resolving afterwards
             # reproduced this exact list over the full catalog every turn.
             cached_tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)

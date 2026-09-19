@@ -99,7 +99,7 @@ from framework.database.connection import (
     set_current_tenant,
     validate_tenant_name,
 )
-from framework.evals.context import optional_fixture_scope
+from framework.evals.context import optional_eval_environment_scope
 from framework.exceptions import ToolExecutionError
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.sources.url_safety import (
@@ -1774,9 +1774,9 @@ async def process_async_job(
             goal_version = request_payload.get("goal_version")
             if isinstance(goal_version, bool) or not isinstance(goal_version, int) or goal_version <= 0:
                 raise ValueError("goal_version must be a positive integer")
-            eval_fixture_set = request_payload.get("eval_fixture_set")
-            if eval_fixture_set is not None:
-                eval_fixture_set = require_non_empty_str(eval_fixture_set, "eval_fixture_set")
+            eval_environment = request_payload.get("eval_environment")
+            if eval_environment is not None:
+                eval_environment = require_non_empty_str(eval_environment, "eval_environment")
             wake_reason = request_payload.get("wake_reason")
             wake_payload = request_payload.get("wake_payload")
             if (wake_reason is None) != (wake_payload is None):
@@ -1797,7 +1797,7 @@ async def process_async_job(
                 goal_version=goal_version,
                 reason_key=require_non_empty_str(request_payload.get("reason_key"), "reason_key"),
                 user_id=resolved_user_id,
-                eval_fixture_set=eval_fixture_set,
+                eval_environment=eval_environment,
                 wake_reason=wake_reason,
                 wake_payload=wake_payload,
             )
@@ -2204,7 +2204,7 @@ async def process_goal_progress_follow_up_job(
     goal_version: int,
     reason_key: str,
     user_id: str,
-    eval_fixture_set: str | None = None,
+    eval_environment: str | None = None,
     wake_reason: str | None = None,
     wake_payload: dict[str, Any] | None = None,
 ) -> None:
@@ -2245,7 +2245,7 @@ async def process_goal_progress_follow_up_job(
         ):
             raise PermissionError("Goal progress follow-up run user no longer has conversation edit access")
 
-        with optional_fixture_scope(eval_fixture_set):
+        with optional_eval_environment_scope(eval_environment):
             handled_snapshot = await run_goal_progress_follow_up(
                 snapshot,
                 reason_key=reason_key,

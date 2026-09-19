@@ -1513,8 +1513,8 @@ class ConversationService:
 
         ``started_at`` is the row's creation moment and becomes the turn's
         ``<sent_at/>`` anchor on every future rebuild. Callers pass it only to
-        substitute a different clock -- an eval fixture set's frozen reference
-        moment -- so that a fixture run's live anchor and its rebuilt anchor
+        substitute a different clock -- an eval environment's frozen reference
+        moment -- so that an environment run's live anchor and its rebuilt anchor
         are the same value because they are the same stored column, not because
         two code paths agree.
         """

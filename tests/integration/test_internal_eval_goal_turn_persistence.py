@@ -171,7 +171,7 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
 
         goal_response = await client.post(
             f"/api/v1/conversations/{conversation_id}/goal",
-            headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
+            headers={"X-AgentFlow-Eval-Environment": "core"},
             json={
                 "objective": (f"Prepare the next Acme renewal step {RealTestDataFactory.create_unique_id('eval')}."),
                 "autonomy": "autonomous",
@@ -183,7 +183,7 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
 
         start_response = await client.post(
             f"/internal/evals/{agent.id}/goal-turn",
-            headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
+            headers={"X-AgentFlow-Eval-Environment": "core"},
             json={
                 "trigger": "start",
                 "conversation_id": conversation_id,
@@ -233,7 +233,7 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         early_response = await client.post(
             f"/internal/evals/{agent.id}/goal-turn",
-            headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
+            headers={"X-AgentFlow-Eval-Environment": "core"},
             json={"trigger": "timer", "conversation_id": start.conversation_id, "branch_id": "delay"},
         )
         assert early_response.status_code == 409
@@ -242,7 +242,7 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
         await asyncio.sleep(1.1)
         resumed_response = await client.post(
             f"/internal/evals/{agent.id}/goal-turn",
-            headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
+            headers={"X-AgentFlow-Eval-Environment": "core"},
             json={
                 "trigger": "timer",
                 "conversation_id": start.conversation_id,
@@ -360,7 +360,7 @@ async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wai
 
         goal_response = await client.post(
             f"/api/v1/conversations/{conversation_id}/goal",
-            headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
+            headers={"X-AgentFlow-Eval-Environment": "core"},
             json={
                 "objective": "Prepare one renewal follow-up skill draft for review.",
                 "criteria": [{"title": "The user reviewed the skill draft."}],
@@ -370,7 +370,7 @@ async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wai
 
         start_response = await client.post(
             f"/internal/evals/{agent.id}/goal-turn",
-            headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
+            headers={"X-AgentFlow-Eval-Environment": "core"},
             json={"trigger": "start", "conversation_id": conversation_id},
         )
         overview_response = await client.get(f"/api/v1/conversations/{conversation_id}/goal")

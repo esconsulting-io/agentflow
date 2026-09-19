@@ -1,4 +1,4 @@
-"""Load canonical eval object fixtures and build initial_state + tool interactions."""
+"""Load canonical eval environment data and build initial_state + tool interactions."""
 
 from __future__ import annotations
 
@@ -6,16 +6,16 @@ import json
 from pathlib import Path
 from typing import Any, Callable
 
-from framework.evals.fixture_accounts import fixture_account_key_to_uuid
-from framework.evals.reference import CORE_FIXTURE_REFERENCE_DATETIME
+from framework.evals.eval_accounts import eval_account_key_to_uuid
+from framework.evals.reference import CORE_EVAL_REFERENCE_DATETIME
 
-OBJECTS_ROOT = Path(__file__).resolve().parents[2] / "eval_fixtures" / "core" / "objects"
+OBJECTS_ROOT = Path(__file__).resolve().parents[2] / "eval_environments" / "core" / "objects"
 
 ReadInteraction = Callable[..., dict[str, Any]]
 
 
 def _same_thread_reply_goal_wait(thread_id: str) -> dict[str, Any]:
-    """Build the email-reply wait fixture without importing an extension-owned tool."""
+    """Build the email-reply wait data without importing an extension-owned tool."""
     event_filter = {
         "filters": [
             {"field": "direction", "operator": "eq", "value": "INBOUND"},
@@ -93,7 +93,7 @@ def _contacts_for_account(account_id: str, contacts: dict[str, Any]) -> list[tup
     ]
 
 
-_EVAL_REFERENCE_ISO = CORE_FIXTURE_REFERENCE_DATETIME.isoformat()
+_EVAL_REFERENCE_ISO = CORE_EVAL_REFERENCE_DATETIME.isoformat()
 
 
 def _meeting_is_completed(meeting: dict[str, Any]) -> bool:
@@ -134,19 +134,19 @@ def _sort_meeting_matches(query: str, matches: list[tuple[str, dict[str, Any]]])
         matches.sort(key=lambda item: item[1]["start"], reverse=True)
 
 
-def _fixture_lookback_bounds(lookback_days: int) -> tuple[Any, Any]:
+def _environment_lookback_bounds(lookback_days: int) -> tuple[Any, Any]:
     from datetime import timedelta, timezone
 
-    session_end = CORE_FIXTURE_REFERENCE_DATETIME
+    session_end = CORE_EVAL_REFERENCE_DATETIME
     if session_end.tzinfo is None:
         session_end = session_end.replace(tzinfo=timezone.utc)
     return session_end - timedelta(days=lookback_days), session_end + timedelta(days=1)
 
 
-def _within_fixture_lookback(timestamp: str, *, lookback_days: int = 60) -> bool:
+def _within_environment_lookback(timestamp: str, *, lookback_days: int = 60) -> bool:
     from datetime import datetime, timezone
 
-    window_start, window_end = _fixture_lookback_bounds(lookback_days)
+    window_start, window_end = _environment_lookback_bounds(lookback_days)
     parsed = datetime.fromisoformat(timestamp)
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
@@ -163,7 +163,7 @@ def _meetings_for_account(
     for meeting_id, meeting in meetings.items():
         if meeting.get("account_id") != account_id:
             continue
-        if _within_fixture_lookback(meeting["start"], lookback_days=lookback_days):
+        if _within_environment_lookback(meeting["start"], lookback_days=lookback_days):
             matches.append((meeting_id, meeting))
     matches.sort(key=lambda item: item[1]["start"], reverse=True)
     return matches
@@ -377,7 +377,7 @@ def _meetings_for_contact(
         linked = meeting.get("primary_contact_id") == contact_id or (address and address in attendee_emails)
         if not linked:
             continue
-        if _within_fixture_lookback(meeting["start"], lookback_days=lookback_days):
+        if _within_environment_lookback(meeting["start"], lookback_days=lookback_days):
             matches.append((meeting_id, meeting))
     matches.sort(key=lambda item: item[1]["start"], reverse=True)
     return matches
@@ -394,7 +394,7 @@ def _derived_contact_activity_timeline_result(
     items = [
         _timeline_email_item(email_id, email)
         for email_id, email in _emails_for_contact(contact, emails)
-        if _within_fixture_lookback(email["timestamp"], lookback_days=days)
+        if _within_environment_lookback(email["timestamp"], lookback_days=days)
     ]
     items.extend(
         _timeline_meeting_item(meeting_id, meeting)
@@ -445,7 +445,7 @@ def _account_activity_items(
     items = [
         _timeline_email_item(email_id, email)
         for email_id, email in _emails_for_account(account_id, emails)
-        if _within_fixture_lookback(email["timestamp"], lookback_days=days)
+        if _within_environment_lookback(email["timestamp"], lookback_days=days)
     ]
     items.extend(
         _timeline_meeting_item(meeting_id, meeting)
@@ -748,8 +748,8 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
     contacts = records["contacts"]
     opportunities = records["opportunities"]
     config = records["crm_config"]
-    email_fixtures = load_email_objects()["emails"]
-    meeting_fixtures = load_meeting_objects()["meetings"]
+    environment_emails = load_email_objects()["emails"]
+    environment_meetings = load_meeting_objects()["meetings"]
     interactions: list[dict[str, Any]] = []
 
     for account_id, account in accounts.items():
@@ -910,7 +910,7 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                     "record": _account_record_payload(
                         account_id,
                         account,
-                        metrics=_account_metric_payload(account_id, meeting_fixtures),
+                        metrics=_account_metric_payload(account_id, environment_meetings),
                     ),
                 },
                 match_arguments={"object_type": "accounts", "record_id": account_id},
@@ -943,7 +943,7 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                 "record": _account_record_payload(
                     default_get_record,
                     default_get_record_data,
-                    metrics=_account_metric_payload(default_get_record, meeting_fixtures),
+                    metrics=_account_metric_payload(default_get_record, environment_meetings),
                 ),
             },
             match_arguments={"object_type": "accounts"},
@@ -1098,7 +1098,7 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
     account_names = {account_id: account["name"] for account_id, account in accounts.items()}
     adams_drilldown_meetings = [
         _metric_drilldown_meeting_item(meeting_id, meeting, account_names=account_names)
-        for meeting_id, meeting in _meetings_for_account("acc-adams-001", meeting_fixtures, lookback_days=60)
+        for meeting_id, meeting in _meetings_for_account("acc-adams-001", environment_meetings, lookback_days=60)
     ]
 
     for account_id in accounts:
@@ -1107,8 +1107,8 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                 "get_account_activity_timeline",
                 _account_activity_timeline_result(
                     account_id,
-                    emails=email_fixtures,
-                    meetings=meeting_fixtures,
+                    emails=environment_emails,
+                    meetings=environment_meetings,
                 ),
                 match_arguments={"account_id": account_id},
             )
@@ -1133,15 +1133,15 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
             result = _contact_activity_timeline_result(
                 contact_id,
                 timeline,
-                emails=email_fixtures,
-                meetings=meeting_fixtures,
+                emails=environment_emails,
+                meetings=environment_meetings,
             )
         else:
             result = _derived_contact_activity_timeline_result(
                 contact_id,
                 contact,
-                emails=email_fixtures,
-                meetings=meeting_fixtures,
+                emails=environment_emails,
+                meetings=environment_meetings,
             )
         interactions.append(
             read_interaction(
@@ -1157,8 +1157,8 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
             _contact_activity_timeline_result(
                 "contact-default",
                 config.get("default_contact_timeline") or [],
-                emails=email_fixtures,
-                meetings=meeting_fixtures,
+                emails=environment_emails,
+                meetings=environment_meetings,
             ),
             is_default=True,
         )
@@ -1258,7 +1258,7 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
 
     adams_id = next(account_id for account_id, account in accounts.items() if account.get("churn_likelihood"))
     adams = accounts[adams_id]
-    adams_account_id = fixture_account_key_to_uuid(adams_id)
+    adams_account_id = eval_account_key_to_uuid(adams_id)
     interactions.append(
         read_interaction(
             "get_churn_likelihood",

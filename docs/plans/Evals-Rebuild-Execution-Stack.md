@@ -13,9 +13,9 @@ not the base of the new PR stack. It is intentionally not submitted as one large
 
 Use plain names that describe the behavior rather than research terminology:
 
-| Current term | Canonical term for the rebuild | Meaning |
+| Legacy term | Canonical term for the rebuild | Meaning |
 |---|---|---|
-| fixture world / world | eval environment | Controlled data and tool behavior used by an evaluation |
+| eval world / fixture world | eval environment | Controlled data and tool behavior used by an evaluation |
 | fixture data | eval data | The records/files/pages loaded into an eval environment |
 | world session | eval session | Durable state for one evaluation |
 | `WORLD.json` | `ENVIRONMENT.json` | Structured definition of an eval environment |
@@ -86,8 +86,8 @@ Start from current `main`.
 
 - Reconcile the eval plan and status documents.
 - Use the existing `eval_datasets/local/demo_smoke.json` JSON dataset as the replay driver. Do not introduce a second
-  question driver in this PR; the newer `eval_questions/**/QUESTION.json` and `eval_worlds/**/{WORLD,PROFILE}.json`
-  format remains deferred until it is either fully integrated as the sole source or removed.
+  question driver in this PR; the newer structured question/profile proposal remains deferred until it is either
+  fully integrated as the sole source or removed.
 - Use `wiki_launch_checklist` as the first real case. Seed its page into the existing `wiki_pages` table for the
   isolated eval actor; do not return the page from a new eval handler or process-local state store.
 - Let the existing `load_wiki` registration, schema validation, `ToolExecutor`, result capture, conversation
@@ -114,12 +114,10 @@ Manual acceptance:
 Rename the remaining eval-only concepts before adding more behavior. This is a mechanical, no-new-runtime-path PR that
 must preserve the accepted PR1 local workflow.
 
-- Rename `FixtureWorld`/`fixture world` to `EvalEnvironment`/`eval environment`.
-- Rename `WORLD.json` and `eval_fixtures/**/world.v1.json` to `ENVIRONMENT.json` under `eval_environments/**`.
-- Rename `world session` to `eval session`.
-- Replace `world effect`, `eval state change`, and `environment operation` with the concrete terms `tool call`,
-  `tool result`, or `data update`, depending on which observable is meant.
-- Remove fixture-specific aliases rather than carrying both vocabularies forward on this unreleased branch; keep
+- Rename remaining eval-only `fixture` and `world` implementation terms to `eval environment` and `eval session`.
+- Keep each packaged environment at `eval_environments/<name>/ENVIRONMENT.json`.
+- Use the concrete terms `tool call`, `tool result`, and `data update` for observable behavior.
+- Remove eval-environment-specific aliases rather than carrying both vocabularies forward on this unreleased branch; keep
   `fixture` only for ordinary test fixtures.
 - Do not add an eval tool handler or fake data-change mechanism. Existing tools, schemas, executor, and persistence
   remain the only execution path.
@@ -185,7 +183,7 @@ Manual acceptance:
 Keep generic eval primitives in core and move customer-specific behavior into the extension.
 
 - Register extension contributions through the public contribution seam.
-- Move Syncly-specific GraphQL operations and fixture mappings out of core.
+- Move Syncly-specific GraphQL operations and environment mappings out of core.
 - Remove duplicate core/extension bridges.
 - Pin the extension to the exact compatible core SHA.
 - Preserve historical migrations and reconcile persisted ownership/state.
@@ -194,8 +192,8 @@ Manual acceptance:
 
 1. Run core with no extension.
 2. Run the composed app with the extension.
-3. Confirm generic fixtures work in both configurations.
-4. Confirm Syncly-specific fixtures work only in the composed configuration.
+3. Confirm generic eval environments work in both configurations.
+4. Confirm Syncly-specific eval environments work only in the composed configuration.
 5. Confirm startup, discovery, routes, and migrations work in both.
 
 ### PR 7: Test deletion and consolidation

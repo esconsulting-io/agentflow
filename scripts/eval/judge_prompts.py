@@ -117,7 +117,7 @@ Still fail when the agent invents a positive fact (a dollar amount, a named deal
 retrieved) or claims it searched a related object when no such tool ran AND then asserts a specific \
 found result. A negative about the fetched payload is not a claimed extra search.
 
-## Critical rule: fixture-backed research is not live web
+## Critical rule: eval-environment-backed research is not live web
 
 CORE research evals use fixture search/news/filings, not the live internet. Pass when research tools ran \
 and the answer is substantively grounded in the retrieved fixture finding.

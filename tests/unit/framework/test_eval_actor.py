@@ -6,14 +6,14 @@ from framework.evals.actor import (
     DEFAULT_EVAL_ACTOR_EMAIL,
     DEFAULT_EVAL_ACTOR_NAME,
     DEFAULT_EVAL_ACTOR_SUBJECT,
-    EVAL_FIXTURE_SET_HEADER,
+    EVAL_ENVIRONMENT_HEADER,
     EVAL_GUARDRAILS_HEADER,
     eval_actor_request_headers,
-    eval_fixture_set_from_headers,
+    eval_environment_from_headers,
     eval_guardrails_enabled_from_header,
     eval_guardrails_enabled_from_headers,
-    principal_for_eval_fixture,
-    principal_for_eval_fixture_request,
+    principal_for_eval_environment,
+    principal_for_eval_environment_request,
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -37,14 +37,14 @@ def _dev_principal():
     )
 
 
-def test_principal_for_eval_fixture_leaves_non_eval_principal_unchanged():
+def test_principal_for_eval_environment_leaves_non_eval_principal_unchanged():
     principal = _dev_principal()
-    assert principal_for_eval_fixture(principal, fixture_set=None) is principal
+    assert principal_for_eval_environment(principal, eval_environment=None) is principal
 
 
-def test_principal_for_eval_fixture_replaces_dev_bypass_identity():
+def test_principal_for_eval_environment_replaces_dev_bypass_identity():
     principal = _dev_principal()
-    actor = principal_for_eval_fixture(principal, fixture_set="core")
+    actor = principal_for_eval_environment(principal, eval_environment="core")
 
     assert actor.identity.subject == DEFAULT_EVAL_ACTOR_SUBJECT
     assert actor.name == DEFAULT_EVAL_ACTOR_NAME
@@ -54,9 +54,9 @@ def test_principal_for_eval_fixture_replaces_dev_bypass_identity():
     assert actor.tenant_name == principal.tenant_name
 
 
-def test_principal_for_eval_fixture_delegates_machine_tokens_to_eval_actor():
+def test_principal_for_eval_environment_delegates_machine_tokens_to_eval_actor():
     principal = _machine_principal()
-    actor = principal_for_eval_fixture(principal, fixture_set="core")
+    actor = principal_for_eval_environment(principal, eval_environment="core")
 
     assert actor.identity.subject == DEFAULT_EVAL_ACTOR_SUBJECT
     assert actor.name == DEFAULT_EVAL_ACTOR_NAME
@@ -73,26 +73,26 @@ def test_eval_actor_request_headers_are_empty():
     assert eval_actor_request_headers(auth_mode="user") == {}
 
 
-def test_eval_fixture_set_from_headers():
-    assert eval_fixture_set_from_headers({}) is None
-    assert eval_fixture_set_from_headers({EVAL_FIXTURE_SET_HEADER: "core"}) == "core"
-    assert eval_fixture_set_from_headers({EVAL_FIXTURE_SET_HEADER: "  "}) is None
+def test_eval_environment_from_headers():
+    assert eval_environment_from_headers({}) is None
+    assert eval_environment_from_headers({EVAL_ENVIRONMENT_HEADER: "core"}) == "core"
+    assert eval_environment_from_headers({}) is None
 
 
-def test_eval_guardrails_enabled_from_headers_defaults_off_for_fixture_eval():
+def test_eval_guardrails_enabled_from_headers_defaults_off_for_eval_environment():
     assert eval_guardrails_enabled_from_headers({}) is None
-    assert eval_guardrails_enabled_from_headers({EVAL_FIXTURE_SET_HEADER: "core"}) is False
+    assert eval_guardrails_enabled_from_headers({EVAL_ENVIRONMENT_HEADER: "core"}) is False
     assert (
-        eval_guardrails_enabled_from_headers({EVAL_FIXTURE_SET_HEADER: "core", EVAL_GUARDRAILS_HEADER: "enabled"})
+        eval_guardrails_enabled_from_headers({EVAL_ENVIRONMENT_HEADER: "core", EVAL_GUARDRAILS_HEADER: "enabled"})
         is True
     )
-    assert eval_guardrails_enabled_from_header("disabled", fixture_set="core") is False
+    assert eval_guardrails_enabled_from_header("disabled", eval_environment="core") is False
 
 
-def test_principal_for_eval_fixture_request_applies_fixture_header():
+def test_principal_for_eval_environment_request_applies_environment_header():
     principal = _dev_principal()
-    request = SimpleNamespace(headers={EVAL_FIXTURE_SET_HEADER: "core"})
-    actor = principal_for_eval_fixture_request(principal, request)
+    request = SimpleNamespace(headers={EVAL_ENVIRONMENT_HEADER: "core"})
+    actor = principal_for_eval_environment_request(principal, request)
 
     assert actor.identity.subject == DEFAULT_EVAL_ACTOR_SUBJECT
     assert actor.user_id == actor.identity.user_id

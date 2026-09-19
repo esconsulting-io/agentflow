@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.context.tool_context import ensure_request_cache
-from framework.evals.context import fixture_eval_tool_catalog_scope
+from framework.evals.context import eval_environment_tool_catalog_scope
 from framework.exceptions import ToolError
 from framework.integrations import availability
 from framework.integrations.availability import (
@@ -395,7 +395,7 @@ async def test_filter_required_integration_tools_honors_declared_capabilities(
     assert [tool.name for tool in filtered] == ["send_slack_message"]
 
 
-async def test_filter_required_integration_tools_keeps_all_tools_under_fixture_scope(
+async def test_filter_required_integration_tools_keeps_all_tools_under_eval_environment_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
@@ -412,7 +412,7 @@ async def test_filter_required_integration_tools_keeps_all_tools_under_fixture_s
         ),
     ]
 
-    with fixture_eval_tool_catalog_scope("core"):
+    with eval_environment_tool_catalog_scope("core"):
         filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
 
     assert [tool.name for tool in filtered] == ["send_slack_message", "search_slack_messages"]

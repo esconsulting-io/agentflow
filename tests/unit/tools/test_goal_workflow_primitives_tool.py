@@ -9,8 +9,8 @@ from unittest.mock import AsyncMock
 from pydantic import ValidationError
 import pytest
 
-from framework.evals.context import fixture_scope
-from framework.evals.graphql_bridge import maybe_serve_fixture_graphql
+from framework.evals.context import eval_environment_scope
+from framework.evals.graphql_bridge import maybe_serve_eval_environment_graphql
 from framework.exceptions import ToolError, ToolValidationError
 from framework.extensions.workflow_events import (
     WorkflowEventWaitCancellation,
@@ -288,9 +288,11 @@ async def test_list_goal_wait_events_uses_eval_boundary_without_polluting_live_c
             self.live_catalog_calls = 0
 
         async def fetch_event_catalog(self, *, tool_name: str) -> dict[str, object]:
-            fixture_payload = await maybe_serve_fixture_graphql("WorkflowEventCatalog", None, tool_name=tool_name)
-            if fixture_payload is not None:
-                return fixture_payload
+            environment_payload = await maybe_serve_eval_environment_graphql(
+                "WorkflowEventCatalog", None, tool_name=tool_name
+            )
+            if environment_payload is not None:
+                return environment_payload
             self.live_catalog_calls += 1
             return live_response
 
@@ -309,7 +311,7 @@ async def test_list_goal_wait_events_uses_eval_boundary_without_polluting_live_c
         workflow_event_catalog_api_client.fetch_workflow_event_catalog,
     )
     try:
-        with fixture_scope("core"):
+        with eval_environment_scope("core"):
             fixture_result = await list_goal_wait_events()
 
         assert fixture_result["event_ids"] == ["mail.email_received"]
@@ -319,7 +321,7 @@ async def test_list_goal_wait_events_uses_eval_boundary_without_polluting_live_c
 
         assert "calendar.event_updated" in live_result["event_ids"]
 
-        with fixture_scope("core"):
+        with eval_environment_scope("core"):
             fixture_result_after_live_cache = await list_goal_wait_events()
     finally:
         workflow_event_provider_registry.restore(snapshot)

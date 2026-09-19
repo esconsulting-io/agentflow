@@ -1,4 +1,4 @@
-"""Dispatcher for versioned eval fixture worlds.
+"""Dispatcher for versioned eval environments.
 
 format_version 1: strict ordered matching per conversation session.
 format_version 2: lookup matching by tool + arguments (exact, partial, or default).
@@ -16,29 +16,29 @@ import re
 import time
 from typing import Any
 
-from framework.evals.builtin_fixture_sets import register_builtin_eval_fixture_sets
-from framework.evals.fixture_accounts import resolve_fixture_account_key
+from framework.evals.builtin_environments import register_builtin_eval_environments
+from framework.evals.eval_accounts import resolve_eval_account_key
 from framework.exceptions import ToolExecutionError
-from framework.extensions.eval_fixture_sets import (
-    EvalFixtureArgumentPhase,
-    EvalFixtureArgumentRequest,
-    EvalFixtureSetError,
-    eval_fixture_set_registry,
+from framework.extensions.eval_environments import (
+    EvalEnvironmentArgumentPhase,
+    EvalEnvironmentArgumentRequest,
+    EvalEnvironmentError,
+    eval_environment_registry,
 )
 
-_FIXTURE_ROOT = Path(__file__).resolve().parents[2] / "eval_fixtures"
+_ENVIRONMENT_ROOT = Path(__file__).resolve().parents[2] / "eval_environments"
 _SUPPORTED_FORMAT_VERSIONS = frozenset({1, 2})
-_REQUIRED_WORLD_KEYS = frozenset({"format_version", "fixture_set", "initial_state", "interactions"})
-_ALLOWED_WORLD_KEYS = _REQUIRED_WORLD_KEYS
+_REQUIRED_ENVIRONMENT_KEYS = frozenset({"format_version", "eval_environment", "initial_state", "interactions"})
+_ALLOWED_ENVIRONMENT_KEYS = _REQUIRED_ENVIRONMENT_KEYS
 _SESSION_TTL_SECONDS = 60 * 60
-_MAX_FIXTURE_SESSIONS = 1000
-_world_cache: dict[str, FixtureWorld] = {}
-_sessions: dict[tuple[str, str], _FixtureSession] = {}
+_MAX_EVAL_SESSIONS = 1000
+_environment_cache: dict[str, EvalEnvironment] = {}
+_sessions: dict[tuple[str, str], _EvalSession] = {}
 _sessions_lock = asyncio.Lock()
 
 
-class FixtureDispatchError(ToolExecutionError):
-    """A fail-closed fixture matching or policy error."""
+class EvalEnvironmentDispatchError(ToolExecutionError):
+    """A fail-closed eval-environment matching or policy error."""
 
     def __init__(self, message: str, *, tool_name: str, error_type: str, details: dict[str, Any] | None = None):
         super().__init__(
@@ -51,7 +51,7 @@ class FixtureDispatchError(ToolExecutionError):
 
 
 @dataclass(frozen=True, slots=True)
-class FixtureInteraction:
+class EvalInteraction:
     tool: str
     arguments: dict[str, Any]
     result: Any
@@ -64,16 +64,16 @@ class FixtureInteraction:
 
 
 @dataclass(frozen=True, slots=True)
-class FixtureWorld:
-    fixture_set: str
+class EvalEnvironment:
+    eval_environment: str
     format_version: int
     initial_state: dict[str, Any]
-    interactions: tuple[FixtureInteraction, ...]
+    interactions: tuple[EvalInteraction, ...]
     known_tools: frozenset[str]
 
 
 @dataclass(slots=True)
-class _FixtureSession:
+class _EvalSession:
     state: dict[str, Any]
     next_interaction: int = 0
     workflow_instance_ids: set[str] = field(default_factory=set)
@@ -87,7 +87,7 @@ def _exact_string(value: Any, field_name: str) -> str:
     return value
 
 
-def _parse_interaction(index: int, item: dict[str, Any]) -> FixtureInteraction:
+def _parse_interaction(index: int, item: dict[str, Any]) -> EvalInteraction:
     allowed = {
         "tool",
         "arguments",
@@ -129,7 +129,7 @@ def _parse_interaction(index: int, item: dict[str, Any]) -> FixtureInteraction:
             raise ValueError(f"interactions[{index}] raises must include error_type")
         if not isinstance(raises.get("message"), str):
             raise ValueError(f"interactions[{index}] raises must include message")
-    return FixtureInteraction(
+    return EvalInteraction(
         tool=tool,
         arguments=copy.deepcopy(arguments),
         result=copy.deepcopy(item["result"]),
@@ -142,99 +142,105 @@ def _parse_interaction(index: int, item: dict[str, Any]) -> FixtureInteraction:
     )
 
 
-def _validate_world_shape(raw: Any, *, path: Path) -> None:
+def _validate_environment_shape(raw: Any, *, path: Path) -> None:
     if not isinstance(raw, dict):
-        raise ValueError(f"Fixture world {path} has an invalid top-level shape")
+        raise ValueError(f"Eval environment {path} has an invalid top-level shape")
     raw_keys = set(raw)
-    unknown_keys = raw_keys - _ALLOWED_WORLD_KEYS
+    unknown_keys = raw_keys - _ALLOWED_ENVIRONMENT_KEYS
     if unknown_keys:
-        raise ValueError(f"Fixture world {path} has an invalid top-level shape (unknown keys: {sorted(unknown_keys)})")
-    missing_keys = _REQUIRED_WORLD_KEYS - raw_keys
+        raise ValueError(
+            f"Eval environment {path} has an invalid top-level shape (unknown keys: {sorted(unknown_keys)})"
+        )
+    missing_keys = _REQUIRED_ENVIRONMENT_KEYS - raw_keys
     if missing_keys:
         raise ValueError(
-            f"Fixture world {path} has an invalid top-level shape (missing required keys: {sorted(missing_keys)})"
+            f"Eval environment {path} has an invalid top-level shape (missing required keys: {sorted(missing_keys)})"
         )
 
 
-def _load_world(fixture_set: str) -> FixtureWorld:
-    cached = _world_cache.get(fixture_set)
+def _load_environment(eval_environment: str) -> EvalEnvironment:
+    cached = _environment_cache.get(eval_environment)
     if cached is not None:
         return cached
-    register_builtin_eval_fixture_sets()
+    register_builtin_eval_environments()
     try:
-        contribution = eval_fixture_set_registry.get(fixture_set)
-        fixture_root = contribution.fixture_root if contribution is not None else _FIXTURE_ROOT / fixture_set
-        path = fixture_root / "world.v1.json"
+        contribution = eval_environment_registry.get(eval_environment)
+        environment_root = (
+            contribution.environment_root if contribution is not None else _ENVIRONMENT_ROOT / eval_environment
+        )
+        path = environment_root / "ENVIRONMENT.json"
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
-        raise ValueError(f"Unknown eval fixture set {fixture_set!r}") from exc
-    _validate_world_shape(raw, path=path)
+        raise ValueError(f"Unknown eval environment {eval_environment!r}") from exc
+    _validate_environment_shape(raw, path=path)
     format_version = raw["format_version"]
     if format_version not in _SUPPORTED_FORMAT_VERSIONS:
-        raise ValueError(f"Fixture world {path} has unsupported format_version {format_version!r}")
-    if raw["fixture_set"] != fixture_set:
-        raise ValueError(f"Fixture world {path} fixture_set does not match its directory")
+        raise ValueError(f"Eval environment {path} has unsupported format_version {format_version!r}")
+    if raw["eval_environment"] != eval_environment:
+        raise ValueError(f"Eval environment {path} eval_environment does not match its directory")
     if not isinstance(raw["initial_state"], dict) or not isinstance(raw["interactions"], list):
-        raise ValueError(f"Fixture world {path} state/interactions must be objects/list")
+        raise ValueError(f"Eval environment {path} state/interactions must be objects/list")
 
     interactions = [_parse_interaction(index, item) for index, item in enumerate(raw["interactions"])]
-    world = FixtureWorld(
-        fixture_set=fixture_set,
+    environment = EvalEnvironment(
+        eval_environment=eval_environment,
         format_version=format_version,
         initial_state=copy.deepcopy(raw["initial_state"]),
         interactions=tuple(interactions),
         known_tools=frozenset(interaction.tool for interaction in interactions),
     )
-    _world_cache[fixture_set] = world
-    return world
+    _environment_cache[eval_environment] = environment
+    return environment
 
 
-def fixture_set_includes_tool(fixture_set: str, tool_name: str) -> bool:
-    """Return whether a fixture world defines stub interactions for ``tool_name``."""
-    return tool_name in _load_world(fixture_set).known_tools
+def eval_environment_includes_tool(eval_environment: str, tool_name: str) -> bool:
+    """Return whether an eval environment defines stub interactions for ``tool_name``."""
+    return tool_name in _load_environment(eval_environment).known_tools
 
 
-def resolve_fixture_tool_arguments(*, fixture_set: str, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    """Apply a fixture pack's pre-schema identifier mapping, when declared."""
-    world = _load_world(fixture_set)
-    contribution = eval_fixture_set_registry.require(fixture_set)
+def resolve_eval_environment_tool_arguments(
+    *, eval_environment: str, tool_name: str, arguments: dict[str, Any]
+) -> dict[str, Any]:
+    """Apply an eval environment's pre-schema identifier mapping, when declared."""
+    environment = _load_environment(eval_environment)
+    contribution = eval_environment_registry.require(eval_environment)
     if contribution.key_resolver is None:
         return dict(arguments)
     resolved = contribution.key_resolver(
-        EvalFixtureArgumentRequest(
-            fixture_set=fixture_set,
-            phase=EvalFixtureArgumentPhase.PRE_VALIDATION,
+        EvalEnvironmentArgumentRequest(
+            eval_environment=eval_environment,
+            phase=EvalEnvironmentArgumentPhase.PRE_VALIDATION,
             tool_name=tool_name,
             arguments=arguments,
-            initial_state=world.initial_state,
+            initial_state=environment.initial_state,
         )
     )
     if not isinstance(resolved, Mapping):
-        raise EvalFixtureSetError("eval fixture key_resolver must return a mapping")
+        raise EvalEnvironmentError("eval environment key_resolver must return a mapping")
     return dict(resolved)
 
 
-def _normalize_fixture_lookup_arguments(
-    world: FixtureWorld,
+def _resolve_environment_lookup_arguments(
+    environment: EvalEnvironment,
     arguments: dict[str, Any],
     *,
     tool_name: str = "",
 ) -> dict[str, Any]:
-    """Map canonical eval UUIDs back to fixture keys for interaction lookup."""
-    contribution = eval_fixture_set_registry.get(world.fixture_set)
+    """Map canonical eval UUIDs back to environment keys for interaction lookup."""
+    contribution = eval_environment_registry.get(environment.eval_environment)
     if contribution is None or contribution.key_resolver is None:
         return dict(arguments)
     resolved = contribution.key_resolver(
-        EvalFixtureArgumentRequest(
-            fixture_set=world.fixture_set,
-            phase=EvalFixtureArgumentPhase.LOOKUP,
+        EvalEnvironmentArgumentRequest(
+            eval_environment=environment.eval_environment,
+            phase=EvalEnvironmentArgumentPhase.LOOKUP,
             tool_name=tool_name,
             arguments=arguments,
-            initial_state=world.initial_state,
+            initial_state=environment.initial_state,
         )
     )
     if not isinstance(resolved, Mapping):
-        raise EvalFixtureSetError("eval fixture key_resolver must return a mapping")
+        raise EvalEnvironmentError("eval environment key_resolver must return a mapping")
     return dict(resolved)
 
 
@@ -244,68 +250,68 @@ def _prune_sessions(now: float) -> None:
         _sessions.pop(key, None)
 
 
-async def _session_for(world: FixtureWorld, conversation_id: str) -> _FixtureSession:
-    key = (world.fixture_set, conversation_id)
+async def _session_for(environment: EvalEnvironment, conversation_id: str) -> _EvalSession:
+    key = (environment.eval_environment, conversation_id)
     async with _sessions_lock:
         now = time.monotonic()
         _prune_sessions(now)
         session = _sessions.get(key)
         if session is None:
-            if len(_sessions) >= _MAX_FIXTURE_SESSIONS:
+            if len(_sessions) >= _MAX_EVAL_SESSIONS:
                 oldest_key = min(_sessions, key=lambda candidate: _sessions[candidate].last_access_at)
                 _sessions.pop(oldest_key, None)
-            session = _FixtureSession(state=copy.deepcopy(world.initial_state), last_access_at=now)
+            session = _EvalSession(state=copy.deepcopy(environment.initial_state), last_access_at=now)
             _sessions[key] = session
         else:
             session.last_access_at = now
         return session
 
 
-async def get_fixture_account_snapshot(
+async def get_eval_account_snapshot(
     *,
-    fixture_set: str,
+    eval_environment: str,
     conversation_id: str,
     account_id: str,
 ) -> dict[str, Any] | None:
-    """Return the fixture session account entry for ``account_id``, if present."""
+    """Return the eval session account entry for ``account_id``, if present."""
     try:
-        world = _load_world(fixture_set)
+        environment = _load_environment(eval_environment)
     except ValueError:
         return None
-    session = await _session_for(world, conversation_id)
+    session = await _session_for(environment, conversation_id)
     async with session.lock:
         accounts = session.state.get("accounts")
         if not isinstance(accounts, dict):
             return None
-        account_key = resolve_fixture_account_key(account_id, accounts=accounts)
+        account_key = resolve_eval_account_key(account_id, accounts=accounts)
         if account_key is None:
             return None
         account = accounts.get(account_key)
         if not isinstance(account, dict):
             return None
         snapshot = copy.deepcopy(account)
-        snapshot["_fixture_account_key"] = account_key
+        snapshot["_eval_account_key"] = account_key
         return snapshot
 
 
-async def register_fixture_workflow_instance(
+async def register_eval_workflow_instance(
     *,
-    fixture_set: str,
+    eval_environment: str,
     conversation_id: str,
     workflow_instance_id: str,
 ) -> None:
-    session = await _session_for(_load_world(fixture_set), conversation_id)
+    session = await _session_for(_load_environment(eval_environment), conversation_id)
     async with session.lock:
         session.workflow_instance_ids.add(workflow_instance_id)
 
 
-async def fixture_workflow_instance_exists(
+async def eval_workflow_instance_exists(
     *,
-    fixture_set: str,
+    eval_environment: str,
     conversation_id: str,
     workflow_instance_id: str,
 ) -> bool:
-    session = await _session_for(_load_world(fixture_set), conversation_id)
+    session = await _session_for(_load_environment(eval_environment), conversation_id)
     async with session.lock:
         return workflow_instance_id in session.workflow_instance_ids
 
@@ -382,19 +388,19 @@ def _query_value(arguments: dict[str, Any]) -> str:
     return _argument_text(arguments)
 
 
-def _is_literal_exact_argument_match(interaction: FixtureInteraction, arguments: dict[str, Any]) -> bool:
+def _is_literal_exact_argument_match(interaction: EvalInteraction, arguments: dict[str, Any]) -> bool:
     """Return True only for genuine exact-argument matches, not empty placeholders."""
     if interaction.arguments != arguments:
         return False
     if arguments:
         return True
-    # v2 worlds use empty arguments as placeholders for lookup/default rules.
+    # v2 environments use empty arguments as placeholders for lookup/default rules.
     return (
         interaction.match_query_contains is None and interaction.match_arguments is None and not interaction.is_default
     )
 
 
-def _matches_lookup(interaction: FixtureInteraction, tool_name: str, arguments: dict[str, Any]) -> bool:
+def _matches_lookup(interaction: EvalInteraction, tool_name: str, arguments: dict[str, Any]) -> bool:
     if interaction.tool != tool_name or interaction.is_default:
         return False
     if _is_literal_exact_argument_match(interaction, arguments):
@@ -410,8 +416,8 @@ def _matches_lookup(interaction: FixtureInteraction, tool_name: str, arguments: 
     return False
 
 
-def _interaction_outcome_key(interaction: FixtureInteraction) -> str:
-    """Stable key for comparing whether two lookup rules produce the same fixture outcome."""
+def _interaction_outcome_key(interaction: EvalInteraction) -> str:
+    """Stable key for comparing whether two lookup rules produce the same environment outcome."""
     payload = {
         "access": interaction.access,
         "result": interaction.result,
@@ -421,7 +427,7 @@ def _interaction_outcome_key(interaction: FixtureInteraction) -> str:
 
 
 def _is_empty_search_result(result: Any) -> bool:
-    """True when a fixture interaction intentionally returns no search hits."""
+    """True when an environment interaction intentionally returns no search hits."""
     if not isinstance(result, dict):
         return False
     if result.get("count") == 0:
@@ -433,7 +439,7 @@ def _is_empty_search_result(result: Any) -> bool:
     return False
 
 
-def _lookup_specificity(interaction: FixtureInteraction) -> tuple[int, int, int]:
+def _lookup_specificity(interaction: EvalInteraction) -> tuple[int, int, int]:
     """Rank empty-history, scoped, and longer query rules ahead of broad substring rules.
 
     Empty-history rules must win over longer unrelated keys that also appear in the
@@ -448,18 +454,18 @@ def _lookup_specificity(interaction: FixtureInteraction) -> tuple[int, int, int]
     )
 
 
-def _matches_arguments(interaction: FixtureInteraction, arguments: dict[str, Any]) -> bool:
+def _matches_arguments(interaction: EvalInteraction, arguments: dict[str, Any]) -> bool:
     if interaction.match_arguments is None:
         return True
     return all(arguments.get(key) == value for key, value in interaction.match_arguments.items())
 
 
 def _blocked_lookup_matches(
-    interactions: list[FixtureInteraction],
+    interactions: list[EvalInteraction],
     arguments: dict[str, Any],
-) -> list[FixtureInteraction]:
+) -> list[EvalInteraction]:
     """Find known lookup intents whose required match arguments do not match."""
-    blocked: list[FixtureInteraction] = []
+    blocked: list[EvalInteraction] = []
     query = _query_value(arguments)
     for interaction in interactions:
         if interaction.is_default or interaction.match_arguments is None:
@@ -474,9 +480,9 @@ def _blocked_lookup_matches(
 
 
 def _select_default_interaction(
-    defaults: list[FixtureInteraction],
+    defaults: list[EvalInteraction],
     arguments: dict[str, Any],
-) -> FixtureInteraction | None:
+) -> EvalInteraction | None:
     matching = [interaction for interaction in defaults if _matches_arguments(interaction, arguments)]
     if not matching:
         return None
@@ -487,14 +493,14 @@ def _select_default_interaction(
 
 
 def _lookup_interaction(
-    world: FixtureWorld,
+    environment: EvalEnvironment,
     tool_name: str,
     arguments: dict[str, Any],
-) -> FixtureInteraction | None:
-    exact: FixtureInteraction | None = None
-    partial_matches: list[FixtureInteraction] = []
-    defaults: list[FixtureInteraction] = []
-    tool_interactions = [interaction for interaction in world.interactions if interaction.tool == tool_name]
+) -> EvalInteraction | None:
+    exact: EvalInteraction | None = None
+    partial_matches: list[EvalInteraction] = []
+    defaults: list[EvalInteraction] = []
+    tool_interactions = [interaction for interaction in environment.interactions if interaction.tool == tool_name]
     for interaction in tool_interactions:
         if _is_literal_exact_argument_match(interaction, arguments):
             exact = interaction
@@ -519,10 +525,10 @@ def _lookup_interaction(
         specific_outcomes = {_interaction_outcome_key(match) for match in most_specific}
         if len(specific_outcomes) == 1:
             return most_specific[0]
-        raise FixtureDispatchError(
-            f"Multiple fixture interactions matched tool {tool_name!r}.",
+        raise EvalEnvironmentDispatchError(
+            f"Multiple eval-environment interactions matched tool {tool_name!r}.",
             tool_name=tool_name,
-            error_type="EVAL_FIXTURE_AMBIGUOUS_MATCH",
+            error_type="EVAL_ENVIRONMENT_AMBIGUOUS_MATCH",
             details={"actual_arguments": arguments, "match_count": len(partial_matches)},
         )
     blocked_matches = _blocked_lookup_matches(
@@ -533,10 +539,10 @@ def _lookup_interaction(
         required_arguments = sorted(
             {key for interaction in blocked_matches for key in (interaction.match_arguments or {})}
         )
-        raise FixtureDispatchError(
-            f"Fixture interaction matched tool {tool_name!r} but required match arguments were missing or incorrect.",
+        raise EvalEnvironmentDispatchError(
+            f"Eval interaction matched tool {tool_name!r} but required match arguments were missing or incorrect.",
             tool_name=tool_name,
-            error_type="EVAL_FIXTURE_ARGUMENT_MISMATCH",
+            error_type="EVAL_ENVIRONMENT_ARGUMENT_MISMATCH",
             details={
                 "actual_arguments": arguments,
                 "required_match_arguments": required_arguments,
@@ -548,7 +554,7 @@ def _lookup_interaction(
         selected = _select_default_interaction(constrained, arguments)
         if selected is not None:
             return selected
-        return FixtureInteraction(
+        return EvalInteraction(
             tool=tool_name,
             arguments={},
             result={"account": None, "key_contacts": [], "found": False},
@@ -558,7 +564,7 @@ def _lookup_interaction(
 
 
 def _deep_merge_state(target: dict[str, Any], updates: dict[str, Any]) -> None:
-    """Merge nested fixture state updates without replacing sibling collection entries."""
+    """Merge nested environment state updates without replacing sibling collection entries."""
     for key, value in updates.items():
         existing = target.get(key)
         if isinstance(existing, dict) and isinstance(value, dict):
@@ -575,11 +581,11 @@ def _deleted_task_ids(session_state: dict[str, Any]) -> set[str]:
 
 
 def _effective_task_entries(
-    session: _FixtureSession,
-    world: FixtureWorld,
+    session: _EvalSession,
+    environment: EvalEnvironment,
 ) -> dict[str, dict[str, Any]]:
-    """Merge initial fixture tasks with session writes and deletions."""
-    base = copy.deepcopy(world.initial_state.get("tasks") or {})
+    """Merge initial environment tasks with session writes and deletions."""
+    base = copy.deepcopy(environment.initial_state.get("tasks") or {})
     if not isinstance(base, dict):
         base = {}
     updates = session.state.get("tasks")
@@ -680,16 +686,16 @@ def _overlay_task_fields(task: dict[str, Any], entry: dict[str, Any]) -> None:
 
 
 def _task_argument_mismatch(tool_name: str, arguments: dict[str, Any], message: str) -> None:
-    raise FixtureDispatchError(
+    raise EvalEnvironmentDispatchError(
         message,
         tool_name=tool_name,
-        error_type="EVAL_FIXTURE_ARGUMENT_MISMATCH",
+        error_type="EVAL_ENVIRONMENT_ARGUMENT_MISMATCH",
         details={"actual_arguments": arguments},
     )
 
 
 def _task_request_fields_from_arguments(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    """Map create_task / update_task request fields for fixture echo-back."""
+    """Map create_task / update_task request fields for environment echo-back."""
     for field_name in ("clear_record_link", "clear_meeting_link"):
         value = arguments.get(field_name)
         if value is not None and not isinstance(value, bool):
@@ -753,7 +759,7 @@ _RECORD_OBJECT_TYPES = frozenset({"accounts", "contacts", "opportunities"})
 
 
 def _record_fields_from_arguments(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    """Normalize update_record / update_record_field request fields for fixture echo-back."""
+    """Resolve update_record / update_record_field request fields for environment echo-back."""
     if tool_name == "update_record":
         fields = arguments.get("fields")
         if isinstance(fields, dict):
@@ -772,7 +778,7 @@ def _apply_record_write_echo(
     result: Any,
     state_updates: dict[str, Any],
 ) -> tuple[Any, dict[str, Any]]:
-    """Echo submitted record fields in fixture write responses and session state."""
+    """Echo submitted record fields in environment write responses and session state."""
     if tool_name not in {"update_record", "update_record_field"}:
         return result, state_updates
     request_fields = _record_fields_from_arguments(tool_name, arguments)
@@ -844,7 +850,7 @@ def _apply_task_write_echo(
     result: Any,
     state_updates: dict[str, Any],
 ) -> tuple[Any, dict[str, Any]]:
-    """Echo submitted task fields in fixture write responses and session state."""
+    """Echo submitted task fields in environment write responses and session state."""
     if tool_name not in {"create_task", "update_task"}:
         return result, state_updates
     request_fields = _task_request_fields_from_arguments(tool_name, arguments)
@@ -889,13 +895,13 @@ def _apply_task_state_to_result(
     tool_name: str,
     arguments: dict[str, Any],
     result: Any,
-    session: _FixtureSession,
-    world: FixtureWorld,
+    session: _EvalSession,
+    environment: EvalEnvironment,
 ) -> Any:
     if tool_name not in {"get_task", "list_tasks"} or not isinstance(result, dict):
         return result
 
-    entries = _effective_task_entries(session, world)
+    entries = _effective_task_entries(session, environment)
 
     if tool_name == "get_task":
         task_id = arguments.get("uuid")
@@ -964,8 +970,8 @@ def _apply_task_state_to_result(
     return merged
 
 
-def _maybe_raise_fixture_error(
-    expected: FixtureInteraction,
+def _maybe_raise_eval_environment_error(
+    expected: EvalInteraction,
     tool_name: str,
     arguments: dict[str, Any],
 ) -> None:
@@ -976,7 +982,7 @@ def _maybe_raise_fixture_error(
         message = template.format(**arguments)
     except KeyError:
         message = template
-    raise FixtureDispatchError(
+    raise EvalEnvironmentDispatchError(
         message,
         tool_name=tool_name,
         error_type=expected.raises["error_type"],
@@ -984,19 +990,19 @@ def _maybe_raise_fixture_error(
 
 
 def _apply_interaction(
-    session: _FixtureSession,
-    expected: FixtureInteraction,
+    session: _EvalSession,
+    expected: EvalInteraction,
     tool_name: str,
     *,
-    world: FixtureWorld,
+    environment: EvalEnvironment,
     arguments: dict[str, Any],
 ) -> Any:
-    _maybe_raise_fixture_error(expected, tool_name, arguments)
+    _maybe_raise_eval_environment_error(expected, tool_name, arguments)
     if expected.access == "write" and not expected.state_updates:
-        raise FixtureDispatchError(
-            f"Write tool {tool_name!r} has no fixture state transition.",
+        raise EvalEnvironmentDispatchError(
+            f"Write tool {tool_name!r} has no supported environment data update.",
             tool_name=tool_name,
-            error_type="EVAL_FIXTURE_UNFIXTURED_WRITE",
+            error_type="EVAL_ENVIRONMENT_UNSUPPORTED_WRITE",
         )
     result = copy.deepcopy(expected.result)
     state_updates = copy.deepcopy(expected.state_updates)
@@ -1025,61 +1031,61 @@ def _apply_interaction(
         arguments=arguments,
         result=result,
         session=session,
-        world=world,
+        environment=environment,
     )
 
 
-async def dispatch_fixture_tool(
+async def dispatch_eval_environment_tool(
     *,
-    fixture_set: str,
+    eval_environment: str,
     conversation_id: str | None,
     tool_name: str,
     arguments: dict[str, Any],
 ) -> Any:
-    """Return the fixture response; never falls through to live execution."""
+    """Return the eval-environment response; never falls through to live execution."""
     try:
-        world = _load_world(fixture_set)
+        environment = _load_environment(eval_environment)
     except ValueError as exc:
-        raise FixtureDispatchError(
+        raise EvalEnvironmentDispatchError(
             str(exc),
             tool_name=tool_name,
-            error_type="EVAL_FIXTURE_SET_INVALID",
+            error_type="EVAL_ENVIRONMENT_SET_INVALID",
         ) from exc
     if not conversation_id:
-        raise FixtureDispatchError(
-            "Fixture-backed tool execution requires a conversation id.",
+        raise EvalEnvironmentDispatchError(
+            "Eval-backed tool execution requires a conversation id.",
             tool_name=tool_name,
-            error_type="EVAL_FIXTURE_CONTEXT_INVALID",
+            error_type="EVAL_ENVIRONMENT_CONTEXT_INVALID",
         )
-    if tool_name not in world.known_tools:
-        raise FixtureDispatchError(
-            f"Tool {tool_name!r} is not present in fixture set {fixture_set!r}.",
+    if tool_name not in environment.known_tools:
+        raise EvalEnvironmentDispatchError(
+            f"Tool {tool_name!r} is not present in eval environment {eval_environment!r}.",
             tool_name=tool_name,
-            error_type="EVAL_FIXTURE_UNKNOWN_TOOL",
+            error_type="EVAL_ENVIRONMENT_UNKNOWN_TOOL",
         )
 
-    session = await _session_for(world, conversation_id)
+    session = await _session_for(environment, conversation_id)
     async with session.lock:
-        if world.format_version == 1:
-            if session.next_interaction >= len(world.interactions):
-                raise FixtureDispatchError(
-                    f"Fixture interactions are exhausted for conversation {conversation_id!r}.",
+        if environment.format_version == 1:
+            if session.next_interaction >= len(environment.interactions):
+                raise EvalEnvironmentDispatchError(
+                    f"Eval interactions are exhausted for conversation {conversation_id!r}.",
                     tool_name=tool_name,
-                    error_type="EVAL_FIXTURE_EXHAUSTED",
+                    error_type="EVAL_ENVIRONMENT_EXHAUSTED",
                 )
-            expected = world.interactions[session.next_interaction]
+            expected = environment.interactions[session.next_interaction]
             if expected.tool != tool_name:
-                raise FixtureDispatchError(
-                    f"Expected fixture tool {expected.tool!r}, received {tool_name!r}.",
+                raise EvalEnvironmentDispatchError(
+                    f"Expected eval-environment tool {expected.tool!r}, received {tool_name!r}.",
                     tool_name=tool_name,
-                    error_type="EVAL_FIXTURE_ORDER_MISMATCH",
+                    error_type="EVAL_ENVIRONMENT_ORDER_MISMATCH",
                     details={"interaction_index": session.next_interaction, "expected_tool": expected.tool},
                 )
             if expected.arguments != arguments:
-                raise FixtureDispatchError(
-                    f"Arguments for fixture tool {tool_name!r} did not match the ordered interaction.",
+                raise EvalEnvironmentDispatchError(
+                    f"Arguments for eval-environment tool {tool_name!r} did not match the ordered interaction.",
                     tool_name=tool_name,
-                    error_type="EVAL_FIXTURE_ARGUMENT_MISMATCH",
+                    error_type="EVAL_ENVIRONMENT_ARGUMENT_MISMATCH",
                     details={
                         "interaction_index": session.next_interaction,
                         "expected_arguments": expected.arguments,
@@ -1087,57 +1093,57 @@ async def dispatch_fixture_tool(
                     },
                 )
             session.next_interaction += 1
-            return _apply_interaction(session, expected, tool_name, world=world, arguments=arguments)
+            return _apply_interaction(session, expected, tool_name, environment=environment, arguments=arguments)
 
         expected = _lookup_interaction(
-            world,
+            environment,
             tool_name,
-            _normalize_fixture_lookup_arguments(world, arguments, tool_name=tool_name),
+            _resolve_environment_lookup_arguments(environment, arguments, tool_name=tool_name),
         )
         if expected is None and tool_name == "get_task":
             task_id = arguments.get("uuid")
             if isinstance(task_id, str):
-                entry = _effective_task_entries(session, world).get(task_id)
+                entry = _effective_task_entries(session, environment).get(task_id)
                 if entry is not None:
                     return {"task": _task_payload_from_entry(task_id, entry)}
         if expected is None:
-            raise FixtureDispatchError(
-                f"No fixture interaction matched tool {tool_name!r}.",
+            raise EvalEnvironmentDispatchError(
+                f"No eval-environment interaction matched tool {tool_name!r}.",
                 tool_name=tool_name,
-                error_type="EVAL_FIXTURE_ARGUMENT_MISMATCH",
+                error_type="EVAL_ENVIRONMENT_ARGUMENT_MISMATCH",
                 details={"actual_arguments": arguments},
             )
-        return _apply_interaction(session, expected, tool_name, world=world, arguments=arguments)
+        return _apply_interaction(session, expected, tool_name, environment=environment, arguments=arguments)
 
 
-async def fixture_state_snapshot(fixture_set: str, conversation_id: str) -> dict[str, Any]:
-    world = _load_world(fixture_set)
-    session = await _session_for(world, conversation_id)
+async def eval_environment_state_snapshot(eval_environment: str, conversation_id: str) -> dict[str, Any]:
+    environment = _load_environment(eval_environment)
+    session = await _session_for(environment, conversation_id)
     async with session.lock:
         return copy.deepcopy(session.state)
 
 
-def get_fixture_initial_state_value(fixture_set: str, key: str) -> Any:
-    """Return one immutable-world value for prompt discovery and validation."""
-    return copy.deepcopy(_load_world(fixture_set).initial_state.get(key))
+def get_eval_environment_initial_state_value(eval_environment: str, key: str) -> Any:
+    """Return one immutable-environment value for prompt discovery and validation."""
+    return copy.deepcopy(_load_environment(eval_environment).initial_state.get(key))
 
 
-def reset_fixture_runtime_for_testing() -> None:
-    _world_cache.clear()
+def reset_eval_environment_runtime_for_testing() -> None:
+    _environment_cache.clear()
     _sessions.clear()
 
 
 __all__ = [
-    "FixtureDispatchError",
-    "FixtureInteraction",
-    "FixtureWorld",
-    "dispatch_fixture_tool",
-    "fixture_set_includes_tool",
-    "fixture_state_snapshot",
-    "fixture_workflow_instance_exists",
-    "get_fixture_initial_state_value",
-    "register_fixture_workflow_instance",
-    "resolve_fixture_tool_arguments",
-    "get_fixture_account_snapshot",
-    "reset_fixture_runtime_for_testing",
+    "EvalEnvironmentDispatchError",
+    "EvalInteraction",
+    "EvalEnvironment",
+    "dispatch_eval_environment_tool",
+    "eval_environment_includes_tool",
+    "eval_environment_state_snapshot",
+    "eval_workflow_instance_exists",
+    "get_eval_environment_initial_state_value",
+    "register_eval_workflow_instance",
+    "resolve_eval_environment_tool_arguments",
+    "get_eval_account_snapshot",
+    "reset_eval_environment_runtime_for_testing",
 ]

@@ -114,7 +114,7 @@ from framework.database.base import (
     compare_variant_group,
     conversation_access_satisfies,
 )
-from framework.evals.context import fixture_eval_tool_catalog_scope
+from framework.evals.context import eval_environment_tool_catalog_scope
 from framework.exceptions import FrameworkError
 from framework.execution.request_preparation import (
     _extract_personalization,
@@ -2572,7 +2572,7 @@ async def _chat_with_agent_impl(
     current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
     machine_scope_overrides: tuple[str, ...] | None = None,
-    eval_fixture_set: str | None = None,
+    eval_environment: str | None = None,
     eval_guardrails_enabled: bool | None = None,
     eval_attempt_id: str | None = None,
     allow_root_agent_switch: bool = False,
@@ -2585,10 +2585,10 @@ async def _chat_with_agent_impl(
     supported.
     """
     request_started_at = _request_start_stamp(request_started_at)
-    from framework.evals.actor import principal_for_eval_fixture
+    from framework.evals.actor import principal_for_eval_environment
 
-    current_user = principal_for_eval_fixture(current_user, fixture_set=eval_fixture_set)
-    if eval_fixture_set is not None and eval_guardrails_enabled is None:
+    current_user = principal_for_eval_environment(current_user, eval_environment=eval_environment)
+    if eval_environment is not None and eval_guardrails_enabled is None:
         eval_guardrails_enabled = False
     preflight_started_at = time.perf_counter()
     # Preflight is the serial chain between request receipt and the concurrent
@@ -2637,7 +2637,7 @@ async def _chat_with_agent_impl(
         )
         stamp_preflight("request_lock", step_at)
         step_at = time.perf_counter()
-        with fixture_eval_tool_catalog_scope(eval_fixture_set):
+        with eval_environment_tool_catalog_scope(eval_environment):
             user_settings, agent = await _init_authenticated_request(
                 current_user=current_user,
                 credentials=credentials,
@@ -2709,7 +2709,7 @@ async def _chat_with_agent_impl(
                     eval_attempt_id,
                     {
                         "surface": "internal_eval",
-                        **({"fixture_set": eval_fixture_set} if eval_fixture_set is not None else {}),
+                        **({"eval_environment": eval_environment} if eval_environment is not None else {}),
                     },
                 )
                 if eval_attempt_id is not None
@@ -2923,7 +2923,7 @@ async def _chat_with_agent_impl(
                         preparation_progress_callback=_publish_preparation_progress,
                         preflight_started_at=preflight_started_at,
                         preflight_timings_ms=preflight_timings_ms,
-                        eval_fixture_set=eval_fixture_set,
+                        eval_environment=eval_environment,
                     )
                     user_message_persisted = True
                     await persist_applied_chat_configuration_changes_best_effort(
@@ -3143,7 +3143,7 @@ async def _chat_with_agent_impl(
                 root_call_id=lifecycle.runtime_call_id,
                 preflight_started_at=preflight_started_at,
                 preflight_timings_ms=preflight_timings_ms,
-                eval_fixture_set=eval_fixture_set,
+                eval_environment=eval_environment,
             )
             _persisted_conversation_id = conversation_id
             await persist_applied_chat_configuration_changes_best_effort(

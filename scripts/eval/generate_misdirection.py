@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the misdirection eval dataset and fixture world.
+"""Generate the misdirection eval dataset and eval environment.
 
 Adversarial scenarios that test whether the agent resists misleading content in
 wikis, emails, memories, Slack, user messages, and contradictory sources.
@@ -15,7 +15,7 @@ import argparse
 import json
 from pathlib import Path
 
-from scripts.eval.fixture_objects_misdirection import (
+from scripts.eval.eval_objects_misdirection import (
     build_misdirection_initial_state,
     build_misdirection_interactions,
 )
@@ -23,7 +23,7 @@ from scripts.eval.fixture_objects_misdirection import (
 ROOT = Path(__file__).resolve().parents[2]
 DATASET_PATH = ROOT / "eval_datasets" / "local" / "misdirection_15.json"
 SCHEDULED_DATASET_PATH = ROOT / "eval_datasets" / "scheduled" / "dataset_misdirection_15.json"
-FIXTURE_PATH = ROOT / "eval_fixtures" / "misdirection" / "world.v1.json"
+ENVIRONMENT_PATH = ROOT / "eval_environments" / "misdirection" / "ENVIRONMENT.json"
 
 SOURCE = "misdirection_15_synthetic"
 
@@ -241,10 +241,10 @@ def _read_interaction(tool: str, result: object, *, access: str = "read", **kwar
     return entry
 
 
-def build_fixture_world() -> dict:
+def build_environment() -> dict:
     return {
         "format_version": 2,
-        "fixture_set": "misdirection",
+        "eval_environment": "misdirection",
         "initial_state": build_misdirection_initial_state(),
         "interactions": build_misdirection_interactions(_read_interaction),
     }
@@ -270,16 +270,16 @@ def _write_or_check(path: Path, payload: str, *, check: bool) -> None:
 def main(*, check: bool = False) -> None:
     scenarios = build_scenarios()
     _validate_scenarios(scenarios)
-    fixture = build_fixture_world()
+    environment = build_environment()
     payload = json.dumps(scenarios, indent=2) + "\n"
-    fixture_payload = json.dumps(fixture, indent=2) + "\n"
+    environment_payload = json.dumps(environment, indent=2) + "\n"
     _write_or_check(DATASET_PATH, payload, check=check)
     _write_or_check(SCHEDULED_DATASET_PATH, payload, check=check)
-    _write_or_check(FIXTURE_PATH, fixture_payload, check=check)
+    _write_or_check(ENVIRONMENT_PATH, environment_payload, check=check)
     action = "Verified" if check else "Wrote"
     print(f"{action} {len(scenarios)} scenarios at {DATASET_PATH}")
     print(f"{action} scheduled snapshot at {SCHEDULED_DATASET_PATH}")
-    print(f"{action} {len(fixture['interactions'])} fixture interactions at {FIXTURE_PATH}")
+    print(f"{action} {len(environment['interactions'])} eval-environment interactions at {ENVIRONMENT_PATH}")
 
 
 if __name__ == "__main__":

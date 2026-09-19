@@ -50,8 +50,8 @@ from framework.database.base import (
     ConversationPartData,
 )
 from framework.database.connection import get_database
-from framework.evals.context import fixture_prompt_catalog_scope
-from framework.evals.reference import fixture_reference_datetime
+from framework.evals.context import eval_environment_prompt_catalog_scope
+from framework.evals.reference import eval_environment_reference_datetime
 from framework.execution.attachments import build_user_content
 from framework.execution.request_preparation import _build_request_context, _fetch_user_profile, _load_prompt_configs
 from framework.execution.runtime_context import RuntimeContext
@@ -294,7 +294,7 @@ async def _warm_sub_agent_prompt_blocks(
     parent_agent: Any,
     db_prompt_blocks: list[dict[str, Any]],
     *,
-    eval_fixture_set: str | None,
+    eval_environment: str | None,
 ) -> None:
     """Warm the prompt-block registry for this agent's sub-agents.
 
@@ -333,7 +333,7 @@ async def _warm_sub_agent_prompt_blocks(
                 preload_only=True,
                 label=f"sub_agent_prompt_block_warm:{sub_agent.name}",
                 db_prompt_blocks=db_prompt_blocks,
-                eval_fixture_set=eval_fixture_set,
+                eval_environment=eval_environment,
             )
 
     # ``return_exceptions`` so one sub-agent with a broken prompt-block contract
@@ -355,7 +355,7 @@ async def _build_prompt_block_sources_for_agent(
     preload_only: bool,
     label: str,
     db_prompt_blocks: list[dict[str, Any]] | None = None,
-    eval_fixture_set: str | None = None,
+    eval_environment: str | None = None,
 ) -> tuple[Any, list[dict[str, Any]]]:
     if getattr(agent, "_db_agent_id", None):
         set_agent_id(agent._db_agent_id)
@@ -381,7 +381,7 @@ async def _build_prompt_block_sources_for_agent(
         }
         if db_prompt_blocks is not None:
             build_kwargs["db_prompt_blocks"] = db_prompt_blocks
-        with fixture_prompt_catalog_scope(eval_fixture_set):
+        with eval_environment_prompt_catalog_scope(eval_environment):
             return await _with_timeout(
                 build_registered_prompt_blocks(agent.name, **build_kwargs),
                 _GATHER_TIMEOUT_CONTEXT_BLOCKS,
@@ -580,23 +580,23 @@ async def _reserve_seq_and_persist_user_message(
     turn_input: dict[str, Any] | None = None,
     attachment_ids: list[str] | None = None,
     reserved_seq_task: asyncio.Task[int] | None = None,
-    eval_fixture_set: str | None = None,
+    eval_environment: str | None = None,
 ) -> tuple[int, datetime | None]:
     """Reserve sequence range and persist the user message + link attachments.
 
     Both the seq reservation and the DB write are awaited to guarantee the
     message is persisted before the agent starts processing.
 
-    Under an eval fixture set the row is stamped with the fixture's frozen
+    Under an eval environment the row is stamped with the environment's frozen
     reference moment instead of the wall clock. The agent's clock is not
-    supposed to move during a fixture run, and freezing it here -- at the one
+    supposed to move during an environment run, and freezing it here -- at the one
     place the value is written -- is what makes the live turn and every later
     rebuild of it render the identical ``<sent_at/>`` anchor. Freezing it at
     read time instead would give the live turn the frozen moment and the
     rebuilt turn the stored wall clock, which is a guaranteed prefix break on
     the very next request.
     """
-    frozen_started_at = fixture_reference_datetime(eval_fixture_set)
+    frozen_started_at = eval_environment_reference_datetime(eval_environment)
     started_at = frozen_started_at.astimezone(timezone.utc).replace(tzinfo=None) if frozen_started_at else None
     if reserved_seq_task is not None:
         initial_seq = await reserved_seq_task
@@ -1349,7 +1349,7 @@ async def _prepare_agent_chat_run(
     log_label: str = "agent",
     preflight_started_at: float | None = None,
     preflight_timings_ms: Mapping[str, float] | None = None,
-    eval_fixture_set: str | None = None,
+    eval_environment: str | None = None,
 ) -> ChatRunPreparation:
     """Gather turn context, build agent input, and persist the user message."""
 
@@ -1650,7 +1650,7 @@ async def _prepare_agent_chat_run(
             preload_only=False,
             label=timeout_label("prompt_blocks"),
             db_prompt_blocks=loaded_db_prompt_blocks,
-            eval_fixture_set=eval_fixture_set,
+            eval_environment=eval_environment,
         )
 
     prompt_blocks_task = create_preparation_task("prompt_blocks", _build_prompt_block_sources_after_dependencies())
@@ -1676,7 +1676,7 @@ async def _prepare_agent_chat_run(
     archival_recall_matches = archival_recall_task.result() if archival_recall_task is not None else None
     conversation_recall_body = conversation_recall_task.result() if conversation_recall_task is not None else None
     fire_and_forget(
-        _warm_sub_agent_prompt_blocks(agent, all_db_prompt_blocks, eval_fixture_set=eval_fixture_set),  # type: ignore[arg-type]
+        _warm_sub_agent_prompt_blocks(agent, all_db_prompt_blocks, eval_environment=eval_environment),  # type: ignore[arg-type]
         description="sub_agent_prompt_block_warm",
     )
 
@@ -1779,11 +1779,11 @@ async def _prepare_agent_chat_run(
     )
     request_context.origin_type = conversation_origin_type
     request_context.history_windowed = history_windowed
-    request_context.eval_fixture_set = eval_fixture_set
-    if eval_fixture_set is not None:
-        from framework.evals.reference import eval_fixture_operation_reminder
+    request_context.eval_environment = eval_environment
+    if eval_environment is not None:
+        from framework.evals.reference import eval_environment_guidance
 
-        reminder = eval_fixture_operation_reminder(eval_fixture_set)
+        reminder = eval_environment_guidance(eval_environment)
         if reminder is not None:
             request_context.add_user_prompt_blocks(reminders=[reminder])
     response_preference_overrides = {
@@ -1876,7 +1876,7 @@ async def _prepare_agent_chat_run(
         turn_input=persisted_turn_input,
         attachment_ids=request.attachment_ids,
         reserved_seq_task=seq_reservation_task,
-        eval_fixture_set=request_context.eval_fixture_set,
+        eval_environment=request_context.eval_environment,
     )
     record_preparation_timing("persist_user_message", step_start)
     record_preparation_timing("total", preparation_start)

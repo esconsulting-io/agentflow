@@ -79,11 +79,11 @@ def test_creation_payload_forced_origin_ignores_client_origin_fields() -> None:
         request,
         default_origin_type="user_chat",
         default_surface="playground",
-        origin_override=("eval_attempt", eval_attempt_id, {"fixture_set": "demo"}),
+        origin_override=("eval_attempt", eval_attempt_id, {"eval_environment": "demo"}),
     )
 
     assert (origin_type, origin_id) == ("eval_attempt", eval_attempt_id)
-    assert origin_metadata == {"fixture_set": "demo", "surface": "playground"}
+    assert origin_metadata == {"eval_environment": "demo", "surface": "playground"}
 
 
 def test_client_cannot_submit_eval_attempt_origin() -> None:

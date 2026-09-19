@@ -108,14 +108,14 @@ async def _build_prompt_blocks_for_request(
     *,
     names: list[str] | None,
     metadata_overrides: dict[str, dict[str, Any]],
-    eval_fixture_set: str | None,
+    eval_environment: str | None,
     raise_on_error: bool = False,
     memory_policy: Mapping[str, Any] | None = None,
 ) -> dict[str, str]:
     from framework.context.tool_context import get_memory_policy, set_memory_policy
-    from framework.evals.context import fixture_prompt_catalog_scope
+    from framework.evals.context import eval_environment_prompt_catalog_scope
 
-    with fixture_prompt_catalog_scope(eval_fixture_set):
+    with eval_environment_prompt_catalog_scope(eval_environment):
         previous_policy = get_memory_policy()
         if memory_policy is not None:
             set_memory_policy(dict(memory_policy))
@@ -491,7 +491,7 @@ class PromptMixin:
                 self.name,
                 names=["user_memory"],
                 metadata_overrides=request_context.prompt_block_overrides,
-                eval_fixture_set=request_context.eval_fixture_set,
+                eval_environment=request_context.eval_environment,
                 raise_on_error=True,
                 memory_policy=request_context.memory_policy,
             )
@@ -678,7 +678,7 @@ class PromptMixin:
                     self.name,
                     names=registry_block_names,
                     metadata_overrides=agent_prompt_block_overrides,
-                    eval_fixture_set=ctx.eval_fixture_set,
+                    eval_environment=ctx.eval_environment,
                     memory_policy=ctx.memory_policy,
                 )
                 if self.role == ExecutionType.SUB_AGENT:

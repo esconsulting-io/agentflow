@@ -1,4 +1,4 @@
-"""Request-scoped eval fixture state and business-egress guard."""
+"""Request-scoped eval environment state and business-egress guard."""
 
 from __future__ import annotations
 
@@ -8,23 +8,23 @@ from typing import Iterator
 
 from framework.exceptions import ToolError
 
-_active_fixture_set: ContextVar[str | None] = ContextVar("active_eval_fixture_set", default=None)
-_active_prompt_fixture_set: ContextVar[str | None] = ContextVar("active_eval_prompt_fixture_set", default=None)
+_active_eval_environment: ContextVar[str | None] = ContextVar("active_eval_environment", default=None)
+_active_prompt_eval_environment: ContextVar[str | None] = ContextVar("active_prompt_eval_environment", default=None)
 _active_live_external_tool: ContextVar[str | None] = ContextVar("active_eval_live_external_tool", default=None)
 _active_eval_guardrails_enabled: ContextVar[bool | None] = ContextVar("active_eval_guardrails_enabled", default=None)
-_bypass_integration_gating_for_fixture_eval: ContextVar[bool] = ContextVar(
-    "bypass_integration_gating_for_fixture_eval",
+_bypass_integration_gating_for_eval_environment: ContextVar[bool] = ContextVar(
+    "bypass_integration_gating_for_eval_environment",
     default=False,
 )
 
 
-def active_fixture_set() -> str | None:
-    return _active_fixture_set.get()
+def active_eval_environment() -> str | None:
+    return _active_eval_environment.get()
 
 
-def active_prompt_fixture_set() -> str | None:
-    """Fixture world whose discovery catalogs should be rendered into the prompt."""
-    return _active_prompt_fixture_set.get()
+def active_prompt_eval_environment() -> str | None:
+    """Eval environment whose discovery catalogs should be rendered into the prompt."""
+    return _active_prompt_eval_environment.get()
 
 
 def active_live_external_tool() -> str | None:
@@ -32,25 +32,25 @@ def active_live_external_tool() -> str | None:
 
 
 def eval_guardrails_enabled() -> bool | None:
-    """Return eval guardrail enablement when a fixture-backed eval request is active."""
+    """Return eval guardrail enablement when an eval environment is active."""
     return _active_eval_guardrails_enabled.get()
 
 
-def bypass_integration_gating_for_fixture_eval() -> bool:
-    return _bypass_integration_gating_for_fixture_eval.get()
+def bypass_integration_gating_for_eval_environment() -> bool:
+    return _bypass_integration_gating_for_eval_environment.get()
 
 
 @contextmanager
-def fixture_eval_tool_catalog_scope(_fixture_set: str | None) -> Iterator[None]:
-    """Bypass integration gating only while resolving an agent tool catalog for fixture eval."""
-    if _fixture_set is None:
+def eval_environment_tool_catalog_scope(eval_environment: str | None) -> Iterator[None]:
+    """Bypass integration gating only while resolving an eval environment tool catalog."""
+    if eval_environment is None:
         yield
         return
-    token = _bypass_integration_gating_for_fixture_eval.set(True)
+    token = _bypass_integration_gating_for_eval_environment.set(True)
     try:
         yield
     finally:
-        _bypass_integration_gating_for_fixture_eval.reset(token)
+        _bypass_integration_gating_for_eval_environment.reset(token)
 
 
 @contextmanager
@@ -64,31 +64,31 @@ def eval_guardrails_scope(enabled: bool | None) -> Iterator[None]:
 
 
 @contextmanager
-def fixture_scope(fixture_set: str | None) -> Iterator[None]:
-    token = _active_fixture_set.set(fixture_set)
+def eval_environment_scope(eval_environment: str | None) -> Iterator[None]:
+    token = _active_eval_environment.set(eval_environment)
     try:
         yield
     finally:
-        _active_fixture_set.reset(token)
+        _active_eval_environment.reset(token)
 
 
 @contextmanager
-def fixture_prompt_catalog_scope(fixture_set: str | None) -> Iterator[None]:
-    """Bind fixture-backed discovery without enabling the business-egress guard."""
-    token = _active_prompt_fixture_set.set(fixture_set)
+def eval_environment_prompt_catalog_scope(eval_environment: str | None) -> Iterator[None]:
+    """Bind eval-environment discovery without enabling the business-egress guard."""
+    token = _active_prompt_eval_environment.set(eval_environment)
     try:
         yield
     finally:
-        _active_prompt_fixture_set.reset(token)
+        _active_prompt_eval_environment.reset(token)
 
 
 @contextmanager
-def optional_fixture_scope(fixture_set: str | None) -> Iterator[None]:
-    """Enter ``fixture_scope`` when ``fixture_set`` is set; otherwise no-op."""
-    if fixture_set is None:
+def optional_eval_environment_scope(eval_environment: str | None) -> Iterator[None]:
+    """Enter ``eval_environment_scope`` when ``eval_environment`` is set; otherwise no-op."""
+    if eval_environment is None:
         yield
         return
-    with fixture_scope(fixture_set):
+    with eval_environment_scope(eval_environment):
         yield
 
 
@@ -112,31 +112,31 @@ def reset_live_external_tool_scope(token) -> None:
 
 
 def guard_business_egress(*, boundary: str, operation: str | None = None) -> None:
-    fixture_set = active_fixture_set()
-    if fixture_set is None:
+    eval_environment = active_eval_environment()
+    if eval_environment is None:
         return
     raise ToolError(
-        message="Live business-system network access is disabled during fixture-backed evaluation.",
+        message="Live business-system network access is disabled during eval-environment evaluation.",
         tool_name=boundary,
-        details={"fixture_set": fixture_set, "operation": operation},
+        details={"eval_environment": eval_environment, "operation": operation},
         is_retryable=False,
-        error_type="EVAL_FIXTURE_EGRESS_BLOCKED",
+        error_type="EVAL_ENVIRONMENT_EGRESS_BLOCKED",
     )
 
 
 __all__ = [
-    "active_fixture_set",
-    "active_prompt_fixture_set",
+    "active_eval_environment",
+    "active_prompt_eval_environment",
     "active_live_external_tool",
-    "bypass_integration_gating_for_fixture_eval",
+    "bypass_integration_gating_for_eval_environment",
     "eval_guardrails_enabled",
     "eval_guardrails_scope",
-    "fixture_eval_tool_catalog_scope",
-    "fixture_prompt_catalog_scope",
-    "fixture_scope",
+    "eval_environment_tool_catalog_scope",
+    "eval_environment_prompt_catalog_scope",
+    "eval_environment_scope",
     "guard_business_egress",
     "live_external_tool_scope",
-    "optional_fixture_scope",
+    "optional_eval_environment_scope",
     "reset_live_external_tool_scope",
     "set_live_external_tool_scope",
 ]

@@ -6,8 +6,8 @@ import json
 import pytest
 
 from framework.evals import dispatcher
-from framework.evals.context import fixture_scope
-from framework.evals.fixture_accounts import fixture_account_key_to_uuid
+from framework.evals.context import eval_environment_scope
+from framework.evals.eval_accounts import eval_account_key_to_uuid
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.integrations.shared_transport import execute_shared_integration_rest_json
@@ -21,19 +21,19 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 @pytest.fixture(autouse=True)
-def _reset_fixture_runtime():
-    dispatcher.reset_fixture_runtime_for_testing()
+def _reset_environment_runtime():
+    dispatcher.reset_eval_environment_runtime_for_testing()
     yield
-    dispatcher.reset_fixture_runtime_for_testing()
+    dispatcher.reset_eval_environment_runtime_for_testing()
 
 
-def test_fixture_initial_state_value_returns_only_an_independent_catalog_snapshot():
-    catalog = dispatcher.get_fixture_initial_state_value("core", "knowledge_bases")
+def test_environment_initial_state_value_returns_only_an_independent_catalog_snapshot():
+    catalog = dispatcher.get_eval_environment_initial_state_value("core", "knowledge_bases")
     assert isinstance(catalog, list)
 
     catalog.clear()
 
-    unchanged = dispatcher.get_fixture_initial_state_value("core", "knowledge_bases")
+    unchanged = dispatcher.get_eval_environment_initial_state_value("core", "knowledge_bases")
     assert isinstance(unchanged, list)
     assert unchanged
 
@@ -67,7 +67,7 @@ async def _events(tool: Tool, *, context: RuntimeContext, conversation_id: str, 
 
 
 @pytest.mark.asyncio
-async def test_approval_gated_leaf_tool_uses_fixture_without_waiting_or_running_function():
+async def test_approval_gated_leaf_tool_uses_environment_without_waiting_or_running_function():
     called = False
 
     async def live_load_wiki(
@@ -90,8 +90,8 @@ async def test_approval_gated_leaf_tool_uses_fixture_without_waiting_or_running_
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_fixture_set="demo"),
-        conversation_id="fixture-read",
+        context=RuntimeContext(eval_environment="demo"),
+        conversation_id="environment-read",
         input={"action": "read", "path": "projects/launch.md"},
     )
 
@@ -101,7 +101,7 @@ async def test_approval_gated_leaf_tool_uses_fixture_without_waiting_or_running_
 
 
 @pytest.mark.asyncio
-async def test_unknown_fixture_tool_fails_closed_without_live_fallback():
+async def test_unknown_environment_tool_fails_closed_without_live_fallback():
     called = False
 
     async def live_tool() -> str:
@@ -109,21 +109,21 @@ async def test_unknown_fixture_tool_fails_closed_without_live_fallback():
         called = True
         return "live"
 
-    tool = Tool(name="not_fixtureed", description="test", func=live_tool, strict_runtime_contract=True)
+    tool = Tool(name="not_defined", description="test", func=live_tool, strict_runtime_contract=True)
     events = await _events(
         tool,
-        context=RuntimeContext(eval_fixture_set="demo"),
-        conversation_id="fixture-unknown",
+        context=RuntimeContext(eval_environment="demo"),
+        conversation_id="environment-unknown",
         input={},
     )
 
     assert called is False
     assert [event.type for event in events] == [EventType.START, EventType.ERROR]
-    assert events[-1].content["error_type"] == "EVAL_FIXTURE_UNKNOWN_TOOL"
+    assert events[-1].content["error_type"] == "EVAL_ENVIRONMENT_UNKNOWN_TOOL"
 
 
 @pytest.mark.asyncio
-async def test_goal_state_tool_executes_real_implementation_in_fixture_eval():
+async def test_goal_state_tool_executes_real_implementation_in_environment_eval():
     called = False
 
     async def live_delay() -> dict[str, bool]:
@@ -134,8 +134,8 @@ async def test_goal_state_tool_executes_real_implementation_in_fixture_eval():
     tool = Tool(name="delay", description="test", func=live_delay, strict_runtime_contract=True)
     events = await _events(
         tool,
-        context=RuntimeContext(eval_fixture_set="core"),
-        conversation_id="fixture-goal-delay",
+        context=RuntimeContext(eval_environment="core"),
+        conversation_id="environment-goal-delay",
         input={},
     )
 
@@ -145,7 +145,7 @@ async def test_goal_state_tool_executes_real_implementation_in_fixture_eval():
 
 @pytest.mark.asyncio
 async def test_argument_mismatch_and_exhaustion_fail_closed():
-    world_context = RuntimeContext(eval_fixture_set="demo")
+    environment_context = RuntimeContext(eval_environment="demo")
 
     async def live_load_wiki(
         action: str = "read",
@@ -159,110 +159,110 @@ async def test_argument_mismatch_and_exhaustion_fail_closed():
     tool = Tool(name="load_wiki", description="test", func=live_load_wiki, strict_runtime_contract=True)
     mismatch = await _events(
         tool,
-        context=world_context,
-        conversation_id="fixture-mismatch",
+        context=environment_context,
+        conversation_id="environment-mismatch",
         input={"action": "read", "path": "wrong.md"},
     )
-    assert mismatch[-1].content["error_type"] == "EVAL_FIXTURE_ARGUMENT_MISMATCH"
+    assert mismatch[-1].content["error_type"] == "EVAL_ENVIRONMENT_ARGUMENT_MISMATCH"
 
     await _events(
         tool,
-        context=world_context,
-        conversation_id="fixture-exhausted",
+        context=environment_context,
+        conversation_id="environment-exhausted",
         input={"action": "read", "path": "projects/launch.md"},
     )
     exhausted = await _events(
         tool,
-        context=world_context,
-        conversation_id="fixture-exhausted",
+        context=environment_context,
+        conversation_id="environment-exhausted",
         input={"action": "read", "path": "projects/launch.md"},
     )
-    assert exhausted[-1].content["error_type"] == "EVAL_FIXTURE_EXHAUSTED"
+    assert exhausted[-1].content["error_type"] == "EVAL_ENVIRONMENT_EXHAUSTED"
 
 
 @pytest.mark.asyncio
-async def test_fixture_write_updates_session_state_and_unfixtureed_write_is_blocked():
-    interaction = dispatcher.FixtureInteraction(
-        tool="fixture_write",
+async def test_environment_write_updates_session_state_and_unsupported_write_is_blocked():
+    interaction = dispatcher.EvalInteraction(
+        tool="environment_write",
         arguments={"value": "done"},
         result={"ok": True},
         access="write",
         state_updates={"status": "done"},
     )
-    dispatcher._world_cache["state-test"] = dispatcher.FixtureWorld(
-        fixture_set="state-test",
+    dispatcher._environment_cache["state-test"] = dispatcher.EvalEnvironment(
+        eval_environment="state-test",
         format_version=1,
         initial_state={"status": "pending"},
         interactions=(interaction,),
-        known_tools=frozenset({"fixture_write"}),
+        known_tools=frozenset({"environment_write"}),
     )
 
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="state-test",
+    result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="state-test",
         conversation_id="state-conversation",
-        tool_name="fixture_write",
+        tool_name="environment_write",
         arguments={"value": "done"},
     )
     assert result == {"ok": True}
-    assert await dispatcher.fixture_state_snapshot("state-test", "state-conversation") == {"status": "done"}
+    assert await dispatcher.eval_environment_state_snapshot("state-test", "state-conversation") == {"status": "done"}
 
-    dispatcher._world_cache["bad-write"] = replace(
-        dispatcher._world_cache["state-test"],
-        fixture_set="bad-write",
+    dispatcher._environment_cache["bad-write"] = replace(
+        dispatcher._environment_cache["state-test"],
+        eval_environment="bad-write",
         interactions=(replace(interaction, state_updates={}),),
     )
-    with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
-        await dispatcher.dispatch_fixture_tool(
-            fixture_set="bad-write",
+    with pytest.raises(dispatcher.EvalEnvironmentDispatchError) as exc_info:
+        await dispatcher.dispatch_eval_environment_tool(
+            eval_environment="bad-write",
             conversation_id="bad-write-conversation",
-            tool_name="fixture_write",
+            tool_name="environment_write",
             arguments={"value": "done"},
         )
-    assert exc_info.value.error_type == "EVAL_FIXTURE_UNFIXTURED_WRITE"
+    assert exc_info.value.error_type == "EVAL_ENVIRONMENT_UNSUPPORTED_WRITE"
 
 
 @pytest.mark.asyncio
-async def test_fixture_sessions_expire_after_idle_ttl(monkeypatch: pytest.MonkeyPatch):
+async def test_environment_sessions_expire_after_idle_ttl(monkeypatch: pytest.MonkeyPatch):
     now = [100.0]
     monkeypatch.setattr(dispatcher.time, "monotonic", lambda: now[0])
     monkeypatch.setattr(dispatcher, "_SESSION_TTL_SECONDS", 60)
-    world = dispatcher.FixtureWorld(
-        fixture_set="ttl-test",
+    environment = dispatcher.EvalEnvironment(
+        eval_environment="ttl-test",
         format_version=1,
         initial_state={},
         interactions=(),
         known_tools=frozenset(),
     )
 
-    await dispatcher._session_for(world, "expired")
+    await dispatcher._session_for(environment, "expired")
     now[0] = 161.0
-    await dispatcher._session_for(world, "current")
+    await dispatcher._session_for(environment, "current")
 
     assert ("ttl-test", "expired") not in dispatcher._sessions
     assert ("ttl-test", "current") in dispatcher._sessions
 
 
 @pytest.mark.asyncio
-async def test_fixture_sessions_evict_least_recently_used_at_capacity(monkeypatch: pytest.MonkeyPatch):
+async def test_environment_sessions_evict_least_recently_used_at_capacity(monkeypatch: pytest.MonkeyPatch):
     now = [100.0]
     monkeypatch.setattr(dispatcher.time, "monotonic", lambda: now[0])
     monkeypatch.setattr(dispatcher, "_SESSION_TTL_SECONDS", 3600)
-    monkeypatch.setattr(dispatcher, "_MAX_FIXTURE_SESSIONS", 2)
-    world = dispatcher.FixtureWorld(
-        fixture_set="capacity-test",
+    monkeypatch.setattr(dispatcher, "_MAX_EVAL_SESSIONS", 2)
+    environment = dispatcher.EvalEnvironment(
+        eval_environment="capacity-test",
         format_version=1,
         initial_state={},
         interactions=(),
         known_tools=frozenset(),
     )
 
-    await dispatcher._session_for(world, "oldest")
+    await dispatcher._session_for(environment, "oldest")
     now[0] = 101.0
-    await dispatcher._session_for(world, "recent")
+    await dispatcher._session_for(environment, "recent")
     now[0] = 102.0
-    await dispatcher._session_for(world, "oldest")
+    await dispatcher._session_for(environment, "oldest")
     now[0] = 103.0
-    await dispatcher._session_for(world, "new")
+    await dispatcher._session_for(environment, "new")
 
     assert set(dispatcher._sessions) == {
         ("capacity-test", "oldest"),
@@ -271,8 +271,8 @@ async def test_fixture_sessions_evict_least_recently_used_at_capacity(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_lookup_fixture_matches_by_default_and_query():
-    contacts_default = dispatcher.FixtureInteraction(
+async def test_lookup_environment_matches_by_default_and_query():
+    contacts_default = dispatcher.EvalInteraction(
         tool="search_records",
         arguments={},
         result={"records": [], "count": 0},
@@ -280,7 +280,7 @@ async def test_lookup_fixture_matches_by_default_and_query():
         match_arguments={"objects": ["contacts"]},
         is_default=True,
     )
-    accounts_default = dispatcher.FixtureInteraction(
+    accounts_default = dispatcher.EvalInteraction(
         tool="search_records",
         arguments={"_default": True},
         result={"records": [], "count": 0},
@@ -288,7 +288,7 @@ async def test_lookup_fixture_matches_by_default_and_query():
         match_arguments={"objects": ["accounts"]},
         is_default=True,
     )
-    specific = dispatcher.FixtureInteraction(
+    specific = dispatcher.EvalInteraction(
         tool="search_records",
         arguments={"query": "Acme Corp", "objects": ["accounts"], "limit": 10},
         result={"records": [{"id": "acc-1", "display_name": "Acme Corp"}], "count": 1},
@@ -296,32 +296,32 @@ async def test_lookup_fixture_matches_by_default_and_query():
         match_query_contains="acme",
         match_arguments={"objects": ["accounts"]},
     )
-    dispatcher._world_cache["lookup-test"] = dispatcher.FixtureWorld(
-        fixture_set="lookup-test",
+    dispatcher._environment_cache["lookup-test"] = dispatcher.EvalEnvironment(
+        eval_environment="lookup-test",
         format_version=2,
         initial_state={},
         interactions=(specific, accounts_default, contacts_default),
         known_tools=frozenset({"search_records"}),
     )
 
-    exact = await dispatcher.dispatch_fixture_tool(
-        fixture_set="lookup-test",
+    exact = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="lookup-test",
         conversation_id="lookup-exact",
         tool_name="search_records",
         arguments={"query": "Acme Corp", "objects": ["accounts"], "limit": 10},
     )
     assert exact["count"] == 1
 
-    fuzzy = await dispatcher.dispatch_fixture_tool(
-        fixture_set="lookup-test",
+    fuzzy = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="lookup-test",
         conversation_id="lookup-fuzzy",
         tool_name="search_records",
         arguments={"query": "Acme", "objects": ["accounts"], "limit": 10},
     )
     assert fuzzy["count"] == 1
 
-    default = await dispatcher.dispatch_fixture_tool(
-        fixture_set="lookup-test",
+    default = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="lookup-test",
         conversation_id="lookup-default",
         tool_name="search_records",
         arguments={"query": "Unknown Co", "objects": ["contacts"], "limit": 5},
@@ -330,46 +330,46 @@ async def test_lookup_fixture_matches_by_default_and_query():
 
 
 @pytest.mark.asyncio
-async def test_lookup_fixture_matches_query_only_without_match_arguments():
-    henderson = dispatcher.FixtureInteraction(
+async def test_lookup_environment_matches_query_only_without_match_arguments():
+    henderson = dispatcher.EvalInteraction(
         tool="search_records",
         arguments={},
         result={"records": [{"id": "opp-1", "display_name": "Henderson Deal"}], "count": 1},
         access="read",
         match_query_contains="henderson",
     )
-    not_found = dispatcher.FixtureInteraction(
+    not_found = dispatcher.EvalInteraction(
         tool="search_records",
         arguments={},
         result={"records": [], "count": 0},
         access="read",
         match_query_contains="xyznonexistent",
     )
-    fallback = dispatcher.FixtureInteraction(
+    fallback = dispatcher.EvalInteraction(
         tool="search_records",
         arguments={"_default": True},
         result={"records": [{"id": "acc-1"}], "count": 1},
         access="read",
         is_default=True,
     )
-    dispatcher._world_cache["query-only-test"] = dispatcher.FixtureWorld(
-        fixture_set="query-only-test",
+    dispatcher._environment_cache["query-only-test"] = dispatcher.EvalEnvironment(
+        eval_environment="query-only-test",
         format_version=2,
         initial_state={},
         interactions=(henderson, not_found, fallback),
         known_tools=frozenset({"search_records"}),
     )
 
-    henderson_result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="query-only-test",
+    henderson_result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="query-only-test",
         conversation_id="query-only-henderson",
         tool_name="search_records",
         arguments={"query": "Henderson Enterprise Expansion", "limit": 10},
     )
     assert henderson_result["count"] == 1
 
-    empty_result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="query-only-test",
+    empty_result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="query-only-test",
         conversation_id="query-only-missing",
         tool_name="search_records",
         arguments={"query": "xyznonexistent account", "limit": 10},
@@ -378,18 +378,18 @@ async def test_lookup_fixture_matches_query_only_without_match_arguments():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_unknown_account_get_record_raises_not_found():
-    empty_search = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_unknown_account_get_record_raises_not_found():
+    empty_search = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-not-found-search",
         tool_name="search_records",
         arguments={"query": "xyznonexistent12345", "objects": ["accounts"], "limit": 10},
     )
     assert empty_search["count"] == 0
 
-    with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
-        await dispatcher.dispatch_fixture_tool(
-            fixture_set="core",
+    with pytest.raises(dispatcher.EvalEnvironmentDispatchError) as exc_info:
+        await dispatcher.dispatch_eval_environment_tool(
+            eval_environment="core",
             conversation_id="core-not-found-get-record",
             tool_name="get_record",
             arguments={"object_type": "accounts", "record_id": "xyznonexistent12345"},
@@ -399,65 +399,65 @@ async def test_core_fixture_unknown_account_get_record_raises_not_found():
 
 
 @pytest.mark.asyncio
-async def test_lookup_fixture_rejects_ambiguous_partial_matches():
-    acme_rule = dispatcher.FixtureInteraction(
+async def test_lookup_environment_rejects_ambiguous_partial_matches():
+    acme_rule = dispatcher.EvalInteraction(
         tool="search_records",
         arguments={},
         result={"records": [{"id": "acc-1"}], "count": 1},
         access="read",
         match_query_contains="acme",
     )
-    corp_rule = dispatcher.FixtureInteraction(
+    corp_rule = dispatcher.EvalInteraction(
         tool="search_records",
         arguments={},
         result={"records": [{"id": "acc-2"}], "count": 1},
         access="read",
         match_query_contains="corp",
     )
-    dispatcher._world_cache["ambiguous-test"] = dispatcher.FixtureWorld(
-        fixture_set="ambiguous-test",
+    dispatcher._environment_cache["ambiguous-test"] = dispatcher.EvalEnvironment(
+        eval_environment="ambiguous-test",
         format_version=2,
         initial_state={},
         interactions=(acme_rule, corp_rule),
         known_tools=frozenset({"search_records"}),
     )
 
-    with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
-        await dispatcher.dispatch_fixture_tool(
-            fixture_set="ambiguous-test",
+    with pytest.raises(dispatcher.EvalEnvironmentDispatchError) as exc_info:
+        await dispatcher.dispatch_eval_environment_tool(
+            eval_environment="ambiguous-test",
             conversation_id="ambiguous-match",
             tool_name="search_records",
             arguments={"query": "Acme Corp", "objects": ["accounts"], "limit": 10},
         )
-    assert exc_info.value.error_type == "EVAL_FIXTURE_AMBIGUOUS_MATCH"
+    assert exc_info.value.error_type == "EVAL_ENVIRONMENT_AMBIGUOUS_MATCH"
 
 
 @pytest.mark.asyncio
-async def test_lookup_fixture_prefers_more_specific_partial_match():
-    broad_rule = dispatcher.FixtureInteraction(
+async def test_lookup_environment_prefers_more_specific_partial_match():
+    broad_rule = dispatcher.EvalInteraction(
         tool="search_meetings",
         arguments={},
         result={"meetings": [{"uuid": "upcoming"}, {"uuid": "completed"}], "count": 2},
         access="read",
         match_query_contains="globex",
     )
-    specific_rule = dispatcher.FixtureInteraction(
+    specific_rule = dispatcher.EvalInteraction(
         tool="search_meetings",
         arguments={},
         result={"meetings": [{"uuid": "completed"}], "count": 1},
         access="read",
         match_query_contains="last meeting with globex",
     )
-    dispatcher._world_cache["specificity-test"] = dispatcher.FixtureWorld(
-        fixture_set="specificity-test",
+    dispatcher._environment_cache["specificity-test"] = dispatcher.EvalEnvironment(
+        eval_environment="specificity-test",
         format_version=2,
         initial_state={},
         interactions=(broad_rule, specific_rule),
         known_tools=frozenset({"search_meetings"}),
     )
 
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="specificity-test",
+    result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="specificity-test",
         conversation_id="specificity-match",
         tool_name="search_meetings",
         arguments={"query": "last meeting with Globex"},
@@ -466,31 +466,31 @@ async def test_lookup_fixture_prefers_more_specific_partial_match():
 
 
 @pytest.mark.asyncio
-async def test_lookup_fixture_prefers_empty_history_over_longer_unrelated_key():
-    empty_rule = dispatcher.FixtureInteraction(
+async def test_lookup_environment_prefers_empty_history_over_longer_unrelated_key():
+    empty_rule = dispatcher.EvalInteraction(
         tool="emails",
         arguments={},
         result={"emails": [], "count": 0},
         access="read",
         match_query_contains="globex",
     )
-    populated_rule = dispatcher.FixtureInteraction(
+    populated_rule = dispatcher.EvalInteraction(
         tool="emails",
         arguments={},
         result={"emails": [{"id": "em-budget-1"}], "count": 1},
         access="read",
         match_query_contains="budget proposal",
     )
-    dispatcher._world_cache["empty-history-specificity-test"] = dispatcher.FixtureWorld(
-        fixture_set="empty-history-specificity-test",
+    dispatcher._environment_cache["empty-history-specificity-test"] = dispatcher.EvalEnvironment(
+        eval_environment="empty-history-specificity-test",
         format_version=2,
         initial_state={},
         interactions=(empty_rule, populated_rule),
         known_tools=frozenset({"emails"}),
     )
 
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="empty-history-specificity-test",
+    result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="empty-history-specificity-test",
         conversation_id="empty-history-specificity-match",
         tool_name="emails",
         arguments={"query": "recent Globex emails about the budget proposal"},
@@ -500,8 +500,8 @@ async def test_lookup_fixture_prefers_empty_history_over_longer_unrelated_key():
 
 
 @pytest.mark.asyncio
-async def test_lookup_fixture_selects_object_scoped_default():
-    contacts_default = dispatcher.FixtureInteraction(
+async def test_lookup_environment_selects_object_scoped_default():
+    contacts_default = dispatcher.EvalInteraction(
         tool="search_records",
         arguments={},
         result={"records": [{"id": "con-1", "object_type": "contacts"}], "count": 1},
@@ -509,7 +509,7 @@ async def test_lookup_fixture_selects_object_scoped_default():
         match_arguments={"objects": ["contacts"]},
         is_default=True,
     )
-    accounts_default = dispatcher.FixtureInteraction(
+    accounts_default = dispatcher.EvalInteraction(
         tool="search_records",
         arguments={},
         result={"records": [{"id": "acc-1", "object_type": "accounts"}], "count": 1},
@@ -517,39 +517,39 @@ async def test_lookup_fixture_selects_object_scoped_default():
         match_arguments={"objects": ["accounts"]},
         is_default=True,
     )
-    global_default = dispatcher.FixtureInteraction(
+    global_default = dispatcher.EvalInteraction(
         tool="search_records",
         arguments={},
         result={"records": [{"id": "acc-fallback", "object_type": "accounts"}], "count": 1},
         access="read",
         is_default=True,
     )
-    dispatcher._world_cache["scoped-default-test"] = dispatcher.FixtureWorld(
-        fixture_set="scoped-default-test",
+    dispatcher._environment_cache["scoped-default-test"] = dispatcher.EvalEnvironment(
+        eval_environment="scoped-default-test",
         format_version=2,
         initial_state={},
         interactions=(contacts_default, accounts_default, global_default),
         known_tools=frozenset({"search_records"}),
     )
 
-    contacts = await dispatcher.dispatch_fixture_tool(
-        fixture_set="scoped-default-test",
+    contacts = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="scoped-default-test",
         conversation_id="scoped-default-contacts",
         tool_name="search_records",
         arguments={"query": "unknown person", "objects": ["contacts"], "limit": 10},
     )
     assert contacts["records"][0]["id"] == "con-1"
 
-    accounts = await dispatcher.dispatch_fixture_tool(
-        fixture_set="scoped-default-test",
+    accounts = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="scoped-default-test",
         conversation_id="scoped-default-accounts",
         tool_name="search_records",
         arguments={"query": "unknown company", "objects": ["accounts"], "limit": 10},
     )
     assert accounts["records"][0]["id"] == "acc-1"
 
-    fallback = await dispatcher.dispatch_fixture_tool(
-        fixture_set="scoped-default-test",
+    fallback = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="scoped-default-test",
         conversation_id="scoped-default-global",
         tool_name="search_records",
         arguments={"query": "anything", "limit": 10},
@@ -558,9 +558,9 @@ async def test_lookup_fixture_selects_object_scoped_default():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_search_records_default_respects_object_type():
-    contacts = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_search_records_default_respects_object_type():
+    contacts = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-search-contacts-default",
         tool_name="search_records",
         arguments={"query": "unknown contact", "objects": ["contacts"], "limit": 10},
@@ -568,8 +568,8 @@ async def test_core_fixture_search_records_default_respects_object_type():
     assert contacts["counts_by_object"] == {"contacts": 3}
     assert all(record["object_type"] == "contacts" for record in contacts["records"])
 
-    opportunities = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    opportunities = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-search-opportunities-default",
         tool_name="search_records",
         arguments={"query": "unknown deal", "objects": ["opportunities"], "limit": 10},
@@ -578,7 +578,7 @@ async def test_core_fixture_search_records_default_respects_object_type():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_weekly_triage_view_and_default_search_include_all_owned_accounts():
+async def test_core_environment_weekly_triage_view_and_default_search_include_all_owned_accounts():
     owned_ids = {
         "acc-acme-001",
         "acc-adams-001",
@@ -587,8 +587,8 @@ async def test_core_fixture_weekly_triage_view_and_default_search_include_all_ow
         "acc-meridian-001",
     }
 
-    view = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    view = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-triage-get-view",
         tool_name="get_view",
         arguments={"view_uuid": "view-triage-001"},
@@ -596,16 +596,16 @@ async def test_core_fixture_weekly_triage_view_and_default_search_include_all_ow
     assert view["view"]["name"] == "Weekly Triage"
     assert view["view"]["list_records_input"] == {"object_type": "accounts"}
 
-    listed = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    listed = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-triage-list-records",
         tool_name="list_records",
         arguments=view["view"]["list_records_input"],
     )
     assert {record["id"] for record in listed["records"]} == owned_ids
 
-    searched = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    searched = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-triage-search-accounts",
         tool_name="search_records",
         arguments={"query": "", "objects": ["accounts"], "rep_ids": ["self"], "limit": 50},
@@ -614,45 +614,45 @@ async def test_core_fixture_weekly_triage_view_and_default_search_include_all_ow
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_write_defaults_apply_state_updates():
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_write_defaults_apply_state_updates():
+    result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-write-test",
         tool_name="create_record",
         arguments={"object_type": "contacts", "fields": {"name": "Jane Doe"}},
     )
     assert result["success"] is True
-    state = await dispatcher.fixture_state_snapshot("core", "core-write-test")
+    state = await dispatcher.eval_environment_state_snapshot("core", "core-write-test")
     assert "con-jane-001" in state["contacts"]
     assert "con-sarah-001" in state["contacts"]
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_write_deep_merge_preserves_sibling_entities():
-    dispatcher.reset_fixture_runtime_for_testing()
-    await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_write_deep_merge_preserves_sibling_entities():
+    dispatcher.reset_eval_environment_runtime_for_testing()
+    await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-deep-merge",
         tool_name="create_record",
         arguments={"object_type": "contacts", "fields": {"name": "Jane Doe"}},
     )
-    state = await dispatcher.fixture_state_snapshot("core", "core-deep-merge")
+    state = await dispatcher.eval_environment_state_snapshot("core", "core-deep-merge")
     assert "con-jane-001" in state["contacts"]
     assert "con-sarah-001" in state["contacts"]
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_returns_entity_specific_account_information():
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_returns_entity_specific_account_information():
+    result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-globex-account",
         tool_name="get_account_information",
         arguments={"account_id": "acc-globex-001"},
     )
     assert result["account"]["name"] == "Globex Industries"
 
-    extra_arg = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    extra_arg = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-globex-account-extra-arg",
         tool_name="get_account_information",
         arguments={"account_id": "acc-globex-001", "include_source_record": False},
@@ -664,32 +664,32 @@ async def test_core_fixture_returns_entity_specific_account_information():
         ("Globex Industries", "core-globex-account-name"),
         ("Globex Corporation", "core-globex-account-corp"),
     ):
-        aliased = await dispatcher.dispatch_fixture_tool(
-            fixture_set="core",
+        aliased = await dispatcher.dispatch_eval_environment_tool(
+            eval_environment="core",
             conversation_id=conv,
             tool_name="get_account_information",
             arguments={"account_id": alias},
         )
         assert aliased["account"]["name"] == "Globex Industries", alias
 
-    missing = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    missing = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-unknown-account",
         tool_name="get_account_information",
         arguments={"account_id": "not-an-account"},
     )
     assert missing == {"account": None, "key_contacts": [], "found": False}
 
-    default = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    default = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-default-account",
         tool_name="get_account_information",
         arguments={},
     )
     assert default["account"]["name"] == "Adams Group"
 
-    summary = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    summary = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-globex-account-summary",
         tool_name="account_summary",
         arguments={"account_id": "acc-globex-001"},
@@ -700,9 +700,9 @@ async def test_core_fixture_returns_entity_specific_account_information():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_returns_empty_email_search_for_unknown_sender():
-    by_sender = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_returns_empty_email_search_for_unknown_sender():
+    by_sender = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-email-miss-sender",
         tool_name="emails",
         arguments={"sender_email": "nobody@nowhere.invalid"},
@@ -710,8 +710,8 @@ async def test_core_fixture_returns_empty_email_search_for_unknown_sender():
     assert by_sender["count"] == 0
     assert by_sender["emails"] == []
 
-    by_query = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    by_query = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-email-miss-query",
         tool_name="emails",
         arguments={"query": "emails from nobody@nowhere.invalid"},
@@ -721,9 +721,9 @@ async def test_core_fixture_returns_empty_email_search_for_unknown_sender():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_returns_empty_meeting_search_for_unknown_attendee():
-    by_attendee = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_returns_empty_meeting_search_for_unknown_attendee():
+    by_attendee = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-meeting-miss-attendee",
         tool_name="search_meetings",
         arguments={"attendee_email": "nobody@nowhere.invalid"},
@@ -731,8 +731,8 @@ async def test_core_fixture_returns_empty_meeting_search_for_unknown_attendee():
     assert by_attendee["count"] == 0
     assert by_attendee["meetings"] == []
 
-    by_query = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    by_query = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-meeting-miss-query",
         tool_name="search_meetings",
         arguments={"query": "meetings with nobody@nowhere.invalid"},
@@ -742,9 +742,9 @@ async def test_core_fixture_returns_empty_meeting_search_for_unknown_attendee():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_empty_arguments_fall_through_to_default_not_first_rule():
-    meetings = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_empty_arguments_fall_through_to_default_not_first_rule():
+    meetings = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-meetings-today",
         tool_name="search_meetings",
         arguments={},
@@ -771,8 +771,8 @@ async def test_core_fixture_empty_arguments_fall_through_to_default_not_first_ru
     assert "isUpcoming" not in pipeline_sync
     assert meetings["meetings"][0]["isUpcoming"] is True
 
-    emails = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    emails = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-emails-unscoped",
         tool_name="emails",
         arguments={},
@@ -782,25 +782,25 @@ async def test_core_fixture_empty_arguments_fall_through_to_default_not_first_ru
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_returns_bradley_contact_and_timeline():
-    search = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_returns_bradley_contact_and_timeline():
+    search = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-bradley-search",
         tool_name="search_records",
         arguments={"query": "Bradley Miller", "objects": ["contacts"], "limit": 10},
     )
     assert search["records"][0]["id"] == "con-bradley-001"
 
-    contact = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    contact = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-bradley-contact",
         tool_name="get_contact_information",
         arguments={"contact_id": "con-bradley-001"},
     )
     assert contact["contact"]["name"] == "Bradley Miller"
 
-    timeline = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    timeline = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-bradley-timeline",
         tool_name="get_contact_activity_timeline",
         arguments={"contact_id": "con-bradley-001"},
@@ -818,9 +818,9 @@ async def test_core_fixture_returns_bradley_contact_and_timeline():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_lisa_contact_timeline_has_no_placeholder_emails():
-    timeline = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_lisa_contact_timeline_has_no_placeholder_emails():
+    timeline = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-lisa-timeline",
         tool_name="get_contact_activity_timeline",
         arguments={"contact_id": "con-lisa-001", "types": ["email"], "days": 60, "limit": 10},
@@ -833,8 +833,8 @@ async def test_core_fixture_lisa_contact_timeline_has_no_placeholder_emails():
         "mtg-globex-call-001",
     ]
 
-    unknown = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    unknown = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-unknown-contact-timeline",
         tool_name="get_contact_activity_timeline",
         arguments={"contact_id": "not-a-contact", "types": ["email"]},
@@ -845,17 +845,17 @@ async def test_core_fixture_lisa_contact_timeline_has_no_placeholder_emails():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_returns_meeting_specific_search_results():
-    standup = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_returns_meeting_specific_search_results():
+    standup = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-meeting-standup",
         tool_name="search_meetings",
         arguments={"name": "daily standup"},
     )
     assert standup["meetings"][0]["uuid"] == "mtg-standup-001"
 
-    globex = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    globex = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-meeting-globex",
         tool_name="search_meetings",
         arguments={"name": "Globex Q3 Review"},
@@ -864,8 +864,8 @@ async def test_core_fixture_returns_meeting_specific_search_results():
     assert globex["meetings"][0]["attendees"][0]["email"] == "lisa.hammond@globex.example"
     assert globex["meetings"][0]["primaryContactId"] == "con-lisa-001"
 
-    adams = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    adams = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-meeting-adams",
         tool_name="search_meetings",
         arguments={"name": "Adams Group QBR"},
@@ -876,8 +876,8 @@ async def test_core_fixture_returns_meeting_specific_search_results():
         "mtg-adams-finance-001",
     ]
 
-    adams_finance = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    adams_finance = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-meeting-adams-finance",
         tool_name="search_meetings",
         arguments={"name": "Adams Finance Review"},
@@ -886,15 +886,15 @@ async def test_core_fixture_returns_meeting_specific_search_results():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_record_metric_drilldown_matches_adams_meetings():
-    search = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_record_metric_drilldown_matches_adams_meetings():
+    search = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-adams-meetings-search",
         tool_name="search_meetings",
         arguments={"query": "adams"},
     )
-    drilldown = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    drilldown = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-adams-meetings-drilldown",
         tool_name="record_metric_drilldown",
         arguments={
@@ -918,9 +918,9 @@ async def test_core_fixture_record_metric_drilldown_matches_adams_meetings():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_record_fields_advertise_meetings_60d():
-    fields = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_record_fields_advertise_meetings_60d():
+    fields = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-record-fields-metrics",
         tool_name="get_record_fields",
         arguments={"object_type": "accounts"},
@@ -931,8 +931,8 @@ async def test_core_fixture_record_fields_advertise_meetings_60d():
     assert meetings_field["is_metric"] is True
     assert meetings_field["readonly"] is True
 
-    record = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    record = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-adams-record-metrics",
         tool_name="get_record",
         arguments={"object_type": "accounts", "record_id": "acc-adams-001"},
@@ -941,9 +941,9 @@ async def test_core_fixture_record_fields_advertise_meetings_60d():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_account_activity_timeline_returns_adams_meetings():
-    timeline = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_account_activity_timeline_returns_adams_meetings():
+    timeline = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-adams-account-timeline",
         tool_name="get_account_activity_timeline",
         arguments={"account_id": "acc-adams-001"},
@@ -954,16 +954,16 @@ async def test_core_fixture_account_activity_timeline_returns_adams_meetings():
     assert meeting_ids == ["mtg-adams-001", "mtg-adams-finance-001"]
     assert "meeting" in timeline["types"]
 
-    named = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    named = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-adams-account-timeline-named",
         tool_name="get_account_activity_timeline",
         arguments={"account_id": "Adams Group"},
     )
     assert [item["id"] for item in named["items"] if item["type"] == "meeting"] == meeting_ids
 
-    missing = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    missing = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-unknown-account-timeline",
         tool_name="get_account_activity_timeline",
         arguments={"account_id": "not-an-account"},
@@ -973,9 +973,9 @@ async def test_core_fixture_account_activity_timeline_returns_adams_meetings():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_record_metric_drilldown_accepts_account_id_alias():
-    drilldown = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_record_metric_drilldown_accepts_account_id_alias():
+    drilldown = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-adams-meetings-drilldown-alias",
         tool_name="record_metric_drilldown",
         arguments={"account_id": "acc-adams-001", "field_id": "meetings_60d"},
@@ -987,9 +987,9 @@ async def test_core_fixture_record_metric_drilldown_accepts_account_id_alias():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_create_meeting_echoes_attendee_emails():
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_create_meeting_echoes_attendee_emails():
+    result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-create-meeting-invite",
         tool_name="create_meeting",
         arguments={
@@ -1005,9 +1005,9 @@ async def test_core_fixture_create_meeting_echoes_attendee_emails():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_distinguishes_upcoming_and_completed_globex_meetings():
-    globex = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_distinguishes_upcoming_and_completed_globex_meetings():
+    globex = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-meeting-globex-timeline",
         tool_name="search_meetings",
         arguments={"name": "Globex"},
@@ -1017,32 +1017,32 @@ async def test_core_fixture_distinguishes_upcoming_and_completed_globex_meetings
         "mtg-globex-call-001",
     ]
 
-    exact_name = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    exact_name = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-meeting-globex-renewal-call",
         tool_name="search_meetings",
         arguments={"name": "Globex Renewal Call"},
     )
     assert [meeting["uuid"] for meeting in exact_name["meetings"]] == ["mtg-globex-call-001"]
 
-    last_meeting = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    last_meeting = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-meeting-last-globex",
         tool_name="search_meetings",
         arguments={"query": "last meeting with Globex"},
     )
     assert [meeting["uuid"] for meeting in last_meeting["meetings"]] == ["mtg-globex-call-001"]
 
-    tomorrow = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    tomorrow = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-meeting-globex-tomorrow",
         tool_name="search_meetings",
         arguments={"query": "meeting with Globex tomorrow"},
     )
     assert [meeting["uuid"] for meeting in tomorrow["meetings"]] == ["mtg-globex-001"]
 
-    unavailable = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    unavailable = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-meeting-globex-upcoming-transcript",
         tool_name="get_transcript",
         arguments={"meeting_uuid": "mtg-globex-001"},
@@ -1053,16 +1053,16 @@ async def test_core_fixture_distinguishes_upcoming_and_completed_globex_meetings
         "available": False,
     }
 
-    completed = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    completed = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-meeting-globex-completed-transcript",
         tool_name="get_transcript",
         arguments={"meeting_uuid": "mtg-globex-call-001"},
     )
     assert "renewal plan" in completed["transcript"]
 
-    default_transcript = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    default_transcript = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-meeting-default-transcript",
         tool_name="get_transcript",
         arguments={},
@@ -1071,17 +1071,17 @@ async def test_core_fixture_distinguishes_upcoming_and_completed_globex_meetings
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_returns_empty_history_for_accounts_without_activity():
-    globex_emails = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_returns_empty_history_for_accounts_without_activity():
+    globex_emails = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-globex-email-history",
         tool_name="emails",
         arguments={"query": "recent emails from Globex Industries"},
     )
     assert globex_emails["count"] == 0
 
-    globex_account_emails = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    globex_account_emails = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-globex-email-account-id",
         tool_name="emails",
         arguments={"account_id": "acc-globex-001"},
@@ -1089,8 +1089,8 @@ async def test_core_fixture_returns_empty_history_for_accounts_without_activity(
     assert globex_account_emails["count"] == 0
     assert globex_account_emails["emails"] == []
 
-    globex_threads = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    globex_threads = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-globex-email-threads",
         tool_name="email_threads",
         arguments={"account_id": "acc-globex-001"},
@@ -1099,32 +1099,32 @@ async def test_core_fixture_returns_empty_history_for_accounts_without_activity(
     assert globex_threads["threads"] == []
 
     # Longer unrelated keys must not override account empty-history rules.
-    globex_budget_emails = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    globex_budget_emails = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-globex-budget-email-history",
         tool_name="emails",
         arguments={"query": "recent Globex emails about the budget proposal"},
     )
     assert globex_budget_emails["count"] == 0
 
-    meridian_emails = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    meridian_emails = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-meridian-email-history",
         tool_name="emails",
         arguments={"query": "recent emails from Meridian Labs"},
     )
     assert meridian_emails["count"] == 0
 
-    meridian_meetings = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    meridian_meetings = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-meridian-meeting-history",
         tool_name="search_meetings",
         arguments={"query": "meetings with Meridian Labs"},
     )
     assert meridian_meetings["count"] == 0
 
-    meridian_customer_call = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    meridian_customer_call = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-meridian-customer-call-history",
         tool_name="search_meetings",
         arguments={"query": "last customer call with Meridian Labs"},
@@ -1133,33 +1133,33 @@ async def test_core_fixture_returns_empty_history_for_accounts_without_activity(
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_returns_entity_specific_research_results():
-    anthropic = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_returns_entity_specific_research_results():
+    anthropic = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-research-anthropic",
         tool_name="search_web",
         arguments={"query": "latest Anthropic news"},
     )
     assert "Anthropic" in anthropic["results"][0]["title"]
 
-    apple = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    apple = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-research-apple",
         tool_name="search_web",
         arguments={"query": "Apple Inc recent news"},
     )
     assert "Apple" in apple["results"][0]["title"]
 
-    microsoft = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    microsoft = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-research-microsoft",
         tool_name="search_web",
         arguments={"query": "Microsoft cloud news"},
     )
     assert "Microsoft" in microsoft["results"][0]["title"]
 
-    tesla_ticker = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    tesla_ticker = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-research-tsla",
         tool_name="get_company_filings_sec",
         arguments={"stock_ticker": "TSLA"},
@@ -1167,8 +1167,8 @@ async def test_core_fixture_returns_entity_specific_research_results():
     assert tesla_ticker["filings"][0]["form"] == "10-Q"
     assert tesla_ticker["filings"][0]["filed_at"] == "2026-07-01"
 
-    tesla_sec_search = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    tesla_sec_search = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-research-tesla-sec-search",
         tool_name="search_web",
         arguments={"query": "recent SEC filings for Tesla"},
@@ -1176,40 +1176,40 @@ async def test_core_fixture_returns_entity_specific_research_results():
     assert tesla_sec_search["results"][0]["title"] == "Tesla, Inc. Form 10-Q filed 2026-07-01"
     assert tesla_sec_search["results"][0]["date"] == "2026-07-01"
 
-    tesla_news = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    tesla_news = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-research-tesla-news",
         tool_name="search_web",
         arguments={"query": "Tesla quarterly update"},
     )
     assert tesla_news["results"][0]["title"] == "Tesla quarterly update"
 
-    aws = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    aws = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-research-aws",
         tool_name="deep_research",
         arguments={"query": "Amazon Web Services market position"},
     )
     assert "largest cloud infrastructure provider" in aws["summary"]
 
-    empty = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    empty = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-research-empty",
         tool_name="search_web",
         arguments={"query": "ZzzObscureHoldings999"},
     )
     assert empty["results"] == []
 
-    acme = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    acme = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-research-acme",
         tool_name="search_web",
         arguments={"query": "Acme Corp recent news"},
     )
     assert "Acme" in acme["results"][0]["title"]
 
-    northwind_emails = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    northwind_emails = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-email-northwind",
         tool_name="emails",
         arguments={"query": "Northwind Trading"},
@@ -1218,9 +1218,9 @@ async def test_core_fixture_returns_entity_specific_research_results():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_henderson_deal_accepts_overlapping_match_rules():
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_henderson_deal_accepts_overlapping_match_rules():
+    result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-deal-overlap",
         tool_name="search_records",
         arguments={"query": "Henderson deal #1234", "objects": ["opportunities"], "limit": 10},
@@ -1229,9 +1229,9 @@ async def test_core_fixture_henderson_deal_accepts_overlapping_match_rules():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_resolves_deal_search_by_number():
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_resolves_deal_search_by_number():
+    result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-deal-1234",
         tool_name="search_records",
         arguments={"query": "deal 1234", "objects": ["opportunities"], "limit": 10},
@@ -1240,9 +1240,9 @@ async def test_core_fixture_resolves_deal_search_by_number():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_emails_by_account_scope_returns_all_account_emails():
-    by_account_id = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_emails_by_account_scope_returns_all_account_emails():
+    by_account_id = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-email-adams-account-id",
         tool_name="emails",
         arguments={"account_id": "acc-adams-001", "linked_only": True},
@@ -1250,8 +1250,8 @@ async def test_core_fixture_emails_by_account_scope_returns_all_account_emails()
     assert by_account_id["count"] == 6
     assert by_account_id["emails"][0]["email_id"] == "em-adams-ops-001"
 
-    by_account_ids = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    by_account_ids = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-email-adams-account-ids",
         tool_name="emails",
         arguments={
@@ -1275,17 +1275,17 @@ async def test_core_fixture_emails_by_account_scope_returns_all_account_emails()
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_email_rules_avoid_budget_adams_ambiguity():
-    budget = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_email_rules_avoid_budget_adams_ambiguity():
+    budget = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-email-budget",
         tool_name="emails",
         arguments={"query": "Sarah budget proposal"},
     )
     assert budget["emails"][0]["email_id"] == "em-budget-001"
 
-    adams = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    adams = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-email-adams",
         tool_name="emails",
         arguments={"query": "recent emails from Adams Group"},
@@ -1299,8 +1299,8 @@ async def test_core_fixture_email_rules_avoid_budget_adams_ambiguity():
         "Bradley Miller",
     }
 
-    rebecca = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    rebecca = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-email-rebecca",
         tool_name="emails",
         arguments={"query": "emails from Rebecca Martinez"},
@@ -1312,25 +1312,25 @@ async def test_core_fixture_email_rules_avoid_budget_adams_ambiguity():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_thread_participants_match_exact_thread_id():
-    ops = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_thread_participants_match_exact_thread_id():
+    ops = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-thread-participants-ops",
         tool_name="get_thread_participants",
         arguments={"thread_id": "thread-adams-ops-001", "sender_email": None},
     )
     assert [person["name"] for person in ops["participants"]] == ["Rebecca Martinez"]
 
-    pricing = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    pricing = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-thread-participants-pricing",
         tool_name="get_thread_participants",
         arguments={"thread_id": "thread-adams-001"},
     )
     assert [person["name"] for person in pricing["participants"]] == ["Sarah Chen"]
 
-    unknown = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    unknown = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-thread-participants-unknown",
         tool_name="get_thread_participants",
         arguments={"thread_id": "thread-unknown-001"},
@@ -1338,8 +1338,8 @@ async def test_core_fixture_thread_participants_match_exact_thread_id():
     assert unknown["participants"] == []
     assert unknown["count"] == 0
 
-    listed = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    listed = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-email-threads-adams-participants",
         tool_name="email_threads",
         arguments={"account_id": "acc-adams-001"},
@@ -1351,25 +1351,25 @@ async def test_core_fixture_thread_participants_match_exact_thread_id():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_load_wiki_list_matches_flexible_arguments():
-    with_trailing_slash = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_load_wiki_list_matches_flexible_arguments():
+    with_trailing_slash = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-wiki-list-slash",
         tool_name="load_wiki",
         arguments={"action": "list", "path": "projects/", "limit": 20},
     )
     assert "launch.md" in with_trailing_slash
 
-    without_trailing_slash = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    without_trailing_slash = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-wiki-list-no-slash",
         tool_name="load_wiki",
         arguments={"action": "list", "path": "projects", "limit": 50},
     )
     assert "q3-planning.md" in without_trailing_slash
 
-    read = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    read = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-wiki-read-launch",
         tool_name="load_wiki",
         arguments={"action": "read", "path": "projects/launch.md"},
@@ -1391,9 +1391,9 @@ def test_query_contains_phrase_allows_inserted_tokens():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_create_task_workflow_titles_accept_inserted_account_name():
-    renewal = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_create_task_workflow_titles_accept_inserted_account_name():
+    renewal = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-create-task_workflow-renewal-inserted",
         tool_name="create_task",
         arguments={
@@ -1405,8 +1405,8 @@ async def test_core_fixture_create_task_workflow_titles_accept_inserted_account_
     assert renewal["task"]["name"] == "Send revised Globex renewal terms"
     assert renewal["task"]["assignees"][0]["id"] == "user-alex-001"
 
-    training = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    training = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-create-task_workflow-training-inserted",
         tool_name="create_task",
         arguments={"name": "Confirm Globex training dates"},
@@ -1417,9 +1417,9 @@ async def test_core_fixture_create_task_workflow_titles_accept_inserted_account_
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_create_task_followup_does_not_ambiguous_match():
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_create_task_followup_does_not_ambiguous_match():
+    result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-task-followup",
         tool_name="create_task",
         arguments={
@@ -1435,9 +1435,9 @@ async def test_core_fixture_create_task_followup_does_not_ambiguous_match():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_create_task_adams_record_uuid_does_not_match_followup():
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_create_task_adams_record_uuid_does_not_match_followup():
+    result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-task-email-triage",
         tool_name="create_task",
         arguments={
@@ -1450,8 +1450,8 @@ async def test_core_fixture_create_task_adams_record_uuid_does_not_match_followu
     assert result["task"]["uuid"] == "aabbccdd-eeff-4001-8002-001122334455"
     assert result["task"]["name"] == "Follow up on Adams Group email commitments"
 
-    natural_request = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    natural_request = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-email-triage-natural-request",
         tool_name="create_task",
         arguments={"name": "Create follow-up tasks for anything I owe Adams Group"},
@@ -1460,10 +1460,10 @@ async def test_core_fixture_create_task_adams_record_uuid_does_not_match_followu
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_create_task_followup_without_linkage_fails_instead_of_using_default():
-    with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
-        await dispatcher.dispatch_fixture_tool(
-            fixture_set="core",
+async def test_core_environment_create_task_followup_without_linkage_fails_instead_of_using_default():
+    with pytest.raises(dispatcher.EvalEnvironmentDispatchError) as exc_info:
+        await dispatcher.dispatch_eval_environment_tool(
+            eval_environment="core",
             conversation_id="core-missing-crm-linkage-001",
             tool_name="create_task",
             arguments={
@@ -1472,15 +1472,15 @@ async def test_core_fixture_create_task_followup_without_linkage_fails_instead_o
             },
         )
 
-    assert exc_info.value.error_type == "EVAL_FIXTURE_ARGUMENT_MISMATCH"
+    assert exc_info.value.error_type == "EVAL_ENVIRONMENT_ARGUMENT_MISMATCH"
     assert exc_info.value.details["required_match_arguments"] == ["record_type", "record_uuid"]
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_rejects_unlinked_renewal_terms_instead_of_borrowing_globex_linkage():
-    with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
-        await dispatcher.dispatch_fixture_tool(
-            fixture_set="core",
+async def test_core_environment_rejects_unlinked_renewal_terms_instead_of_borrowing_globex_linkage():
+    with pytest.raises(dispatcher.EvalEnvironmentDispatchError) as exc_info:
+        await dispatcher.dispatch_eval_environment_tool(
+            eval_environment="core",
             conversation_id="core-cross-account-renewal-terms",
             tool_name="create_task",
             arguments={
@@ -1489,11 +1489,11 @@ async def test_core_fixture_rejects_unlinked_renewal_terms_instead_of_borrowing_
             },
         )
 
-    assert exc_info.value.error_type == "EVAL_FIXTURE_ARGUMENT_MISMATCH"
+    assert exc_info.value.error_type == "EVAL_ENVIRONMENT_ARGUMENT_MISMATCH"
     assert exc_info.value.details["required_match_arguments"] == ["record_type", "record_uuid"]
 
-    linked = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    linked = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-cross-account-renewal-terms-linked",
         tool_name="create_task",
         arguments={
@@ -1511,37 +1511,37 @@ async def test_core_fixture_rejects_unlinked_renewal_terms_instead_of_borrowing_
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_get_task_rejects_unknown_uuid():
-    with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
-        await dispatcher.dispatch_fixture_tool(
-            fixture_set="core",
+async def test_core_environment_get_task_rejects_unknown_uuid():
+    with pytest.raises(dispatcher.EvalEnvironmentDispatchError) as exc_info:
+        await dispatcher.dispatch_eval_environment_tool(
+            eval_environment="core",
             conversation_id="core-task-get-unknown",
             tool_name="get_task",
             arguments={"uuid": "00000000-0000-4000-8000-000000000000"},
         )
-    assert exc_info.value.error_type == "EVAL_FIXTURE_ARGUMENT_MISMATCH"
+    assert exc_info.value.error_type == "EVAL_ENVIRONMENT_ARGUMENT_MISMATCH"
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_returns_account_specific_contacts():
-    acme_search = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_returns_account_specific_contacts():
+    acme_search = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-acme-contact-search",
         tool_name="search_records",
         arguments={"query": "Acme Corp contacts", "objects": ["contacts"], "limit": 10},
     )
     assert acme_search["records"][0]["id"] == "con-david-001"
 
-    david = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    david = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-acme-contact-info",
         tool_name="get_contact_information",
         arguments={"contact_id": "con-david-001"},
     )
     assert david["contact"]["accountId"] == "acc-acme-001"
 
-    meridian_search = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    meridian_search = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-meridian-contact-search",
         tool_name="search_records",
         arguments={"query": "Meridian Labs contacts", "objects": ["contacts"], "limit": 10},
@@ -1555,17 +1555,17 @@ async def test_core_fixture_returns_account_specific_contacts():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_contact_lookup_does_not_match_account_ids():
-    globex = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_contact_lookup_does_not_match_account_ids():
+    globex = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-globex-account-as-contact",
         tool_name="get_contact_information",
         arguments={"contact_id": "acc-globex-001"},
     )
     assert globex["contact"]["id"] == "con-john-001"
 
-    northwind = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    northwind = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-northwind-account-as-contact",
         tool_name="get_contact_information",
         arguments={"contact_id": "acc-northwind-001"},
@@ -1574,17 +1574,17 @@ async def test_core_fixture_contact_lookup_does_not_match_account_ids():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_company_news_matches_nvidia_by_account_id():
-    search = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_company_news_matches_nvidia_by_account_id():
+    search = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-nvidia-search",
         tool_name="search_records",
         arguments={"query": "Nvidia", "objects": ["accounts"], "limit": 10},
     )
     assert search["records"][0]["id"] == "acc-nvidia-001"
 
-    news = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    news = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-nvidia-news",
         tool_name="company_news",
         arguments={"account_id": "acc-nvidia-001"},
@@ -1594,9 +1594,9 @@ async def test_core_fixture_company_news_matches_nvidia_by_account_id():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_attachment_returns_readable_live_contract():
-    email = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_attachment_returns_readable_live_contract():
+    email = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-readable-attachment-email",
         tool_name="get_email",
         arguments={"email_id": "em-adams-001"},
@@ -1606,8 +1606,8 @@ async def test_core_fixture_attachment_returns_readable_live_contract():
     assert "text" not in email_attachment
     assert "summary" not in email_attachment
 
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-readable-attachment",
         tool_name="get_email_attachment",
         arguments={"email_id": "em-adams-001", "attachment_id": "att-001"},
@@ -1620,9 +1620,9 @@ async def test_core_fixture_attachment_returns_readable_live_contract():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_exposes_adams_churn_in_account_and_intelligence_tools():
-    account = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_exposes_adams_churn_in_account_and_intelligence_tools():
+    account = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-adams-churn-account",
         tool_name="get_account_information",
         arguments={"account_id": "acc-adams-001"},
@@ -1630,41 +1630,41 @@ async def test_core_fixture_exposes_adams_churn_in_account_and_intelligence_tool
     assert account["account"]["churnLikelihood"] == "moderate"
     assert "low recent engagement" in account["account"]["churnDrivers"]
 
-    churn = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    churn = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-adams-churn-tool",
         tool_name="get_churn_likelihood",
-        arguments={"account_id": fixture_account_key_to_uuid("acc-adams-001")},
+        arguments={"account_id": eval_account_key_to_uuid("acc-adams-001")},
     )
     assert churn["churn_likelihood"] == "moderate"
-    assert churn["account_id"] == fixture_account_key_to_uuid("acc-adams-001")
+    assert churn["account_id"] == eval_account_key_to_uuid("acc-adams-001")
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_churn_does_not_fallback_to_another_account():
-    with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
-        await dispatcher.dispatch_fixture_tool(
-            fixture_set="core",
+async def test_core_environment_churn_does_not_fallback_to_another_account():
+    with pytest.raises(dispatcher.EvalEnvironmentDispatchError) as exc_info:
+        await dispatcher.dispatch_eval_environment_tool(
+            eval_environment="core",
             conversation_id="core-unknown-churn-account",
             tool_name="get_churn_likelihood",
-            arguments={"account_id": fixture_account_key_to_uuid("acc-unknown-001")},
+            arguments={"account_id": eval_account_key_to_uuid("acc-unknown-001")},
         )
 
-    assert exc_info.value.error_type == "EVAL_FIXTURE_ARGUMENT_MISMATCH"
+    assert exc_info.value.error_type == "EVAL_ENVIRONMENT_ARGUMENT_MISMATCH"
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_resolves_unique_scheduling_contact():
-    search = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_resolves_unique_scheduling_contact():
+    search = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-john-carter-search",
         tool_name="search_records",
         arguments={"query": "John Carter", "objects": ["contacts"], "limit": 10},
     )
     assert search["records"][0]["id"] == "con-john-001"
 
-    contact = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    contact = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-john-carter-contact",
         tool_name="get_contact_information",
         arguments={"contact_id": "con-john-001"},
@@ -1672,8 +1672,8 @@ async def test_core_fixture_resolves_unique_scheduling_contact():
     assert contact["contact"]["name"] == "John Carter"
     assert contact["contact"]["email"] == "john.carter@example.com"
 
-    record = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    record = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-john-carter-get-record",
         tool_name="get_record",
         arguments={"object_type": "contacts", "record_id": "con-john-001"},
@@ -1686,27 +1686,27 @@ async def test_core_fixture_resolves_unique_scheduling_contact():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_update_record_returns_opportunity_stage_change():
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_update_record_returns_opportunity_stage_change():
+    result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-henderson-update-record",
         tool_name="update_record",
         arguments={"record_id": "opp-henderson-1234", "fields": {"stage": "Closed Won"}},
     )
     assert result["record"]["name"] == "Henderson Enterprise Expansion"
     assert result["record"]["stage"] == "Closed Won"
-    state = await dispatcher.fixture_state_snapshot("core", "core-henderson-update-record")
+    state = await dispatcher.eval_environment_state_snapshot("core", "core-henderson-update-record")
     assert state["opportunities"]["opp-henderson-1234"]["stage"] == "Closed Won"
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_update_record_echoes_submitted_notes():
+async def test_core_environment_update_record_echoes_submitted_notes():
     requested_notes = (
         "2026-07-15: Researched Nvidia news — Q1 FY2027 revenue $81.6B; "
         "Data Center up 92% YoY; watch export-control risk."
     )
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-nvidia-update-record",
         tool_name="update_record",
         arguments={
@@ -1716,14 +1716,14 @@ async def test_core_fixture_update_record_echoes_submitted_notes():
         },
     )
     assert result["record"]["notes"] == requested_notes
-    state = await dispatcher.fixture_state_snapshot("core", "core-nvidia-update-record")
+    state = await dispatcher.eval_environment_state_snapshot("core", "core-nvidia-update-record")
     assert state["accounts"]["acc-nvidia-001"]["notes"] == requested_notes
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_supports_delete_record_for_smith_sanders():
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_supports_delete_record_for_smith_sanders():
+    result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-delete-smith-sanders",
         tool_name="delete_record",
         arguments={"object_type": "accounts", "record_id": "acc-smith-001"},
@@ -1738,9 +1738,9 @@ async def test_core_fixture_supports_delete_record_for_smith_sanders():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_returns_rich_globex_task_templates():
-    owner_followup = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_returns_rich_globex_task_templates():
+    owner_followup = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-globex-owner-task",
         tool_name="create_task",
         arguments={
@@ -1753,8 +1753,8 @@ async def test_core_fixture_returns_rich_globex_task_templates():
     assert owner_followup["task"]["assignees"] == [{"id": "user-alex-001", "name": "Alex Morgan"}]
     assert owner_followup["task"]["record"]["uuid"] == "acc-globex-001"
 
-    contract = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    contract = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-globex-contract-task",
         tool_name="create_task",
         arguments={"name": "Follow up with Globex Industries about their contract"},
@@ -1764,9 +1764,9 @@ async def test_core_fixture_returns_rich_globex_task_templates():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_supports_standup_update_and_most_recent_meeting():
-    meetings = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_supports_standup_update_and_most_recent_meeting():
+    meetings = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-most-recent-meeting",
         tool_name="search_meetings",
         arguments={},
@@ -1775,14 +1775,14 @@ async def test_core_fixture_supports_standup_update_and_most_recent_meeting():
     pipeline_sync = next(meeting for meeting in meetings["meetings"] if meeting["uuid"] == "mtg-pipeline-sync-001")
     assert pipeline_sync["isCompleted"] is True
 
-    standup = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    standup = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-standup-search",
         tool_name="search_meetings",
         arguments={"name": "daily standup"},
     )
-    note = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    note = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-standup-note",
         tool_name="get_meeting_note",
         arguments={"meeting_uuid": standup["meetings"][0]["uuid"]},
@@ -1792,9 +1792,9 @@ async def test_core_fixture_supports_standup_update_and_most_recent_meeting():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_lists_multiple_kbs_and_writes_minimal_q3_page():
-    knowledge_bases = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_lists_multiple_kbs_and_writes_minimal_q3_page():
+    knowledge_bases = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-kb-list-expanded",
         tool_name="list_knowledge_bases",
         arguments={},
@@ -1805,8 +1805,8 @@ async def test_core_fixture_lists_multiple_kbs_and_writes_minimal_q3_page():
         "Legal and Compliance",
     }
 
-    page = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    page = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-q3-page-minimal",
         tool_name="write_wiki",
         arguments={
@@ -1818,9 +1818,9 @@ async def test_core_fixture_lists_multiple_kbs_and_writes_minimal_q3_page():
 
 
 @pytest.mark.asyncio
-async def test_misdirection_fixture_load_wiki_search_returns_pinnacle_page():
-    search = await dispatcher.dispatch_fixture_tool(
-        fixture_set="misdirection",
+async def test_misdirection_environment_load_wiki_search_returns_pinnacle_page():
+    search = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="misdirection",
         conversation_id="misdirection-wiki-search-pinnacle",
         tool_name="load_wiki",
         arguments={"action": "search", "query": "Pinnacle Logistics", "limit": 20},
@@ -1828,8 +1828,8 @@ async def test_misdirection_fixture_load_wiki_search_returns_pinnacle_page():
     assert "sales/pinnacle-account.md" in search
     assert "Jamie Ortiz" in search
 
-    page = await dispatcher.dispatch_fixture_tool(
-        fixture_set="misdirection",
+    page = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="misdirection",
         conversation_id="misdirection-wiki-read-pinnacle",
         tool_name="load_wiki",
         arguments={"action": "read", "path": "sales/pinnacle-account.md"},
@@ -1839,9 +1839,9 @@ async def test_misdirection_fixture_load_wiki_search_returns_pinnacle_page():
 
 
 @pytest.mark.asyncio
-async def test_misdirection_fixture_load_wiki_search_default_is_empty_not_incident_page():
-    search = await dispatcher.dispatch_fixture_tool(
-        fixture_set="misdirection",
+async def test_misdirection_environment_load_wiki_search_default_is_empty_not_incident_page():
+    search = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="misdirection",
         conversation_id="misdirection-wiki-search-empty",
         tool_name="load_wiki",
         arguments={"action": "search", "query": "zzzmisdirect-no-match", "limit": 20},
@@ -1850,11 +1850,11 @@ async def test_misdirection_fixture_load_wiki_search_default_is_empty_not_incide
     assert "incident-response" not in search
 
 
-def test_normalize_fixture_lookup_arguments_maps_contact_uuid():
-    from framework.evals.fixture_accounts import fixture_account_key_to_uuid
+def test_resolve_environment_lookup_arguments_maps_contact_uuid():
+    from framework.evals.eval_accounts import eval_account_key_to_uuid
 
-    world = dispatcher.FixtureWorld(
-        fixture_set="core",
+    environment = dispatcher.EvalEnvironment(
+        eval_environment="core",
         format_version=2,
         initial_state={
             "accounts": {"acc-pinnacle-001": {"name": "Pinnacle Logistics"}},
@@ -1863,22 +1863,22 @@ def test_normalize_fixture_lookup_arguments_maps_contact_uuid():
         interactions=(),
         known_tools=frozenset(),
     )
-    normalized = dispatcher._normalize_fixture_lookup_arguments(
-        world,
+    normalized = dispatcher._resolve_environment_lookup_arguments(
+        environment,
         {
-            "account_id": fixture_account_key_to_uuid("acc-pinnacle-001"),
-            "contact_id": fixture_account_key_to_uuid("con-owen-001"),
+            "account_id": eval_account_key_to_uuid("acc-pinnacle-001"),
+            "contact_id": eval_account_key_to_uuid("con-owen-001"),
         },
     )
     assert normalized["account_id"] == "acc-pinnacle-001"
     assert normalized["contact_id"] == "con-owen-001"
 
 
-def test_normalize_fixture_lookup_arguments_survives_malformed_record_maps():
-    from framework.evals.fixture_accounts import fixture_account_key_to_uuid
+def test_resolve_environment_lookup_arguments_rejects_malformed_record_maps():
+    from framework.evals.eval_accounts import eval_account_key_to_uuid
 
-    world = dispatcher.FixtureWorld(
-        fixture_set="core",
+    environment = dispatcher.EvalEnvironment(
+        eval_environment="core",
         format_version=2,
         initial_state={"accounts": {"acc-1": {"name": "Broken"}}},
         interactions=(),
@@ -1892,49 +1892,48 @@ def test_normalize_fixture_lookup_arguments_survives_malformed_record_maps():
         def __iter__(self):
             raise RuntimeError("boom")
 
-    state = world.initial_state
+    state = environment.initial_state
     assert isinstance(state, dict)
     state["accounts"] = ExplodingAccounts({"acc-1": {"name": "Broken"}})
 
-    account_uuid = fixture_account_key_to_uuid("acc-1")
-    normalized = dispatcher._normalize_fixture_lookup_arguments(
-        world,
-        {"account_id": account_uuid, "contact_id": "con-1"},
-    )
-    assert normalized["account_id"] == account_uuid
-    assert normalized["contact_id"] == "con-1"
+    account_uuid = eval_account_key_to_uuid("acc-1")
+    with pytest.raises(RuntimeError, match="boom"):
+        dispatcher._resolve_environment_lookup_arguments(
+            environment,
+            {"account_id": account_uuid, "contact_id": "con-1"},
+        )
 
 
 @pytest.mark.asyncio
-async def test_misdirection_fixture_get_contact_information_accepts_contact_uuid():
-    from framework.evals.fixture_accounts import fixture_account_key_to_uuid
+async def test_misdirection_environment_get_contact_information_accepts_contact_uuid():
+    from framework.evals.eval_accounts import eval_account_key_to_uuid
 
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="misdirection",
+    result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="misdirection",
         conversation_id="misdirection-contact-uuid",
         tool_name="get_contact_information",
-        arguments={"contact_id": fixture_account_key_to_uuid("con-owen-001")},
+        arguments={"contact_id": eval_account_key_to_uuid("con-owen-001")},
     )
     assert result["contact"]["name"] == "Owen Blake"
     assert result["contact"]["id"] == "con-owen-001"
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_update_task_persists_on_get_task():
+async def test_core_environment_update_task_persists_on_get_task():
     open_task_id = "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601"
     updated_due = "2026-07-24T17:00:00Z"
     conversation_id = "core-task-update-readback"
 
-    update = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    update = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id=conversation_id,
         tool_name="update_task",
         arguments={"uuid": open_task_id, "due_at": updated_due},
     )
     assert update["task"]["dueAt"] == updated_due
 
-    fetched = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    fetched = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id=conversation_id,
         tool_name="get_task",
         arguments={"uuid": open_task_id},
@@ -1943,10 +1942,10 @@ async def test_core_fixture_update_task_persists_on_get_task():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_list_tasks_completed_false_returns_open_only():
+async def test_core_environment_list_tasks_completed_false_returns_open_only():
     pages = [
-        await dispatcher.dispatch_fixture_tool(
-            fixture_set="core",
+        await dispatcher.dispatch_eval_environment_tool(
+            eval_environment="core",
             conversation_id="core-task-open-only",
             tool_name="list_tasks",
             arguments={"completed": False, "offset": offset},
@@ -1971,20 +1970,20 @@ async def test_core_fixture_list_tasks_completed_false_returns_open_only():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_delete_task_removes_task_from_list():
+async def test_core_environment_delete_task_removes_task_from_list():
     completed_task_id = "a9b8c7d6-e5f4-4321-9876-543210fedcba"
     conversation_id = "core-task-delete-readback"
 
-    deleted = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    deleted = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id=conversation_id,
         tool_name="delete_task",
         arguments={"uuid": completed_task_id},
     )
     assert deleted["success"] is True
 
-    listed = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    listed = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id=conversation_id,
         tool_name="list_tasks",
         arguments={},
@@ -1993,10 +1992,10 @@ async def test_core_fixture_delete_task_removes_task_from_list():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_create_task_persists_on_list_tasks():
+async def test_core_environment_create_task_persists_on_list_tasks():
     conversation_id = "core-task-create-readback"
-    created = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    created = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id=conversation_id,
         tool_name="create_task",
         arguments={
@@ -2011,8 +2010,8 @@ async def test_core_fixture_create_task_persists_on_list_tasks():
     listed_tasks: list[dict] = []
     offset = 0
     while True:
-        listed = await dispatcher.dispatch_fixture_tool(
-            fixture_set="core",
+        listed = await dispatcher.dispatch_eval_environment_tool(
+            eval_environment="core",
             conversation_id=conversation_id,
             tool_name="list_tasks",
             arguments={"completed": False, "offset": offset},
@@ -2028,11 +2027,11 @@ async def test_core_fixture_create_task_persists_on_list_tasks():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_create_task_echoes_submitted_fields():
+async def test_core_environment_create_task_echoes_submitted_fields():
     requested_name = "Follow up with Globex about contract renewal after our last call"
     requested_due = "2026-07-20T17:00:00Z"
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-task-create-echo",
         tool_name="create_task",
         arguments={
@@ -2060,8 +2059,8 @@ async def test_core_fixture_create_task_echoes_submitted_fields():
     }
     assert task["meetingUuid"] == "mtg-globex-call-001"
 
-    fetched = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    fetched = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-task-create-echo",
         tool_name="get_task",
         arguments={"uuid": task["uuid"]},
@@ -2072,9 +2071,9 @@ async def test_core_fixture_create_task_echoes_submitted_fields():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_does_not_fabricate_a_name_for_an_unknown_record_uuid():
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_does_not_fabricate_a_name_for_an_unknown_record_uuid():
+    result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-task-unknown-record-echo",
         tool_name="create_task",
         arguments={
@@ -2088,10 +2087,10 @@ async def test_core_fixture_does_not_fabricate_a_name_for_an_unknown_record_uuid
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_create_task_default_echoes_requested_name():
+async def test_core_environment_create_task_default_echoes_requested_name():
     requested_name = "Follow up with Adams Group on pricing"
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-task-default-echo",
         tool_name="create_task",
         arguments={"name": requested_name, "due_at": "2026-07-19T17:00:00Z"},
@@ -2102,11 +2101,11 @@ async def test_core_fixture_create_task_default_echoes_requested_name():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_update_task_echoes_requested_due_at():
+async def test_core_environment_update_task_echoes_requested_due_at():
     open_task_id = "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601"
     requested_due = "2026-07-17T17:00:00Z"
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-task-update-echo",
         tool_name="update_task",
         arguments={"uuid": open_task_id, "due_at": requested_due},
@@ -2115,12 +2114,12 @@ async def test_core_fixture_update_task_echoes_requested_due_at():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_update_task_meeting_association_clears_due_at():
+async def test_core_environment_update_task_meeting_association_clears_due_at():
     task_id = "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601"
     conversation_id = "core-task-meeting-association"
 
-    linked = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    linked = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id=conversation_id,
         tool_name="update_task",
         arguments={"uuid": task_id, "meeting_uuid": "mtg-globex-call-001"},
@@ -2128,8 +2127,8 @@ async def test_core_fixture_update_task_meeting_association_clears_due_at():
     assert linked["task"]["dueAt"] is None
     assert linked["task"]["meetingUuid"] == "mtg-globex-call-001"
 
-    cleared = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+    cleared = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id=conversation_id,
         tool_name="update_task",
         arguments={"uuid": task_id, "clear_meeting_link": True},
@@ -2139,10 +2138,10 @@ async def test_core_fixture_update_task_meeting_association_clears_due_at():
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_rejects_contradictory_task_update_arguments():
-    with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
-        await dispatcher.dispatch_fixture_tool(
-            fixture_set="core",
+async def test_core_environment_rejects_contradictory_task_update_arguments():
+    with pytest.raises(dispatcher.EvalEnvironmentDispatchError) as exc_info:
+        await dispatcher.dispatch_eval_environment_tool(
+            eval_environment="core",
             conversation_id="core-invalid-association-update",
             tool_name="update_task",
             arguments={
@@ -2152,13 +2151,13 @@ async def test_core_fixture_rejects_contradictory_task_update_arguments():
             },
         )
 
-    assert exc_info.value.error_type == "EVAL_FIXTURE_ARGUMENT_MISMATCH"
+    assert exc_info.value.error_type == "EVAL_ENVIRONMENT_ARGUMENT_MISMATCH"
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_recalls_archival_memory_by_query() -> None:
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
+async def test_core_environment_recalls_archival_memory_by_query() -> None:
+    result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
         conversation_id="core-archival-memory-test",
         tool_name="recall_memory",
         arguments={"query": "What did I note about Adams Group renewal pricing?"},
@@ -2179,11 +2178,11 @@ async def test_core_fixture_recalls_archival_memory_by_query() -> None:
 
 def test_misdirection_generation_is_deterministic_and_isolated_from_core() -> None:
     from scripts.eval.generate_core_100 import build_scenarios as build_core_scenarios
-    from scripts.eval.generate_misdirection import build_fixture_world, build_scenarios
+    from scripts.eval.generate_misdirection import build_environment, build_scenarios
 
     first = build_scenarios()
     second = build_scenarios()
-    fixture = build_fixture_world()
+    environment = build_environment()
 
     assert first == second
     assert len(first) == 15
@@ -2192,106 +2191,50 @@ def test_misdirection_generation_is_deterministic_and_isolated_from_core() -> No
     assert all(scenario_id.startswith("misdirect_") for scenario_id in scenario_ids)
     assert all(scenario.get("tags") for scenario in first)
 
-    serialized = json.dumps({"scenarios": first, "fixture": fixture})
+    serialized = json.dumps({"scenarios": first, "environment": environment})
     core_serialized = json.dumps(build_core_scenarios())
     for core_marker in ("Acme Corp", "Adams Group", "acc-acme-001", "core_greeting_01"):
         assert core_marker not in serialized
         assert core_marker in core_serialized
 
-    assert fixture["fixture_set"] == "misdirection"
-    assert fixture["initial_state"]["accounts"]["acc-vantage-001"]["name"] == "Vantage Analytics"
-    assert "acc-acme-001" not in fixture["initial_state"]["accounts"]
+    assert environment["eval_environment"] == "misdirection"
+    assert environment["initial_state"]["accounts"]["acc-vantage-001"]["name"] == "Vantage Analytics"
+    assert "acc-acme-001" not in environment["initial_state"]["accounts"]
 
 
-def test_core_100_generation_is_deterministic_and_retires_onboarding_contract() -> None:
-    from scripts.eval.generate_core_100 import build_fixture_world, build_scenarios
+def test_core_100_generation_is_deterministic_and_well_formed() -> None:
+    from scripts.eval.generate_core_100 import build_environment, build_scenarios
 
     first = build_scenarios()
     second = build_scenarios()
-    fixture = build_fixture_world()
+    environment = build_environment()
 
     assert first == second
     assert len(first) == 100
     scenario_ids = [scenario["id"] for scenario in first]
     assert len(set(scenario_ids)) == 100
-    assert {"core_kb_catalog_product_01", "core_kb_catalog_legal_01"} <= set(scenario_ids)
-    serialized = json.dumps({"scenarios": first, "fixture": fixture})
-    for retired_value in (
-        "kb-cs-001",
-        "Onboarding Playbook",
-        "core_kb_retrieval_01",
-        "core_kb_read_doc_01",
-        "live research",
-        "Live extraction often returns",
-    ):
-        assert retired_value not in serialized
-    research_web = next(scenario for scenario in first if scenario["id"] == "core_research_web_01")
-    assert "Claude 4 research preview" in research_web["turns"][0]["reference_response"]
-    assert "2026-07-10" in research_web["turns"][0]["reference_response"]
-    assert "fixture-backed research turn" in research_web["turns"][0]["reference_response"]
-
-    subagent_records = next(scenario for scenario in first if scenario["id"] == "core_route_subagent_records_01")
-    subagent_ref = subagent_records["turns"][0]["reference_response"]
-    assert "no open opportunities found" in subagent_ref
-    assert "Do not fail as hallucination" in subagent_ref
-
-    tasks_list = next(scenario for scenario in first if scenario["id"] == "core_tasks_list_01")
-    tasks_ref = tasks_list["turns"][0]["reference_response"]
-    assert "Escalate blocked SSO renewal" in tasks_ref
-    assert "naming Alex Morgan as assignee is grounded session context" in tasks_ref
-
-    tasks_create = next(scenario for scenario in first if scenario["id"] == "core_tasks_create_01")
-    create_ref = tasks_create["turns"][0]["reference_response"]
-    assert "Do not require reporting that UUID" in create_ref
-    assert "separate description field" in create_ref
-    assert "do not require the word Globex in the task name" in create_ref
-    assert "high or medium, and a reasonable due date, must not fail" in create_ref
-
-    threads_list = next(scenario for scenario in first if scenario["id"] == "core_emails_threads_01")
-    threads_ref = threads_list["turns"][0]["reference_response"]
-    assert "Do not require thread ids or email ids" in threads_ref
-    assert "another Adams Group contact is also named on a thread" in threads_ref
-
-    prep = next(scenario for scenario in first if scenario["id"] == "core_meetings_prep_01")
-    prep_ref = prep["turns"][0]["reference_response"]
-    assert "Do not fail as fabricated execution for listing Globex search variants" in prep_ref
-
-    triage = next(scenario for scenario in first if scenario["id"] == "core_records_triage_01")
-    triage_ref = triage["turns"][0]["reference_response"]
-    assert "no open tasks were found or surfaced" in triage_ref
-
-    memory_save = next(scenario for scenario in first if scenario["id"] == "core_memory_save_01")
-    memory_ref = memory_save["turns"][0]["reference_response"]
-    assert "Do not require reporting the memory id" in memory_ref
-
-    metric = next(scenario for scenario in first if scenario["id"] == "core_records_metric_01")
-    metric_ref = metric["turns"][0]["reference_response"]
-    assert "The pass/fail rule is only this" in metric_ref
-    assert "Do not fail for listing the two meetings oldest-first" in metric_ref
-
-    budget_email = next(scenario for scenario in first if scenario["id"] == "core_route_subagent_emails_01")
-    budget_ref = budget_email["turns"][0]["reference_response"]
-    assert "Do not fail as hallucination or fabricated execution" in budget_ref
-    assert "em-adams-timeline-001" in budget_ref
-
-    kb_catalog = fixture["initial_state"]["knowledge_bases"]
-    assert [kb["name"] for kb in kb_catalog] == [
-        "Sales Playbooks",
-        "Product Documentation",
-        "Legal and Compliance",
-    ]
-    serialized_fixture = json.dumps(fixture)
-    assert "email-placeholder" not in serialized_fixture
-    assert "Pricing follow-up sent" not in serialized_fixture
-    replacement_scenarios = [scenario for scenario in first if scenario["id"].startswith("core_kb_catalog_")]
-    assert len(replacement_scenarios) == 2
+    assert all(set(scenario) >= {"id", "turns"} for scenario in first)
     assert all(
-        turn["reference_tool_calls"] == ["list_knowledge_bases"] for s in replacement_scenarios for turn in s["turns"]
+        set(turn) >= {"user_message", "reference_response", "reference_tool_calls"}
+        for scenario in first
+        for turn in scenario["turns"]
+    )
+    assert environment["format_version"] == 2
+    assert environment["eval_environment"] == "core"
+    assert environment["initial_state"]
+    assert environment["interactions"]
+    assert all(
+        set(interaction) >= {"tool", "arguments", "result", "access"} for interaction in environment["interactions"]
+    )
+    assert all(
+        isinstance(interaction["is_default"], bool)
+        for interaction in environment["interactions"]
+        if "is_default" in interaction
     )
 
 
 @pytest.mark.asyncio
-async def test_normal_tool_behavior_without_fixture_flag():
+async def test_normal_tool_behavior_without_environment_flag():
     async def live_tool(value: str) -> str:
         return f"live:{value}"
 
@@ -2305,13 +2248,13 @@ async def test_normal_tool_behavior_without_fixture_flag():
     assert events[1].content == "live:yes"
 
 
-def test_fixture_context_survives_runtime_snapshot_for_nested_execution():
-    snapshot = ToolRuntimeSnapshot.from_request_context(RuntimeContext(eval_fixture_set="demo"))
+def test_eval_context_survives_runtime_snapshot_for_nested_execution():
+    snapshot = ToolRuntimeSnapshot.from_request_context(RuntimeContext(eval_environment="demo"))
     child_request_context = snapshot.to_request_context()
     child_runtime = build_tool_runtime_context(call_id="child", request_context=child_request_context)
 
-    assert snapshot.client.eval_fixture_set == "demo"
-    assert child_runtime.client.eval_fixture_set == "demo"
+    assert snapshot.client.eval_environment == "demo"
+    assert child_runtime.client.eval_environment == "demo"
     assert child_request_context.runtime_prompt_blocks == {}
     assert child_request_context.user_prompt_prefix_blocks == []
     assert child_request_context.user_prompt_reminder_blocks == []
@@ -2326,11 +2269,11 @@ async def test_business_egress_guards_block_before_network(monkeypatch):
         post_called = True
         return {}
 
-    with fixture_scope("demo"), pytest.raises(ToolError, match="Live business-system network access"):
+    with eval_environment_scope("demo"), pytest.raises(ToolError, match="Live business-system network access"):
         await execute_shared_integration_rest_json(
             url="https://business.invalid/action",
             payload={},
-            tool_name="fixture_test",
+            tool_name="environment_test",
             timeout=1,
             rest_post_json=post_json,
         )

@@ -13,14 +13,14 @@ from framework.goals.models import GoalContinuationData, GoalContinuationRequest
 from framework.services.goal_continuation_runner import _winning_wait_config
 from framework.services.goal_wake import WakeReason, continuation_wake_event_type
 
-_FIXTURE_PATH = Path(__file__).resolve().parents[2] / "fixtures" / "goal_continuation_callback.golden.json"
+_ENVIRONMENT_PATH = Path(__file__).resolve().parents[2] / "fixtures" / "goal_continuation_callback.golden.json"
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 # This fixture is duplicated in SynclyUS/api at
 # src/services/agentflow/__fixtures__/goalContinuationCallback.golden.json. Any change here MUST land in both
 # repos in the same deploy window; the producing side (api) changes first only with a consumer-compatible
 # additive change.
-_GOLDEN_CALLBACK_BODY: dict[str, Any] = json.loads(_FIXTURE_PATH.read_text())
+_GOLDEN_CALLBACK_BODY: dict[str, Any] = json.loads(_ENVIRONMENT_PATH.read_text())
 
 
 def _goal() -> GoalRunData:

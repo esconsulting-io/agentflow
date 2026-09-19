@@ -7,22 +7,21 @@
 - Worktree: `/Users/justinswansburg/Syncly/Agents/agentflow-evals-rebuild-01`
 - Existing eval checkpoint used only as reference: `d18705a8d7edb20e276c9dc9b6118cac3d64c727`
 
-The baseline branch already contains an internal eval chat API, a local HTTP replay runner, built-in fixture packs,
-and a process-local fixture registry. The rebuild should reuse those surfaces where their contracts are sound rather
-than add another runner or registry.
+The baseline branch already contains an internal eval chat API, a local HTTP replay runner, built-in eval environments,
+and a process-local environment registry. The rebuild should reuse those surfaces where their contracts are sound
+rather than add another runner or registry.
 
-For the rebuild, “fixture world” will be replaced by “eval environment,” and “world session” by “eval session.” The eval
-must use the existing tool registry and execution path. The environment supplies controlled data through the smallest
+For the rebuild, “fixture world” becomes “eval environment,” and “world session” becomes “eval session.” The eval must
+use the existing tool registry and execution path. The environment supplies controlled data through the smallest
 possible dependency seam at the external boundary of an existing tool; the existing tool performs reads and writes
 normally. The harness seeds isolated data before a run and inspects final data afterward. There is no separate eval
 data-change or dispatch system unless an existing production contract already requires one. “Sandbox” is deliberately
 not the canonical name because the current implementation does not prove full process, storage, and network isolation.
 
-There are two question/content formats across the reviewed trees. Current `main` drives local replays from JSON arrays
-under `eval_datasets/local/`; each question is the `turns[].user_message` field, with reference response and tool-call
-expectations beside it. The larger eval checkpoint additionally introduces structured `QUESTION.json`, `WORLD.json`,
-and `PROFILE.json` assets intended for durable content convergence. PR1 must use one source of truth and must not make
-the two formats appear integrated when they are not.
+Current `main` drives local replays from JSON arrays under `eval_datasets/local/`; each question is the
+`turns[].user_message` field, with reference response and tool-call expectations beside it. The larger eval checkpoint
+also proposed separate question/profile assets. PR1 uses the existing dataset format as the single source of truth;
+the alternate format is not integrated.
 
 ## Baseline verification
 
@@ -33,9 +32,9 @@ uv run --locked pytest \
   tests/component/endpoints/test_internal_eval_endpoint.py \
   tests/unit/framework/test_eval_actor.py \
   tests/unit/framework/test_eval_context.py \
-  tests/unit/framework/test_eval_fixture_accounts.py \
-  tests/unit/framework/test_eval_fixture_dispatcher.py \
-  tests/unit/framework/test_eval_fixture_set_extensions.py \
+  tests/unit/framework/test_eval_accounts.py \
+  tests/unit/framework/test_eval_environment_dispatcher.py \
+  tests/unit/framework/test_eval_environment_extensions.py \
   tests/unit/framework/test_extensions.py \
   tests/unit/framework/test_content_paths.py \
   -m 'not slow and not real_api and not live' --no-cov -q
@@ -79,7 +78,7 @@ uv run python -m scripts.eval.seed_demo_data seed --tenant "$TENANT" --owner-mod
 
 Start the local app using the repository's normal development command with `DEV_AUTH_BYPASS=true` and
 `DEV_TENANT_NAME="$TENANT"`, then run the one-scenario replay through the internal eval route. The local bypass mode
-does not mint or require M2M credentials. Do not pass `--fixture-set`; that would intentionally select the legacy
+does not mint or require M2M credentials. Do not pass `--eval-environment`; that would intentionally select the legacy
 process-local dispatcher and would not exercise the database-backed path this PR proves.
 
 ```bash
@@ -100,15 +99,15 @@ uv run python -m scripts.eval.seed_demo_data cleanup --tenant "$TENANT" --owner-
 ## Baseline observations to resolve in PR 1
 
 - Existing endpoint tests mostly mock `_chat_with_agent_impl`; they do not prove a real application turn.
-- The current `fixture_scope` causes `Tool._execute_with_retry()` to route most tools to the process-local fixture
+- The current `eval_environment_scope` causes `Tool._execute_with_retry()` to route most tools to the process-local fixture
   dispatcher. A green fixture-dispatch test is not proof that the production tool implementation works. PR1 must
   explicitly keep `load_wiki` on its normal implementation.
 - The internal eval route now assigns a server-owned `eval_attempt` origin and passes the request through the ordinary
   chat implementation. The component tests alone do not prove that persistence; the real PostgreSQL round-trip and
   local provider-backed replay below are the acceptance evidence for this slice.
 - Existing local replay tooling is broad and dashboard-oriented; it should be reused or narrowed, not duplicated.
-- Existing fixture context uses process-local `ContextVar` state and the dispatcher uses process-local caches. That is not
-  sufficient proof for durable world recovery and must not be presented as completed Phase 0 behavior.
+- Existing eval-environment context uses process-local `ContextVar` state and the dispatcher uses process-local caches.
+  That is not sufficient proof for durable eval-session recovery and must not be presented as completed Phase 0 behavior.
 - The current plan must define whether durable turn/evidence/usage persistence is Phase 0 or Phase 1 before the first
   behavior PR is complete.
 
@@ -130,8 +129,8 @@ Implemented, but not yet committed:
 - `tests/integration/test_eval_attempt_origin_persistence.py` covers the real PostgreSQL origin round-trip when a
   database is configured; focused component/unit coverage is runnable without one.
 
-The implementation intentionally does not pass `X-AgentFlow-Eval-Fixture-Set` in the first database-backed case. The
-legacy process-local fixture dispatcher remains in the repository for existing evals and is not claimed as part of this
+The implementation intentionally does not pass `X-AgentFlow-Eval-Environment` in the first database-backed case. The
+legacy process-local environment dispatcher remains in the repository for existing evals and is not claimed as part of this
 PR's production-equivalent path. Renaming and replacing that legacy system belongs to the later durable environment
 stage after this first slice is manually accepted.
 

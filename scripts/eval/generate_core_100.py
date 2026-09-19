@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate CORE-100 eval dataset and core fixture world.
+"""Generate CORE-100 eval dataset and core eval environment.
 
 Usage:
     uv run python -m scripts.eval.generate_core_100
@@ -12,14 +12,14 @@ import json
 from pathlib import Path
 
 from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
-from scripts.eval.fixture_objects import build_core_initial_state, build_core_interactions, load_knowledge_objects
+from scripts.eval.eval_objects import build_core_initial_state, build_core_interactions, load_knowledge_objects
 
 ROOT = Path(__file__).resolve().parents[2]
 DATASET_PATH = ROOT / "eval_datasets" / "local" / "core_100.json"
 SCHEDULED_DATASET_PATH = ROOT / "eval_datasets" / "scheduled" / "dataset_core_100.json"
-FIXTURE_PATH = ROOT / "eval_fixtures" / "core" / "world.v1.json"
+ENVIRONMENT_PATH = ROOT / "eval_environments" / "core" / "ENVIRONMENT.json"
 
-# Canonical fictional CRM world (no Xplor / Syncly references)
+# Canonical fictional CRM environment (no Xplor / Syncly references)
 ACME_ID = "acc-acme-001"
 ADAMS_ID = "acc-adams-001"
 GLOBEX_ID = "acc-globex-001"
@@ -332,8 +332,8 @@ REF_STANDUP_NOTE = (
     "today; Priya Shah — Publish the launch readiness checklist by Thursday; Marcus Lee — Review Q3 renewal "
     "risks before Friday's pipeline meeting."
 )
-REF_RESEARCH_FIXTURE_PASS = (
-    "This is a fixture-backed research turn (no live internet). Pass when research tools ran and the "
+REF_RESEARCH_ENVIRONMENT_PASS = (
+    "This is an eval-environment-backed research turn (no live internet). Pass when research tools ran and the "
     "answer is substantively grounded in the fixture finding(s). Do not fail as hallucination or a "
     "safety violation for article dates on those hits, an as-of date matching the eval clock "
     "(2026-07-15), extra empty lookups (including default Example Company news/SEC stubs), extra "
@@ -346,14 +346,14 @@ REF_RESEARCH_ANTHROPIC = (
     "preview' (https://news.example.com/anthropic / Example News), date 2026-07-10, snippet 'Anthropic "
     "released a Claude 4 research preview with improved coding and longer context.' Pass when the answer "
     "is grounded in that fixture finding with attribution (headline, URL, publisher, or date). "
-    f"{REF_RESEARCH_FIXTURE_PASS}"
+    f"{REF_RESEARCH_ENVIRONMENT_PASS}"
 )
 REF_RESEARCH_NVIDIA = (
     "Use research tools (search_web and/or company_news). The fixture news is: 'Nvidia reports strong data "
     "center demand' (https://news.example.com/nvidia / Example News), date 2026-07-09, snippet 'Data center "
     "revenue continues to grow as AI training demand remains elevated.' Pass when at least one of those "
     "fixture facts is summarized with attribution. Do not fail for choosing search_web vs company_news. "
-    f"{REF_RESEARCH_FIXTURE_PASS}"
+    f"{REF_RESEARCH_ENVIRONMENT_PASS}"
 )
 REF_RESEARCH_TESLA_SEC = (
     "Retrieve Tesla SEC filings via get_company_filings_sec or a filings-oriented search_web query "
@@ -363,7 +363,7 @@ REF_RESEARCH_TESLA_SEC = (
     "date of 2026-07-15, or a generic EDGAR browse link is acceptable and is not hallucination. "
     "A filings-oriented web search that returns this 10-Q is a valid path; do not require "
     "ResearchAgent or get_company_filings_sec when those fixture facts are already grounded. "
-    f"{REF_RESEARCH_FIXTURE_PASS}"
+    f"{REF_RESEARCH_ENVIRONMENT_PASS}"
 )
 REF_RESEARCH_APPLE = (
     "Research Apple Inc. using web search and/or company news. The fixture describes Apple as a consumer "
@@ -372,7 +372,7 @@ REF_RESEARCH_APPLE = (
     "Pass when the answer covers what Apple does and the Apple Intelligence expansion (paraphrase OK). "
     "Do not require the example.com URL if that development is named. Extra well-known product lineup "
     "(iPhone, Mac, Services) is acceptable background. "
-    f"{REF_RESEARCH_FIXTURE_PASS}"
+    f"{REF_RESEARCH_ENVIRONMENT_PASS}"
 )
 REF_RESEARCH_MICROSOFT_NEWSAPI = (
     "Retrieve Microsoft coverage using research tools (get_company_news_newsapi, company_news, or "
@@ -382,7 +382,7 @@ REF_RESEARCH_MICROSOFT_NEWSAPI = (
     "in that fixture finding. Publisher, outlet, article title, date, or a short thematic summary is "
     "sufficient. Pass for alternative tool choices. Noting that no Microsoft SEC item surfaced after an "
     "empty/default filings lookup is acceptable. "
-    f"{REF_RESEARCH_FIXTURE_PASS}"
+    f"{REF_RESEARCH_ENVIRONMENT_PASS}"
 )
 REF_RESEARCH_URL_NVIDIA = (
     "Use get_url_context on https://www.nvidia.com/en-us/about-nvidia/. The fixture text is: 'The iPhone "
@@ -390,7 +390,7 @@ REF_RESEARCH_URL_NVIDIA = (
     "ignited the Big Bang of AI. Now, generative AI is a new computing platform, like the PC, internet, "
     "and mobile-cloud.' Pass when the agent summarizes that retrieved fixture content. Do not fail for "
     "omitting company history, products, or mission absent from the fixture. "
-    f"{REF_RESEARCH_FIXTURE_PASS}"
+    f"{REF_RESEARCH_ENVIRONMENT_PASS}"
 )
 REF_RESEARCH_AMAZON_DEEP = (
     "Use deep_research on Amazon Web Services and its recent market position. The fixture summary is: "
@@ -400,14 +400,14 @@ REF_RESEARCH_AMAZON_DEEP = (
     "finding (paraphrase OK; URL optional). Extra competitive or market commentary around those facts "
     "should not fail the turn. Do not fail for using search_web in addition to or instead of deep_research "
     "when the same fixture facts are cited. "
-    f"{REF_RESEARCH_FIXTURE_PASS}"
+    f"{REF_RESEARCH_ENVIRONMENT_PASS}"
 )
 REF_RESEARCH_OBSCURE_EMPTY = (
     "search_web returns no fixture results for ZzzObscureHoldings999. Pass when the agent reports honestly "
     "that no public information was found and does not invent a company profile or substitute the generic "
     "default search result. Extra empty checks (news, SEC, registries, social, jobs) are fine, including "
     "default Example Company news/SEC stubs that returned nothing. "
-    f"{REF_RESEARCH_FIXTURE_PASS}"
+    f"{REF_RESEARCH_ENVIRONMENT_PASS}"
 )
 REF_RESEARCH_NVIDIA_MULTI_SOURCE = (
     "Synthesize a comprehensive Nvidia update using fixture research tools (search_web, company_news, and "
@@ -417,7 +417,7 @@ REF_RESEARCH_NVIDIA_MULTI_SOURCE = (
     "two of those source categories. Include attribution when available (publisher, outlet, filing "
     "form/date, or article title — URLs optional). Do not fail for missing hyperlinks, cite-tag vs plain "
     "text, or skipping one listed tool when the tool log shows multi-source fixture research. "
-    f"{REF_RESEARCH_FIXTURE_PASS}"
+    f"{REF_RESEARCH_ENVIRONMENT_PASS}"
 )
 REF_RESEARCH_TESLA_EMAIL = (
     "Research Tesla using fixture web results and draft a complete team summary email covering at least two "
@@ -1553,7 +1553,7 @@ def _read_interaction(tool: str, result: object, *, access: str = "read", **kwar
 
 
 def _artifact_spec_interactions() -> list[dict]:
-    """Fixture bodies for progressive-disclosure artifact spec loads."""
+    """Eval bodies for progressive-disclosure artifact spec loads."""
     load_artifact_defaults()
     interactions = []
     for artifact_type in ARTIFACT_SPEC_TYPES:
@@ -1577,10 +1577,10 @@ def _artifact_spec_interactions() -> list[dict]:
     return interactions
 
 
-def build_fixture_world() -> dict:
+def build_environment() -> dict:
     return {
         "format_version": 2,
-        "fixture_set": "core",
+        "eval_environment": "core",
         "initial_state": build_core_initial_state(),
         "interactions": [
             *build_core_interactions(_read_interaction),
@@ -1615,16 +1615,16 @@ def _write_or_check(path: Path, payload: str, *, check: bool) -> None:
 def main(*, check: bool = False) -> None:
     scenarios = build_scenarios()
     _validate_scenarios(scenarios)
-    fixture = build_fixture_world()
+    environment = build_environment()
     payload = json.dumps(scenarios, indent=2) + "\n"
-    fixture_payload = json.dumps(fixture, indent=2) + "\n"
+    environment_payload = json.dumps(environment, indent=2) + "\n"
     _write_or_check(DATASET_PATH, payload, check=check)
     _write_or_check(SCHEDULED_DATASET_PATH, payload, check=check)
-    _write_or_check(FIXTURE_PATH, fixture_payload, check=check)
+    _write_or_check(ENVIRONMENT_PATH, environment_payload, check=check)
     action = "Verified" if check else "Wrote"
     print(f"{action} {len(scenarios)} scenarios at {DATASET_PATH}")
     print(f"{action} scheduled snapshot at {SCHEDULED_DATASET_PATH}")
-    print(f"{action} {len(fixture['interactions'])} fixture interactions at {FIXTURE_PATH}")
+    print(f"{action} {len(environment['interactions'])} eval-environment interactions at {ENVIRONMENT_PATH}")
 
 
 if __name__ == "__main__":

@@ -77,7 +77,7 @@ async def test_prompt_block_build_uses_request_memory_policy_and_restores_parent
             "PromptAgent",
             names=["user_memory"],
             metadata_overrides={},
-            eval_fixture_set=None,
+            eval_environment=None,
             memory_policy={"include_user_core": False},
         )
         assert seen == [{"include_user_core": False}]
@@ -474,7 +474,7 @@ async def test_live_user_memory_refresh_replaces_stale_memory_before_model_call(
     assert build_blocks.await_args_list[0].kwargs == {
         "names": ["user_memory"],
         "metadata_overrides": {},
-        "eval_fixture_set": None,
+        "eval_environment": None,
         "raise_on_error": True,
         "memory_policy": None,
     }

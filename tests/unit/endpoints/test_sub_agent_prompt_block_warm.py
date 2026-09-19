@@ -61,7 +61,7 @@ async def test_bounds_concurrent_sub_agent_warmup(monkeypatch):
     await prep_mod._warm_sub_agent_prompt_blocks(
         _agent("MainAgent", sub_agent_ids=[f"sub-{index}" for index in range(6)]),
         [],
-        eval_fixture_set=None,
+        eval_environment=None,
     )
 
     assert peak <= 5
@@ -105,7 +105,7 @@ async def test_warms_every_sub_agent_with_only_the_preloadable_blocks(monkeypatc
     """
     built: list[tuple[str, bool, Any]] = []
 
-    async def _fake_build(agent, *, prompt_configs, preload_only, label, db_prompt_blocks, eval_fixture_set):
+    async def _fake_build(agent, *, prompt_configs, preload_only, label, db_prompt_blocks, eval_environment):
         built.append((agent.name, preload_only, db_prompt_blocks))
         return {}, []
 
@@ -114,7 +114,7 @@ async def test_warms_every_sub_agent_with_only_the_preloadable_blocks(monkeypatc
     await prep_mod._warm_sub_agent_prompt_blocks(
         _agent("MainAgent", sub_agent_ids=["sub-a", "sub-b"]),
         [{"name": "row"}],
-        eval_fixture_set=None,
+        eval_environment=None,
     )
 
     assert sorted(name for name, _, _ in built) == ["Sub0", "Sub1"]
@@ -145,7 +145,7 @@ async def test_one_broken_sub_agent_does_not_stop_its_siblings(monkeypatch):
     await prep_mod._warm_sub_agent_prompt_blocks(
         _agent("MainAgent", sub_agent_ids=["sub-a", "sub-b", "sub-c"]),
         [],
-        eval_fixture_set=None,
+        eval_environment=None,
     )
 
     assert sorted(warmed) == ["Sub1", "Sub2"]
@@ -166,7 +166,7 @@ async def test_reports_broken_sub_agent_without_stopping_its_siblings(monkeypatc
     await prep_mod._warm_sub_agent_prompt_blocks(
         _agent("MainAgent", sub_agent_ids=["sub-a", "sub-b"]),
         [],
-        eval_fixture_set=None,
+        eval_environment=None,
     )
 
     assert warnings == ["Could not warm prompt blocks for sub-agent 'sub-a': prompt block contract violated"]

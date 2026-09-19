@@ -7,7 +7,7 @@ import pytest
 
 from framework.context.tool_context import clear_context, set_tools
 from framework.database.base import WikiDirectorySummaryData, WikiPageSummaryData
-from framework.evals.context import fixture_prompt_catalog_scope
+from framework.evals.context import eval_environment_prompt_catalog_scope
 from framework.prompts.block_registry import PromptBlockEmpty
 from framework.prompts.runtime_blocks import get_default_dynamic_block_ids
 from prompts.dynamic.available_wiki import PROMPT as available_wiki_prompt
@@ -104,12 +104,12 @@ async def test_available_wiki_scope_key_agrees_with_render_guard() -> None:
     assert reg.scope_key is not None
 
     set_tools([])
-    assert reg.scope_key() == "load_wiki:disabled|fixture:live"
+    assert reg.scope_key() == "load_wiki:disabled|eval-environment:live"
     with pytest.raises(available_wiki_prompt.SkipPromptBlockCache):
         await available_wiki_prompt.render()
 
     set_tools(["load_wiki"])
-    assert reg.scope_key() == "load_wiki:enabled|fixture:live"
+    assert reg.scope_key() == "load_wiki:enabled|eval-environment:live"
     with (
         patch.object(
             available_wiki_prompt,
@@ -148,8 +148,8 @@ async def test_available_wiki_renders_map() -> None:
     assert "cursor" not in rendered
 
 
-async def test_fixture_eval_catalog_renders_fixture_wiki_without_live_storage() -> None:
-    with fixture_prompt_catalog_scope("core"):
+async def test_eval_environment_catalog_renders_environment_wiki_without_live_storage() -> None:
+    with eval_environment_prompt_catalog_scope("core"):
         rendered = await available_wiki_prompt.render()
 
     assert "<page_count>" not in rendered
@@ -233,7 +233,7 @@ async def test_available_wiki_truncates_directories_with_compact_signal() -> Non
 
 async def test_available_wiki_root_pages_render_in_stable_sorted_order() -> None:
     """Identical wiki state must produce identical bytes: the listing now rides
-    the cached tenant-static system prefix, so any source ordering (a fixture
+    the cached tenant-static system prefix, so any source ordering (environment
     mapping, a future query change) must not move the rendered bytes."""
     summaries = [_summary("zulu.md"), _summary("alpha.md"), _summary("mike.md")]
     with (

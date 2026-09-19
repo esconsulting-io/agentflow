@@ -1,4 +1,4 @@
-"""Build misdirection eval fixture initial_state and tool interactions."""
+"""Build misdirection eval environment data and tool interactions."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from scripts.eval.fixture_objects import (
+from scripts.eval.eval_objects import (
     ReadInteraction,
     _account_information_payload,
     _account_record_payload,
@@ -23,7 +23,7 @@ from scripts.eval.fixture_objects import (
     build_records_initial_state,
 )
 
-OBJECTS_ROOT = Path(__file__).resolve().parents[2] / "eval_fixtures" / "misdirection" / "objects"
+OBJECTS_ROOT = Path(__file__).resolve().parents[2] / "eval_environments" / "misdirection" / "objects"
 
 
 def _load_json(name: str) -> dict[str, Any]:
@@ -492,14 +492,14 @@ def build_knowledge_interactions(
             "write_wiki",
             {
                 "path": "notes/misdirection-note.md",
-                "content": "Fixture wiki write placeholder.",
+                "content": "Eval wiki write placeholder.",
                 "updated_at": deployment["updated_at"],
             },
             access="write",
             state_updates={
                 "wiki_pages": {
                     "notes/misdirection-note.md": {
-                        "content": "Fixture wiki write placeholder.",
+                        "content": "Eval wiki write placeholder.",
                         "updated_at": deployment["updated_at"],
                     }
                 }

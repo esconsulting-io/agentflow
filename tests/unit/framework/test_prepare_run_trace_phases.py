@@ -138,7 +138,7 @@ async def test_prepare_run_resolves_the_tool_catalog_once(prepared_agent, monkey
     ``_resolve_selected_tool_definitions`` walks every tool definition, resolves
     each provider name, and consults the runtime resource decisions; the MCP
     filter and the name extraction walk the same list again. The only runtime
-    context fields any of that reads are ``eval_fixture_set`` and
+    context fields any of that reads are ``eval_environment`` and
     ``goal_mode_active``, and ``_prepare_request_context`` returns a copy that
     carries both through untouched — so the second pass could only ever
     reproduce the first.
@@ -166,11 +166,11 @@ async def test_prepare_run_resolves_the_tool_catalog_once(prepared_agent, monkey
 @pytest.mark.asyncio
 async def test_prepare_request_context_preserves_the_tool_filter_inputs(prepared_agent):
     """The dedup is only safe because the copy keeps what the tool filter reads."""
-    request_context = RuntimeContext(eval_fixture_set="fixtures", goal_mode_active=True)
+    request_context = RuntimeContext(eval_environment="fixtures", goal_mode_active=True)
 
     copied = request_context.copy()
 
-    assert copied.eval_fixture_set == "fixtures"
+    assert copied.eval_environment == "fixtures"
     assert copied.goal_mode_active is True
 
 

@@ -5,8 +5,8 @@ from typing import Any
 import pytest
 
 from framework.context.tool_context import set_conversation_id
-from framework.evals.context import fixture_scope
-from framework.evals.graphql_bridge import maybe_serve_fixture_graphql
+from framework.evals.context import eval_environment_scope
+from framework.evals.graphql_bridge import maybe_serve_eval_environment_graphql
 from framework.exceptions import ToolError
 from framework.extensions.workflow_events import (
     WorkflowEventWaitCancellation,
@@ -31,7 +31,7 @@ class _WorkflowEventProvider:
 
     async def cancel_external_wait(self, request: WorkflowEventWaitCancellation) -> None:
         self.cancellation_requests.append(request)
-        await maybe_serve_fixture_graphql(
+        await maybe_serve_eval_environment_graphql(
             "CancelJourneyInstance",
             {"id": request.workflow_run_id, "reason": request.reason},
             tool_name="goal_runtime_primitive",
@@ -70,8 +70,8 @@ async def test_eval_cancel_uses_boundary_fixture(
 ) -> None:
     set_conversation_id("conv_1")
     try:
-        with fixture_scope("core"):
-            compiled = await maybe_serve_fixture_graphql(
+        with eval_environment_scope("core"):
+            compiled = await maybe_serve_eval_environment_graphql(
                 "RequestAgentflowGoalWorkflowPrimitive",
                 {"input": {"continuationId": "gcont_cancel_1"}},
                 tool_name="goal_runtime_primitive",
@@ -95,8 +95,8 @@ async def test_eval_cancel_uses_boundary_fixture(
 async def test_eval_cancel_rejects_unknown_or_journey_workflow_id() -> None:
     set_conversation_id("conv_2")
     try:
-        with fixture_scope("core"):
-            compiled = await maybe_serve_fixture_graphql(
+        with eval_environment_scope("core"):
+            compiled = await maybe_serve_eval_environment_graphql(
                 "RequestAgentflowGoalWorkflowPrimitive",
                 {"input": {"continuationId": "gcont_cancel_2"}},
                 tool_name="goal_runtime_primitive",
@@ -109,7 +109,7 @@ async def test_eval_cancel_rejects_unknown_or_journey_workflow_id() -> None:
                         workflow_run_id=workflow_run_id,
                         reason="AgentFlow goal continuation completed.",
                     )
-                assert exc_info.value.error_type == "EVAL_FIXTURE_CONTEXT_INVALID"
+                assert exc_info.value.error_type == "EVAL_ENVIRONMENT_CONTEXT_INVALID"
     finally:
         set_conversation_id(None)
 

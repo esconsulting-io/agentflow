@@ -8,8 +8,8 @@ from pydantic import ValidationError
 import pytest
 
 from framework.context.tool_context import set_conversation_id
-from framework.evals.context import fixture_scope
-from framework.evals.graphql_bridge import maybe_serve_fixture_graphql
+from framework.evals.context import eval_environment_scope
+from framework.evals.graphql_bridge import maybe_serve_eval_environment_graphql
 from framework.exceptions import ToolError
 from framework.extensions.workflow_events import (
     WorkflowEventWaitCancellation,
@@ -37,13 +37,13 @@ class _WorkflowEventProvider:
 
     async def start_external_wait(self, request: WorkflowEventWaitRequest) -> WorkflowEventWaitHandle:
         self.wait_requests.append(request)
-        fixture_payload = await maybe_serve_fixture_graphql(
+        environment_payload = await maybe_serve_eval_environment_graphql(
             "RequestAgentflowGoalWorkflowPrimitive",
             {"input": {"continuationId": request.continuation_id}},
             tool_name="goal_runtime_primitive",
         )
-        if fixture_payload is not None:
-            payload = fixture_payload["requestAgentflowGoalWorkflowPrimitive"]
+        if environment_payload is not None:
+            payload = environment_payload["requestAgentflowGoalWorkflowPrimitive"]
             return WorkflowEventWaitHandle(
                 workflow_id=payload["journeyUuid"],
                 workflow_run_id=payload["instanceUuid"],
@@ -156,7 +156,7 @@ async def test_start_goal_external_wait_builds_provider_request(
 async def test_eval_wait_compile_uses_boundary_fixture() -> None:
     set_conversation_id("conv_1")
     try:
-        with fixture_scope("core"):
+        with eval_environment_scope("core"):
             first = await start_goal_external_wait(
                 _continuation(),
                 primitive="wait_until",
@@ -184,8 +184,8 @@ async def test_eval_wait_compile_uses_boundary_fixture() -> None:
     assert first.workflow_run_id != first.workflow_id
 
 
-async def test_eval_wait_compile_rejects_fixture_set_without_workflow_boundary() -> None:
-    with fixture_scope("demo"), pytest.raises(ToolError) as exc_info:
+async def test_eval_wait_compile_rejects_eval_environment_without_workflow_boundary() -> None:
+    with eval_environment_scope("demo"), pytest.raises(ToolError) as exc_info:
         await start_goal_external_wait(
             _continuation(),
             primitive="wait_until",

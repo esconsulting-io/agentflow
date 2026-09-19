@@ -1113,9 +1113,9 @@ class Tool(Executable):
         """Execution role for this callable. ``Tool`` instances are always TOOL."""
         return ExecutionType.TOOL
 
-    def _fixture_arguments(self, validated_args: dict[str, Any]) -> dict[str, Any]:
+    def _eval_environment_arguments(self, validated_args: dict[str, Any]) -> dict[str, Any]:
         """Hydrate defaults using this tool implementation's public contract."""
-        fixture_arguments = dict(validated_args)
+        eval_environment_arguments = dict(validated_args)
         if self.func is not None:
             for parameter in inspect.signature(self.func).parameters.values():
                 if (
@@ -1123,8 +1123,8 @@ class Tool(Executable):
                     and self._is_public_param_name(parameter.name)
                     and parameter.default is not inspect.Parameter.empty
                 ):
-                    fixture_arguments.setdefault(parameter.name, parameter.default)
-        return fixture_arguments
+                    eval_environment_arguments.setdefault(parameter.name, parameter.default)
+        return eval_environment_arguments
 
     async def _execute_with_retry(
         self,
@@ -1133,12 +1133,12 @@ class Tool(Executable):
         runtime: ToolRuntimeContext,
         execution_timeout_override: float | None | _Sentinel = _UNSET,
     ) -> Any:
-        """Dispatch fixtures before any concrete tool implementation can perform I/O."""
-        if runtime.client.eval_fixture_set is not None:
+        """Dispatch eval-environment data before any concrete tool implementation can perform I/O."""
+        if runtime.client.eval_environment is not None:
             from framework.evals.live_tools import should_execute_real_tool
 
-            fixture_set = runtime.client.eval_fixture_set
-            if should_execute_real_tool(self.name, fixture_set=fixture_set):
+            eval_environment = runtime.client.eval_environment
+            if should_execute_real_tool(self.name, eval_environment=eval_environment):
                 return await self._execute_live_with_retry(
                     validated_args,
                     context,
@@ -1146,13 +1146,13 @@ class Tool(Executable):
                     execution_timeout_override=execution_timeout_override,
                 )
 
-            from framework.evals.dispatcher import dispatch_fixture_tool
+            from framework.evals.dispatcher import dispatch_eval_environment_tool
 
-            return await dispatch_fixture_tool(
-                fixture_set=fixture_set,
+            return await dispatch_eval_environment_tool(
+                eval_environment=eval_environment,
                 conversation_id=runtime.conversation.conversation_id,
                 tool_name=self.name,
-                arguments=self._fixture_arguments(validated_args),
+                arguments=self._eval_environment_arguments(validated_args),
             )
         return await self._execute_live_with_retry(
             validated_args,
@@ -1699,7 +1699,7 @@ class Tool(Executable):
         self,
         input: str | dict[str, Any],
         *,
-        eval_fixture_set: str | None = None,
+        eval_environment: str | None = None,
     ) -> dict[str, Any]:
         """Parse input and validate against schema."""
         args = dict(
@@ -1711,11 +1711,11 @@ class Tool(Executable):
         for param_name in self._reserved_param_names:
             args.pop(param_name, None)
 
-        if eval_fixture_set is not None:
-            from framework.evals.dispatcher import resolve_fixture_tool_arguments
+        if eval_environment is not None:
+            from framework.evals.dispatcher import resolve_eval_environment_tool_arguments
 
-            args = resolve_fixture_tool_arguments(
-                fixture_set=eval_fixture_set,
+            args = resolve_eval_environment_tool_arguments(
+                eval_environment=eval_environment,
                 tool_name=self.name,
                 arguments=args,
             )
@@ -2064,7 +2064,7 @@ class Tool(Executable):
 
             validated_args = self._parse_and_validate_input(
                 input,
-                eval_fixture_set=runtime.client.eval_fixture_set,
+                eval_environment=runtime.client.eval_environment,
             )
 
             enforce_unattended_goal_outbound_policy(
@@ -2077,14 +2077,14 @@ class Tool(Executable):
             # Optional pre-approval gate (e.g. Linear OAuth). Runs under a short
             # runtime bind, then exits before any approval wait.
             pre_approval_check = self.pre_approval_check
-            if callable(pre_approval_check) and runtime.client.eval_fixture_set is None:
+            if callable(pre_approval_check) and runtime.client.eval_environment is None:
                 with tool_runtime_scope(runtime):
                     await pre_approval_check(validated_args, runtime)
 
             # 2. Handle approval if required (per-agent override takes priority)
             approval_terminal_payload = None
             approval_terminal_metadata = None
-            if runtime.client.eval_fixture_set is None:
+            if runtime.client.eval_environment is None:
                 async for event in self._handle_approval_workflow(
                     validated_args,
                     context,
@@ -2138,7 +2138,7 @@ class Tool(Executable):
                 yield execute_phase.start_event()
 
             async with contextlib.AsyncExitStack() as execution_stack:
-                if execution_guard is not None and runtime.client.eval_fixture_set is None:
+                if execution_guard is not None and runtime.client.eval_environment is None:
                     await execution_stack.enter_async_context(execution_guard)
                 async for event in self._drive_with_progress_emission(
                     validated_args,
@@ -2278,11 +2278,11 @@ class Tool(Executable):
         from framework.evals.context import reset_live_external_tool_scope, set_live_external_tool_scope
         from framework.evals.live_tools import is_live_external_tool, should_execute_real_tool
 
-        fixture_set = runtime.client.eval_fixture_set
+        eval_environment = runtime.client.eval_environment
         use_live_external_scope = (
-            fixture_set is not None
+            eval_environment is not None
             and is_live_external_tool(self.name)
-            and should_execute_real_tool(self.name, fixture_set=fixture_set)
+            and should_execute_real_tool(self.name, eval_environment=eval_environment)
         )
         event_queue: asyncio.Queue[Event | None] = asyncio.Queue()
         worker_error: list[BaseException] = []
