@@ -352,6 +352,12 @@ class EvaluationCandidateAttempt(Base):
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
 
     question = orm_relationship("EvaluationQuestion", back_populates="candidate_attempts")
+    judge_attempts = orm_relationship(
+        "EvaluationJudgeAttempt",
+        back_populates="candidate_attempt",
+        cascade="all, delete-orphan",
+        order_by="EvaluationJudgeAttempt.attempt_number, EvaluationJudgeAttempt.id",
+    )
 
     __table_args__ = (
         CheckConstraint("attempt_number >= 1", name="check_evaluation_attempt_number"),
@@ -366,6 +372,46 @@ class EvaluationCandidateAttempt(Base):
             name="uq_evaluation_candidate_attempt_question_model_number",
         ),
         Index("idx_evaluation_candidate_attempts_question", "question_id", "candidate_position", "attempt_number"),
+    )
+
+
+class EvaluationJudgeAttempt(Base):
+    """One structured judge execution for one candidate attempt."""
+
+    __tablename__ = "evaluation_judge_attempts"
+
+    id = Column(String(255), primary_key=True)
+    candidate_attempt_id = Column(
+        String(255),
+        ForeignKey("evaluation_candidate_attempts.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    judge_agent_id = Column(String(255), nullable=False)
+    model_id = Column(String(255), nullable=False)
+    attempt_number = Column(Integer, nullable=False, server_default="1")
+    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True)
+    status = Column(String(32), nullable=False, server_default="pending")
+    verdict = Column(JSONB, nullable=True)
+    error = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+
+    candidate_attempt = orm_relationship("EvaluationCandidateAttempt", back_populates="judge_attempts")
+
+    __table_args__ = (
+        CheckConstraint("attempt_number >= 1", name="check_evaluation_judge_attempt_number"),
+        CheckConstraint(
+            "status IN ('pending', 'running', 'completed', 'failed')",
+            name="check_evaluation_judge_attempt_status",
+        ),
+        UniqueConstraint(
+            "candidate_attempt_id",
+            "judge_agent_id",
+            "model_id",
+            "attempt_number",
+            name="uq_evaluation_judge_attempt_candidate_agent_model_number",
+        ),
+        Index("idx_evaluation_judge_attempts_candidate", "candidate_attempt_id", "attempt_number"),
     )
 
 

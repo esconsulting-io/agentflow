@@ -71,6 +71,39 @@ def _conversation(conversation_id: str, *, owner_user_id: str) -> SimpleNamespac
     )
 
 
+def _candidate_attempt(
+    question_id: str,
+    model_id: str,
+    candidate_position: int,
+    attempt_key: str | None = None,
+) -> SimpleNamespace:
+    attempt_id = f"attempt-{question_id}-{attempt_key or model_id}"
+    return SimpleNamespace(
+        id=attempt_id,
+        question_id=question_id,
+        agent_id="agent-a",
+        model_id=model_id,
+        candidate_position=candidate_position,
+        attempt_number=1,
+        status="pending",
+        conversation_id=None,
+        error=None,
+        judge_attempts=[
+            SimpleNamespace(
+                id=f"judge-{attempt_id}",
+                candidate_attempt_id=attempt_id,
+                judge_agent_id="judge-agent",
+                model_id="openai/gpt-5.4-mini",
+                attempt_number=1,
+                status="pending",
+                conversation_id=None,
+                verdict=None,
+                error=None,
+            )
+        ],
+    )
+
+
 def test_eval_chat_uses_user_auth_and_server_owned_experiment(monkeypatch) -> None:
     principal = _user_principal()
     app = _build_test_app(principal)
@@ -162,17 +195,7 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
             question="What changed?",
             expected_answer="The release added evaluations.",
             candidate_attempts=[
-                SimpleNamespace(
-                    id=f"attempt-1-{model_id}",
-                    question_id="question-1",
-                    agent_id="agent-a",
-                    model_id=model_id,
-                    candidate_position=candidate_position,
-                    attempt_number=1,
-                    status="pending",
-                    conversation_id=None,
-                    error=None,
-                )
+                _candidate_attempt("question-1", model_id, candidate_position)
                 for candidate_position, model_id in enumerate(("openai/gpt-5.4-mini", "openai/gpt-5.4"))
             ],
         ),
@@ -182,17 +205,7 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
             question="What should I review next?",
             expected_answer="Review the new evaluation flows.",
             candidate_attempts=[
-                SimpleNamespace(
-                    id=f"attempt-2-{model_id}",
-                    question_id="question-2",
-                    agent_id="agent-a",
-                    model_id=model_id,
-                    candidate_position=candidate_position,
-                    attempt_number=1,
-                    status="pending",
-                    conversation_id=None,
-                    error=None,
-                )
+                _candidate_attempt("question-2", model_id, candidate_position)
                 for candidate_position, model_id in enumerate(("openai/gpt-5.4-mini", "openai/gpt-5.4"))
             ],
         ),
@@ -222,6 +235,20 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
                                 **attempt.__dict__,
                                 "status": "completed",
                                 "conversation_id": f"conv-{question.question}-{attempt.model_id}",
+                                "judge_attempts": [
+                                    SimpleNamespace(
+                                        **{
+                                            **judge_attempt.__dict__,
+                                            "status": "completed",
+                                            "conversation_id": f"judge-conv-{question.question}-{attempt.model_id}",
+                                            "verdict": {
+                                                "verdict": "pass",
+                                                "reason": "The candidate answer satisfies the expected answer.",
+                                            },
+                                        }
+                                    )
+                                    for judge_attempt in attempt.judge_attempts
+                                ],
                             }
                         )
                         for attempt in question.candidate_attempts
@@ -238,11 +265,26 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
                 agents_by_id={"agent-a": object()},
                 errors_by_id={},
             )
-        )
+        ),
+        get_agent_by_name=AsyncMock(
+            return_value=SimpleNamespace(
+                _db_agent_id="judge-agent",
+                config=SimpleNamespace(llm_config={"model": "openai/gpt-5.4-mini"}),
+            )
+        ),
     )
 
     async def fake_chat(**kwargs):
-        return {"conversation_id": f"conv-{kwargs['request'].message}-{kwargs['request'].model}"}
+        request = kwargs["request"]
+        if request.response_format is not None:
+            return {
+                "conversation_id": f"judge-conv-{request.message_id}",
+                "assistant_message": '{"verdict":"pass","reason":"The answer is substantively correct."}',
+            }
+        return {
+            "conversation_id": f"conv-{request.message}-{request.model}",
+            "assistant_message": f"Candidate answer for {request.message} using {request.model}",
+        }
 
     chat_mock = AsyncMock(side_effect=fake_chat)
     monkeypatch.setattr(evals, "get_agent_registry", lambda: registry)
@@ -286,25 +328,169 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
         for question in pending_questions
         for attempt in question.candidate_attempts
     ]
+    assert all(
+        judge_attempt["status"] == "completed"
+        and judge_attempt["conversation_id"]
+        and judge_attempt["verdict"]["verdict"] == "pass"
+        for question in payload["questions"]
+        for attempt in question["candidate_attempts"]
+        for judge_attempt in attempt["judge_attempts"]
+    )
     assert {
         (call.kwargs["request"].message, call.kwargs["id"], call.kwargs["request"].model)
         for call in chat_mock.await_args_list
+        if call.kwargs["request"].response_format is None
     } == {
         (question.question, attempt.agent_id, attempt.model_id)
         for question in pending_questions
         for attempt in question.candidate_attempts
     }
+    judge_calls = [call for call in chat_mock.await_args_list if call.kwargs["request"].response_format is not None]
+    assert len(judge_calls) == len(pending_attempts)
+    assert all(call.kwargs["id"] == "judge-agent" for call in judge_calls)
+    judge_messages = [call.kwargs["request"].message for call in judge_calls]
+    for question in pending_questions:
+        for attempt in question.candidate_attempts:
+            assert any(
+                f"<question>\n{question.question}\n</question>" in message
+                and f"<expected_answer>\n{question.expected_answer}\n</expected_answer>" in message
+                and (
+                    f"<candidate_answer>\nCandidate answer for {question.question} using {attempt.model_id}\n"
+                    "</candidate_answer>"
+                )
+                in message
+                for message in judge_messages
+            )
     assert {call.kwargs["experiment_id"] for call in chat_mock.await_args_list} == {
-        attempt.id for attempt in pending_attempts
+        value
+        for question in pending_questions
+        for attempt in question.candidate_attempts
+        for value in (attempt.id, attempt.judge_attempts[0].id)
     }
     finish_mock.assert_awaited_once()
+
+
+async def test_eval_run_keeps_candidate_when_judge_response_is_invalid(monkeypatch) -> None:
+    principal = _user_principal()
+    now = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)
+    attempt = _candidate_attempt("question-1", "openai/gpt-5.4-mini", 0)
+    pending_run = SimpleNamespace(
+        id="eval-1",
+        owner_user_id=principal.user_id,
+        status="running",
+        created_at=now,
+        updated_at=now,
+        questions=[
+            SimpleNamespace(
+                question="What changed?",
+                expected_answer="The release added evaluations.",
+                candidate_attempts=[attempt],
+            )
+        ],
+    )
+
+    async def fake_chat(**kwargs):
+        if kwargs["request"].response_format is not None:
+            return {
+                "conversation_id": "judge-conversation",
+                "assistant_message": '{"verdict":"unclear","reason":"The judge could not decide."}',
+            }
+        return {"conversation_id": "candidate-conversation", "assistant_message": "Candidate answer"}
+
+    monkeypatch.setattr(evals, "_chat_with_agent_impl", fake_chat)
+    monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(return_value=pending_run))
+    finish_mock = AsyncMock()
+    monkeypatch.setattr(evals.EvaluationRunService, "finish_run", finish_mock)
+
+    await evals._execute_evaluation_run(
+        run_id="eval-1",
+        owner_user_id=principal.user_id,
+        current_user=principal,
+        credentials=None,
+    )
+
+    finish_mock.assert_awaited_once()
+    update = finish_mock.await_args.kwargs["attempt_updates"][0]
+    assert update.status == "completed"
+    assert update.conversation_id == "candidate-conversation"
+    assert update.judge_attempt_updates[0].status == "failed"
+    assert update.judge_attempt_updates[0].conversation_id == "judge-conversation"
+    assert update.judge_attempt_updates[0].error
+
+
+async def test_eval_run_waits_for_automated_chat_terminal_payload(monkeypatch) -> None:
+    principal = _user_principal()
+    now = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)
+    attempt = _candidate_attempt("question-1", "openai/gpt-5.4-mini", 0)
+    pending_run = SimpleNamespace(
+        id="eval-1",
+        owner_user_id=principal.user_id,
+        status="running",
+        created_at=now,
+        updated_at=now,
+        questions=[
+            SimpleNamespace(
+                question="What changed?",
+                expected_answer="The release added evaluations.",
+                candidate_attempts=[attempt],
+            )
+        ],
+    )
+
+    async def fake_chat(**kwargs):
+        request = kwargs["request"]
+        return {
+            "conversation_id": f"{'judge' if request.response_format else 'candidate'}-conversation",
+            "message_id": f"message_{attempt.judge_attempts[0].id if request.response_format else attempt.id}",
+            "in_progress": True,
+        }
+
+    terminal_responses = iter(
+        [
+            {"in_progress": True},
+            {
+                "in_progress": False,
+                "conversation_id": "candidate-conversation",
+                "assistant_message": "Candidate answer",
+            },
+            {"in_progress": True},
+            {
+                "in_progress": False,
+                "conversation_id": "judge-conversation",
+                "assistant_message": '{"verdict":"pass","reason":"The answer is correct."}',
+            },
+        ]
+    )
+
+    async def fake_existing_chat_response(*args):
+        return next(terminal_responses)
+
+    monkeypatch.setattr(evals, "_chat_with_agent_impl", fake_chat)
+    monkeypatch.setattr(evals, "_existing_chat_response_payload", fake_existing_chat_response)
+    monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(return_value=pending_run))
+    finish_mock = AsyncMock()
+    monkeypatch.setattr(evals.EvaluationRunService, "finish_run", finish_mock)
+
+    await evals._execute_evaluation_run(
+        run_id="eval-1",
+        owner_user_id=principal.user_id,
+        current_user=principal,
+        credentials=None,
+    )
+
+    update = finish_mock.await_args.kwargs["attempt_updates"][0]
+    assert update.status == "completed"
+    assert update.judge_attempt_updates[0].status == "completed"
+    assert update.judge_attempt_updates[0].verdict["verdict"] == "pass"
+    assert isinstance(update.judge_attempt_updates[0].verdict["reason"], str)
 
 
 async def test_eval_run_limits_candidate_concurrency(monkeypatch) -> None:
     principal = _user_principal()
     now = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)
     pending_attempts = [
-        SimpleNamespace(id=f"attempt-{index}", agent_id="agent-a", model_id="openai/gpt-5.4-mini") for index in range(5)
+        _candidate_attempt("question-1", "openai/gpt-5.4-mini", index, attempt_key=f"slot-{index}")
+        for index in range(5)
     ]
     pending_run = SimpleNamespace(
         id="eval-1",
@@ -333,7 +519,15 @@ async def test_eval_run_limits_candidate_concurrency(monkeypatch) -> None:
             started_at_limit.set()
         try:
             await release_candidates.wait()
-            return {"conversation_id": f"conv-{kwargs['id']}"}
+            request = kwargs["request"]
+            return (
+                {
+                    "conversation_id": f"judge-conv-{kwargs['id']}",
+                    "assistant_message": '{"verdict":"pass","reason":"The answer is correct."}',
+                }
+                if request.response_format is not None
+                else {"conversation_id": f"conv-{kwargs['id']}", "assistant_message": "Candidate answer"}
+            )
         finally:
             active_candidates -= 1
 
@@ -430,8 +624,8 @@ async def test_eval_run_finalizes_all_attempts_when_request_is_cancelled(monkeyp
 
     now = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)
     pending_attempts = [
-        SimpleNamespace(id="attempt-a", agent_id="agent-a", model_id="openai/gpt-5.4-mini"),
-        SimpleNamespace(id="attempt-b", agent_id="agent-a", model_id="openai/gpt-5.4"),
+        _candidate_attempt("question-1", "openai/gpt-5.4-mini", 0),
+        _candidate_attempt("question-1", "openai/gpt-5.4", 1),
     ]
     pending_run = SimpleNamespace(
         id="eval-1",
@@ -462,5 +656,10 @@ async def test_eval_run_finalizes_all_attempts_when_request_is_cancelled(monkeyp
 
     finish_mock.assert_awaited_once()
     updates = finish_mock.await_args.kwargs["attempt_updates"]
-    assert [update.attempt_id for update in updates] == ["attempt-a", "attempt-b"]
+    assert [update.attempt_id for update in updates] == [attempt.id for attempt in pending_attempts]
     assert all(update.status == "failed" for update in updates)
+    assert all(
+        judge_update.status == "failed" and judge_update.judge_attempt_id == attempt.judge_attempts[0].id
+        for update, attempt in zip(updates, pending_attempts, strict=True)
+        for judge_update in update.judge_attempt_updates
+    )

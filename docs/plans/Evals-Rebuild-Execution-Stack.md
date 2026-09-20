@@ -252,8 +252,14 @@ coordinator:
   order must not change persisted question or candidate order.
 - The Agent Lab editor accepts one agent, multiple model candidates, and multiple question/expected-answer pairs in
   one run, then sends the same structured question and model arrays the API persists.
-- Repeated candidate attempts, judge attempts, verdict persistence, scoring, and background recovery remain deferred
-  until this candidate-attempt path is accepted.
+- Each candidate attempt owns one judge attempt in this slice. The judge is a private, tool-free registered AgentFlow
+  agent using the ordinary chat executor and strict JSON output; its conversation is also persisted as an experiment
+  conversation and its `{verdict, reason}` result is stored beside the candidate attempt.
+- Candidate execution and judging remain separate outcomes. A completed candidate with a failed or malformed judge is
+  retained and exposed as an incomplete judgment; the run does not report success when any required judge fails.
+- Repeated candidate attempts, multiple judge attempts, scoring, aggregation, and background recovery remain deferred
+  until this candidate-and-judge path is accepted. The judge-attempt child table already carries `attempt_number` so
+  that later repeats do not require changing the candidate conversation contract.
 
 The judge is a normal registered AgentFlow agent. It will consume one candidate attempt at a time; a later slice may
 create multiple judge attempts for the same question-model attempt without changing the candidate conversation path.

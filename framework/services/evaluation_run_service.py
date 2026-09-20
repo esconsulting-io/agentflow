@@ -1,4 +1,4 @@
-"""Persistence for evaluation runs and their candidate attempts."""
+"""Persistence for evaluation runs, candidate attempts, and judge attempts."""
 
 from __future__ import annotations
 
@@ -11,7 +11,12 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import selectinload
 
 from framework.database.connection import get_database
-from framework.database.migration_models import EvaluationCandidateAttempt, EvaluationQuestion, EvaluationRun
+from framework.database.migration_models import (
+    EvaluationCandidateAttempt,
+    EvaluationJudgeAttempt,
+    EvaluationQuestion,
+    EvaluationRun,
+)
 from framework.utils.datetime_utils import utc_now_naive
 
 
@@ -22,6 +27,18 @@ class EvaluationCandidateAttemptUpdate:
     attempt_id: str
     status: Literal["completed", "failed"]
     conversation_id: str | None = None
+    error: str | None = None
+    judge_attempt_updates: Sequence[EvaluationJudgeAttemptUpdate] = ()
+
+
+@dataclass(frozen=True)
+class EvaluationJudgeAttemptUpdate:
+    """Terminal state captured for one judge execution."""
+
+    judge_attempt_id: str
+    status: Literal["completed", "failed"]
+    conversation_id: str | None = None
+    verdict: dict[str, str] | None = None
     error: str | None = None
 
 
@@ -47,9 +64,11 @@ class EvaluationRunService:
         questions: Sequence[EvaluationQuestionInput],
         agent_id: str,
         model_ids: Sequence[str],
+        judge_agent_id: str,
+        judge_model_id: str,
     ) -> str:
         """Create one run and its complete question-model attempt matrix."""
-        if not questions or not agent_id or not model_ids:
+        if not questions or not agent_id or not model_ids or not judge_agent_id or not judge_model_id:
             raise ValueError("Evaluation run must contain at least one question, one agent, and one model")
 
         now = utc_now_naive()
@@ -78,21 +97,36 @@ class EvaluationRunService:
             session.add_all(question_rows)
             await session.flush()
 
+            candidate_rows = [
+                EvaluationCandidateAttempt(
+                    id=EvaluationRunService._new_id("attempt"),
+                    question_id=question.id,
+                    agent_id=agent_id,
+                    model_id=model_id,
+                    candidate_position=candidate_position,
+                    attempt_number=1,
+                    status="pending",
+                    created_at=now,
+                    updated_at=now,
+                )
+                for question in question_rows
+                for candidate_position, model_id in enumerate(model_ids)
+            ]
+            session.add_all(candidate_rows)
+            await session.flush()
             session.add_all(
                 [
-                    EvaluationCandidateAttempt(
-                        id=EvaluationRunService._new_id("attempt"),
-                        question_id=question.id,
-                        agent_id=agent_id,
-                        model_id=model_id,
-                        candidate_position=candidate_position,
+                    EvaluationJudgeAttempt(
+                        id=EvaluationRunService._new_id("judge"),
+                        candidate_attempt_id=attempt.id,
+                        judge_agent_id=judge_agent_id,
+                        model_id=judge_model_id,
                         attempt_number=1,
                         status="pending",
                         created_at=now,
                         updated_at=now,
                     )
-                    for question in question_rows
-                    for candidate_position, model_id in enumerate(model_ids)
+                    for attempt in candidate_rows
                 ]
             )
 
@@ -111,7 +145,6 @@ class EvaluationRunService:
 
         now = utc_now_naive()
         statuses = {update.status for update in attempt_updates}
-        run_status = "completed" if statuses == {"completed"} else "failed"
         database = await get_database()
         async with database.async_session_factory() as session, session.begin():
             run = await session.scalar(
@@ -141,6 +174,28 @@ class EvaluationRunService:
             if set(attempt_ids) != expected_attempt_ids:
                 raise ValueError("Evaluation run outcome updates must match the run's attempts exactly")
 
+            judge_updates = [
+                judge_update
+                for attempt_update in attempt_updates
+                for judge_update in attempt_update.judge_attempt_updates
+            ]
+            judge_attempt_ids = [update.judge_attempt_id for update in judge_updates]
+            expected_judge_attempt_ids = set(
+                await session.scalars(
+                    select(EvaluationJudgeAttempt.id)
+                    .join(
+                        EvaluationCandidateAttempt,
+                        EvaluationCandidateAttempt.id == EvaluationJudgeAttempt.candidate_attempt_id,
+                    )
+                    .join(EvaluationQuestion, EvaluationQuestion.id == EvaluationCandidateAttempt.question_id)
+                    .where(EvaluationQuestion.run_id == run_id)
+                )
+            )
+            if len(set(judge_attempt_ids)) != len(judge_attempt_ids):
+                raise ValueError("Evaluation run judge outcomes must contain each judge attempt exactly once")
+            if set(judge_attempt_ids) != expected_judge_attempt_ids:
+                raise ValueError("Evaluation run judge outcomes must match the run's judge attempts exactly")
+
             await session.execute(
                 update(EvaluationCandidateAttempt),
                 [
@@ -153,6 +208,27 @@ class EvaluationRunService:
                     }
                     for item in attempt_updates
                 ],
+            )
+            if judge_updates:
+                await session.execute(
+                    update(EvaluationJudgeAttempt),
+                    [
+                        {
+                            "id": item.judge_attempt_id,
+                            "status": item.status,
+                            "conversation_id": item.conversation_id,
+                            "verdict": item.verdict,
+                            "error": item.error,
+                            "updated_at": now,
+                        }
+                        for item in judge_updates
+                    ],
+                )
+            judge_statuses = {update.status for update in judge_updates}
+            run_status = (
+                "completed"
+                if statuses == {"completed"} and (not expected_judge_attempt_ids or judge_statuses == {"completed"})
+                else "failed"
             )
             run.status = run_status
             run.updated_at = now
@@ -167,7 +243,11 @@ class EvaluationRunService:
                     EvaluationRun.id == run_id,
                     EvaluationRun.owner_user_id == owner_user_id,
                 )
-                .options(selectinload(EvaluationRun.questions).selectinload(EvaluationQuestion.candidate_attempts))
+                .options(
+                    selectinload(EvaluationRun.questions)
+                    .selectinload(EvaluationQuestion.candidate_attempts)
+                    .selectinload(EvaluationCandidateAttempt.judge_attempts)
+                )
             )
 
     @staticmethod
@@ -184,7 +264,11 @@ class EvaluationRunService:
             result = await session.scalars(
                 select(EvaluationRun)
                 .where(where_clause)
-                .options(selectinload(EvaluationRun.questions).selectinload(EvaluationQuestion.candidate_attempts))
+                .options(
+                    selectinload(EvaluationRun.questions)
+                    .selectinload(EvaluationQuestion.candidate_attempts)
+                    .selectinload(EvaluationCandidateAttempt.judge_attempts)
+                )
                 .order_by(EvaluationRun.created_at.desc(), EvaluationRun.id.desc())
                 .limit(limit)
                 .offset(offset)
