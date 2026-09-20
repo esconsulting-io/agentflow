@@ -148,6 +148,43 @@ def _report_metric(
     )
 
 
+def _report_ratio_metric(
+    *,
+    numerator: int,
+    denominator: int,
+    attempts_complete: bool,
+    empty_reason: str,
+) -> EvaluationReportMetric:
+    if denominator == 0:
+        return _report_metric(
+            value=None,
+            unit="ratio",
+            status="unavailable",
+            numerator=None,
+            denominator=None,
+            provenance="judge_verdicts",
+            reason=empty_reason,
+        )
+    if not attempts_complete:
+        return _report_metric(
+            value=None,
+            unit="ratio",
+            status="incomplete",
+            numerator=None,
+            denominator=denominator,
+            provenance="judge_verdicts",
+            reason="Run has pending candidate attempts.",
+        )
+    return _report_metric(
+        value=numerator / denominator,
+        unit="ratio",
+        status="available",
+        numerator=float(numerator),
+        denominator=denominator,
+        provenance="judge_verdicts",
+    )
+
+
 def build_evaluation_run_report(
     run: EvaluationRun,
     execution_metrics: dict[str, _ExecutionMetricAggregate],
@@ -191,50 +228,23 @@ def build_evaluation_run_report(
 
         quality_denominator = planned_count
         scored_count = len(scored)
-        planned_success = _report_metric(
-            value=(len(passed) / quality_denominator) if attempts_complete and quality_denominator else None,
-            unit="ratio",
-            status=("available" if attempts_complete else "incomplete") if quality_denominator else "unavailable",
-            numerator=float(len(passed)) if attempts_complete and quality_denominator else None,
-            denominator=quality_denominator or None,
-            provenance="judge_verdicts",
-            reason=(
-                None
-                if attempts_complete and quality_denominator
-                else "Run has pending candidate attempts."
-                if quality_denominator
-                else "No planned candidate attempts."
-            ),
+        planned_success = _report_ratio_metric(
+            numerator=len(passed),
+            denominator=quality_denominator,
+            attempts_complete=attempts_complete,
+            empty_reason="No planned candidate attempts.",
         )
-        conditional_accuracy = _report_metric(
-            value=(len(passed) / scored_count) if attempts_complete and scored_count else None,
-            unit="ratio",
-            status=("available" if attempts_complete else "incomplete") if scored_count else "unavailable",
-            numerator=float(len(passed)) if attempts_complete and scored_count else None,
-            denominator=scored_count or None,
-            provenance="judge_verdicts",
-            reason=(
-                None
-                if attempts_complete and scored_count
-                else "Run has pending candidate attempts."
-                if scored_count
-                else "No completed judge verdicts."
-            ),
+        conditional_accuracy = _report_ratio_metric(
+            numerator=len(passed),
+            denominator=scored_count,
+            attempts_complete=attempts_complete,
+            empty_reason="No completed judge verdicts.",
         )
-        scoring_coverage = _report_metric(
-            value=(scored_count / quality_denominator) if attempts_complete and quality_denominator else None,
-            unit="ratio",
-            status=("available" if attempts_complete else "incomplete") if quality_denominator else "unavailable",
-            numerator=float(scored_count) if attempts_complete and quality_denominator else None,
-            denominator=quality_denominator or None,
-            provenance="judge_verdicts",
-            reason=(
-                None
-                if attempts_complete and quality_denominator
-                else "Run has pending candidate attempts."
-                if quality_denominator
-                else "No planned candidate attempts."
-            ),
+        scoring_coverage = _report_ratio_metric(
+            numerator=scored_count,
+            denominator=quality_denominator,
+            attempts_complete=attempts_complete,
+            empty_reason="No planned candidate attempts.",
         )
         metric_reason = (
             None
