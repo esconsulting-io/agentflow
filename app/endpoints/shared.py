@@ -1132,12 +1132,15 @@ class ChatResponseVariant(BaseModel):
     back to the turn's own overrides and then the agent default. An empty
     object is therefore a legitimate "same as the turn" variant, which is what
     a compare picker left untouched should send — never an empty-string model.
+    Reasoning is chosen per model, so a variant on a different model states its
+    own ``reasoning`` rather than taking the turn's.
     """
 
     model_config = ConfigDict(protected_namespaces=(), extra="forbid")
 
     model: SupportedModelId | None = None
     temperature: float | None = Field(default=None, ge=0, le=2)
+    reasoning: ReasoningConfig | None = None
 
 
 def _validate_client_session_context(value: dict[str, Any]) -> dict[str, Any]:

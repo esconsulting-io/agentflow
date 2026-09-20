@@ -1566,12 +1566,22 @@ def _variant_runtime_kwargs(base_kwargs: dict[str, Any], variant: ChatResponseVa
     Only fields the variant actually set are applied, so an empty variant runs
     with the turn's settings (and then the agent default) rather than being
     forced onto some placeholder model or temperature.
+
+    The turn's reasoning was chosen for the turn's model, so a variant that
+    states its own reasoning or runs a different model does not carry it; a
+    different-model variant with no reasoning of its own runs on the agent
+    default.
     """
     variant_kwargs = dict(base_kwargs)
+    if variant.reasoning is not None or (variant.model is not None and variant.model != base_kwargs.get("model")):
+        variant_kwargs.pop("reasoning", None)
+        variant_kwargs.pop("reasoning_effort", None)
     if variant.model is not None:
         variant_kwargs["model"] = variant.model
     if variant.temperature is not None:
         variant_kwargs["temperature"] = variant.temperature
+    if variant.reasoning is not None:
+        variant_kwargs["reasoning"] = variant.reasoning
     return variant_kwargs
 
 

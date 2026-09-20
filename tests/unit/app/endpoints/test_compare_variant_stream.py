@@ -24,9 +24,11 @@ import contextlib
 import json
 from typing import Any
 
+from pydantic import ValidationError
 import pytest
 
 from app.endpoints.execution import (
+    _build_runtime_kwargs,
     _clone_runtime_context_for_variant,
     _compare_group_id,
     _compare_variant_fan_out,
@@ -36,11 +38,12 @@ from app.endpoints.execution import (
     _merged_compare_variant_stream,
     _variant_runtime_kwargs,
 )
-from app.endpoints.shared import ChatResponseVariant
+from app.endpoints.shared import BaseAgentRequest, ChatResponseVariant
 from framework.cancellation import ACTIVE_CALLS, cancel_call, deregister_call, is_call_active, register_call
 from framework.database.base import compare_variant_group, compare_variant_index
 from framework.execution.runtime_context import RuntimeContext
 from framework.guardrails.prompt_guardrails import PromptGuardrailJob
+from framework.llm.model_registry import ReasoningConfig
 from framework.models.executable import Event, EventMetadata, EventType
 from framework.services.agent_chat_runtime import derive_run_status_from_events, is_root_error_event
 from framework.utils.sse import event_to_public_dict
@@ -462,6 +465,51 @@ def test_unset_variant_fields_fall_back_to_the_turn_settings():
 
     empty = _variant_runtime_kwargs(base, ChatResponseVariant())
     assert empty == base
+
+
+def _compare_turn_variant_kwargs(**turn_overrides: Any) -> list[dict[str, Any]]:
+    """Validate one compare request and build each variant's kwargs the way the chat endpoint does."""
+    request = BaseAgentRequest.model_validate(
+        {"message": "Compare these", "message_id": "msg-1", "stream": True, **turn_overrides}
+    )
+    base = _build_runtime_kwargs(request, user_id="u1", include_capability_overrides=True, include_llm_overrides=True)
+    assert request.response_variants is not None
+    return [_variant_runtime_kwargs(base, variant) for variant in request.response_variants]
+
+
+def test_a_variant_carries_its_own_reasoning_not_the_turns():
+    _, other = _compare_turn_variant_kwargs(
+        model="openai/gpt-5.5",
+        reasoning_effort="high",
+        response_variants=[
+            {},
+            {"model": "anthropic/claude-opus-4-8", "reasoning": {"mode": "effort", "effort": "low"}},
+        ],
+    )
+
+    assert other["model"] == "anthropic/claude-opus-4-8"
+    assert other["reasoning"] == ReasoningConfig(mode="effort", effort="low")
+    assert "reasoning_effort" not in other
+
+
+def test_a_different_model_variant_does_not_inherit_the_turns_reasoning():
+    same_as_turn, same_model, other = _compare_turn_variant_kwargs(
+        model="openai/gpt-5.5",
+        reasoning={"mode": "effort", "effort": "high"},
+        response_variants=[{}, {"model": "openai/gpt-5.5"}, {"model": "anthropic/claude-opus-4-8"}],
+    )
+
+    turn_reasoning = ReasoningConfig(mode="effort", effort="high")
+    assert same_as_turn["reasoning"] == turn_reasoning
+    assert same_model["reasoning"] == turn_reasoning
+    assert other["model"] == "anthropic/claude-opus-4-8"
+    assert "reasoning" not in other
+    assert "reasoning_effort" not in other
+
+
+def test_a_variant_rejects_an_invalid_reasoning_payload():
+    with pytest.raises(ValidationError, match="reasoning effort mode requires an effort"):
+        ChatResponseVariant.model_validate({"model": "anthropic/claude-opus-4-8", "reasoning": {"mode": "effort"}})
 
 
 def test_building_variant_kwargs_does_not_mutate_the_shared_base():
