@@ -485,6 +485,52 @@ async def test_eval_run_waits_for_automated_chat_terminal_payload(monkeypatch) -
     assert isinstance(update.judge_attempt_updates[0].verdict["reason"], str)
 
 
+async def test_eval_run_surfaces_missing_automated_chat_response(monkeypatch) -> None:
+    principal = _user_principal()
+    now = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)
+    attempt = _candidate_attempt("question-1", "openai/gpt-5.4-mini", 0)
+    pending_run = SimpleNamespace(
+        id="eval-1",
+        owner_user_id=principal.user_id,
+        status="running",
+        created_at=now,
+        updated_at=now,
+        questions=[
+            SimpleNamespace(
+                question="What changed?",
+                expected_answer="The release added evaluations.",
+                candidate_attempts=[attempt],
+            )
+        ],
+    )
+
+    async def fake_chat(**kwargs):
+        return {
+            "conversation_id": "candidate-conversation",
+            "message_id": "message_attempt-question-1-openai/gpt-5.4-mini",
+            "in_progress": True,
+        }
+
+    monkeypatch.setattr(evals, "_chat_with_agent_impl", fake_chat)
+    monkeypatch.setattr(evals, "_existing_chat_response_payload", AsyncMock(return_value=None))
+    monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(return_value=pending_run))
+    finish_mock = AsyncMock()
+    monkeypatch.setattr(evals.EvaluationRunService, "finish_run", finish_mock)
+
+    await evals._execute_evaluation_run(
+        run_id="eval-1",
+        owner_user_id=principal.user_id,
+        current_user=principal,
+        credentials=None,
+    )
+
+    finish_mock.assert_awaited_once()
+    update = finish_mock.await_args.kwargs["attempt_updates"][0]
+    assert update.status == "failed"
+    assert isinstance(update.error, str) and update.error
+    assert update.judge_attempt_updates[0].status == "failed"
+
+
 async def test_eval_run_limits_candidate_concurrency(monkeypatch) -> None:
     principal = _user_principal()
     now = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)

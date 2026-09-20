@@ -179,10 +179,9 @@ class EvaluationRunService:
                 for attempt_update in attempt_updates
                 for judge_update in attempt_update.judge_attempt_updates
             ]
-            judge_attempt_ids = [update.judge_attempt_id for update in judge_updates]
-            expected_judge_attempt_ids = set(
-                await session.scalars(
-                    select(EvaluationJudgeAttempt.id)
+            expected_judge_attempt_rows = (
+                await session.execute(
+                    select(EvaluationJudgeAttempt.id, EvaluationJudgeAttempt.candidate_attempt_id)
                     .join(
                         EvaluationCandidateAttempt,
                         EvaluationCandidateAttempt.id == EvaluationJudgeAttempt.candidate_attempt_id,
@@ -190,11 +189,31 @@ class EvaluationRunService:
                     .join(EvaluationQuestion, EvaluationQuestion.id == EvaluationCandidateAttempt.question_id)
                     .where(EvaluationQuestion.run_id == run_id)
                 )
-            )
-            if len(set(judge_attempt_ids)) != len(judge_attempt_ids):
-                raise ValueError("Evaluation run judge outcomes must contain each judge attempt exactly once")
-            if set(judge_attempt_ids) != expected_judge_attempt_ids:
-                raise ValueError("Evaluation run judge outcomes must match the run's judge attempts exactly")
+            ).all()
+            judge_attempt_owner = {row.id: row.candidate_attempt_id for row in expected_judge_attempt_rows}
+            for attempt_update in attempt_updates:
+                candidate_judge_updates = list(attempt_update.judge_attempt_updates)
+                candidate_judge_ids = [update.judge_attempt_id for update in candidate_judge_updates]
+                expected_candidate_judge_ids = {
+                    judge_attempt_id
+                    for judge_attempt_id, candidate_attempt_id in judge_attempt_owner.items()
+                    if candidate_attempt_id == attempt_update.attempt_id
+                }
+                if len(set(candidate_judge_ids)) != len(candidate_judge_ids):
+                    raise ValueError(
+                        f"Evaluation candidate '{attempt_update.attempt_id}' must contain each judge attempt "
+                        "exactly once"
+                    )
+                if set(candidate_judge_ids) != expected_candidate_judge_ids:
+                    raise ValueError(
+                        f"Evaluation candidate '{attempt_update.attempt_id}' judge outcomes must match "
+                        "its judge attempts"
+                    )
+
+            expected_judge_attempt_ids = set(judge_attempt_owner)
+            for judge_update in judge_updates:
+                if judge_update.status == "completed" and judge_update.verdict is None:
+                    raise ValueError("Completed evaluation judge outcomes must include a verdict")
 
             await session.execute(
                 update(EvaluationCandidateAttempt),

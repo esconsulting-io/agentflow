@@ -137,7 +137,7 @@ async def test_evaluation_run_persists_question_model_matrix_and_outcomes(monkey
                         )
                     )
             await session.commit()
-        with pytest.raises(ValueError, match="must match the run's attempts exactly"):
+        with pytest.raises(ValueError):
             await EvaluationRunService.finish_run(
                 run_id=run_id,
                 owner_user_id=owner_user_id,
@@ -208,6 +208,26 @@ async def test_evaluation_run_fails_when_a_required_judge_fails(monkeypatch) -> 
         attempt = run.questions[0].candidate_attempts[0]
         judge_attempt = attempt.judge_attempts[0]
 
+        with pytest.raises(ValueError):
+            await EvaluationRunService.finish_run(
+                run_id=run_id,
+                owner_user_id=owner_user_id,
+                attempt_updates=[
+                    EvaluationCandidateAttemptUpdate(
+                        attempt_id=attempt.id,
+                        status="completed",
+                        conversation_id=f"candidate-{uuid4().hex}",
+                        judge_attempt_updates=(
+                            EvaluationJudgeAttemptUpdate(
+                                judge_attempt_id=judge_attempt.id,
+                                status="completed",
+                                conversation_id=f"judge-{uuid4().hex}",
+                            ),
+                        ),
+                    )
+                ],
+            )
+
         await EvaluationRunService.finish_run(
             run_id=run_id,
             owner_user_id=owner_user_id,
@@ -231,6 +251,73 @@ async def test_evaluation_run_fails_when_a_required_judge_fails(monkeypatch) -> 
         assert failed.status == "failed"
         assert failed.questions[0].candidate_attempts[0].status == "completed"
         assert failed.questions[0].candidate_attempts[0].judge_attempts[0].status == "failed"
+    finally:
+        if run_id is not None:
+            async with database.async_session_factory() as session:
+                await session.execute(text("DELETE FROM evaluation_runs WHERE id = :run_id"), {"run_id": run_id})
+                await session.commit()
+        await database.close()
+
+
+async def test_evaluation_run_rejects_judge_updates_attached_to_the_wrong_candidate(monkeypatch) -> None:
+    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    await database.initialize()
+
+    async def _get_database() -> PostgreSQLDatabase:
+        return database
+
+    monkeypatch.setattr(evaluation_run_service, "get_database", _get_database)
+    owner_user_id = f"auth0|eval-judge-owner-{uuid4().hex}"
+    run_id: str | None = None
+
+    try:
+        run_id = await EvaluationRunService.create_run(
+            owner_user_id=owner_user_id,
+            questions=[EvaluationQuestionInput(question="What changed?", expected_answer="The release changed.")],
+            agent_id="agent-a",
+            model_ids=["openai/gpt-5.4-mini", "openai/gpt-5.4"],
+            judge_agent_id="judge-agent",
+            judge_model_id="openai/gpt-5.4-mini",
+        )
+        run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
+        assert run is not None
+        attempts = run.questions[0].candidate_attempts
+        first_judge = attempts[0].judge_attempts[0]
+        second_judge = attempts[1].judge_attempts[0]
+
+        with pytest.raises(ValueError):
+            await EvaluationRunService.finish_run(
+                run_id=run_id,
+                owner_user_id=owner_user_id,
+                attempt_updates=[
+                    EvaluationCandidateAttemptUpdate(
+                        attempt_id=attempts[0].id,
+                        status="completed",
+                        conversation_id=f"candidate-{uuid4().hex}",
+                        judge_attempt_updates=(
+                            EvaluationJudgeAttemptUpdate(
+                                judge_attempt_id=second_judge.id,
+                                status="completed",
+                                conversation_id=f"judge-{uuid4().hex}",
+                                verdict={"verdict": "pass", "reason": "The answer is correct."},
+                            ),
+                        ),
+                    ),
+                    EvaluationCandidateAttemptUpdate(
+                        attempt_id=attempts[1].id,
+                        status="completed",
+                        conversation_id=f"candidate-{uuid4().hex}",
+                        judge_attempt_updates=(
+                            EvaluationJudgeAttemptUpdate(
+                                judge_attempt_id=first_judge.id,
+                                status="completed",
+                                conversation_id=f"judge-{uuid4().hex}",
+                                verdict={"verdict": "pass", "reason": "The answer is correct."},
+                            ),
+                        ),
+                    ),
+                ],
+            )
     finally:
         if run_id is not None:
             async with database.async_session_factory() as session:

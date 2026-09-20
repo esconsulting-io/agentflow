@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from datetime import datetime
 import json
 from typing import Any, Literal
@@ -39,6 +40,10 @@ from framework.services.evaluation_run_service import (
     EvaluationJudgeAttemptUpdate,
     EvaluationQuestionInput,
     EvaluationRunService,
+)
+from framework.utils.conversation_stream_notifications import (
+    capture_conversation_stream_wake_cursor,
+    wait_for_conversation_stream_change,
 )
 
 router = APIRouter(prefix="/evals", tags=["Evaluations"])
@@ -283,10 +288,14 @@ async def _await_evaluation_chat_response(response: Any) -> dict[str, Any]:
 
     async with asyncio.timeout(EVALUATION_CHAT_WAIT_TIMEOUT_SECONDS):
         while True:
+            wake_cursor = await capture_conversation_stream_wake_cursor(conversation_id)
             terminal_response = await _existing_chat_response_payload(conversation_id, message_id)
+            if terminal_response is None:
+                raise RuntimeError("Evaluation chat response disappeared before completion")
             if isinstance(terminal_response, dict) and not terminal_response.get("in_progress"):
                 return terminal_response
-            await asyncio.sleep(0.25)
+            with contextlib.suppress(asyncio.TimeoutError):
+                await wait_for_conversation_stream_change(wake_cursor, timeout_seconds=0.25)
 
 
 async def _execute_evaluation_run(
