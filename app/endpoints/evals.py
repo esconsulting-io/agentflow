@@ -21,6 +21,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
 from config.settings import EVALUATION_CANDIDATE_CONCURRENCY_LIMIT
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
+from framework.llm.model_registry import SupportedModelId
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
 from framework.services.evaluation_run_service import (
@@ -54,26 +55,31 @@ class EvaluationQuestionCreateRequest(BaseModel):
 
 
 class EvaluationRunCreateRequest(BaseModel):
-    """Questions with expected answers and target agents for one evaluation matrix."""
+    """Questions evaluated by one agent with one or more model candidates."""
 
     model_config = ConfigDict(extra="forbid")
 
     questions: list[EvaluationQuestionCreateRequest] = Field(..., min_length=1, max_length=10)
-    agent_ids: list[StrictStr] = Field(..., min_length=1, max_length=10)
+    agent_id: StrictStr
+    model_ids: list[SupportedModelId] = Field(..., min_length=1, max_length=10)
 
-    @field_validator("agent_ids")
+    @field_validator("agent_id")
     @classmethod
-    def validate_agent_ids(cls, value: list[str]) -> list[str]:
-        for agent_id in value:
-            if not agent_id or agent_id != agent_id.strip():
-                raise ValueError("agent_ids must contain non-empty strings without surrounding whitespace")
+    def validate_agent_id(cls, value: str) -> str:
+        if not value or value != value.strip():
+            raise ValueError("agent_id must be a non-empty string without surrounding whitespace")
+        return value
+
+    @field_validator("model_ids")
+    @classmethod
+    def validate_model_ids(cls, value: list[str]) -> list[str]:
         if len(set(value)) != len(value):
-            raise ValueError("agent_ids must not contain duplicates")
+            raise ValueError("model_ids must not contain duplicates")
         return value
 
     @model_validator(mode="after")
     def validate_matrix_size(self) -> EvaluationRunCreateRequest:
-        if len(self.questions) * len(self.agent_ids) > 20:
+        if len(self.questions) * len(self.model_ids) > 20:
             raise ValueError("an evaluation run cannot contain more than 20 candidate attempts")
         return self
 
@@ -82,7 +88,8 @@ class EvaluationCandidateAttemptResponse(BaseModel):
     id: str
     question_id: str
     agent_id: str
-    agent_position: int
+    model_id: str | None
+    candidate_position: int
     attempt_number: int
     conversation_id: str | None
     status: EvaluationCandidateAttemptStatus
@@ -130,7 +137,8 @@ def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
                         id=attempt.id,
                         question_id=attempt.question_id,
                         agent_id=attempt.agent_id,
-                        agent_position=attempt.agent_position,
+                        model_id=attempt.model_id,
+                        candidate_position=attempt.candidate_position,
                         attempt_number=attempt.attempt_number,
                         conversation_id=attempt.conversation_id,
                         status=attempt.status,
@@ -144,17 +152,16 @@ def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
     )
 
 
-async def _validate_run_agents(agent_ids: list[str]) -> None:
+async def _validate_run_agent(agent_id: str) -> None:
     registry = get_agent_registry()
-    result = await registry.get_agents_by_id(agent_ids)
+    result = await registry.get_agents_by_id([agent_id])
     if result.errors_by_id:
         raise HTTPException(
             status_code=503,
-            detail="The agent catalog could not validate the requested evaluation agents.",
+            detail="The agent catalog could not validate the requested evaluation agent.",
         )
-    missing = [agent_id for agent_id in agent_ids if result.agents_by_id.get(agent_id) is None]
-    if missing:
-        raise HTTPException(status_code=404, detail=f"Evaluation agents were not found: {', '.join(missing)}")
+    if result.agents_by_id.get(agent_id) is None:
+        raise HTTPException(status_code=404, detail=f"Evaluation agent was not found: {agent_id}")
 
 
 async def _execute_evaluation_run(
@@ -179,6 +186,7 @@ async def _execute_evaluation_run(
                         message_id=f"message_{attempt.id}",
                         stream=False,
                         automated=False,
+                        model=attempt.model_id,
                     ),
                     id=attempt.agent_id,
                     current_user=current_user,
@@ -245,9 +253,9 @@ async def create_evaluation_run(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> EvaluationRunResponse:
-    """Run every question against every selected agent through ordinary chat execution."""
+    """Run every question against the selected agent with each model override."""
     require_user_principal(current_user, detail="Evaluation runs require a user principal.")
-    await _validate_run_agents(request.agent_ids)
+    await _validate_run_agent(request.agent_id)
     current_user = await get_execution_principal(http_request, current_user)
     run_id = await EvaluationRunService.create_run(
         owner_user_id=current_user.user_id,
@@ -258,7 +266,8 @@ async def create_evaluation_run(
             )
             for item in request.questions
         ],
-        agent_ids=request.agent_ids,
+        agent_id=request.agent_id,
+        model_ids=request.model_ids,
     )
     await _execute_evaluation_run(
         run_id=run_id,

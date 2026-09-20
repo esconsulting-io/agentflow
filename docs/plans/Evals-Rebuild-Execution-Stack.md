@@ -243,17 +243,20 @@ coordinator:
 - An evaluation run owns one or more questions.
 - Each new question includes the prompt and a required expected answer; historical rows created before this contract
   may retain a null expected answer rather than receiving invented content.
-- Each question owns one candidate attempt for each selected agent.
-- Each candidate attempt points to the existing AgentFlow conversation created by the ordinary chat executor.
-- The first slice runs one attempt per question-agent pair, with bounded concurrency across the complete matrix and
-  a bounded matrix size. Candidate completion order must not change persisted question or agent order.
-- The Agent Lab editor now accepts multiple question and expected-answer pairs in one run and sends the same
-  structured question array the API persists.
+- Each run selects one agent and one or more model candidates; each question owns one candidate attempt for each
+  selected model.
+- Each candidate attempt records the selected agent and model, then points to the existing AgentFlow conversation
+  created by the ordinary chat executor with that model override.
+- The first slice runs one attempt per question-model pair, with bounded concurrency across the complete matrix and
+  a bounded matrix size. `candidate_position` preserves the selected model order within each question; completion
+  order must not change persisted question or candidate order.
+- The Agent Lab editor accepts one agent, multiple model candidates, and multiple question/expected-answer pairs in
+  one run, then sends the same structured question and model arrays the API persists.
 - Repeated candidate attempts, judge attempts, verdict persistence, scoring, and background recovery remain deferred
   until this candidate-attempt path is accepted.
 
 The judge is a normal registered AgentFlow agent. It will consume one candidate attempt at a time; a later slice may
-create multiple judge attempts for the same question-agent attempt without changing the candidate conversation path.
+create multiple judge attempts for the same question-model attempt without changing the candidate conversation path.
 
 ## Verification layers
 

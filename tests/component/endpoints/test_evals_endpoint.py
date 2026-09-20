@@ -148,7 +148,7 @@ def test_eval_list_uses_experiment_filter_and_pagination(monkeypatch) -> None:
     )
 
 
-def test_eval_run_executes_each_question_against_each_selected_agent(monkeypatch) -> None:
+def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -> None:
     principal = _user_principal()
     app = _build_test_app(principal)
     client = TestClient(app)
@@ -163,16 +163,17 @@ def test_eval_run_executes_each_question_against_each_selected_agent(monkeypatch
             expected_answer="The release added evaluations.",
             candidate_attempts=[
                 SimpleNamespace(
-                    id=f"attempt-1-{agent_id}",
+                    id=f"attempt-1-{model_id}",
                     question_id="question-1",
-                    agent_id=agent_id,
-                    agent_position=agent_position,
+                    agent_id="agent-a",
+                    model_id=model_id,
+                    candidate_position=candidate_position,
                     attempt_number=1,
                     status="pending",
                     conversation_id=None,
                     error=None,
                 )
-                for agent_position, agent_id in enumerate(("agent-a", "agent-b"))
+                for candidate_position, model_id in enumerate(("openai/gpt-5.4-mini", "openai/gpt-5.4"))
             ],
         ),
         SimpleNamespace(
@@ -182,16 +183,17 @@ def test_eval_run_executes_each_question_against_each_selected_agent(monkeypatch
             expected_answer="Review the new evaluation flows.",
             candidate_attempts=[
                 SimpleNamespace(
-                    id=f"attempt-2-{agent_id}",
+                    id=f"attempt-2-{model_id}",
                     question_id="question-2",
-                    agent_id=agent_id,
-                    agent_position=agent_position,
+                    agent_id="agent-a",
+                    model_id=model_id,
+                    candidate_position=candidate_position,
                     attempt_number=1,
                     status="pending",
                     conversation_id=None,
                     error=None,
                 )
-                for agent_position, agent_id in enumerate(("agent-a", "agent-b"))
+                for candidate_position, model_id in enumerate(("openai/gpt-5.4-mini", "openai/gpt-5.4"))
             ],
         ),
     ]
@@ -219,7 +221,7 @@ def test_eval_run_executes_each_question_against_each_selected_agent(monkeypatch
                             **{
                                 **attempt.__dict__,
                                 "status": "completed",
-                                "conversation_id": f"conv-{question.question}-{attempt.agent_id}",
+                                "conversation_id": f"conv-{question.question}-{attempt.model_id}",
                             }
                         )
                         for attempt in question.candidate_attempts
@@ -233,14 +235,14 @@ def test_eval_run_executes_each_question_against_each_selected_agent(monkeypatch
     registry = SimpleNamespace(
         get_agents_by_id=AsyncMock(
             return_value=SimpleNamespace(
-                agents_by_id={"agent-a": object(), "agent-b": object()},
+                agents_by_id={"agent-a": object()},
                 errors_by_id={},
             )
         )
     )
 
     async def fake_chat(**kwargs):
-        return {"conversation_id": f"conv-{kwargs['request'].message}-{kwargs['id']}"}
+        return {"conversation_id": f"conv-{kwargs['request'].message}-{kwargs['request'].model}"}
 
     chat_mock = AsyncMock(side_effect=fake_chat)
     monkeypatch.setattr(evals, "get_agent_registry", lambda: registry)
@@ -263,7 +265,8 @@ def test_eval_run_executes_each_question_against_each_selected_agent(monkeypatch
                     "expected_answer": "Review the new evaluation flows.",
                 },
             ],
-            "agent_ids": ["agent-a", "agent-b"],
+            "agent_id": "agent-a",
+            "model_ids": ["openai/gpt-5.4-mini", "openai/gpt-5.4"],
         },
     )
 
@@ -275,16 +278,19 @@ def test_eval_run_executes_each_question_against_each_selected_agent(monkeypatch
         "Review the new evaluation flows.",
     ]
     assert [
-        (question["question"], attempt["agent_id"], attempt["conversation_id"])
+        (question["question"], attempt["model_id"], attempt["conversation_id"])
         for question in payload["questions"]
         for attempt in question["candidate_attempts"]
     ] == [
-        (question.question, attempt.agent_id, f"conv-{question.question}-{attempt.agent_id}")
+        (question.question, attempt.model_id, f"conv-{question.question}-{attempt.model_id}")
         for question in pending_questions
         for attempt in question.candidate_attempts
     ]
-    assert {(call.kwargs["request"].message, call.kwargs["id"]) for call in chat_mock.await_args_list} == {
-        (question.question, attempt.agent_id)
+    assert {
+        (call.kwargs["request"].message, call.kwargs["id"], call.kwargs["request"].model)
+        for call in chat_mock.await_args_list
+    } == {
+        (question.question, attempt.agent_id, attempt.model_id)
         for question in pending_questions
         for attempt in question.candidate_attempts
     }
@@ -297,7 +303,9 @@ def test_eval_run_executes_each_question_against_each_selected_agent(monkeypatch
 async def test_eval_run_limits_candidate_concurrency(monkeypatch) -> None:
     principal = _user_principal()
     now = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)
-    pending_attempts = [SimpleNamespace(id=f"attempt-{index}", agent_id=f"agent-{index}") for index in range(5)]
+    pending_attempts = [
+        SimpleNamespace(id=f"attempt-{index}", agent_id="agent-a", model_id="openai/gpt-5.4-mini") for index in range(5)
+    ]
     pending_run = SimpleNamespace(
         id="eval-1",
         owner_user_id=principal.user_id,
@@ -358,7 +366,7 @@ async def test_eval_run_limits_candidate_concurrency(monkeypatch) -> None:
     assert [update.attempt_id for update in updates] == [attempt.id for attempt in pending_attempts]
 
 
-def test_eval_run_rejects_duplicate_agents_before_persistence_or_execution(monkeypatch) -> None:
+def test_eval_run_rejects_duplicate_models_before_persistence_or_execution(monkeypatch) -> None:
     principal = _user_principal()
     app = _build_test_app(principal)
     client = TestClient(app)
@@ -378,12 +386,13 @@ def test_eval_run_rejects_duplicate_agents_before_persistence_or_execution(monke
                     "expected_answer": "The release added evaluations.",
                 }
             ],
-            "agent_ids": ["agent-a", "agent-a"],
+            "agent_id": "agent-a",
+            "model_ids": ["openai/gpt-5.4-mini", "openai/gpt-5.4-mini"],
         },
     )
 
     assert response.status_code == 422
-    assert response.json()["detail"][0]["msg"] == "Value error, agent_ids must not contain duplicates"
+    assert response.json()["detail"][0]["loc"] == ["body", "model_ids"]
     registry.get_agents_by_id.assert_not_awaited()
     create_mock.assert_not_awaited()
     chat_mock.assert_not_awaited()
@@ -404,7 +413,8 @@ def test_eval_run_rejects_missing_expected_answer_before_execution(monkeypatch) 
         "/api/v1/evals/runs",
         json={
             "questions": [{"question": "What changed?"}],
-            "agent_ids": ["agent-a"],
+            "agent_id": "agent-a",
+            "model_ids": ["openai/gpt-5.4-mini"],
         },
     )
 
@@ -420,8 +430,8 @@ async def test_eval_run_finalizes_all_attempts_when_request_is_cancelled(monkeyp
 
     now = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)
     pending_attempts = [
-        SimpleNamespace(id="attempt-a", agent_id="agent-a"),
-        SimpleNamespace(id="attempt-b", agent_id="agent-b"),
+        SimpleNamespace(id="attempt-a", agent_id="agent-a", model_id="openai/gpt-5.4-mini"),
+        SimpleNamespace(id="attempt-b", agent_id="agent-a", model_id="openai/gpt-5.4"),
     ]
     pending_run = SimpleNamespace(
         id="eval-1",

@@ -45,11 +45,12 @@ class EvaluationRunService:
         *,
         owner_user_id: str,
         questions: Sequence[EvaluationQuestionInput],
-        agent_ids: Sequence[str],
+        agent_id: str,
+        model_ids: Sequence[str],
     ) -> str:
-        """Create one run and its complete question-agent attempt matrix."""
-        if not questions or not agent_ids:
-            raise ValueError("Evaluation run must contain at least one question and one agent")
+        """Create one run and its complete question-model attempt matrix."""
+        if not questions or not agent_id or not model_ids:
+            raise ValueError("Evaluation run must contain at least one question, one agent, and one model")
 
         now = utc_now_naive()
         run_id = EvaluationRunService._new_id("eval")
@@ -83,14 +84,15 @@ class EvaluationRunService:
                         id=EvaluationRunService._new_id("attempt"),
                         question_id=question.id,
                         agent_id=agent_id,
-                        agent_position=agent_position,
+                        model_id=model_id,
+                        candidate_position=candidate_position,
                         attempt_number=1,
                         status="pending",
                         created_at=now,
                         updated_at=now,
                     )
                     for question in question_rows
-                    for agent_position, agent_id in enumerate(agent_ids)
+                    for candidate_position, model_id in enumerate(model_ids)
                 ]
             )
 

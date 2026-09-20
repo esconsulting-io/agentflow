@@ -324,7 +324,7 @@ class EvaluationQuestion(Base):
         "EvaluationCandidateAttempt",
         back_populates="question",
         cascade="all, delete-orphan",
-        order_by="EvaluationCandidateAttempt.agent_position, EvaluationCandidateAttempt.attempt_number, "
+        order_by="EvaluationCandidateAttempt.candidate_position, EvaluationCandidateAttempt.attempt_number, "
         "EvaluationCandidateAttempt.id",
     )
 
@@ -335,14 +335,15 @@ class EvaluationQuestion(Base):
 
 
 class EvaluationCandidateAttempt(Base):
-    """One candidate agent execution for one evaluation question."""
+    """One model candidate execution by one agent for one evaluation question."""
 
     __tablename__ = "evaluation_candidate_attempts"
 
     id = Column(String(255), primary_key=True)
     question_id = Column(String(255), ForeignKey("evaluation_questions.id", ondelete="CASCADE"), nullable=False)
     agent_id = Column(String(255), nullable=False)
-    agent_position = Column(Integer, nullable=False)
+    model_id = Column(String(255), nullable=True)
+    candidate_position = Column(Integer, nullable=False)
     attempt_number = Column(Integer, nullable=False, server_default="1")
     conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True)
     status = Column(String(32), nullable=False, server_default="pending")
@@ -360,11 +361,11 @@ class EvaluationCandidateAttempt(Base):
         ),
         UniqueConstraint(
             "question_id",
-            "agent_id",
+            "model_id",
             "attempt_number",
-            name="uq_evaluation_candidate_attempt_question_agent_number",
+            name="uq_evaluation_candidate_attempt_question_model_number",
         ),
-        Index("idx_evaluation_candidate_attempts_question", "question_id", "agent_position", "attempt_number"),
+        Index("idx_evaluation_candidate_attempts_question", "question_id", "candidate_position", "attempt_number"),
     )
 
 

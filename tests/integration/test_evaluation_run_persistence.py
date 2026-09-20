@@ -26,7 +26,7 @@ pytestmark = [
 ]
 
 
-async def test_evaluation_run_persists_question_agent_matrix_and_outcomes(monkeypatch) -> None:
+async def test_evaluation_run_persists_question_model_matrix_and_outcomes(monkeypatch) -> None:
     database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
 
@@ -51,7 +51,8 @@ async def test_evaluation_run_persists_question_agent_matrix_and_outcomes(monkey
                     expected_answer="Review the candidate conversations.",
                 ),
             ],
-            agent_ids=["agent-a", "agent-b"],
+            agent_id="agent-a",
+            model_ids=["openai/gpt-5.4-mini", "openai/gpt-5.4"],
         )
         run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
 
@@ -64,10 +65,13 @@ async def test_evaluation_run_persists_question_agent_matrix_and_outcomes(monkey
             "The release added evaluations.",
             "Review the candidate conversations.",
         ]
-        assert [[attempt.agent_id for attempt in question.candidate_attempts] for question in run.questions] == [
-            ["agent-a", "agent-b"],
-            ["agent-a", "agent-b"],
+        assert [[attempt.model_id for attempt in question.candidate_attempts] for question in run.questions] == [
+            ["openai/gpt-5.4-mini", "openai/gpt-5.4"],
+            ["openai/gpt-5.4-mini", "openai/gpt-5.4"],
         ]
+        assert all(
+            attempt.agent_id == "agent-a" for question in run.questions for attempt in question.candidate_attempts
+        )
 
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         updates: list[EvaluationCandidateAttemptUpdate] = []
