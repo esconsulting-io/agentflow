@@ -60,6 +60,10 @@ class EvaluationQuestionSetInput:
     questions: Sequence[EvaluationQuestionInput]
 
 
+class EvaluationQuestionSetNotFoundError(LookupError):
+    """The requested question set is not owned by the caller."""
+
+
 class EvaluationRunService:
     """Own evaluation-run persistence without owning agent execution."""
 
@@ -72,27 +76,31 @@ class EvaluationRunService:
         *,
         owner_user_id: str,
         question_set_id: str,
-        questions: Sequence[EvaluationQuestionInput],
         agent_id: str,
         model_ids: Sequence[str],
         judge_agent_id: str,
         judge_model_id: str,
     ) -> str:
         """Create one run and its complete question-model attempt matrix."""
-        if (
-            not question_set_id
-            or not questions
-            or not agent_id
-            or not model_ids
-            or not judge_agent_id
-            or not judge_model_id
-        ):
+        if not question_set_id or not agent_id or not model_ids or not judge_agent_id or not judge_model_id:
             raise ValueError("Evaluation run must contain a question set, one agent, and one model")
 
         now = utc_now_naive()
         run_id = EvaluationRunService._new_id("eval")
 
         async with (await get_database()).async_session_factory() as session, session.begin():
+            question_set = await session.scalar(
+                select(EvaluationQuestionSet)
+                .where(
+                    EvaluationQuestionSet.id == question_set_id,
+                    EvaluationQuestionSet.owner_user_id == owner_user_id,
+                )
+                .options(selectinload(EvaluationQuestionSet.questions))
+                .with_for_update()
+            )
+            if question_set is None:
+                raise EvaluationQuestionSetNotFoundError(question_set_id)
+
             run = EvaluationRun(
                 id=run_id,
                 owner_user_id=owner_user_id,
@@ -108,10 +116,10 @@ class EvaluationRunService:
                     id=EvaluationRunService._new_id("question"),
                     run_id=run_id,
                     position=position,
-                    question=question.question,
-                    expected_answer=question.expected_answer,
+                    question=item.question,
+                    expected_answer=item.expected_answer,
                 )
-                for position, question in enumerate(questions)
+                for position, item in enumerate(question_set.questions)
             ]
             session.add_all(question_rows)
             await session.flush()

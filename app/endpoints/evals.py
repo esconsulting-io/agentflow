@@ -40,6 +40,7 @@ from framework.services.evaluation_run_service import (
     EvaluationJudgeAttemptUpdate,
     EvaluationQuestionInput,
     EvaluationQuestionSetInput,
+    EvaluationQuestionSetNotFoundError,
     EvaluationRunService,
 )
 from framework.utils.conversation_stream_notifications import (
@@ -645,21 +646,20 @@ async def create_evaluation_run(
         raise HTTPException(status_code=422, detail="An evaluation run cannot contain more than 20 candidate attempts")
     await _validate_run_agent(request.agent_id)
     judge_agent_id, judge_model_id = await _evaluation_judge_config()
-    run_id = await EvaluationRunService.create_run(
-        owner_user_id=current_user.user_id,
-        question_set_id=question_set.id,
-        questions=[
-            EvaluationQuestionInput(
-                question=item.question,
-                expected_answer=item.expected_answer,
-            )
-            for item in question_set.questions
-        ],
-        agent_id=request.agent_id,
-        model_ids=request.model_ids,
-        judge_agent_id=judge_agent_id,
-        judge_model_id=judge_model_id,
-    )
+    try:
+        run_id = await EvaluationRunService.create_run(
+            owner_user_id=current_user.user_id,
+            question_set_id=question_set.id,
+            agent_id=request.agent_id,
+            model_ids=request.model_ids,
+            judge_agent_id=judge_agent_id,
+            judge_model_id=judge_model_id,
+        )
+    except EvaluationQuestionSetNotFoundError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Evaluation question set '{request.question_set_id}' was not found",
+        ) from exc
     await _execute_evaluation_run(
         run_id=run_id,
         owner_user_id=current_user.user_id,

@@ -14,6 +14,7 @@ from framework.services import evaluation_run_service
 from framework.services.evaluation_run_service import (
     EvaluationQuestionInput,
     EvaluationQuestionSetInput,
+    EvaluationQuestionSetNotFoundError,
     EvaluationRunService,
 )
 
@@ -89,13 +90,6 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(mo
         run_id = await EvaluationRunService.create_run(
             owner_user_id=owner_user_id,
             question_set_id=question_set_id,
-            questions=[
-                EvaluationQuestionInput(
-                    question=item.question,
-                    expected_answer=item.expected_answer,
-                )
-                for item in question_set.questions
-            ],
             agent_id="agent-a",
             model_ids=["openai/gpt-5.4-mini"],
             judge_agent_id="judge-agent",
@@ -158,6 +152,15 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(mo
         remaining_run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
         assert remaining_run is not None
         assert remaining_run.question_set_id is None
+        with pytest.raises(EvaluationQuestionSetNotFoundError):
+            await EvaluationRunService.create_run(
+                owner_user_id=owner_user_id,
+                question_set_id=question_set_id,
+                agent_id="agent-a",
+                model_ids=["openai/gpt-5.4-mini"],
+                judge_agent_id="judge-agent",
+                judge_model_id="openai/gpt-5.4-mini",
+            )
     finally:
         async with database.async_session_factory() as session:
             if run_id is not None:
