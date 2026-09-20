@@ -126,3 +126,51 @@ def test_report_preserves_quality_denominators_and_marks_missing_metrics() -> No
     assert model_b.cost.value == pytest.approx(0.4)
     assert model_b.tokens.value == pytest.approx(100)
     assert model_b.latency.value == pytest.approx(2.0)
+
+
+def test_report_does_not_score_pending_attempts_as_successful() -> None:
+    run = SimpleNamespace(
+        id="run-1",
+        status="running",
+        questions=[
+            SimpleNamespace(
+                candidate_attempts=[
+                    _attempt(
+                        attempt_id="attempt-1",
+                        question_id="question-1",
+                        model_id="model-a",
+                        status="completed",
+                        conversation_id="conversation-1",
+                        verdict="pass",
+                    ),
+                    _attempt(
+                        attempt_id="attempt-2",
+                        question_id="question-2",
+                        model_id="model-a",
+                        status="running",
+                        conversation_id=None,
+                        verdict=None,
+                    ),
+                ]
+            )
+        ],
+    )
+
+    report = build_evaluation_run_report(
+        run,
+        {
+            "conversation-1": _ExecutionMetricAggregate(
+                total_cost=0.1,
+                total_tokens=20,
+                duration_ms=1_000,
+                successful_duration_rows=1,
+            )
+        },
+    )
+
+    candidate = report.candidates[0]
+    assert candidate.planned_task_success.status == "incomplete"
+    assert candidate.planned_task_success.value is None
+    assert candidate.planned_task_success.denominator == 2
+    assert candidate.scoring_coverage.status == "incomplete"
+    assert candidate.cost.status == "incomplete"

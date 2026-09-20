@@ -166,6 +166,7 @@ def build_evaluation_run_report(
     for candidate_position, attempts in sorted(attempts_by_position.items()):
         planned_count = len(attempts)
         eligible = [attempt for attempt in attempts if attempt.status in {"completed", "failed"}]
+        attempts_complete = len(eligible) == planned_count
         scored = [
             attempt
             for attempt in eligible
@@ -188,39 +189,63 @@ def build_evaluation_run_report(
         successful_duration_rows = sum(metric.successful_duration_rows for metric in metric_values)
         duration_numerator_ms = sum(metric.duration_ms for metric in metric_values)
 
-        quality_denominator = len(eligible)
+        quality_denominator = planned_count
         scored_count = len(scored)
         planned_success = _report_metric(
-            value=(len(passed) / quality_denominator) if quality_denominator else None,
+            value=(len(passed) / quality_denominator) if attempts_complete and quality_denominator else None,
             unit="ratio",
-            status="available" if quality_denominator else "unavailable",
-            numerator=float(len(passed)) if quality_denominator else None,
+            status=("available" if attempts_complete else "incomplete") if quality_denominator else "unavailable",
+            numerator=float(len(passed)) if attempts_complete and quality_denominator else None,
             denominator=quality_denominator or None,
             provenance="judge_verdicts",
-            reason=None if quality_denominator else "No eligible candidate attempts.",
+            reason=(
+                None
+                if attempts_complete and quality_denominator
+                else "Run has pending candidate attempts."
+                if quality_denominator
+                else "No planned candidate attempts."
+            ),
         )
         conditional_accuracy = _report_metric(
-            value=(len(passed) / scored_count) if scored_count else None,
+            value=(len(passed) / scored_count) if attempts_complete and scored_count else None,
             unit="ratio",
-            status="available" if scored_count else "unavailable",
-            numerator=float(len(passed)) if scored_count else None,
+            status=("available" if attempts_complete else "incomplete") if scored_count else "unavailable",
+            numerator=float(len(passed)) if attempts_complete and scored_count else None,
             denominator=scored_count or None,
             provenance="judge_verdicts",
-            reason=None if scored_count else "No completed judge verdicts.",
+            reason=(
+                None
+                if attempts_complete and scored_count
+                else "Run has pending candidate attempts."
+                if scored_count
+                else "No completed judge verdicts."
+            ),
         )
         scoring_coverage = _report_metric(
-            value=(scored_count / quality_denominator) if quality_denominator else None,
+            value=(scored_count / quality_denominator) if attempts_complete and quality_denominator else None,
             unit="ratio",
-            status="available" if quality_denominator else "unavailable",
-            numerator=float(scored_count) if quality_denominator else None,
+            status=("available" if attempts_complete else "incomplete") if quality_denominator else "unavailable",
+            numerator=float(scored_count) if attempts_complete and quality_denominator else None,
             denominator=quality_denominator or None,
             provenance="judge_verdicts",
-            reason=None if quality_denominator else "No eligible candidate attempts.",
+            reason=(
+                None
+                if attempts_complete and quality_denominator
+                else "Run has pending candidate attempts."
+                if quality_denominator
+                else "No planned candidate attempts."
+            ),
         )
-        metric_reason = None if metrics_complete else "Execution metrics are missing for one or more eligible attempts."
+        metric_reason = (
+            None
+            if attempts_complete and metrics_complete
+            else "Run has pending candidate attempts."
+            if not attempts_complete
+            else "Execution metrics are missing for one or more eligible attempts."
+        )
         metric_status: EvaluationReportMetricStatus = (
             "available"
-            if metrics_complete and quality_denominator
+            if attempts_complete and metrics_complete and quality_denominator
             else "incomplete"
             if quality_denominator
             else "unavailable"
@@ -246,7 +271,7 @@ def build_evaluation_run_report(
         latency_status: EvaluationReportMetricStatus
         if not quality_denominator:
             latency_status = "unavailable"
-        elif not metrics_complete:
+        elif not attempts_complete or not metrics_complete:
             latency_status = "incomplete"
         elif successful_duration_rows == 0:
             latency_status = "unavailable"
@@ -262,6 +287,8 @@ def build_evaluation_run_report(
             reason=(
                 "No eligible candidate attempts."
                 if not quality_denominator
+                else "Run has pending candidate attempts."
+                if not attempts_complete
                 else "Execution metrics are missing for one or more eligible attempts."
                 if not metrics_complete
                 else "No completed execution metrics."
