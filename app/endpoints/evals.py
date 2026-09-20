@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 from starlette.requests import Request as StarletteRequest
 
 from agents.evaluation_judge_agent import (
@@ -39,6 +39,7 @@ from framework.services.evaluation_run_service import (
     EvaluationCandidateAttemptUpdate,
     EvaluationJudgeAttemptUpdate,
     EvaluationQuestionInput,
+    EvaluationQuestionSetInput,
     EvaluationRunService,
 )
 from framework.utils.conversation_stream_notifications import (
@@ -73,13 +74,20 @@ class EvaluationQuestionCreateRequest(BaseModel):
 
 
 class EvaluationRunCreateRequest(BaseModel):
-    """Questions evaluated by one agent with one or more model candidates."""
+    """A saved question set evaluated by one agent with one or more model candidates."""
 
     model_config = ConfigDict(extra="forbid")
 
-    questions: list[EvaluationQuestionCreateRequest] = Field(..., min_length=1, max_length=10)
+    question_set_id: StrictStr
     agent_id: StrictStr
     model_ids: list[SupportedModelId] = Field(..., min_length=1, max_length=10)
+
+    @field_validator("question_set_id")
+    @classmethod
+    def validate_question_set_id(cls, value: str) -> str:
+        if not value or value != value.strip():
+            raise ValueError("question_set_id must be a non-empty string without surrounding whitespace")
+        return value
 
     @field_validator("agent_id")
     @classmethod
@@ -94,12 +102,6 @@ class EvaluationRunCreateRequest(BaseModel):
         if len(set(value)) != len(value):
             raise ValueError("model_ids must not contain duplicates")
         return value
-
-    @model_validator(mode="after")
-    def validate_matrix_size(self) -> EvaluationRunCreateRequest:
-        if len(self.questions) * len(self.model_ids) > 20:
-            raise ValueError("an evaluation run cannot contain more than 20 candidate attempts")
-        return self
 
 
 class EvaluationJudgeVerdict(BaseModel):
@@ -154,6 +156,7 @@ class EvaluationRunResponse(BaseModel):
     status: EvaluationRunStatus
     created_at: datetime
     updated_at: datetime
+    question_set_id: str | None
     questions: list[EvaluationQuestionResponse]
 
 
@@ -171,6 +174,7 @@ def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
         status=run.status,
         created_at=run.created_at,
         updated_at=run.updated_at,
+        question_set_id=run.question_set_id,
         questions=[
             EvaluationQuestionResponse(
                 id=question.id,
@@ -211,6 +215,54 @@ def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
                 ],
             )
             for question in run.questions
+        ],
+    )
+
+
+class EvaluationQuestionSetResponse(BaseModel):
+    id: str
+    name: str
+    created_at: datetime
+    updated_at: datetime
+    questions: list[EvaluationQuestionCreateRequest]
+
+
+class EvaluationQuestionSetListResponse(BaseModel):
+    question_sets: list[EvaluationQuestionSetResponse]
+    total: int
+    limit: int
+    offset: int
+    has_more: bool
+
+
+class EvaluationQuestionSetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: StrictStr
+    questions: list[EvaluationQuestionCreateRequest] = Field(..., min_length=1, max_length=10)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        if not value or value != value.strip():
+            raise ValueError("name must be a non-empty string without surrounding whitespace")
+        if len(value) > 255:
+            raise ValueError("name cannot exceed 255 characters")
+        return value
+
+
+def _evaluation_question_set_response(question_set: Any) -> EvaluationQuestionSetResponse:
+    return EvaluationQuestionSetResponse(
+        id=question_set.id,
+        name=question_set.name,
+        created_at=question_set.created_at,
+        updated_at=question_set.updated_at,
+        questions=[
+            EvaluationQuestionCreateRequest(
+                question=item.question,
+                expected_answer=item.expected_answer,
+            )
+            for item in question_set.questions
         ],
     )
 
@@ -465,6 +517,96 @@ async def _execute_evaluation_run(
     )
 
 
+@router.post("/question-sets", response_model=EvaluationQuestionSetResponse, status_code=201)
+async def create_evaluation_question_set(
+    request: EvaluationQuestionSetRequest,
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> EvaluationQuestionSetResponse:
+    require_user_principal(current_user, detail="Evaluation question sets require a user principal.")
+    question_set_id = await EvaluationRunService.create_question_set(
+        owner_user_id=current_user.user_id,
+        question_set=EvaluationQuestionSetInput(
+            name=request.name,
+            questions=[
+                EvaluationQuestionInput(question=item.question, expected_answer=item.expected_answer)
+                for item in request.questions
+            ],
+        ),
+    )
+    question_set = await EvaluationRunService.get_question_set(
+        question_set_id=question_set_id,
+        owner_user_id=current_user.user_id,
+    )
+    if question_set is None:
+        raise RuntimeError(f"Evaluation question set '{question_set_id}' disappeared after creation")
+    return _evaluation_question_set_response(question_set)
+
+
+@router.get("/question-sets", response_model=EvaluationQuestionSetListResponse)
+async def list_evaluation_question_sets(
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> EvaluationQuestionSetListResponse:
+    require_user_principal(current_user, detail="Evaluation question sets require a user principal.")
+    question_sets, total = await EvaluationRunService.list_question_sets(
+        owner_user_id=current_user.user_id,
+        limit=limit,
+        offset=offset,
+    )
+    return EvaluationQuestionSetListResponse(
+        question_sets=[_evaluation_question_set_response(question_set) for question_set in question_sets],
+        total=total,
+        limit=limit,
+        offset=offset,
+        has_more=offset + limit < total,
+    )
+
+
+@router.get("/question-sets/{question_set_id}", response_model=EvaluationQuestionSetResponse)
+async def get_evaluation_question_set(
+    question_set_id: str = Path(..., min_length=1),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> EvaluationQuestionSetResponse:
+    require_user_principal(current_user, detail="Evaluation question sets require a user principal.")
+    question_set = await EvaluationRunService.get_question_set(
+        question_set_id=question_set_id,
+        owner_user_id=current_user.user_id,
+    )
+    if question_set is None:
+        raise HTTPException(status_code=404, detail=f"Evaluation question set '{question_set_id}' was not found")
+    return _evaluation_question_set_response(question_set)
+
+
+@router.put("/question-sets/{question_set_id}", response_model=EvaluationQuestionSetResponse)
+async def replace_evaluation_question_set(
+    request: EvaluationQuestionSetRequest,
+    question_set_id: str = Path(..., min_length=1),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> EvaluationQuestionSetResponse:
+    require_user_principal(current_user, detail="Evaluation question sets require a user principal.")
+    replaced = await EvaluationRunService.replace_question_set(
+        owner_user_id=current_user.user_id,
+        question_set_id=question_set_id,
+        question_set=EvaluationQuestionSetInput(
+            name=request.name,
+            questions=[
+                EvaluationQuestionInput(question=item.question, expected_answer=item.expected_answer)
+                for item in request.questions
+            ],
+        ),
+    )
+    if not replaced:
+        raise HTTPException(status_code=404, detail=f"Evaluation question set '{question_set_id}' was not found")
+    question_set = await EvaluationRunService.get_question_set(
+        question_set_id=question_set_id,
+        owner_user_id=current_user.user_id,
+    )
+    if question_set is None:
+        raise RuntimeError(f"Evaluation question set '{question_set_id}' disappeared after update")
+    return _evaluation_question_set_response(question_set)
+
+
 @router.post("/runs", response_model=EvaluationRunResponse)
 async def create_evaluation_run(
     request: EvaluationRunCreateRequest,
@@ -474,17 +616,29 @@ async def create_evaluation_run(
 ) -> EvaluationRunResponse:
     """Run every question against the selected agent with each model override."""
     require_user_principal(current_user, detail="Evaluation runs require a user principal.")
+    current_user = await get_execution_principal(http_request, current_user)
+    question_set = await EvaluationRunService.get_question_set(
+        question_set_id=request.question_set_id,
+        owner_user_id=current_user.user_id,
+    )
+    if question_set is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Evaluation question set '{request.question_set_id}' was not found",
+        )
+    if len(question_set.questions) * len(request.model_ids) > 20:
+        raise HTTPException(status_code=422, detail="An evaluation run cannot contain more than 20 candidate attempts")
     await _validate_run_agent(request.agent_id)
     judge_agent_id, judge_model_id = await _evaluation_judge_config()
-    current_user = await get_execution_principal(http_request, current_user)
     run_id = await EvaluationRunService.create_run(
         owner_user_id=current_user.user_id,
+        question_set_id=question_set.id,
         questions=[
             EvaluationQuestionInput(
                 question=item.question,
                 expected_answer=item.expected_answer,
             )
-            for item in request.questions
+            for item in question_set.questions
         ],
         agent_id=request.agent_id,
         model_ids=request.model_ids,

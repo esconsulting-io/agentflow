@@ -17,6 +17,7 @@ from framework.services.evaluation_run_service import (
     EvaluationCandidateAttemptUpdate,
     EvaluationJudgeAttemptUpdate,
     EvaluationQuestionInput,
+    EvaluationQuestionSetInput,
     EvaluationRunService,
 )
 
@@ -37,11 +38,29 @@ async def test_evaluation_run_persists_question_model_matrix_and_outcomes(monkey
     monkeypatch.setattr(evaluation_run_service, "get_database", _get_database)
     owner_user_id = f"auth0|eval-run-{uuid4().hex}"
     run_id: str | None = None
+    question_set_id: str | None = None
     conversation_ids: list[str] = []
 
     try:
+        question_set_id = await EvaluationRunService.create_question_set(
+            owner_user_id=owner_user_id,
+            question_set=EvaluationQuestionSetInput(
+                name="Evaluation run questions",
+                questions=[
+                    EvaluationQuestionInput(
+                        question="What changed?",
+                        expected_answer="The release added evaluations.",
+                    ),
+                    EvaluationQuestionInput(
+                        question="What should we review next?",
+                        expected_answer="Review the candidate conversations.",
+                    ),
+                ],
+            ),
+        )
         run_id = await EvaluationRunService.create_run(
             owner_user_id=owner_user_id,
+            question_set_id=question_set_id,
             questions=[
                 EvaluationQuestionInput(
                     question="What changed?",
@@ -179,6 +198,11 @@ async def test_evaluation_run_persists_question_model_matrix_and_outcomes(monkey
                 await session.execute(text("DELETE FROM evaluation_runs WHERE id = :run_id"), {"run_id": run_id})
                 if conversation_ids:
                     await session.execute(delete(Conversation).where(Conversation.id.in_(conversation_ids)))
+                if question_set_id is not None:
+                    await session.execute(
+                        text("DELETE FROM evaluation_question_sets WHERE id = :question_set_id"),
+                        {"question_set_id": question_set_id},
+                    )
                 await session.commit()
         await database.close()
 
@@ -193,10 +217,19 @@ async def test_evaluation_run_fails_when_a_required_judge_fails(monkeypatch) -> 
     monkeypatch.setattr(evaluation_run_service, "get_database", _get_database)
     owner_user_id = f"auth0|eval-judge-failure-{uuid4().hex}"
     run_id: str | None = None
+    question_set_id: str | None = None
 
     try:
+        question_set_id = await EvaluationRunService.create_question_set(
+            owner_user_id=owner_user_id,
+            question_set=EvaluationQuestionSetInput(
+                name="Judge failure questions",
+                questions=[EvaluationQuestionInput(question="What changed?", expected_answer="The release changed.")],
+            ),
+        )
         run_id = await EvaluationRunService.create_run(
             owner_user_id=owner_user_id,
+            question_set_id=question_set_id,
             questions=[EvaluationQuestionInput(question="What changed?", expected_answer="The release changed.")],
             agent_id="agent-a",
             model_ids=["openai/gpt-5.4-mini"],
@@ -255,6 +288,11 @@ async def test_evaluation_run_fails_when_a_required_judge_fails(monkeypatch) -> 
         if run_id is not None:
             async with database.async_session_factory() as session:
                 await session.execute(text("DELETE FROM evaluation_runs WHERE id = :run_id"), {"run_id": run_id})
+                if question_set_id is not None:
+                    await session.execute(
+                        text("DELETE FROM evaluation_question_sets WHERE id = :question_set_id"),
+                        {"question_set_id": question_set_id},
+                    )
                 await session.commit()
         await database.close()
 
@@ -269,10 +307,19 @@ async def test_evaluation_run_rejects_judge_updates_attached_to_the_wrong_candid
     monkeypatch.setattr(evaluation_run_service, "get_database", _get_database)
     owner_user_id = f"auth0|eval-judge-owner-{uuid4().hex}"
     run_id: str | None = None
+    question_set_id: str | None = None
 
     try:
+        question_set_id = await EvaluationRunService.create_question_set(
+            owner_user_id=owner_user_id,
+            question_set=EvaluationQuestionSetInput(
+                name="Judge ownership questions",
+                questions=[EvaluationQuestionInput(question="What changed?", expected_answer="The release changed.")],
+            ),
+        )
         run_id = await EvaluationRunService.create_run(
             owner_user_id=owner_user_id,
+            question_set_id=question_set_id,
             questions=[EvaluationQuestionInput(question="What changed?", expected_answer="The release changed.")],
             agent_id="agent-a",
             model_ids=["openai/gpt-5.4-mini", "openai/gpt-5.4"],
@@ -322,5 +369,10 @@ async def test_evaluation_run_rejects_judge_updates_attached_to_the_wrong_candid
         if run_id is not None:
             async with database.async_session_factory() as session:
                 await session.execute(text("DELETE FROM evaluation_runs WHERE id = :run_id"), {"run_id": run_id})
+                if question_set_id is not None:
+                    await session.execute(
+                        text("DELETE FROM evaluation_question_sets WHERE id = :question_set_id"),
+                        {"question_set_id": question_set_id},
+                    )
                 await session.commit()
         await database.close()

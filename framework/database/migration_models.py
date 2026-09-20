@@ -284,6 +284,50 @@ class Agent(Base):
     )
 
 
+class EvaluationQuestionSet(Base):
+    """Reusable ordered questions and expected answers owned by one user."""
+
+    __tablename__ = "evaluation_question_sets"
+
+    id = Column(String(255), primary_key=True)
+    owner_user_id = Column(String(255), nullable=False)
+    name = Column(String(255), nullable=False)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+
+    questions = orm_relationship(
+        "EvaluationQuestionSetItem",
+        back_populates="question_set",
+        cascade="all, delete-orphan",
+        order_by="EvaluationQuestionSetItem.position",
+    )
+    runs = orm_relationship("EvaluationRun", back_populates="question_set")
+
+    __table_args__ = (Index("idx_evaluation_question_sets_owner_updated", "owner_user_id", "updated_at"),)
+
+
+class EvaluationQuestionSetItem(Base):
+    """One ordered question and expected answer in a reusable question set."""
+
+    __tablename__ = "evaluation_question_set_items"
+
+    id = Column(String(255), primary_key=True)
+    question_set_id = Column(
+        String(255),
+        ForeignKey("evaluation_question_sets.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    position = Column(Integer, nullable=False)
+    question = Column(Text, nullable=False)
+    expected_answer = Column(Text, nullable=False)
+
+    question_set = orm_relationship("EvaluationQuestionSet", back_populates="questions")
+
+    __table_args__ = (
+        UniqueConstraint("question_set_id", "position", name="uq_evaluation_question_set_items_position"),
+    )
+
+
 class EvaluationRun(Base):
     """Durable parent record for one evaluation matrix execution."""
 
@@ -292,8 +336,15 @@ class EvaluationRun(Base):
     id = Column(String(255), primary_key=True)
     owner_user_id = Column(String(255), nullable=False)
     status = Column(String(32), nullable=False, server_default="running")
+    question_set_id = Column(
+        String(255),
+        ForeignKey("evaluation_question_sets.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+
+    question_set = orm_relationship("EvaluationQuestionSet", back_populates="runs")
 
     questions = orm_relationship(
         "EvaluationQuestion",

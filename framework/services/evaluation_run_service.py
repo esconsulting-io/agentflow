@@ -15,6 +15,8 @@ from framework.database.migration_models import (
     EvaluationCandidateAttempt,
     EvaluationJudgeAttempt,
     EvaluationQuestion,
+    EvaluationQuestionSet,
+    EvaluationQuestionSetItem,
     EvaluationRun,
 )
 from framework.utils.datetime_utils import utc_now_naive
@@ -50,6 +52,14 @@ class EvaluationQuestionInput:
     expected_answer: str
 
 
+@dataclass(frozen=True)
+class EvaluationQuestionSetInput:
+    """Question-set content supplied by the API boundary."""
+
+    name: str
+    questions: Sequence[EvaluationQuestionInput]
+
+
 class EvaluationRunService:
     """Own evaluation-run persistence without owning agent execution."""
 
@@ -61,6 +71,7 @@ class EvaluationRunService:
     async def create_run(
         *,
         owner_user_id: str,
+        question_set_id: str,
         questions: Sequence[EvaluationQuestionInput],
         agent_id: str,
         model_ids: Sequence[str],
@@ -68,8 +79,15 @@ class EvaluationRunService:
         judge_model_id: str,
     ) -> str:
         """Create one run and its complete question-model attempt matrix."""
-        if not questions or not agent_id or not model_ids or not judge_agent_id or not judge_model_id:
-            raise ValueError("Evaluation run must contain at least one question, one agent, and one model")
+        if (
+            not question_set_id
+            or not questions
+            or not agent_id
+            or not model_ids
+            or not judge_agent_id
+            or not judge_model_id
+        ):
+            raise ValueError("Evaluation run must contain a question set, one agent, and one model")
 
         now = utc_now_naive()
         run_id = EvaluationRunService._new_id("eval")
@@ -79,6 +97,7 @@ class EvaluationRunService:
                 id=run_id,
                 owner_user_id=owner_user_id,
                 status="running",
+                question_set_id=question_set_id,
                 created_at=now,
                 updated_at=now,
             )
@@ -131,6 +150,105 @@ class EvaluationRunService:
             )
 
         return run_id
+
+    @staticmethod
+    async def create_question_set(*, owner_user_id: str, question_set: EvaluationQuestionSetInput) -> str:
+        """Persist one reusable question set and its ordered contents."""
+        if not question_set.name or not question_set.questions:
+            raise ValueError("Evaluation question set must contain a name and at least one question")
+
+        now = utc_now_naive()
+        question_set_id = EvaluationRunService._new_id("question_set")
+        async with (await get_database()).async_session_factory() as session, session.begin():
+            session.add(
+                EvaluationQuestionSet(
+                    id=question_set_id,
+                    owner_user_id=owner_user_id,
+                    name=question_set.name,
+                    created_at=now,
+                    updated_at=now,
+                    questions=[
+                        EvaluationQuestionSetItem(
+                            id=EvaluationRunService._new_id("question_set_item"),
+                            position=position,
+                            question=item.question,
+                            expected_answer=item.expected_answer,
+                        )
+                        for position, item in enumerate(question_set.questions)
+                    ],
+                )
+            )
+        return question_set_id
+
+    @staticmethod
+    async def get_question_set(*, question_set_id: str, owner_user_id: str) -> EvaluationQuestionSet | None:
+        database = await get_database()
+        async with database.async_session_factory() as session:
+            return await session.scalar(
+                select(EvaluationQuestionSet)
+                .where(
+                    EvaluationQuestionSet.id == question_set_id,
+                    EvaluationQuestionSet.owner_user_id == owner_user_id,
+                )
+                .options(selectinload(EvaluationQuestionSet.questions))
+            )
+
+    @staticmethod
+    async def list_question_sets(
+        *, owner_user_id: str, limit: int, offset: int
+    ) -> tuple[list[EvaluationQuestionSet], int]:
+        database = await get_database()
+        async with database.async_session_factory() as session:
+            where_clause = EvaluationQuestionSet.owner_user_id == owner_user_id
+            total = int(
+                await session.scalar(select(func.count()).select_from(EvaluationQuestionSet).where(where_clause)) or 0
+            )
+            result = await session.scalars(
+                select(EvaluationQuestionSet)
+                .where(where_clause)
+                .options(selectinload(EvaluationQuestionSet.questions))
+                .order_by(EvaluationQuestionSet.updated_at.desc(), EvaluationQuestionSet.id.desc())
+                .limit(limit)
+                .offset(offset)
+            )
+            return list(result), total
+
+    @staticmethod
+    async def replace_question_set(
+        *, owner_user_id: str, question_set_id: str, question_set: EvaluationQuestionSetInput
+    ) -> bool:
+        """Replace a set's editable content without changing existing run snapshots."""
+        if not question_set.name or not question_set.questions:
+            raise ValueError("Evaluation question set must contain a name and at least one question")
+
+        now = utc_now_naive()
+        database = await get_database()
+        async with database.async_session_factory() as session, session.begin():
+            existing = await session.scalar(
+                select(EvaluationQuestionSet)
+                .where(
+                    EvaluationQuestionSet.id == question_set_id,
+                    EvaluationQuestionSet.owner_user_id == owner_user_id,
+                )
+                .options(selectinload(EvaluationQuestionSet.questions))
+                .with_for_update()
+            )
+            if existing is None:
+                return False
+            existing.name = question_set.name
+            existing.updated_at = now
+            existing.questions.clear()
+            await session.flush()
+            existing.questions.extend(
+                EvaluationQuestionSetItem(
+                    id=EvaluationRunService._new_id("question_set_item"),
+                    position=position,
+                    question=item.question,
+                    expected_answer=item.expected_answer,
+                )
+                for position, item in enumerate(question_set.questions)
+            )
+        return True
 
     @staticmethod
     async def finish_run(

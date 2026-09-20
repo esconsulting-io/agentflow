@@ -181,6 +181,106 @@ def test_eval_list_uses_experiment_filter_and_pagination(monkeypatch) -> None:
     )
 
 
+def test_eval_question_set_create_preserves_ordered_questions(monkeypatch) -> None:
+    principal = _user_principal()
+    app = _build_test_app(principal)
+    client = TestClient(app)
+    created_at = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)
+    question_set = SimpleNamespace(
+        id="question-set-1",
+        name="Launch review",
+        created_at=created_at,
+        updated_at=created_at,
+        questions=[
+            SimpleNamespace(question="What changed?", expected_answer="The release added evaluations."),
+            SimpleNamespace(question="What is next?", expected_answer="Review the candidate conversations."),
+        ],
+    )
+    create_mock = AsyncMock(return_value="question-set-1")
+    get_mock = AsyncMock(return_value=question_set)
+    monkeypatch.setattr(evals.EvaluationRunService, "create_question_set", create_mock)
+    monkeypatch.setattr(evals.EvaluationRunService, "get_question_set", get_mock)
+
+    response = client.post(
+        "/api/v1/evals/question-sets",
+        json={
+            "name": "Launch review",
+            "questions": [
+                {"question": "What changed?", "expected_answer": "The release added evaluations."},
+                {"question": "What is next?", "expected_answer": "Review the candidate conversations."},
+            ],
+        },
+    )
+
+    assert response.status_code == 201
+    assert [item["question"] for item in response.json()["questions"]] == ["What changed?", "What is next?"]
+    create_mock.assert_awaited_once()
+    assert create_mock.await_args.kwargs["owner_user_id"] == principal.user_id
+    assert [item.question for item in create_mock.await_args.kwargs["question_set"].questions] == [
+        "What changed?",
+        "What is next?",
+    ]
+    get_mock.assert_awaited_once_with(question_set_id="question-set-1", owner_user_id=principal.user_id)
+
+
+def test_eval_question_set_list_is_owner_scoped(monkeypatch) -> None:
+    principal = _user_principal()
+    app = _build_test_app(principal)
+    client = TestClient(app)
+    now = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)
+    list_mock = AsyncMock(
+        return_value=(
+            [
+                SimpleNamespace(
+                    id="question-set-1",
+                    name="Launch review",
+                    created_at=now,
+                    updated_at=now,
+                    questions=[SimpleNamespace(question="What changed?", expected_answer="The release changed.")],
+                )
+            ],
+            3,
+        )
+    )
+    monkeypatch.setattr(evals.EvaluationRunService, "list_question_sets", list_mock)
+
+    response = client.get("/api/v1/evals/question-sets?limit=1&offset=2")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["total"] == 3
+    assert payload["has_more"] is False
+    assert [item["id"] for item in payload["question_sets"]] == ["question-set-1"]
+    list_mock.assert_awaited_once_with(owner_user_id=principal.user_id, limit=1, offset=2)
+
+
+def test_eval_run_requires_existing_question_set_before_agent_execution(monkeypatch) -> None:
+    principal = _user_principal()
+    app = _build_test_app(principal)
+    client = TestClient(app)
+    monkeypatch.setattr(evals, "get_execution_principal", AsyncMock(return_value=principal))
+    question_set_mock = AsyncMock(return_value=None)
+    registry = SimpleNamespace(get_agents_by_id=AsyncMock())
+    monkeypatch.setattr(evals.EvaluationRunService, "get_question_set", question_set_mock)
+    monkeypatch.setattr(evals, "get_agent_registry", lambda: registry)
+
+    response = client.post(
+        "/api/v1/evals/runs",
+        json={
+            "question_set_id": "question-set-missing",
+            "agent_id": "agent-a",
+            "model_ids": ["openai/gpt-5.4-mini"],
+        },
+    )
+
+    assert response.status_code == 404
+    question_set_mock.assert_awaited_once_with(
+        question_set_id="question-set-missing",
+        owner_user_id=principal.user_id,
+    )
+    registry.get_agents_by_id.assert_not_awaited()
+
+
 def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -> None:
     principal = _user_principal()
     app = _build_test_app(principal)
@@ -215,6 +315,7 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
         id="eval-1",
         owner_user_id=principal.user_id,
         status="running",
+        question_set_id="question-set-1",
         created_at=now,
         updated_at=now,
         questions=pending_questions,
@@ -223,6 +324,7 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
         id="eval-1",
         owner_user_id=principal.user_id,
         status="completed",
+        question_set_id="question-set-1",
         created_at=now,
         updated_at=now,
         questions=[
@@ -289,6 +391,11 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
     chat_mock = AsyncMock(side_effect=fake_chat)
     monkeypatch.setattr(evals, "get_agent_registry", lambda: registry)
     monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
+    monkeypatch.setattr(
+        evals.EvaluationRunService,
+        "get_question_set",
+        AsyncMock(return_value=SimpleNamespace(id="question-set-1", questions=pending_questions)),
+    )
     monkeypatch.setattr(evals.EvaluationRunService, "create_run", AsyncMock(return_value="eval-1"))
     monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(side_effect=[pending_run, completed_run]))
     finish_mock = AsyncMock()
@@ -297,16 +404,7 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
     response = client.post(
         "/api/v1/evals/runs",
         json={
-            "questions": [
-                {
-                    "question": "What changed?",
-                    "expected_answer": "The release added evaluations.",
-                },
-                {
-                    "question": "What should I review next?",
-                    "expected_answer": "Review the new evaluation flows.",
-                },
-            ],
+            "question_set_id": "question-set-1",
             "agent_id": "agent-a",
             "model_ids": ["openai/gpt-5.4-mini", "openai/gpt-5.4"],
         },
@@ -620,12 +718,7 @@ def test_eval_run_rejects_duplicate_models_before_persistence_or_execution(monke
     response = client.post(
         "/api/v1/evals/runs",
         json={
-            "questions": [
-                {
-                    "question": "What changed?",
-                    "expected_answer": "The release added evaluations.",
-                }
-            ],
+            "question_set_id": "question-set-1",
             "agent_id": "agent-a",
             "model_ids": ["openai/gpt-5.4-mini", "openai/gpt-5.4-mini"],
         },
@@ -638,7 +731,7 @@ def test_eval_run_rejects_duplicate_models_before_persistence_or_execution(monke
     chat_mock.assert_not_awaited()
 
 
-def test_eval_run_rejects_missing_expected_answer_before_execution(monkeypatch) -> None:
+def test_eval_run_requires_question_set_id_before_execution(monkeypatch) -> None:
     principal = _user_principal()
     app = _build_test_app(principal)
     client = TestClient(app)
@@ -659,7 +752,7 @@ def test_eval_run_rejects_missing_expected_answer_before_execution(monkeypatch) 
     )
 
     assert response.status_code == 422
-    assert response.json()["detail"][0]["loc"] == ["body", "questions", 0, "expected_answer"]
+    assert any(error["loc"] == ["body", "question_set_id"] for error in response.json()["detail"])
     registry.get_agents_by_id.assert_not_awaited()
     create_mock.assert_not_awaited()
     chat_mock.assert_not_awaited()
