@@ -251,6 +251,24 @@ class EvaluationRunService:
         return True
 
     @staticmethod
+    async def delete_question_set(*, owner_user_id: str, question_set_id: str) -> bool:
+        """Delete an owned question set while preserving any run snapshots."""
+        database = await get_database()
+        async with database.async_session_factory() as session, session.begin():
+            existing = await session.scalar(
+                select(EvaluationQuestionSet)
+                .where(
+                    EvaluationQuestionSet.id == question_set_id,
+                    EvaluationQuestionSet.owner_user_id == owner_user_id,
+                )
+                .with_for_update()
+            )
+            if existing is None:
+                return False
+            await session.delete(existing)
+        return True
+
+    @staticmethod
     async def finish_run(
         *,
         run_id: str,

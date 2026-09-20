@@ -9,7 +9,7 @@ import json
 from typing import Any, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 from starlette.requests import Request as StarletteRequest
@@ -605,6 +605,21 @@ async def replace_evaluation_question_set(
     if question_set is None:
         raise RuntimeError(f"Evaluation question set '{question_set_id}' disappeared after update")
     return _evaluation_question_set_response(question_set)
+
+
+@router.delete("/question-sets/{question_set_id}", status_code=204)
+async def delete_evaluation_question_set(
+    question_set_id: str = Path(..., min_length=1),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> Response:
+    require_user_principal(current_user, detail="Evaluation question sets require a user principal.")
+    deleted = await EvaluationRunService.delete_question_set(
+        question_set_id=question_set_id,
+        owner_user_id=current_user.user_id,
+    )
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Evaluation question set '{question_set_id}' was not found")
+    return Response(status_code=204)
 
 
 @router.post("/runs", response_model=EvaluationRunResponse)

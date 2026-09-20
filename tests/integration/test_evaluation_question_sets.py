@@ -133,6 +133,31 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(mo
             "The release added evaluations.",
             "Review the candidate conversations.",
         ]
+
+        assert (
+            await EvaluationRunService.delete_question_set(
+                question_set_id=other_question_set_id,
+                owner_user_id=owner_user_id,
+            )
+            is False
+        )
+        assert (
+            await EvaluationRunService.delete_question_set(
+                question_set_id=question_set_id,
+                owner_user_id=owner_user_id,
+            )
+            is True
+        )
+        assert (
+            await EvaluationRunService.get_question_set(
+                question_set_id=question_set_id,
+                owner_user_id=owner_user_id,
+            )
+            is None
+        )
+        remaining_run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
+        assert remaining_run is not None
+        assert remaining_run.question_set_id is None
     finally:
         async with database.async_session_factory() as session:
             if run_id is not None:

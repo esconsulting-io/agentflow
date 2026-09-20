@@ -254,6 +254,20 @@ def test_eval_question_set_list_is_owner_scoped(monkeypatch) -> None:
     list_mock.assert_awaited_once_with(owner_user_id=principal.user_id, limit=1, offset=2)
 
 
+def test_eval_question_set_delete_is_owner_scoped(monkeypatch) -> None:
+    principal = _user_principal()
+    app = _build_test_app(principal)
+    client = TestClient(app)
+    delete_mock = AsyncMock(return_value=True)
+    monkeypatch.setattr(evals.EvaluationRunService, "delete_question_set", delete_mock)
+
+    response = client.delete("/api/v1/evals/question-sets/question-set-1")
+
+    assert response.status_code == 204
+    assert response.content == b""
+    delete_mock.assert_awaited_once_with(question_set_id="question-set-1", owner_user_id=principal.user_id)
+
+
 def test_eval_run_requires_existing_question_set_before_agent_execution(monkeypatch) -> None:
     principal = _user_principal()
     app = _build_test_app(principal)
