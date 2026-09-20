@@ -102,6 +102,27 @@ async def test_injected_runtime_is_hidden_from_schema_and_supplied_at_execution(
     )
 
 
+@pytest.mark.asyncio
+async def test_injected_runtime_never_appears_in_error_inputs(isolated_service_registry) -> None:  # noqa: ARG001
+    @tool(name="runtime_error_inputs_fixture")
+    async def runtime_error_inputs_fixture(query: str, *, runtime: ToolRuntimeContext) -> None:  # noqa: ARG001
+        raise RuntimeError("boom")
+
+    events = [
+        event
+        async for event in runtime_error_inputs_fixture.get().run(
+            input=json.dumps({"query": "hello"}),
+            runtime=build_tool_runtime_context(call_id="runtime_error_inputs_call"),
+            stream=False,
+            verbose=False,
+        )
+    ]
+
+    (error,) = [event for event in events if event.type == EventType.ERROR]
+    assert error.content["error_message"] == "boom"
+    assert error.content["error_info"]["inputs"] == {"query": "hello"}
+
+
 @pytest.mark.parametrize(
     "declaration",
     [

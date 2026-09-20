@@ -1617,13 +1617,14 @@ class Tool(Executable):
 
         if self.strict_runtime_contract:
             if self._runtime_param_name is not None:
-                validated_args[self._runtime_param_name] = runtime
+                validated_args = {**validated_args, self._runtime_param_name: runtime}
         elif self._accepts_var_kwargs:
             validated_args = {**validated_args, **framework_kwargs}
         else:
-            for key, value in framework_kwargs.items():
-                if key in self._param_names:
-                    validated_args[key] = value
+            validated_args = {
+                **validated_args,
+                **{key: value for key, value in framework_kwargs.items() if key in self._param_names},
+            }
 
         # Execute function (empty validated_args is harmless for **-unpacking)
         if self._is_async:
