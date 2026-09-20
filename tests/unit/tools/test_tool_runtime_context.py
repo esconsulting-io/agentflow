@@ -292,6 +292,30 @@ async def test_tool_run_populates_runtime_with_registered_cancellation_token(iso
 
 
 @pytest.mark.asyncio
+async def test_runtime_tool_failure_surfaces_the_tool_exception(isolated_service_registry) -> None:  # noqa: ARG001
+    @tool(name="runtime_failure_fixture")
+    async def runtime_failure_fixture(ref: str, *, runtime: ToolRuntimeContext) -> None:  # noqa: ARG001
+        raise RuntimeError("upload refused: bucket missing")
+
+    events = [
+        event
+        async for event in runtime_failure_fixture.get().run(
+            input=json.dumps({"ref": "x"}),
+            runtime=build_tool_runtime_context(
+                call_id="runtime_failure_call",
+                conversation_history=[{"role": "user", "content": "save it"}],
+            ),
+            stream=False,
+            verbose=False,
+        )
+    ]
+
+    (error,) = [event for event in events if event.type == EventType.ERROR]
+    assert error.content["error_message"] == "upload refused: bucket missing"
+    assert error.content["error_info"]["inputs"]["ref"] == "x"
+
+
+@pytest.mark.asyncio
 async def test_tool_run_rejects_conflicting_cancellation_tokens() -> None:
     instance = Tool(name="runtime_cancellation_conflict", description="fixture", func=lambda: None)
     runtime = build_tool_runtime_context(

@@ -82,6 +82,17 @@ def test_redact_value_still_redacts_secret_keys():
         assert value == "[REDACTED]", f"{key!r} should have been redacted, got {value!r}"
 
 
+def test_redact_value_redacts_secret_keys_inside_read_only_mappings():
+    from types import MappingProxyType
+
+    from framework.security.redaction import redact_value
+    from framework.tools.runtime_context import ToolClientContext
+
+    redacted = redact_value(ToolClientContext(browser_location=MappingProxyType({"password": "hunter2", "city": "x"})))
+
+    assert redacted["browser_location"] == {"password": "[REDACTED]", "city": "x"}
+
+
 def test_redact_text_masks_inline_secret_pairs():
     """Regression: provider diagnostics flatten secrets into free text as
     ``key=value`` / ``key: value`` pairs or credential-shaped ``Bearer`` tokens.
