@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Literal, cast
 import uuid
 
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.orm import selectinload
 
 from framework.database.connection import get_database
@@ -18,7 +18,9 @@ from framework.database.migration_models import (
     EvaluationQuestionSet,
     EvaluationQuestionSetItem,
     EvaluationRun,
+    ExecutionMetric,
 )
+from framework.models.enums import ExecutionType
 from framework.utils.datetime_utils import utc_now_naive
 
 
@@ -58,6 +60,245 @@ class EvaluationQuestionSetInput:
 
     name: str
     questions: Sequence[EvaluationQuestionInput]
+
+
+EvaluationRunStatus = Literal["running", "completed", "failed"]
+EvaluationReportMetricStatus = Literal["available", "incomplete", "unavailable"]
+EvaluationReportMetricProvenance = Literal["judge_verdicts", "execution_metrics"]
+EvaluationReportMetricUnit = Literal[
+    "ratio",
+    "usd_per_eligible_attempt",
+    "seconds_per_completed_attempt",
+    "tokens_per_eligible_attempt",
+]
+
+
+@dataclass(frozen=True)
+class EvaluationReportMetric:
+    """One report value with its denominator and measurement source."""
+
+    value: float | None
+    unit: EvaluationReportMetricUnit
+    status: EvaluationReportMetricStatus
+    provenance: EvaluationReportMetricProvenance
+    numerator: float | None = None
+    denominator: int | None = None
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class EvaluationCandidateReport:
+    """Report values for one candidate position in a run."""
+
+    candidate_position: int
+    agent_id: str
+    model_id: str | None
+    planned_attempts: int
+    eligible_attempts: int
+    scored_attempts: int
+    passed_attempts: int
+    failed_attempts: int
+    planned_task_success: EvaluationReportMetric
+    conditional_accuracy: EvaluationReportMetric
+    scoring_coverage: EvaluationReportMetric
+    cost: EvaluationReportMetric
+    latency: EvaluationReportMetric
+    tokens: EvaluationReportMetric
+
+
+@dataclass(frozen=True)
+class EvaluationRunReport:
+    """Authoritative report payload derived from one persisted run."""
+
+    run_id: str
+    status: EvaluationRunStatus
+    planned_attempts: int
+    eligible_attempts: int
+    candidates: Sequence[EvaluationCandidateReport]
+
+
+@dataclass(frozen=True)
+class _ExecutionMetricAggregate:
+    """The bounded aggregate read used to populate candidate metrics."""
+
+    total_cost: float
+    total_tokens: int
+    duration_ms: int
+    successful_duration_rows: int
+
+
+def _report_metric(
+    *,
+    value: float | None,
+    unit: EvaluationReportMetricUnit,
+    status: EvaluationReportMetricStatus,
+    numerator: float | None,
+    denominator: int | None,
+    provenance: EvaluationReportMetricProvenance,
+    reason: str | None = None,
+) -> EvaluationReportMetric:
+    return EvaluationReportMetric(
+        value=value,
+        unit=unit,
+        status=status,
+        numerator=numerator,
+        denominator=denominator,
+        provenance=provenance,
+        reason=reason,
+    )
+
+
+def build_evaluation_run_report(
+    run: EvaluationRun,
+    execution_metrics: dict[str, _ExecutionMetricAggregate],
+) -> EvaluationRunReport:
+    """Build report values from persisted attempts and one aggregate metric read."""
+
+    planned_attempts = 0
+    eligible_attempts = 0
+    candidates: list[EvaluationCandidateReport] = []
+
+    attempts_by_position: dict[int, list[EvaluationCandidateAttempt]] = {}
+    for question in run.questions:
+        for attempt in question.candidate_attempts:
+            attempts_by_position.setdefault(attempt.candidate_position, []).append(attempt)
+
+    for candidate_position, attempts in sorted(attempts_by_position.items()):
+        planned_count = len(attempts)
+        eligible = [attempt for attempt in attempts if attempt.status in {"completed", "failed"}]
+        scored = [
+            attempt
+            for attempt in eligible
+            if len(attempt.judge_attempts) == 1
+            and attempt.judge_attempts[0].status == "completed"
+            and attempt.judge_attempts[0].verdict is not None
+            and attempt.judge_attempts[0].verdict.get("verdict") in {"pass", "fail"}
+        ]
+        passed = [attempt for attempt in scored if attempt.judge_attempts[0].verdict.get("verdict") == "pass"]
+        failed = [attempt for attempt in scored if attempt.judge_attempts[0].verdict.get("verdict") == "fail"]
+
+        metric_values = [
+            execution_metrics[attempt.conversation_id]
+            for attempt in eligible
+            if attempt.conversation_id in execution_metrics
+        ]
+        metrics_complete = len(metric_values) == len(eligible)
+        cost_numerator = sum(metric.total_cost for metric in metric_values)
+        token_numerator = sum(metric.total_tokens for metric in metric_values)
+        successful_duration_rows = sum(metric.successful_duration_rows for metric in metric_values)
+        duration_numerator_ms = sum(metric.duration_ms for metric in metric_values)
+
+        quality_denominator = len(eligible)
+        scored_count = len(scored)
+        planned_success = _report_metric(
+            value=(len(passed) / quality_denominator) if quality_denominator else None,
+            unit="ratio",
+            status="available" if quality_denominator else "unavailable",
+            numerator=float(len(passed)) if quality_denominator else None,
+            denominator=quality_denominator or None,
+            provenance="judge_verdicts",
+            reason=None if quality_denominator else "No eligible candidate attempts.",
+        )
+        conditional_accuracy = _report_metric(
+            value=(len(passed) / scored_count) if scored_count else None,
+            unit="ratio",
+            status="available" if scored_count else "unavailable",
+            numerator=float(len(passed)) if scored_count else None,
+            denominator=scored_count or None,
+            provenance="judge_verdicts",
+            reason=None if scored_count else "No completed judge verdicts.",
+        )
+        scoring_coverage = _report_metric(
+            value=(scored_count / quality_denominator) if quality_denominator else None,
+            unit="ratio",
+            status="available" if quality_denominator else "unavailable",
+            numerator=float(scored_count) if quality_denominator else None,
+            denominator=quality_denominator or None,
+            provenance="judge_verdicts",
+            reason=None if quality_denominator else "No eligible candidate attempts.",
+        )
+        metric_reason = None if metrics_complete else "Execution metrics are missing for one or more eligible attempts."
+        metric_status: EvaluationReportMetricStatus = (
+            "available"
+            if metrics_complete and quality_denominator
+            else "incomplete"
+            if quality_denominator
+            else "unavailable"
+        )
+        cost = _report_metric(
+            value=(cost_numerator / quality_denominator) if metric_status == "available" else None,
+            unit="usd_per_eligible_attempt",
+            status=metric_status,
+            numerator=cost_numerator if metric_status == "available" else None,
+            denominator=quality_denominator or None,
+            provenance="execution_metrics",
+            reason=metric_reason or ("No eligible candidate attempts." if not quality_denominator else None),
+        )
+        tokens = _report_metric(
+            value=(token_numerator / quality_denominator) if metric_status == "available" else None,
+            unit="tokens_per_eligible_attempt",
+            status=metric_status,
+            numerator=float(token_numerator) if metric_status == "available" else None,
+            denominator=quality_denominator or None,
+            provenance="execution_metrics",
+            reason=metric_reason or ("No eligible candidate attempts." if not quality_denominator else None),
+        )
+        latency_status: EvaluationReportMetricStatus
+        if not quality_denominator:
+            latency_status = "unavailable"
+        elif not metrics_complete:
+            latency_status = "incomplete"
+        elif successful_duration_rows == 0:
+            latency_status = "unavailable"
+        else:
+            latency_status = "available"
+        latency = _report_metric(
+            value=(duration_numerator_ms / successful_duration_rows / 1000) if latency_status == "available" else None,
+            unit="seconds_per_completed_attempt",
+            status=latency_status,
+            numerator=(duration_numerator_ms / 1000) if latency_status == "available" else None,
+            denominator=successful_duration_rows or None,
+            provenance="execution_metrics",
+            reason=(
+                "No eligible candidate attempts."
+                if not quality_denominator
+                else "Execution metrics are missing for one or more eligible attempts."
+                if not metrics_complete
+                else "No completed execution metrics."
+                if successful_duration_rows == 0
+                else None
+            ),
+        )
+
+        first_attempt = attempts[0]
+        candidates.append(
+            EvaluationCandidateReport(
+                candidate_position=candidate_position,
+                agent_id=first_attempt.agent_id,
+                model_id=first_attempt.model_id,
+                planned_attempts=planned_count,
+                eligible_attempts=quality_denominator,
+                scored_attempts=scored_count,
+                passed_attempts=len(passed),
+                failed_attempts=len(failed),
+                planned_task_success=planned_success,
+                conditional_accuracy=conditional_accuracy,
+                scoring_coverage=scoring_coverage,
+                cost=cost,
+                latency=latency,
+                tokens=tokens,
+            )
+        )
+        planned_attempts += planned_count
+        eligible_attempts += quality_denominator
+
+    return EvaluationRunReport(
+        run_id=run.id,
+        status=run.status,
+        planned_attempts=planned_attempts,
+        eligible_attempts=eligible_attempts,
+        candidates=candidates,
+    )
 
 
 class EvaluationQuestionSetNotFoundError(LookupError):
@@ -412,6 +653,58 @@ class EvaluationRunService:
                     .selectinload(EvaluationCandidateAttempt.judge_attempts)
                 )
             )
+
+    @staticmethod
+    async def get_report(*, run_id: str, owner_user_id: str) -> EvaluationRunReport | None:
+        """Return one run report using a fixed number of tenant-local queries."""
+        run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
+        if run is None:
+            return None
+
+        conversation_ids = [
+            attempt.conversation_id
+            for question in run.questions
+            for attempt in question.candidate_attempts
+            if attempt.conversation_id is not None
+        ]
+        execution_metrics: dict[str, _ExecutionMetricAggregate] = {}
+        if conversation_ids:
+            database = await get_database()
+            async with database.async_session_factory() as session:
+                result = await session.execute(
+                    select(
+                        ExecutionMetric.conversation_id,
+                        func.coalesce(func.sum(ExecutionMetric.total_cost), 0).label("total_cost"),
+                        func.coalesce(func.sum(ExecutionMetric.total_tokens), 0).label("total_tokens"),
+                        func.coalesce(func.sum(ExecutionMetric.duration_ms), 0).label("duration_ms"),
+                        func.coalesce(
+                            func.sum(
+                                case(
+                                    (
+                                        ExecutionMetric.success.is_(True) & ExecutionMetric.duration_ms.is_not(None),
+                                        1,
+                                    ),
+                                    else_=0,
+                                )
+                            ),
+                            0,
+                        ).label("successful_duration_rows"),
+                    )
+                    .where(
+                        ExecutionMetric.conversation_id.in_(conversation_ids),
+                        ExecutionMetric.execution_type == ExecutionType.AGENT.value,
+                    )
+                    .group_by(ExecutionMetric.conversation_id)
+                )
+                for row in result:
+                    execution_metrics[row.conversation_id] = _ExecutionMetricAggregate(
+                        total_cost=float(row.total_cost),
+                        total_tokens=int(row.total_tokens),
+                        duration_ms=int(row.duration_ms),
+                        successful_duration_rows=int(row.successful_duration_rows),
+                    )
+
+        return build_evaluation_run_report(run, execution_metrics)
 
     @staticmethod
     async def list_runs(

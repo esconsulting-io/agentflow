@@ -41,6 +41,9 @@ from framework.services.evaluation_run_service import (
     EvaluationQuestionInput,
     EvaluationQuestionSetInput,
     EvaluationQuestionSetNotFoundError,
+    EvaluationReportMetric,
+    EvaluationReportMetricUnit,
+    EvaluationRunReport,
     EvaluationRunService,
 )
 from framework.utils.conversation_stream_notifications import (
@@ -169,6 +172,47 @@ class EvaluationRunListResponse(BaseModel):
     has_more: bool
 
 
+class EvaluationReportMetricResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    value: float | None
+    unit: EvaluationReportMetricUnit
+    status: Literal["available", "incomplete", "unavailable"]
+    numerator: float | None
+    denominator: int | None
+    provenance: Literal["judge_verdicts", "execution_metrics"]
+    reason: str | None
+
+
+class EvaluationCandidateReportResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    candidate_position: int
+    agent_id: str
+    model_id: str | None
+    planned_attempts: int
+    eligible_attempts: int
+    scored_attempts: int
+    passed_attempts: int
+    failed_attempts: int
+    planned_task_success: EvaluationReportMetricResponse
+    conditional_accuracy: EvaluationReportMetricResponse
+    scoring_coverage: EvaluationReportMetricResponse
+    cost: EvaluationReportMetricResponse
+    latency: EvaluationReportMetricResponse
+    tokens: EvaluationReportMetricResponse
+
+
+class EvaluationRunReportResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str
+    status: EvaluationRunStatus
+    planned_attempts: int
+    eligible_attempts: int
+    candidates: list[EvaluationCandidateReportResponse]
+
+
 def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
     return EvaluationRunResponse(
         id=run.id,
@@ -216,6 +260,46 @@ def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
                 ],
             )
             for question in run.questions
+        ],
+    )
+
+
+def _evaluation_report_metric_response(metric: EvaluationReportMetric) -> EvaluationReportMetricResponse:
+    return EvaluationReportMetricResponse(
+        value=metric.value,
+        unit=metric.unit,
+        status=metric.status,
+        numerator=metric.numerator,
+        denominator=metric.denominator,
+        provenance=metric.provenance,
+        reason=metric.reason,
+    )
+
+
+def _evaluation_run_report_response(report: EvaluationRunReport) -> EvaluationRunReportResponse:
+    return EvaluationRunReportResponse(
+        run_id=report.run_id,
+        status=report.status,
+        planned_attempts=report.planned_attempts,
+        eligible_attempts=report.eligible_attempts,
+        candidates=[
+            EvaluationCandidateReportResponse(
+                candidate_position=candidate.candidate_position,
+                agent_id=candidate.agent_id,
+                model_id=candidate.model_id,
+                planned_attempts=candidate.planned_attempts,
+                eligible_attempts=candidate.eligible_attempts,
+                scored_attempts=candidate.scored_attempts,
+                passed_attempts=candidate.passed_attempts,
+                failed_attempts=candidate.failed_attempts,
+                planned_task_success=_evaluation_report_metric_response(candidate.planned_task_success),
+                conditional_accuracy=_evaluation_report_metric_response(candidate.conditional_accuracy),
+                scoring_coverage=_evaluation_report_metric_response(candidate.scoring_coverage),
+                cost=_evaluation_report_metric_response(candidate.cost),
+                latency=_evaluation_report_metric_response(candidate.latency),
+                tokens=_evaluation_report_metric_response(candidate.tokens),
+            )
+            for candidate in report.candidates
         ],
     )
 
@@ -703,6 +787,18 @@ async def get_evaluation_run(
     if run is None:
         raise HTTPException(status_code=404, detail=f"Evaluation run '{run_id}' was not found")
     return _evaluation_run_response(run)
+
+
+@router.get("/runs/{run_id}/report", response_model=EvaluationRunReportResponse)
+async def get_evaluation_run_report(
+    run_id: str = Path(..., min_length=1),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> EvaluationRunReportResponse:
+    require_user_principal(current_user, detail="Evaluation reports require a user principal.")
+    report = await EvaluationRunService.get_report(run_id=run_id, owner_user_id=current_user.user_id)
+    if report is None:
+        raise HTTPException(status_code=404, detail=f"Evaluation run '{run_id}' was not found")
+    return _evaluation_run_report_response(report)
 
 
 @router.post("/{id}/chat")

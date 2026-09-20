@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import delete, text
 
 from framework.database.connection import parse_database_url
-from framework.database.migration_models import Conversation
+from framework.database.migration_models import Conversation, ExecutionMetric
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.services import evaluation_run_service
 from framework.services.evaluation_run_service import (
@@ -40,6 +40,7 @@ async def test_evaluation_run_persists_question_model_matrix_and_outcomes(monkey
     run_id: str | None = None
     question_set_id: str | None = None
     conversation_ids: list[str] = []
+    metric_ids: list[str] = []
 
     try:
         question_set_id = await EvaluationRunService.create_question_set(
@@ -113,6 +114,25 @@ async def test_evaluation_run_persists_question_model_matrix_and_outcomes(monkey
                             updated_at=now,
                         )
                     )
+                    metric_id = f"metric_{uuid4().hex[:12]}"
+                    metric_ids.append(metric_id)
+                    session.add(
+                        ExecutionMetric(
+                            id=metric_id,
+                            call_id=f"call_{uuid4().hex[:12]}",
+                            conversation_id=conversation_id,
+                            execution_type="agent",
+                            total_tokens=100,
+                            input_tokens=60,
+                            output_tokens=40,
+                            total_cost=0.25 + attempt.candidate_position,
+                            llm_calls=1,
+                            models_used=[attempt.model_id],
+                            duration_ms=1_000 + attempt.candidate_position * 500,
+                            success=True,
+                            timestamp=now,
+                        )
+                    )
                     judge_conversation_id = f"conv_{uuid4().hex[:12]}"
                     conversation_ids.append(judge_conversation_id)
                     session.add(
@@ -164,6 +184,17 @@ async def test_evaluation_run_persists_question_model_matrix_and_outcomes(monkey
             attempt_updates=updates,
         )
 
+        report = await EvaluationRunService.get_report(run_id=run_id, owner_user_id=owner_user_id)
+        assert report is not None
+        assert [(candidate.model_id, candidate.eligible_attempts) for candidate in report.candidates] == [
+            ("openai/gpt-5.4-mini", 2),
+            ("openai/gpt-5.4", 2),
+        ]
+        assert report.candidates[0].cost.value == pytest.approx(0.25)
+        assert report.candidates[0].latency.value == pytest.approx(1.0)
+        assert report.candidates[1].cost.value == pytest.approx(1.25)
+        assert report.candidates[1].tokens.value == pytest.approx(100)
+
         completed = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
         assert completed is not None
         assert completed.status == "completed"
@@ -188,6 +219,8 @@ async def test_evaluation_run_persists_question_model_matrix_and_outcomes(monkey
                 await session.execute(text("DELETE FROM evaluation_runs WHERE id = :run_id"), {"run_id": run_id})
                 if conversation_ids:
                     await session.execute(delete(Conversation).where(Conversation.id.in_(conversation_ids)))
+                if metric_ids:
+                    await session.execute(delete(ExecutionMetric).where(ExecutionMetric.id.in_(metric_ids)))
                 if question_set_id is not None:
                     await session.execute(
                         text("DELETE FROM evaluation_question_sets WHERE id = :question_set_id"),

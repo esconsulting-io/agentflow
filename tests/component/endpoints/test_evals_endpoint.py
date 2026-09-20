@@ -14,6 +14,11 @@ from app.endpoints import evals
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.identity.principal import PrincipalRef
+from framework.services.evaluation_run_service import (
+    EvaluationCandidateReport,
+    EvaluationReportMetric,
+    EvaluationRunReport,
+)
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -770,6 +775,91 @@ def test_eval_run_requires_question_set_id_before_execution(monkeypatch) -> None
     registry.get_agents_by_id.assert_not_awaited()
     create_mock.assert_not_awaited()
     chat_mock.assert_not_awaited()
+
+
+def test_eval_run_report_returns_metric_denominators_and_provenance(monkeypatch) -> None:
+    principal = _user_principal()
+    app = _build_test_app(principal)
+    client = TestClient(app)
+    metric = EvaluationReportMetric(
+        value=0.5,
+        unit="ratio",
+        status="available",
+        numerator=1,
+        denominator=2,
+        provenance="judge_verdicts",
+    )
+    report = EvaluationRunReport(
+        run_id="eval-1",
+        status="completed",
+        planned_attempts=2,
+        eligible_attempts=2,
+        candidates=[
+            EvaluationCandidateReport(
+                candidate_position=0,
+                agent_id="agent-a",
+                model_id="openai/gpt-5.4-mini",
+                planned_attempts=2,
+                eligible_attempts=2,
+                scored_attempts=2,
+                passed_attempts=1,
+                failed_attempts=1,
+                planned_task_success=metric,
+                conditional_accuracy=metric,
+                scoring_coverage=metric,
+                cost=EvaluationReportMetric(
+                    value=0.25,
+                    unit="usd_per_eligible_attempt",
+                    status="available",
+                    numerator=0.5,
+                    denominator=2,
+                    provenance="execution_metrics",
+                ),
+                latency=EvaluationReportMetric(
+                    value=1.0,
+                    unit="seconds_per_completed_attempt",
+                    status="available",
+                    numerator=2.0,
+                    denominator=2,
+                    provenance="execution_metrics",
+                ),
+                tokens=EvaluationReportMetric(
+                    value=100,
+                    unit="tokens_per_eligible_attempt",
+                    status="available",
+                    numerator=200,
+                    denominator=2,
+                    provenance="execution_metrics",
+                ),
+            )
+        ],
+    )
+    report_mock = AsyncMock(return_value=report)
+    monkeypatch.setattr(evals.EvaluationRunService, "get_report", report_mock)
+
+    response = client.get("/api/v1/evals/runs/eval-1/report")
+
+    assert response.status_code == 200
+    payload = response.json()
+    candidate = payload["candidates"][0]
+    assert payload["run_id"] == "eval-1"
+    assert payload["planned_attempts"] == 2
+    assert payload["eligible_attempts"] == 2
+    assert candidate["model_id"] == "openai/gpt-5.4-mini"
+    assert candidate["planned_task_success"] == {
+        "value": 0.5,
+        "unit": "ratio",
+        "status": "available",
+        "numerator": 1.0,
+        "denominator": 2,
+        "provenance": "judge_verdicts",
+        "reason": None,
+    }
+    assert candidate["cost"]["denominator"] == 2
+    assert candidate["cost"]["provenance"] == "execution_metrics"
+    assert candidate["latency"]["value"] == 1.0
+    assert candidate["tokens"]["value"] == 100.0
+    report_mock.assert_awaited_once_with(run_id="eval-1", owner_user_id=principal.user_id)
 
 
 async def test_eval_run_finalizes_all_attempts_when_request_is_cancelled(monkeypatch) -> None:
