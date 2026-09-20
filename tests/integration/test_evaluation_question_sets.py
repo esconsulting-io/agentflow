@@ -56,6 +56,14 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(mo
             ),
         )
         question_set_ids.append(question_set_id)
+        second_question_set_id = await EvaluationRunService.create_question_set(
+            owner_user_id=owner_user_id,
+            question_set=EvaluationQuestionSetInput(
+                name="Safety review",
+                questions=[EvaluationQuestionInput(question="Safe?", expected_answer="Yes.")],
+            ),
+        )
+        question_set_ids.append(second_question_set_id)
         other_question_set_id = await EvaluationRunService.create_question_set(
             owner_user_id=other_user_id,
             question_set=EvaluationQuestionSetInput(
@@ -84,12 +92,12 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(mo
             limit=50,
             offset=0,
         )
-        assert total == 1
-        assert [item.id for item in owner_sets] == [question_set_id]
+        assert total == 2
+        assert {item.id for item in owner_sets} == {question_set_id, second_question_set_id}
 
         run_id = await EvaluationRunService.create_run(
             owner_user_id=owner_user_id,
-            question_set_id=question_set_id,
+            question_set_ids=[question_set_id, second_question_set_id],
             agent_id="agent-a",
             model_ids=["openai/gpt-5.4-mini"],
             judge_agent_id="judge-agent",
@@ -121,11 +129,12 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(mo
 
         run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
         assert run is not None
-        assert run.question_set_id == question_set_id
-        assert [item.question for item in run.questions] == ["What changed?", "What is next?"]
+        assert run.question_set_ids == [question_set_id, second_question_set_id]
+        assert [item.question for item in run.questions] == ["What changed?", "What is next?", "Safe?"]
         assert [item.expected_answer for item in run.questions] == [
             "The release added evaluations.",
             "Review the candidate conversations.",
+            "Yes.",
         ]
 
         assert (
@@ -151,11 +160,11 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(mo
         )
         remaining_run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
         assert remaining_run is not None
-        assert remaining_run.question_set_id is None
+        assert remaining_run.question_set_ids == [question_set_id, second_question_set_id]
         with pytest.raises(EvaluationQuestionSetNotFoundError):
             await EvaluationRunService.create_run(
                 owner_user_id=owner_user_id,
-                question_set_id=question_set_id,
+                question_set_ids=[question_set_id],
                 agent_id="agent-a",
                 model_ids=["openai/gpt-5.4-mini"],
                 judge_agent_id="judge-agent",

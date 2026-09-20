@@ -61,7 +61,7 @@ async def test_evaluation_run_persists_question_model_matrix_and_outcomes(monkey
         )
         run_id = await EvaluationRunService.create_run(
             owner_user_id=owner_user_id,
-            question_set_id=question_set_id,
+            question_set_ids=[question_set_id],
             agent_id="agent-a",
             model_ids=["openai/gpt-5.4-mini", "openai/gpt-5.4"],
             judge_agent_id="judge-agent",
@@ -252,7 +252,7 @@ async def test_evaluation_run_fails_when_a_required_judge_fails(monkeypatch) -> 
         )
         run_id = await EvaluationRunService.create_run(
             owner_user_id=owner_user_id,
-            question_set_id=question_set_id,
+            question_set_ids=[question_set_id],
             agent_id="agent-a",
             model_ids=["openai/gpt-5.4-mini"],
             judge_agent_id="judge-agent",
@@ -341,7 +341,7 @@ async def test_evaluation_run_rejects_judge_updates_attached_to_the_wrong_candid
         )
         run_id = await EvaluationRunService.create_run(
             owner_user_id=owner_user_id,
-            question_set_id=question_set_id,
+            question_set_ids=[question_set_id],
             agent_id="agent-a",
             model_ids=["openai/gpt-5.4-mini", "openai/gpt-5.4"],
             judge_agent_id="judge-agent",

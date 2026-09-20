@@ -301,8 +301,6 @@ class EvaluationQuestionSet(Base):
         cascade="all, delete-orphan",
         order_by="EvaluationQuestionSetItem.position",
     )
-    runs = orm_relationship("EvaluationRun", back_populates="question_set")
-
     __table_args__ = (Index("idx_evaluation_question_sets_owner_updated", "owner_user_id", "updated_at"),)
 
 
@@ -336,15 +334,9 @@ class EvaluationRun(Base):
     id = Column(String(255), primary_key=True)
     owner_user_id = Column(String(255), nullable=False)
     status = Column(String(32), nullable=False, server_default="running")
-    question_set_id = Column(
-        String(255),
-        ForeignKey("evaluation_question_sets.id", ondelete="SET NULL"),
-        nullable=True,
-    )
+    question_set_ids = Column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
-
-    question_set = orm_relationship("EvaluationQuestionSet", back_populates="runs")
 
     questions = orm_relationship(
         "EvaluationQuestion",

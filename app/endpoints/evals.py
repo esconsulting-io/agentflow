@@ -78,19 +78,21 @@ class EvaluationQuestionCreateRequest(BaseModel):
 
 
 class EvaluationRunCreateRequest(BaseModel):
-    """A saved question set evaluated by one agent with one or more model candidates."""
+    """One agent/model matrix evaluated against one or more saved question sets."""
 
     model_config = ConfigDict(extra="forbid")
 
-    question_set_id: StrictStr
+    question_set_ids: list[StrictStr] = Field(..., min_length=1)
     agent_id: StrictStr
-    model_ids: list[SupportedModelId] = Field(..., min_length=1, max_length=10)
+    model_ids: list[SupportedModelId] = Field(..., min_length=1)
 
-    @field_validator("question_set_id")
+    @field_validator("question_set_ids")
     @classmethod
-    def validate_question_set_id(cls, value: str) -> str:
-        if not value or value != value.strip():
-            raise ValueError("question_set_id must be a non-empty string without surrounding whitespace")
+    def validate_question_set_ids(cls, value: list[str]) -> list[str]:
+        if any(not item or item != item.strip() for item in value):
+            raise ValueError("question_set_ids must contain non-empty strings without surrounding whitespace")
+        if len(set(value)) != len(value):
+            raise ValueError("question_set_ids must not contain duplicates")
         return value
 
     @field_validator("agent_id")
@@ -160,7 +162,7 @@ class EvaluationRunResponse(BaseModel):
     status: EvaluationRunStatus
     created_at: datetime
     updated_at: datetime
-    question_set_id: str | None
+    question_set_ids: list[str]
     questions: list[EvaluationQuestionResponse]
 
 
@@ -219,7 +221,7 @@ def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
         status=run.status,
         created_at=run.created_at,
         updated_at=run.updated_at,
-        question_set_id=run.question_set_id,
+        question_set_ids=run.question_set_ids,
         questions=[
             EvaluationQuestionResponse(
                 id=question.id,
@@ -324,7 +326,7 @@ class EvaluationQuestionSetRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: StrictStr
-    questions: list[EvaluationQuestionCreateRequest] = Field(..., min_length=1, max_length=10)
+    questions: list[EvaluationQuestionCreateRequest] = Field(..., min_length=1)
 
     @field_validator("name")
     @classmethod
@@ -717,23 +719,12 @@ async def create_evaluation_run(
     """Run every question against the selected agent with each model override."""
     require_user_principal(current_user, detail="Evaluation runs require a user principal.")
     current_user = await get_execution_principal(http_request, current_user)
-    question_set = await EvaluationRunService.get_question_set(
-        question_set_id=request.question_set_id,
-        owner_user_id=current_user.user_id,
-    )
-    if question_set is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Evaluation question set '{request.question_set_id}' was not found",
-        )
-    if len(question_set.questions) * len(request.model_ids) > 20:
-        raise HTTPException(status_code=422, detail="An evaluation run cannot contain more than 20 candidate attempts")
     await _validate_run_agent(request.agent_id)
     judge_agent_id, judge_model_id = await _evaluation_judge_config()
     try:
         run_id = await EvaluationRunService.create_run(
             owner_user_id=current_user.user_id,
-            question_set_id=question_set.id,
+            question_set_ids=request.question_set_ids,
             agent_id=request.agent_id,
             model_ids=request.model_ids,
             judge_agent_id=judge_agent_id,
@@ -742,7 +733,7 @@ async def create_evaluation_run(
     except EvaluationQuestionSetNotFoundError as exc:
         raise HTTPException(
             status_code=404,
-            detail=f"Evaluation question set '{request.question_set_id}' was not found",
+            detail=f"Evaluation question set '{exc.args[0]}' was not found",
         ) from exc
     await _execute_evaluation_run(
         run_id=run_id,

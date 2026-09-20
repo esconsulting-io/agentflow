@@ -278,26 +278,32 @@ def test_eval_run_requires_existing_question_set_before_agent_execution(monkeypa
     app = _build_test_app(principal)
     client = TestClient(app)
     monkeypatch.setattr(evals, "get_execution_principal", AsyncMock(return_value=principal))
-    question_set_mock = AsyncMock(return_value=None)
-    registry = SimpleNamespace(get_agents_by_id=AsyncMock())
-    monkeypatch.setattr(evals.EvaluationRunService, "get_question_set", question_set_mock)
+    registry = SimpleNamespace(
+        get_agents_by_id=AsyncMock(return_value=SimpleNamespace(errors_by_id={}, agents_by_id={"agent-a": object()}))
+    )
+    create_mock = AsyncMock(side_effect=evals.EvaluationQuestionSetNotFoundError("question-set-missing"))
+    monkeypatch.setattr(evals.EvaluationRunService, "create_run", create_mock)
+    monkeypatch.setattr(evals, "_evaluation_judge_config", AsyncMock(return_value=("judge-agent", "judge-model")))
     monkeypatch.setattr(evals, "get_agent_registry", lambda: registry)
 
     response = client.post(
         "/api/v1/evals/runs",
         json={
-            "question_set_id": "question-set-missing",
+            "question_set_ids": ["question-set-missing"],
             "agent_id": "agent-a",
             "model_ids": ["openai/gpt-5.4-mini"],
         },
     )
 
     assert response.status_code == 404
-    question_set_mock.assert_awaited_once_with(
-        question_set_id="question-set-missing",
+    create_mock.assert_awaited_once_with(
         owner_user_id=principal.user_id,
+        question_set_ids=["question-set-missing"],
+        agent_id="agent-a",
+        model_ids=["openai/gpt-5.4-mini"],
+        judge_agent_id="judge-agent",
+        judge_model_id="judge-model",
     )
-    registry.get_agents_by_id.assert_not_awaited()
 
 
 def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -> None:
@@ -334,7 +340,7 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
         id="eval-1",
         owner_user_id=principal.user_id,
         status="running",
-        question_set_id="question-set-1",
+        question_set_ids=["question-set-1"],
         created_at=now,
         updated_at=now,
         questions=pending_questions,
@@ -343,7 +349,7 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
         id="eval-1",
         owner_user_id=principal.user_id,
         status="completed",
-        question_set_id="question-set-1",
+        question_set_ids=["question-set-1"],
         created_at=now,
         updated_at=now,
         questions=[
@@ -423,7 +429,7 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
     response = client.post(
         "/api/v1/evals/runs",
         json={
-            "question_set_id": "question-set-1",
+            "question_set_ids": ["question-set-1"],
             "agent_id": "agent-a",
             "model_ids": ["openai/gpt-5.4-mini", "openai/gpt-5.4"],
         },
@@ -737,7 +743,7 @@ def test_eval_run_rejects_duplicate_models_before_persistence_or_execution(monke
     response = client.post(
         "/api/v1/evals/runs",
         json={
-            "question_set_id": "question-set-1",
+            "question_set_ids": ["question-set-1"],
             "agent_id": "agent-a",
             "model_ids": ["openai/gpt-5.4-mini", "openai/gpt-5.4-mini"],
         },
@@ -750,7 +756,7 @@ def test_eval_run_rejects_duplicate_models_before_persistence_or_execution(monke
     chat_mock.assert_not_awaited()
 
 
-def test_eval_run_requires_question_set_id_before_execution(monkeypatch) -> None:
+def test_eval_run_requires_question_set_ids_before_execution(monkeypatch) -> None:
     principal = _user_principal()
     app = _build_test_app(principal)
     client = TestClient(app)
@@ -771,7 +777,7 @@ def test_eval_run_requires_question_set_id_before_execution(monkeypatch) -> None
     )
 
     assert response.status_code == 422
-    assert any(error["loc"] == ["body", "question_set_id"] for error in response.json()["detail"])
+    assert any(error["loc"] == ["body", "question_set_ids"] for error in response.json()["detail"])
     registry.get_agents_by_id.assert_not_awaited()
     create_mock.assert_not_awaited()
     chat_mock.assert_not_awaited()

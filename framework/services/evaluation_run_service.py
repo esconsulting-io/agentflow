@@ -353,37 +353,46 @@ class EvaluationRunService:
     async def create_run(
         *,
         owner_user_id: str,
-        question_set_id: str,
+        question_set_ids: Sequence[str],
         agent_id: str,
         model_ids: Sequence[str],
         judge_agent_id: str,
         judge_model_id: str,
     ) -> str:
         """Create one run and its complete question-model attempt matrix."""
-        if not question_set_id or not agent_id or not model_ids or not judge_agent_id or not judge_model_id:
-            raise ValueError("Evaluation run must contain a question set, one agent, and one model")
+        if not question_set_ids or not agent_id or not model_ids or not judge_agent_id or not judge_model_id:
+            raise ValueError("Evaluation run must contain at least one question set, one agent, and one model")
+        if len(set(question_set_ids)) != len(question_set_ids):
+            raise ValueError("Evaluation run question sets must not contain duplicates")
 
         now = utc_now_naive()
         run_id = EvaluationRunService._new_id("eval")
 
         async with (await get_database()).async_session_factory() as session, session.begin():
-            question_set = await session.scalar(
-                select(EvaluationQuestionSet)
-                .where(
-                    EvaluationQuestionSet.id == question_set_id,
-                    EvaluationQuestionSet.owner_user_id == owner_user_id,
+            question_sets = list(
+                await session.scalars(
+                    select(EvaluationQuestionSet)
+                    .where(
+                        EvaluationQuestionSet.id.in_(question_set_ids),
+                        EvaluationQuestionSet.owner_user_id == owner_user_id,
+                    )
+                    .options(selectinload(EvaluationQuestionSet.questions))
+                    .with_for_update()
                 )
-                .options(selectinload(EvaluationQuestionSet.questions))
-                .with_for_update()
             )
-            if question_set is None:
-                raise EvaluationQuestionSetNotFoundError(question_set_id)
-
+            question_sets_by_id = {question_set.id: question_set for question_set in question_sets}
+            missing_question_set_id = next(
+                (question_set_id for question_set_id in question_set_ids if question_set_id not in question_sets_by_id),
+                None,
+            )
+            if missing_question_set_id is not None:
+                raise EvaluationQuestionSetNotFoundError(missing_question_set_id)
+            ordered_question_sets = [question_sets_by_id[question_set_id] for question_set_id in question_set_ids]
             run = EvaluationRun(
                 id=run_id,
                 owner_user_id=owner_user_id,
                 status="running",
-                question_set_id=question_set_id,
+                question_set_ids=list(question_set_ids),
                 created_at=now,
                 updated_at=now,
             )
@@ -397,7 +406,9 @@ class EvaluationRunService:
                     question=item.question,
                     expected_answer=item.expected_answer,
                 )
-                for position, item in enumerate(question_set.questions)
+                for position, item in enumerate(
+                    item for question_set in ordered_question_sets for item in question_set.questions
+                )
             ]
             session.add_all(question_rows)
             await session.flush()
@@ -440,13 +451,24 @@ class EvaluationRunService:
     @staticmethod
     async def create_question_set(*, owner_user_id: str, question_set: EvaluationQuestionSetInput) -> str:
         """Persist one reusable question set and its ordered contents."""
-        if not question_set.name or not question_set.questions:
-            raise ValueError("Evaluation question set must contain a name and at least one question")
+        return (
+            await EvaluationRunService.create_question_sets(owner_user_id=owner_user_id, question_sets=[question_set])
+        )[0]
+
+    @staticmethod
+    async def create_question_sets(
+        *, owner_user_id: str, question_sets: Sequence[EvaluationQuestionSetInput]
+    ) -> list[str]:
+        """Persist multiple reusable question sets in one transaction."""
+        if not question_sets or any(
+            not question_set.name or not question_set.questions for question_set in question_sets
+        ):
+            raise ValueError("Evaluation question sets must contain a name and at least one question")
 
         now = utc_now_naive()
-        question_set_id = EvaluationRunService._new_id("question_set")
+        question_set_ids = [EvaluationRunService._new_id("question_set") for _ in question_sets]
         async with (await get_database()).async_session_factory() as session, session.begin():
-            session.add(
+            session.add_all(
                 EvaluationQuestionSet(
                     id=question_set_id,
                     owner_user_id=owner_user_id,
@@ -463,8 +485,9 @@ class EvaluationRunService:
                         for position, item in enumerate(question_set.questions)
                     ],
                 )
+                for question_set_id, question_set in zip(question_set_ids, question_sets, strict=True)
             )
-        return question_set_id
+        return question_set_ids
 
     @staticmethod
     async def get_question_set(*, question_set_id: str, owner_user_id: str) -> EvaluationQuestionSet | None:
