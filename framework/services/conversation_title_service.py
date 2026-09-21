@@ -62,8 +62,15 @@ class ConversationTitleService:
         while len(self._conversation_titles) > _TITLE_CACHE_MAX_ENTRIES:
             self._conversation_titles.popitem(last=False)
 
-    async def generate_title(self, message: str, conversation_id: str, max_length: int = 50) -> str | None:
-        """Generate a concise title for a conversation."""
+    async def generate_title(
+        self,
+        message: str,
+        conversation_id: str,
+        max_length: int = 50,
+        *,
+        force: bool = False,
+    ) -> str | None:
+        """Generate a concise title, replacing an existing title when forced."""
         if not message or not message.strip():
             return None
 
@@ -75,23 +82,27 @@ class ConversationTitleService:
         # The DB round-trip in get_title() must stay inside the critical section:
         # if it ran before the check, the second caller could observe no title and
         # no inflight task and start a redundant run.
-        async with self._inflight_lock:
-            existing_task = self._inflight.get(inflight_key)
-            if existing_task is None:
-                existing_title = await self.get_title(conversation_id)
-                if existing_title and existing_title != _DEFAULT_CONVERSATION_TITLE:
-                    return existing_title
-                task = asyncio.ensure_future(
-                    self._do_generate_title(message, conversation_id, max_length, cache_tenant=tenant)
-                )
-                self._inflight[inflight_key] = task
-                owns_task = True
-            else:
-                task = existing_task
-                owns_task = False
+        while True:
+            async with self._inflight_lock:
+                existing_task = self._inflight.get(inflight_key)
+                if existing_task is None:
+                    if not force:
+                        existing_title = await self.get_title(conversation_id)
+                        if existing_title and existing_title != _DEFAULT_CONVERSATION_TITLE:
+                            return existing_title
+                    task = asyncio.ensure_future(
+                        self._do_generate_title(message, conversation_id, max_length, cache_tenant=tenant)
+                    )
+                    self._inflight[inflight_key] = task
+                    break
 
-        if not owns_task:
-            return await asyncio.shield(task)
+            if not force:
+                return await asyncio.shield(existing_task)
+
+            await asyncio.shield(existing_task)
+            async with self._inflight_lock:
+                if self._inflight.get(inflight_key) is existing_task:
+                    self._inflight.pop(inflight_key, None)
 
         try:
             return await task
