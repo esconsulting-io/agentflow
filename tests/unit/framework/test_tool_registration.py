@@ -353,12 +353,12 @@ class TestToolDecorator:
             }
         ]
 
-    def test_tool_integration_dependencies_reject_unknown_provider(self, isolated_service_registry):  # noqa: ARG002
+    def test_tool_integration_dependencies_reject_malformed_reference(self, isolated_service_registry):  # noqa: ARG002
         with pytest.raises(ValueError, match="Unsupported integration dependency provider_id"):
 
             @tool(
                 name="invalid_integration_dependency_tool",
-                integration_dependencies=({"provider_id": "not_a_provider"},),
+                integration_dependencies=({"provider_id": "not/a/provider"},),
             )
             async def invalid_integration_dependency_tool() -> str:
                 return "ok"

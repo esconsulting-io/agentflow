@@ -2651,6 +2651,9 @@ class CustomApiIntegrationModel(Base):
     base_url = Column(Text, nullable=False)
     auth_type = Column(String(32), nullable=False)
     auth_header_name = Column(String(128), nullable=True)
+    auth_query_param = Column(String(128), nullable=True)
+    test_method = Column(String(8), nullable=False, server_default="GET")
+    test_path = Column(Text, nullable=True)
     revision = Column(Integer, nullable=False, server_default="1")
     is_active = Column(Boolean, nullable=False, server_default=sa.text("true"))
     created_by_user_id = Column(String(255), nullable=False)
@@ -2664,13 +2667,22 @@ class CustomApiIntegrationModel(Base):
         CheckConstraint("btrim(display_name) <> ''", name="check_custom_api_display_name"),
         CheckConstraint("btrim(description) <> ''", name="check_custom_api_description"),
         CheckConstraint("btrim(base_url) <> ''", name="check_custom_api_base_url"),
-        CheckConstraint("auth_type IN ('api_key', 'none')", name="check_custom_api_auth_type"),
         CheckConstraint(
-            "(auth_type = 'none' AND auth_header_name IS NULL) OR "
+            "auth_type IN ('api_key', 'bearer', 'api_key_query', 'none')", name="check_custom_api_auth_type"
+        ),
+        CheckConstraint(
+            "(auth_type IN ('none', 'api_key_query') AND auth_header_name IS NULL) OR "
+            "(auth_type = 'bearer' AND auth_header_name IS NOT NULL AND auth_header_name = 'Authorization') OR "
             "(auth_type = 'api_key' AND auth_header_name IS NOT NULL AND btrim(auth_header_name) <> '')",
             name="check_custom_api_auth_header",
         ),
         CheckConstraint("revision >= 1", name="check_custom_api_revision"),
+        CheckConstraint("test_method IN ('GET', 'HEAD')", name="check_custom_api_test_method"),
+        CheckConstraint(
+            "(auth_type = 'api_key_query' AND auth_query_param IS NOT NULL AND btrim(auth_query_param) "
+            "<> '') OR (auth_type <> 'api_key_query' AND auth_query_param IS NULL)",
+            name="check_custom_api_auth_query",
+        ),
         Index(
             "uq_custom_api_integrations_active_slug",
             "slug",

@@ -18,7 +18,7 @@ class DenoDiscoverError(ValueError):
     """Raised when ``deno doc`` discovery fails."""
 
 
-_UNSUPPORTED_TAG_RE = re.compile(r"^@([A-Za-z0-9_.]+)(?:\s+(.*))?$")
+_UNSUPPORTED_TAG_RE = re.compile(r"^@([A-Za-z0-9_.-]+)(?:\s+(.*))?$")
 
 
 def discover_exported_tools_from_source(source: str, *, filename: str = "module.ts") -> list[dict[str, Any]]:
