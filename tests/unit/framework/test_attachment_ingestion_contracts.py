@@ -4,6 +4,8 @@ import asyncio
 import base64
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+import sys
+import tracemalloc
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -29,6 +31,56 @@ def test_build_attachment_excerpt_normalizes_and_bounds_preview_text():
     assert len(excerpt) <= ingestion_module.ATTACHMENT_EXCERPT_MAX_CHARS
     assert excerpt.endswith("…")
     assert truncated is True
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Exactly at the bound is returned whole; one past it is cut.
+        ("a" * 280, ("a" * 280, False)),
+        ("a" * 281, ("a" * 279 + "…", True)),
+        # A word longer than the bound is cut mid-word rather than dropped.
+        ("x" * 100_000, ("x" * 279 + "…", True)),
+        # A large whitespace run collapses; content past it is still reached.
+        ("alpha" + " \n\t" * 50_000 + "omega", ("alpha omega", False)),
+        (None, ("", False)),
+    ],
+)
+def test_build_attachment_excerpt_is_exact_at_the_boundaries(text, expected):
+    assert ingestion_module.build_attachment_excerpt(text) == expected
+
+
+def test_build_attachment_excerpt_collapses_exactly_the_whitespace_str_split_does():
+    """The excerpt walks words with a regex rather than ``str.split()``.
+
+    That is only the same normalization if the pattern's notion of whitespace is
+    ``str.isspace()`` for every code point — in both directions, so no separator
+    is kept and no word character is treated as one.
+    """
+    divergent = [
+        codepoint
+        for codepoint in range(sys.maxunicode + 1)
+        if (ingestion_module._EXCERPT_WORD.fullmatch(chr(codepoint)) is None) != chr(codepoint).isspace()
+    ]
+
+    assert divergent == []
+
+
+def test_build_attachment_excerpt_walks_only_the_prefix_it_can_use():
+    """Normalizing a whole preview builds one string per word: about eleven times
+    its size in memory for ordinary text, to keep 280 characters of it."""
+    text = "lorem ipsum dolor " * (20 * 1024 * 1024 // 18)  # 20 MB of ordinary words
+
+    tracemalloc.start()
+    try:
+        excerpt, truncated = ingestion_module.build_attachment_excerpt(text)
+        _, peak_bytes = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert truncated is True
+    assert excerpt.startswith("lorem ipsum dolor lorem")
+    assert peak_bytes < 64 * 1024
 
 
 @pytest.mark.asyncio
