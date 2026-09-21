@@ -50,8 +50,20 @@ def downgrade() -> None:
     op.execute(
         sa.text(
             """
-            DELETE FROM conversation_grants
-            WHERE id LIKE 'cg_eval_%'
+            DELETE FROM conversation_grants grant_row
+            USING conversations conversation
+            JOIN evaluation_candidate_attempts candidate
+              ON candidate.conversation_id = conversation.id
+            JOIN evaluation_questions question
+              ON question.id = candidate.question_id
+            JOIN evaluation_runs run
+              ON run.id = question.run_id
+            WHERE grant_row.id = 'cg_eval_' || md5(conversation.id || ':' || run.owner_user_id)
+              AND grant_row.conversation_id = conversation.id
+              AND grant_row.grantee_type = 'user'
+              AND grant_row.grantee_id = run.owner_user_id
+              AND grant_row.access_level = 'viewer'
+              AND grant_row.grant_source = 'conversation_access_share'
             """
         )
     )
