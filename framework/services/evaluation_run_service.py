@@ -60,6 +60,7 @@ class EvaluationQuestionSetInput:
 
     name: str
     questions: Sequence[EvaluationQuestionInput]
+    eval_environment: str | None = None
 
 
 EvaluationRunStatus = Literal["running", "completed", "failed"]
@@ -405,9 +406,10 @@ class EvaluationRunService:
                     position=position,
                     question=item.question,
                     expected_answer=item.expected_answer,
+                    eval_environment=question_set.eval_environment,
                 )
-                for position, item in enumerate(
-                    item for question_set in ordered_question_sets for item in question_set.questions
+                for position, (question_set, item) in enumerate(
+                    (question_set, item) for question_set in ordered_question_sets for item in question_set.questions
                 )
             ]
             session.add_all(question_rows)
@@ -473,6 +475,7 @@ class EvaluationRunService:
                     id=question_set_id,
                     owner_user_id=owner_user_id,
                     name=question_set.name,
+                    eval_environment=question_set.eval_environment,
                     created_at=now,
                     updated_at=now,
                     questions=[

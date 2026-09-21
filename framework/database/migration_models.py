@@ -292,6 +292,7 @@ class EvaluationQuestionSet(Base):
     id = Column(String(255), primary_key=True)
     owner_user_id = Column(String(255), nullable=False)
     name = Column(String(255), nullable=False)
+    eval_environment = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
 
@@ -361,6 +362,7 @@ class EvaluationQuestion(Base):
     position = Column(Integer, nullable=False)
     question = Column(Text, nullable=False)
     expected_answer = Column(Text, nullable=True)
+    eval_environment = Column(String(255), nullable=True)
 
     run = orm_relationship("EvaluationRun", back_populates="questions")
     candidate_attempts = orm_relationship(

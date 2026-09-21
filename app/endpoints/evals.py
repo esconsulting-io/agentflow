@@ -25,6 +25,8 @@ from app.endpoints.principal_guards import require_user_principal
 from app.endpoints.shared import (
     MESSAGE_MAX_CHARS,
     BaseAgentRequest,
+    ConversationAccessPolicy,
+    ConversationAccessShare,
     _existing_chat_response_payload,
     get_agent_registry,
 )
@@ -454,6 +456,11 @@ async def _execute_evaluation_run(
         async with candidate_concurrency:
             judge_attempt = attempt.judge_attempts[0]
             try:
+                candidate_access = None
+                if question.eval_environment is not None:
+                    candidate_access = ConversationAccessPolicy(
+                        shares=[ConversationAccessShare(user_id=owner_user_id, access_level="viewer")]
+                    )
                 response = await _await_evaluation_chat_response(
                     await _chat_with_agent_impl(
                         request=BaseAgentRequest(
@@ -462,10 +469,12 @@ async def _execute_evaluation_run(
                             stream=False,
                             automated=True,
                             model=attempt.model_id,
+                            conversation_access=candidate_access,
                         ),
                         id=attempt.agent_id,
                         current_user=current_user,
                         credentials=credentials,
+                        eval_environment=question.eval_environment,
                         experiment_id=attempt.id,
                     )
                 )

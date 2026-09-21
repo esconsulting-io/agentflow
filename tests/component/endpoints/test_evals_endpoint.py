@@ -319,6 +319,7 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
             position=0,
             question="What changed?",
             expected_answer="The release added evaluations.",
+            eval_environment="demo",
             candidate_attempts=[
                 _candidate_attempt("question-1", model_id, candidate_position)
                 for candidate_position, model_id in enumerate(("openai/gpt-5.4-mini", "openai/gpt-5.4"))
@@ -329,6 +330,7 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
             position=1,
             question="What should I review next?",
             expected_answer="Review the new evaluation flows.",
+            eval_environment="core",
             candidate_attempts=[
                 _candidate_attempt("question-2", model_id, candidate_position)
                 for candidate_position, model_id in enumerate(("openai/gpt-5.4-mini", "openai/gpt-5.4"))
@@ -468,9 +470,21 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
         for question in pending_questions
         for attempt in question.candidate_attempts
     }
+    assert {
+        (call.kwargs["request"].message, call.kwargs["eval_environment"])
+        for call in chat_mock.await_args_list
+        if call.kwargs["request"].response_format is None
+    } == {(question.question, question.eval_environment) for question in pending_questions}
+    assert all(
+        call.kwargs["request"].conversation_access.shares[0].user_id == principal.user_id
+        and call.kwargs["request"].conversation_access.shares[0].access_level == "viewer"
+        for call in chat_mock.await_args_list
+        if call.kwargs["request"].response_format is None
+    )
     judge_calls = [call for call in chat_mock.await_args_list if call.kwargs["request"].response_format is not None]
     assert len(judge_calls) == len(pending_attempts)
     assert all(call.kwargs["id"] == "judge-agent" for call in judge_calls)
+    assert all(call.kwargs.get("eval_environment") is None for call in judge_calls)
     judge_messages = [call.kwargs["request"].message for call in judge_calls]
     for question in pending_questions:
         for attempt in question.candidate_attempts:
@@ -507,6 +521,7 @@ async def test_eval_run_keeps_candidate_when_judge_response_is_invalid(monkeypat
             SimpleNamespace(
                 question="What changed?",
                 expected_answer="The release added evaluations.",
+                eval_environment=None,
                 candidate_attempts=[attempt],
             )
         ],
@@ -555,6 +570,7 @@ async def test_eval_run_waits_for_automated_chat_terminal_payload(monkeypatch) -
             SimpleNamespace(
                 question="What changed?",
                 expected_answer="The release added evaluations.",
+                eval_environment=None,
                 candidate_attempts=[attempt],
             )
         ],
@@ -622,6 +638,7 @@ async def test_eval_run_surfaces_missing_automated_chat_response(monkeypatch) ->
             SimpleNamespace(
                 question="What changed?",
                 expected_answer="The release added evaluations.",
+                eval_environment=None,
                 candidate_attempts=[attempt],
             )
         ],
@@ -671,6 +688,7 @@ async def test_eval_run_limits_candidate_concurrency(monkeypatch) -> None:
             SimpleNamespace(
                 question="What changed?",
                 expected_answer="The release added evaluations.",
+                eval_environment=None,
                 candidate_attempts=pending_attempts,
             )
         ],
@@ -886,6 +904,7 @@ async def test_eval_run_finalizes_all_attempts_when_request_is_cancelled(monkeyp
             SimpleNamespace(
                 question="What changed?",
                 expected_answer="The release added evaluations.",
+                eval_environment=None,
                 candidate_attempts=pending_attempts,
             )
         ],

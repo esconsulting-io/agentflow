@@ -22,6 +22,8 @@ import os
 from pathlib import Path
 
 from framework.database.connection import close_database, tenant_context
+from framework.evals.builtin_environments import register_builtin_eval_environments
+from framework.extensions.eval_environments import eval_environment_registry
 from framework.identity.principal import local_dev_principal_ref
 from framework.services.evaluation_run_service import (
     EvaluationQuestionInput,
@@ -32,6 +34,13 @@ from scripts.eval.models import EvalDataset
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DATASET_DIRECTORY = PROJECT_ROOT / "eval_datasets" / "local"
+
+
+def _eval_environment_for_dataset(path: Path) -> str | None:
+    """Resolve a local dataset through the registered eval-environment catalog."""
+    register_builtin_eval_environments()
+    resolved = eval_environment_registry.resolve_dataset(path.stem)
+    return resolved[0] if resolved is not None else None
 
 
 def load_question_set(path: Path) -> tuple[EvaluationQuestionSetInput | None, int]:
@@ -66,7 +75,11 @@ def load_question_set(path: Path) -> tuple[EvaluationQuestionSetInput | None, in
 
     if not questions:
         return None, skipped_without_expected_answer
-    return EvaluationQuestionSetInput(name=path.stem, questions=questions), skipped_without_expected_answer
+    return EvaluationQuestionSetInput(
+        name=path.stem,
+        questions=questions,
+        eval_environment=_eval_environment_for_dataset(path),
+    ), skipped_without_expected_answer
 
 
 def load_question_sets(paths: list[Path]) -> tuple[list[EvaluationQuestionSetInput], int]:

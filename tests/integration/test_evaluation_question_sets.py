@@ -43,6 +43,7 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(mo
             owner_user_id=owner_user_id,
             question_set=EvaluationQuestionSetInput(
                 name="Launch review",
+                eval_environment="demo",
                 questions=[
                     EvaluationQuestionInput(
                         question="What changed?",
@@ -60,6 +61,7 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(mo
             owner_user_id=owner_user_id,
             question_set=EvaluationQuestionSetInput(
                 name="Safety review",
+                eval_environment="core",
                 questions=[EvaluationQuestionInput(question="Safe?", expected_answer="Yes.")],
             ),
         )
@@ -131,6 +133,7 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(mo
         assert run is not None
         assert run.question_set_ids == [question_set_id, second_question_set_id]
         assert [item.question for item in run.questions] == ["What changed?", "What is next?", "Safe?"]
+        assert [item.eval_environment for item in run.questions] == ["demo", "demo", "core"]
         assert [item.expected_answer for item in run.questions] == [
             "The release added evaluations.",
             "Review the candidate conversations.",

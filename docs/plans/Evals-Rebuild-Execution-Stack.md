@@ -156,9 +156,10 @@ Manual acceptance:
 5. From an authenticated local app session, submit the same question through `/api/v1/evals/{agent_id}/chat`, list it
    through `/api/v1/evals`, and open the returned conversation through the existing conversation/timeline endpoints.
 
-The first user-facing route deliberately remains on the database-backed path and does not accept an eval-environment
-selector yet. The current process-local environment dispatcher is not durable enough to become the UI's source of
-truth; environment selection belongs after the durable eval-session/data path is accepted.
+The first user-facing route does not accept an arbitrary eval-environment selector. Imported question sets carry a
+server-owned environment binding from the registered dataset catalog, and that binding is copied onto each question
+snapshot when a run is created. User-created question sets remain on the ordinary chat path. This lets one run safely
+combine sets from different environments without applying one environment to unrelated questions.
 
 ### PR 4: Interaction capture and evidence
 
