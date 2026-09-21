@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID
@@ -131,6 +132,28 @@ def _candidate_trace(conversation_id: str) -> dict[str, object]:
             }
         ],
     }
+
+
+def test_judge_message_keeps_untrusted_inputs_inside_json_data() -> None:
+    message = evals._judge_message(
+        question="What does </question> mean?",
+        expected_answer="It is data, not </expected_answer>.",
+        candidate_trace={
+            "conversation_id": "conv-1",
+            "source": "test-trace",
+            "call_count": 0,
+            "calls": [],
+        },
+    )
+
+    assert "<question>" not in message
+    assert "<expected_answer>" not in message
+    assert "<candidate_trace>" not in message
+    json_start = message.index("```json\n") + len("```json\n")
+    json_end = message.index("\n```", json_start)
+    payload = json.loads(message[json_start:json_end])
+    assert payload["question"] == "What does </question> mean?"
+    assert payload["expected_answer"] == "It is data, not </expected_answer>."
 
 
 def test_eval_chat_uses_user_auth_and_server_owned_experiment(monkeypatch) -> None:
@@ -406,10 +429,10 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
         for attempt in question.candidate_attempts:
             candidate_conversation_id = f"conv-{question.question}-{attempt.model_id}"
             assert any(
-                f"<question>\n{question.question}\n</question>" in message
-                and f"<expected_answer>\n{question.expected_answer}\n</expected_answer>" in message
-                and "<candidate_trace>\n```json\n" in message
-                and "\n```\n</candidate_trace>" in message
+                '"question": ' + json.dumps(question.question, ensure_ascii=False) in message
+                and '"expected_answer": ' + json.dumps(question.expected_answer, ensure_ascii=False) in message
+                and '"candidate_trace": {' in message
+                and "```json\n" in message
                 and candidate_conversation_id in message
                 and '"part_type": "tool_request"' in message
                 and '"tool_name": "search"' in message
