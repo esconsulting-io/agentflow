@@ -40,7 +40,9 @@ def downgrade() -> None:
         sa.text(
             "UPDATE evaluation_runs "
             "SET question_set_id = question_set_ids->>0 "
-            "WHERE jsonb_array_length(question_set_ids) = 1"
+            "WHERE jsonb_array_length(question_set_ids) = 1 "
+            "AND EXISTS (SELECT 1 FROM evaluation_question_sets "
+            "WHERE evaluation_question_sets.id = (evaluation_runs.question_set_ids->>0))"
         )
     )
     op.create_foreign_key(
