@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Security
 from fastapi.security import HTTPAuthorizationCredentials
 from starlette.requests import Request as StarletteRequest
 
+from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.chat_configuration_events import (
     persist_applied_chat_configuration_changes_best_effort,
     validate_applied_chat_configuration_changes,
@@ -2245,6 +2246,7 @@ async def _execute_prepared_run(
     active_goal_id: str | None = None,
     active_goal_version: int | None = None,
     goal_review_target: _GoalReviewTarget | None = None,
+    cancel_on_request_cancel: Callable[[], Awaitable[None]] | None = None,
 ) -> Any:
     """Run an already-prepared agent generator to a terminal HTTP response.
 
@@ -2341,9 +2343,14 @@ async def _execute_prepared_run(
             return await build_in_progress_response()
         return await asyncio.shield(execution_task)
     except asyncio.CancelledError:
-        # Client disconnected mid-run. Adopt the still-running task so it
-        # completes, persists the run, and drains on shutdown.
-        _adopt_execution(f"client-disconnected non-stream {surface} execution {conversation_id}")
+        try:
+            if cancel_on_request_cancel is not None:
+                await cancel_on_request_cancel()
+        finally:
+            # Client disconnected mid-run. Adopt the still-running task so it
+            # completes, persists the run, and drains on shutdown, even when
+            # cancellation delivery itself fails.
+            _adopt_execution(f"client-disconnected non-stream {surface} execution {conversation_id}")
         raise
 
 
@@ -3184,7 +3191,12 @@ async def _chat_with_agent_impl(
             include_capability_overrides=True,
             include_llm_overrides=True,
         )
-        lifecycle.run_id = await agent_chat_runtime.start_conversation_run_best_effort(
+        start_run = (
+            agent_chat_runtime.start_conversation_run
+            if experiment_id is not None
+            else agent_chat_runtime.start_conversation_run_best_effort
+        )
+        lifecycle.run_id = await start_run(
             conversation_id=conversation_id,
             message_id=message_id,
             root_call_id=lifecycle.runtime_call_id,
@@ -3276,6 +3288,14 @@ async def _chat_with_agent_impl(
                 )
             return response
 
+        async def _cancel_experiment_run() -> None:
+            await cancel_active_runs_for_conversation(
+                conversation_id,
+                tenant=current_user.tenant_name,
+                user_id=current_user.user_id,
+                origin_type=EXPERIMENT_ORIGIN_TYPE,
+            )
+
         goal_review_target = _GoalReviewTarget(
             prepared_run.active_goal_id,
             prepared_run.active_goal_version,
@@ -3308,6 +3328,7 @@ async def _chat_with_agent_impl(
             active_goal_id=prepared_run.active_goal_id,
             active_goal_version=prepared_run.active_goal_version,
             goal_review_target=goal_review_target,
+            cancel_on_request_cancel=_cancel_experiment_run if experiment_id is not None else None,
         )
 
     except asyncio.CancelledError:

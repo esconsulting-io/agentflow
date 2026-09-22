@@ -545,10 +545,13 @@ async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separ
     attempt = _candidate_attempt()
     run = _run(status="running", attempts=[attempt])
     lifecycle: list[tuple[str, str]] = []
+    monkeypatch.setattr(evals, "EVALUATION_CHAT_TIMEOUT_SECONDS", 0.001)
 
     monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(return_value=run))
     monkeypatch.setattr(evals.EvaluationRunService, "start_candidate_attempt", AsyncMock(return_value=True))
     monkeypatch.setattr(evals.EvaluationRunService, "start_judge_attempt", AsyncMock(return_value=True))
+    cancel_mock = AsyncMock(return_value=[])
+    monkeypatch.setattr(evals, "cancel_active_runs_for_conversation", cancel_mock)
     monkeypatch.setattr(evals.EvaluationRunService, "record_attempt_conversation_id", AsyncMock())
     monkeypatch.setattr(
         evals.EvaluationRunService,
@@ -577,11 +580,17 @@ async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separ
     async def paid_chat(**kwargs):
         if kwargs["request"].response_format is not None:
             assert lifecycle == [("candidate", "completed")]
-            raise httpx.ReadTimeout("judge provider timed out")
+            return {"conversation_id": "judge-conversation", "in_progress": True}
         return {"conversation_id": "candidate-conversation", "assistant_message": "42"}
+
+    async def wait_for_response(response):
+        if response.get("conversation_id") == "judge-conversation":
+            await asyncio.sleep(0.01)
+        return response
 
     chat_mock = AsyncMock(side_effect=paid_chat)
     monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
+    monkeypatch.setattr(evals, "_await_evaluation_chat_response", wait_for_response)
 
     await evals._execute_evaluation_run(
         run_id="eval-1",
@@ -595,6 +604,12 @@ async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separ
     assert attempt.status == "completed"
     judge_call = next(call for call in chat_mock.await_args_list if call.kwargs["request"].response_format)
     assert '"tool_name": "calculator"' in judge_call.kwargs["request"].message
+    cancel_mock.assert_awaited_once_with(
+        "judge-conversation",
+        tenant=principal.tenant_name,
+        user_id=principal.user_id,
+        origin_type=EXPERIMENT_ORIGIN_TYPE,
+    )
 
 
 async def test_worker_replay_skips_completed_candidate_and_resumes_pending_judge(monkeypatch) -> None:
@@ -647,7 +662,8 @@ async def test_worker_replay_skips_completed_candidate_and_resumes_pending_judge
     assert recorded_judges[0].verdict == {"verdict": "pass", "reason": "The trace supports the answer."}
 
 
-async def test_candidate_network_timeout_is_unknown_and_skips_judge(monkeypatch) -> None:
+@pytest.mark.parametrize("failure_mode", ["network", "execution_timeout"])
+async def test_candidate_provider_failure_is_unknown_and_skips_judge(monkeypatch, failure_mode: str) -> None:
     principal = _user_principal()
     attempt = _candidate_attempt()
     run = _run(status="running", attempts=[attempt])
@@ -662,6 +678,8 @@ async def test_candidate_network_timeout_is_unknown_and_skips_judge(monkeypatch)
     )
     monkeypatch.setattr(evals.EvaluationRunService, "record_attempt_conversation_id", AsyncMock())
     monkeypatch.setattr(evals, "save_results", AsyncMock())
+    cancel_mock = AsyncMock(return_value=[])
+    monkeypatch.setattr(evals, "cancel_active_runs_for_conversation", cancel_mock)
 
     async def record_candidate(**kwargs):
         recorded_candidates.append(kwargs["outcome"])
@@ -670,7 +688,19 @@ async def test_candidate_network_timeout_is_unknown_and_skips_judge(monkeypatch)
     monkeypatch.setattr(
         evals.EvaluationRunService, "record_judge_attempt", AsyncMock(side_effect=recorded_judges.append)
     )
-    chat_mock = AsyncMock(side_effect=httpx.ConnectError("provider unavailable"))
+    if failure_mode == "network":
+        chat_mock = AsyncMock(side_effect=httpx.ConnectError("provider unavailable"))
+    else:
+        monkeypatch.setattr(evals, "EVALUATION_CHAT_TIMEOUT_SECONDS", 0.001)
+
+        async def timed_out_chat(**_kwargs):
+            return {"conversation_id": "candidate-conversation", "in_progress": True}
+
+        async def timed_out_response(_response):
+            await asyncio.sleep(0.01)
+
+        chat_mock = AsyncMock(side_effect=timed_out_chat)
+        monkeypatch.setattr(evals, "_await_evaluation_chat_response", timed_out_response)
     monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
 
     await evals._execute_evaluation_run(
@@ -685,6 +715,15 @@ async def test_candidate_network_timeout_is_unknown_and_skips_judge(monkeypatch)
     assert recorded_candidates[0].status == "unknown"
     assert recorded_judges == []
     chat_mock.assert_awaited_once()
+    if failure_mode == "execution_timeout":
+        cancel_mock.assert_awaited_once_with(
+            "candidate-conversation",
+            tenant=principal.tenant_name,
+            user_id=principal.user_id,
+            origin_type=EXPERIMENT_ORIGIN_TYPE,
+        )
+    else:
+        cancel_mock.assert_not_awaited()
 
 
 async def test_eval_worker_pages_durable_items_and_caps_live_calls(monkeypatch) -> None:

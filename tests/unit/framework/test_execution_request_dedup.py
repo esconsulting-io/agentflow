@@ -2987,6 +2987,8 @@ async def test_internal_eval_chat_skips_title_and_memory_side_effects(monkeypatc
         message_id="msg-lock",
         run_status="running",
     )
+    exec_mod.agent_chat_runtime.start_conversation_run.assert_awaited_once()
+    exec_mod.agent_chat_runtime.start_conversation_run_best_effort.assert_not_awaited()
     assert scheduled == ["in-progress non-stream chat execution conv-lock"]
     schedule_memory_mock.assert_not_called()
 
@@ -4380,6 +4382,71 @@ async def test_prepared_automated_run_returns_conversation_before_first_agent_ev
     release_first_event.set()
     await asyncio.gather(*background_tasks)
     finalize_mock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_delivery_fails", [False, True])
+async def test_prepared_experiment_run_adopts_detached_execution_on_request_timeout(
+    monkeypatch,
+    cancel_delivery_fails,
+):
+    from app.endpoints import execution as exec_mod
+
+    execution_started = asyncio.Event()
+    release_execution = asyncio.Event()
+    background_tasks: list[asyncio.Task[Any]] = []
+    cancel_callback = AsyncMock(
+        side_effect=RuntimeError("cancel delivery failed") if cancel_delivery_fails else None,
+    )
+
+    async def _event_generator():
+        execution_started.set()
+        await release_execution.wait()
+        yield Event.end(call_id="agent-root", result="done", seq=0)
+
+    def _run_background(coro, *, description, on_error=None):  # noqa: ANN001, ARG001
+        task = asyncio.create_task(coro)
+        background_tasks.append(task)
+        return task
+
+    monkeypatch.setattr(exec_mod, "fire_and_forget", _run_background)
+    lifecycle = exec_mod._ExecutionLifecycle(
+        tenant_name="syncly",
+        run_id="run-experiment",
+        runtime_call_id="agent-root",
+    )
+    request_task = asyncio.create_task(
+        exec_mod._execute_prepared_run(
+            lifecycle=lifecycle,
+            event_generator=_event_generator(),
+            conversation_id="conv-experiment",
+            message_id="msg-experiment",
+            user_id="test-user",
+            tenant_name="syncly",
+            agent_id="agent-1",
+            stream=False,
+            surface="chat",
+            schedule_memory=False,
+            persist_error_on_failure=True,
+            cancelled_message="cancelled",
+            build_non_stream_response=AsyncMock(return_value={"run_status": "completed"}),
+            detached_description="detached chat execution conv-experiment",
+            cancel_on_request_cancel=cancel_callback,
+        )
+    )
+    await asyncio.wait_for(execution_started.wait(), timeout=0.1)
+
+    request_task.cancel()
+    if cancel_delivery_fails:
+        with pytest.raises(RuntimeError, match="cancel delivery failed"):
+            await request_task
+    else:
+        with pytest.raises(asyncio.CancelledError):
+            await request_task
+
+    cancel_callback.assert_awaited_once_with()
+    release_execution.set()
+    await asyncio.gather(*background_tasks)
 
 
 @pytest.mark.asyncio

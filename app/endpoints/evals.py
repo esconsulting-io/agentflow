@@ -19,6 +19,7 @@ from agents.evaluation_judge_agent import (
     EVALUATION_JUDGE_AGENT_NAME,
     EVALUATION_JUDGE_RESPONSE_FORMAT,
 )
+from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.conversations import ConversationListResponse, ConversationSummary, _conversation_summary_payload
 from app.endpoints.execution import _chat_with_agent_impl
 from app.endpoints.execution_principal import get_execution_principal
@@ -76,7 +77,7 @@ router = APIRouter(prefix="/evals", tags=["Evaluations"])
 EvaluationRunStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 EvaluationCandidateAttemptStatus = Literal["pending", "running", "completed", "failed", "unknown", "not_run"]
 EvaluationJudgeAttemptStatus = Literal["pending", "running", "completed", "failed", "unknown", "not_run"]
-EVALUATION_CHAT_WAIT_TIMEOUT_SECONDS = 120
+EVALUATION_CHAT_TIMEOUT_SECONDS = 120
 
 
 class EvaluationQuestionCreateRequest(BaseModel):
@@ -447,7 +448,7 @@ async def _await_evaluation_chat_response(response: Any) -> dict[str, Any]:
     if not isinstance(message_id, str) or not message_id:
         raise RuntimeError("Evaluation chat response is missing message_id")
 
-    async with asyncio.timeout(EVALUATION_CHAT_WAIT_TIMEOUT_SECONDS):
+    async with asyncio.timeout(EVALUATION_CHAT_TIMEOUT_SECONDS):
         while True:
             wake_cursor = await capture_conversation_stream_wake_cursor(conversation_id)
             terminal_response = await _existing_chat_response_payload(conversation_id, message_id)
@@ -457,6 +458,21 @@ async def _await_evaluation_chat_response(response: Any) -> dict[str, Any]:
                 return terminal_response
             with contextlib.suppress(asyncio.TimeoutError):
                 await wait_for_conversation_stream_change(wake_cursor, timeout_seconds=0.25)
+
+
+async def _cancel_timed_out_evaluation_chat(
+    conversation_id: str | None,
+    current_user: AuthenticatedPrincipal,
+) -> None:
+    """Stop an experiment-originated chat whose evaluator wait timed out."""
+    if conversation_id is None:
+        return
+    await cancel_active_runs_for_conversation(
+        conversation_id,
+        tenant=current_user.tenant_name,
+        user_id=current_user.user_id,
+        origin_type=EXPERIMENT_ORIGIN_TYPE,
+    )
 
 
 async def _execute_evaluation_run(
@@ -539,38 +555,39 @@ async def _execute_evaluation_run(
             return
         judge_conversation_id: str | None = None
         try:
-            trace = await get_conversation_trace(attempt.conversation_id)
-            submitted = await _chat_with_agent_impl(
-                request=BaseAgentRequest(
-                    message=_judge_message(
-                        question=question.question,
-                        expected_answer=question.expected_answer,
-                        candidate_answer=candidate_answer,
-                        candidate_trace=json.dumps(trace, ensure_ascii=False, sort_keys=True),
+            async with asyncio.timeout(EVALUATION_CHAT_TIMEOUT_SECONDS):
+                trace = await get_conversation_trace(attempt.conversation_id)
+                submitted = await _chat_with_agent_impl(
+                    request=BaseAgentRequest(
+                        message=_judge_message(
+                            question=question.question,
+                            expected_answer=question.expected_answer,
+                            candidate_answer=candidate_answer,
+                            candidate_trace=json.dumps(trace, ensure_ascii=False, sort_keys=True),
+                        ),
+                        message_id=f"message_{judge.id}",
+                        stream=False,
+                        automated=True,
+                        model=judge.model_id,
+                        response_format=EVALUATION_JUDGE_RESPONSE_FORMAT,
                     ),
-                    message_id=f"message_{judge.id}",
-                    stream=False,
-                    automated=True,
-                    model=judge.model_id,
-                    response_format=EVALUATION_JUDGE_RESPONSE_FORMAT,
-                ),
-                id=judge.judge_agent_id,
-                current_user=current_user,
-                credentials=None,
-                experiment_id=judge.id,
-            )
-            submitted_conversation_id = submitted.get("conversation_id") if isinstance(submitted, dict) else None
-            if isinstance(submitted_conversation_id, str):
-                judge_conversation_id = submitted_conversation_id
-                await EvaluationRunService.record_attempt_conversation_id(
-                    run_id=run_id,
-                    owner_user_id=owner_user_id,
-                    ownership=ownership,
-                    attempt_id=judge.id,
-                    attempt_type="judge",
-                    conversation_id=judge_conversation_id,
+                    id=judge.judge_agent_id,
+                    current_user=current_user,
+                    credentials=None,
+                    experiment_id=judge.id,
                 )
-            judge_response = await _await_evaluation_chat_response(submitted)
+                submitted_conversation_id = submitted.get("conversation_id") if isinstance(submitted, dict) else None
+                if isinstance(submitted_conversation_id, str):
+                    judge_conversation_id = submitted_conversation_id
+                    await EvaluationRunService.record_attempt_conversation_id(
+                        run_id=run_id,
+                        owner_user_id=owner_user_id,
+                        ownership=ownership,
+                        attempt_id=judge.id,
+                        attempt_type="judge",
+                        conversation_id=judge_conversation_id,
+                    )
+                judge_response = await _await_evaluation_chat_response(submitted)
             judge_conversation_id = judge_response.get("conversation_id")
             if not isinstance(judge_conversation_id, str) or not judge_conversation_id:
                 raise RuntimeError("Evaluation judge response is missing conversation_id")
@@ -584,6 +601,8 @@ async def _execute_evaluation_run(
         except BatchJobClaimLost:
             raise
         except Exception as exc:  # noqa: BLE001 - keep judge failures separate from candidate outcomes
+            if isinstance(exc, TimeoutError):
+                await _cancel_timed_out_evaluation_chat(judge_conversation_id, current_user)
             outcome = EvaluationJudgeAttemptUpdate(
                 judge_attempt_id=judge.id,
                 status=failure_status(exc),
@@ -615,33 +634,36 @@ async def _execute_evaluation_run(
                     candidate_access = ConversationAccessPolicy(
                         shares=[ConversationAccessShare(user_id=owner_user_id, access_level="viewer")]
                     )
-                submitted = await _chat_with_agent_impl(
-                    request=BaseAgentRequest(
-                        message=question.question,
-                        message_id=f"message_{attempt.id}",
-                        stream=False,
-                        automated=True,
-                        model=attempt.model_id,
-                        conversation_access=candidate_access,
-                    ),
-                    id=attempt.agent_id,
-                    current_user=current_user,
-                    credentials=None,
-                    eval_environment=question.eval_environment,
-                    experiment_id=attempt.id,
-                )
-                submitted_conversation_id = submitted.get("conversation_id") if isinstance(submitted, dict) else None
-                if isinstance(submitted_conversation_id, str):
-                    conversation_id = submitted_conversation_id
-                    await EvaluationRunService.record_attempt_conversation_id(
-                        run_id=run_id,
-                        owner_user_id=owner_user_id,
-                        ownership=ownership,
-                        attempt_id=attempt.id,
-                        attempt_type="candidate",
-                        conversation_id=conversation_id,
+                async with asyncio.timeout(EVALUATION_CHAT_TIMEOUT_SECONDS):
+                    submitted = await _chat_with_agent_impl(
+                        request=BaseAgentRequest(
+                            message=question.question,
+                            message_id=f"message_{attempt.id}",
+                            stream=False,
+                            automated=True,
+                            model=attempt.model_id,
+                            conversation_access=candidate_access,
+                        ),
+                        id=attempt.agent_id,
+                        current_user=current_user,
+                        credentials=None,
+                        eval_environment=question.eval_environment,
+                        experiment_id=attempt.id,
                     )
-                response = await _await_evaluation_chat_response(submitted)
+                    submitted_conversation_id = (
+                        submitted.get("conversation_id") if isinstance(submitted, dict) else None
+                    )
+                    if isinstance(submitted_conversation_id, str):
+                        conversation_id = submitted_conversation_id
+                        await EvaluationRunService.record_attempt_conversation_id(
+                            run_id=run_id,
+                            owner_user_id=owner_user_id,
+                            ownership=ownership,
+                            attempt_id=attempt.id,
+                            attempt_type="candidate",
+                            conversation_id=conversation_id,
+                        )
+                    response = await _await_evaluation_chat_response(submitted)
                 conversation_id = response.get("conversation_id")
                 candidate_answer = response.get("assistant_message")
                 if not isinstance(conversation_id, str) or not conversation_id:
@@ -651,6 +673,8 @@ async def _execute_evaluation_run(
             except Exception as exc:  # noqa: BLE001 - isolate provider failures to this attempt
                 if isinstance(exc, BatchJobClaimLost):
                     raise
+                if isinstance(exc, TimeoutError):
+                    await _cancel_timed_out_evaluation_chat(conversation_id, current_user)
                 await EvaluationRunService.record_candidate_attempt(
                     run_id=run_id,
                     owner_user_id=owner_user_id,
