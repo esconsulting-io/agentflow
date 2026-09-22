@@ -9,6 +9,7 @@ headers.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 import os
 import threading
 from typing import Any, Literal
@@ -31,7 +32,7 @@ from framework.identity.principal import (
     extract_standard_profile_name,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.plugins.contracts import AuthPrincipal
+from framework.plugins.contracts import AuthPrincipal, ScopeRef, ValidatedScopePathResolver
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
@@ -560,6 +561,7 @@ async def _resolve_admin_provider_tenant(request: Request | None, principal: Aut
         scope = principal.asserted_scope.leaf
     if scope is not None and scope.provider != provider_id:
         raise HTTPException(403, "Selected scope provider is not configured for tenant mapping.")
+    scope = await _tenant_mapping_scope(request, principal, scope)
     try:
         provider = plugin_registry.get_tenant_mapping_provider(provider_id)
         mapping = await provider.resolve_tenant_mapping(principal=principal, scope=scope)
@@ -1328,6 +1330,52 @@ def selected_scope_from_headers(request: Request) -> Any | None:
 _selected_scope_from_headers = selected_scope_from_headers
 
 
+async def _tenant_mapping_scope(
+    request: Request | None, principal: AuthPrincipal, selected_scope: ScopeRef | None
+) -> ScopeRef | None:
+    """Use the root of a provider-validated ancestry for tenant lookup.
+
+    The selected leaf remains on the request for resource authorization. An
+    asserted ancestor is never a tenant-routing authority until the configured
+    resolver has verified the complete path, including the selected leaf.
+    """
+    raw_path = _optional_header_value(request, "x-agentflow-scope-path")
+    if raw_path is None:
+        return selected_scope
+    try:
+        payload = json.loads(raw_path)
+        if selected_scope is None or not isinstance(payload, list) or not 1 <= len(payload) <= 32:
+            raise ValueError("invalid scope path")
+        path = tuple(
+            ScopeRef(provider=item["provider"], scope_type=item["scopeType"], scope_id=item["scopeId"])
+            for item in payload
+            if isinstance(item, dict) and set(item) == {"provider", "scopeType", "scopeId"}
+        )
+        if len(path) != len(payload) or path[-1] != selected_scope:
+            raise ValueError("scope path must end at the selected scope")
+        if any(ref.provider != selected_scope.provider for ref in path):
+            raise ValueError("scope path providers must match")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(403, "Selected scope path header is invalid.") from exc
+
+    if selected_scope.provider != config_settings.AGENTFLOW_SCOPE_RESOLVER_PROVIDER:
+        raise HTTPException(403, "Selected scope provider is not configured for scope resolution.")
+    from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
+
+    try:
+        resolver = plugin_registry.get_scope_resolver(selected_scope.provider)
+        if not isinstance(resolver, ValidatedScopePathResolver):
+            raise ValueError("scope resolver cannot validate asserted ancestry")
+        validated = await resolver.resolve_validated_scope_path(principal=principal, path=path)
+        if tuple(segment.ref for segment in validated.segments) != path:
+            raise ValueError("resolved ancestry does not match the requested path")
+    except PluginProviderNotFoundError as exc:
+        raise HTTPException(503, "Scope resolver is unavailable.") from exc
+    except Exception as exc:
+        raise HTTPException(403, "Selected scope ancestry could not be verified.") from exc
+    return path[0]
+
+
 def _configured_tenant_mapping_provider_id() -> str:
     import config.settings as config_settings
     from framework.plugins.registry import DEFAULT_PROVIDER_ID
@@ -1407,9 +1455,10 @@ async def _resolve_verified_user_tenant_override(
             "source_token": raw_token,
         },
     )
+    mapping_scope = await _tenant_mapping_scope(request, plugin_principal, selected_scope)
     try:
         provider = plugin_registry.get_tenant_mapping_provider(configured_provider_id)
-        mapping = await provider.resolve_tenant_mapping(principal=plugin_principal, scope=selected_scope)
+        mapping = await provider.resolve_tenant_mapping(principal=plugin_principal, scope=mapping_scope)
     except PluginProviderNotFoundError as exc:
         logger.warning(f"Tenant mapping provider unavailable for scoped user tenant override: {exc}")
         raise HTTPException(
