@@ -45,6 +45,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.security.redaction import redact_text
 from framework.services.goal_continuation_reconciliation import reconcile_stale_goal_continuations
+from framework.utils.datetime_utils import utc_now_aware
 from framework.workers.base import PollingWorker, TenantWorker
 from framework.workers.batch_capacity import (
     BatchJobBackgroundCapacity,
@@ -303,8 +304,14 @@ class BatchJobWorker(PollingWorker):
         try:
             self._reap_finished_tasks()
 
-            await recover_stale_batch_jobs(tenant_id=self.tenant)
+            recovered_batch_jobs = await recover_stale_batch_jobs(tenant_id=self.tenant)
             recovered_jobs = await recover_stale_async_jobs(tenant_id=self.tenant)
+            if recovered_batch_jobs or recovered_jobs:
+                _metrics.increment(
+                    "worker.batch.stale_jobs_recovered",
+                    value=recovered_batch_jobs + recovered_jobs,
+                    tags=tags,
+                )
             if recovered_jobs:
                 logger.warning(
                     "Recovered stale async batch jobs",
@@ -330,6 +337,12 @@ class BatchJobWorker(PollingWorker):
             pending_jobs = await get_pending_jobs(tenant_id=self.tenant, include_request_payload=False)
 
             if pending_jobs:
+                oldest_created_at = min(job["created_at"] for job in pending_jobs)
+                _metrics.histogram(
+                    "worker.batch.oldest_queue_age_ms",
+                    max(0.0, (utc_now_aware() - oldest_created_at).total_seconds() * 1000.0),
+                    tags=tags,
+                )
                 logger.info(f"Found {len(pending_jobs)} pending batch job(s) for tenant '{self.tenant}'")
                 for job in pending_jobs:
                     await self._process_job(job)

@@ -208,6 +208,21 @@ async def test_reclaimed_job_rejects_every_old_claim_mutation(batch_job_id: str)
 
 
 @pytest.mark.asyncio
+async def test_concurrent_workers_can_claim_a_queued_job_only_once(batch_job_id: str) -> None:
+    """Two replicas racing on one queued row cannot both obtain processing ownership."""
+    await _create_job(batch_job_id)
+
+    first, second = await asyncio.gather(
+        mark_processing(batch_job_id),
+        mark_processing(batch_job_id),
+    )
+    claims = [claim for claim in (first, second) if claim is not None]
+
+    assert len(claims) == 1
+    assert await mark_completed(claims[0])
+
+
+@pytest.mark.asyncio
 async def test_heartbeat_renews_same_claim_and_prevents_recovery(batch_job_id: str) -> None:
     """A healthy heartbeat extends persisted expiry without minting a new attempt."""
     await _create_job(batch_job_id)

@@ -26,6 +26,7 @@ from framework.batch.background_follow_up import (
 )
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.metrics import safe_increment
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, is_execution_request_part_type
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
@@ -849,6 +850,8 @@ async def mark_processing(job_id: str) -> BatchJobOwnership | None:
     async with db.async_session_factory() as session:
         ownership = await _claim_job_in_session(session, job_id)
         await session.commit()
+        if ownership is None:
+            safe_increment("batch.job.claim_not_acquired", include_tenant=False)
         return ownership
 
 

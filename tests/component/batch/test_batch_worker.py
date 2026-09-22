@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -48,7 +49,6 @@ def test_batch_worker_cli_preserves_legacy_poll_interval_default(monkeypatch):
 @pytest.mark.asyncio
 async def test_batch_worker_polls_pending_jobs_with_tenant_scope():
     worker = BatchJobWorker(tenant="tenant_a")
-
     with (
         patch(
             "framework.workers.batch_worker.recover_stale_batch_jobs",
@@ -100,7 +100,10 @@ async def test_batch_worker_dispatches_pending_jobs_before_goal_reconciliation()
             new=AsyncMock(side_effect=_reconcile),
         ),
         patch("framework.workers.batch_worker.claim_submitted_provider_jobs", new=AsyncMock(return_value=[])),
-        patch("framework.workers.batch_worker.get_pending_jobs", new=AsyncMock(return_value=[{"id": "job_1"}])),
+        patch(
+            "framework.workers.batch_worker.get_pending_jobs",
+            new=AsyncMock(return_value=[{"id": "job_1", "created_at": datetime.now(timezone.utc)}]),
+        ),
         patch.object(worker, "_process_job", new=AsyncMock(side_effect=_process_job)),
     ):
         await worker.poll()

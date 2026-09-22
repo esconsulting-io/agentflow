@@ -27,6 +27,14 @@ def test_existing_background_task_setting_now_defines_process_capacity(monkeypat
     assert BatchJobBackgroundCapacity.from_env().limit == 7
 
 
+@pytest.mark.parametrize("value", ["invalid", "0", "-1"])
+def test_background_capacity_rejects_invalid_setting(monkeypatch, value):
+    monkeypatch.setenv("BATCH_WORKER_MAX_BACKGROUND_TASKS", value)
+
+    with pytest.raises(ValueError, match="BATCH_WORKER_MAX_BACKGROUND_TASKS must be a positive integer"):
+        batch_worker_background_capacity_limit()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("operation", "request_payload"),
