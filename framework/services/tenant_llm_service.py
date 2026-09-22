@@ -23,6 +23,12 @@ from framework.billing.bedrock_billing_dimensions import (
     BedrockBillingDimensionError,
     bedrock_pricing_model_id,
 )
+from framework.billing.extension_model_pricing_authority import (
+    ExtensionModelPricingNotEffectiveError,
+    ExtensionModelPricingProvenanceMismatchError,
+    build_extension_model_spec_rate_card,
+    select_extension_model_pricing_authority,
+)
 from framework.billing.provider_billing_identity import (
     ProviderBillingIdentity,
     byo_billing_identity,
@@ -960,9 +966,74 @@ class TenantLLMService:
             for model_id in unique_model_ids
         }
         direct_models_by_provider: dict[str, list[str]] = {}
+        extension_credentials_by_provider: dict[str, ResolvedLiteLLMCredentials | BaseException] = {}
+        pricing_effective_at = datetime.now(UTC)
         for model_id in unique_model_ids:
             if details[model_id].priceable:
                 continue
+            try:
+                extension_selection = select_extension_model_pricing_authority(
+                    model_id=model_id,
+                    operation=_RATE_CARD_OPERATION_BY_MODEL_CATEGORY.get(get_model_category(model_id), ""),
+                    effective_at=pricing_effective_at,
+                )
+            except ExtensionModelPricingNotEffectiveError:
+                details[model_id] = ResolvedModelPricing(
+                    priceable=False,
+                    unavailable_reason="The authorized extension price schedule is not yet effective.",
+                )
+                continue
+            if extension_selection is not None and extension_selection.authority == "extension_model_spec":
+                extension_provenance = extension_selection.provenance
+                provider = get_model_provider(model_id, default="") or "bedrock"
+                if provider not in extension_credentials_by_provider:
+                    try:
+                        extension_credentials_by_provider[provider] = await self.resolve_litellm_credentials(
+                            tenant_id,
+                            model_id,
+                            credential_mode=credential_mode,
+                        )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:  # noqa: BLE001 - surface credential resolution as model unavailability.
+                        extension_credentials_by_provider[provider] = exc
+                credentials = extension_credentials_by_provider[provider]
+                if isinstance(credentials, BaseException):
+                    self._mark_pricing_unresolved(
+                        details,
+                        model_ids=[model_id],
+                        tenant_id=tenant_id,
+                        provider=provider,
+                        stage="credentials",
+                        error=credentials,
+                    )
+                    continue
+                if credentials.pricing_authorization != "standard_list":
+                    details[model_id] = ResolvedModelPricing(
+                        priceable=False,
+                        unavailable_reason=(
+                            "The resolved billing scope is not authorized to use the extension's standard-list prices."
+                        ),
+                    )
+                    continue
+                try:
+                    rate_card = build_extension_model_spec_rate_card(
+                        model_id=model_id,
+                        operation=_RATE_CARD_OPERATION_BY_MODEL_CATEGORY.get(get_model_category(model_id), ""),
+                        provenance=extension_provenance,
+                    )
+                except ExtensionModelPricingProvenanceMismatchError:
+                    rate_card = None
+                if rate_card is not None:
+                    details[model_id] = ResolvedModelPricing(
+                        priceable=True,
+                        rate_card_id=rate_card.rate_card_id,
+                        rate_card_source=rate_card.source,
+                        rate_card_source_version=rate_card.source_version,
+                        rate_card_effective_from=rate_card.effective_from,
+                        rate_card_entries=rate_card.entries,
+                    )
+                    continue
             provider = get_model_provider(model_id, default="")
             if provider:
                 direct_models_by_provider.setdefault(provider, []).append(model_id)
@@ -1018,7 +1089,7 @@ class TenantLLMService:
                 continue
             models_by_card[(provider, billing_scope_id)] = direct_models_by_provider[provider]
 
-        effective_at = datetime.now(UTC)
+        effective_at = pricing_effective_at
         card_keys = sorted(models_by_card)
         card_results = await asyncio.gather(
             *(
@@ -2213,6 +2284,7 @@ class TenantLLMService:
         *,
         model_ids: Sequence[str],
         credential_mode: Literal["platform", "byo"],
+        resolved_credentials: ResolvedLiteLLMCredentials | None = None,
         deadline_s: float = BEDROCK_MODEL_DISCOVERY_DEADLINE_SECONDS,
     ) -> frozenset[str]:
         """Discover exact Bedrock targets for the credential scope that pays.
@@ -2229,6 +2301,7 @@ class TenantLLMService:
                         tenant_id,
                         model_ids=model_ids,
                         credential_mode=credential_mode,
+                        resolved_credentials=resolved_credentials,
                     )
                 ),
                 timeout=deadline_s,
@@ -2244,11 +2317,10 @@ class TenantLLMService:
         *,
         model_ids: Sequence[str],
         credential_mode: Literal["platform", "byo"],
+        resolved_credentials: ResolvedLiteLLMCredentials | None = None,
     ) -> frozenset[str]:
-        resolved = await self.resolve_litellm_credentials(
-            tenant_id,
-            f"{BEDROCK_PROVIDER_ID}/probe",
-            credential_mode=credential_mode,
+        resolved = resolved_credentials or await self.resolve_litellm_credentials(
+            tenant_id, f"{BEDROCK_PROVIDER_ID}/probe", credential_mode=credential_mode
         )
         params = resolved.params
         raw_region = params.get("aws_region_name")

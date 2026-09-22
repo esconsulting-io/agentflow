@@ -6,7 +6,7 @@ Constants are defined BEFORE imports to avoid circular dependencies.
 from dataclasses import dataclass
 import math
 import os
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
 from dotenv import load_dotenv
@@ -137,6 +137,18 @@ def _platform_catalog_credential_providers() -> frozenset[str]:
             f"{sorted(_PLATFORM_CATALOG_CREDENTIAL_PROVIDER_IDS)}; got {unsupported}"
         )
     return frozenset(providers)
+
+
+BedrockExtensionPricingMode = Literal["extension_primary", "legacy_rate_card"]
+
+
+def _bedrock_extension_pricing_mode_env() -> BedrockExtensionPricingMode:
+    """Select one installation-wide Bedrock pricing authority, failing fast."""
+    name = "AGENTFLOW_BEDROCK_EXTENSION_PRICING_MODE"
+    value = os.getenv(name, "extension_primary")
+    if value not in {"extension_primary", "legacy_rate_card"}:
+        raise ValueError(f"{name} must be exactly extension_primary or legacy_rate_card")
+    return cast(BedrockExtensionPricingMode, value)
 
 
 def _positive_finite_float_env(name: str, default: str) -> float:
@@ -436,6 +448,7 @@ AGENTFLOW_CONTROL_DATABASE_URL = os.getenv("AGENTFLOW_CONTROL_DATABASE_URL", "")
 AGENTFLOW_INSTALLATION_ID = _installation_id_env(AGENTFLOW_CONTROL_DATABASE_URL)
 AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS = _platform_standard_list_pricing_providers()
 AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS = _platform_catalog_credential_providers()
+AGENTFLOW_BEDROCK_EXTENSION_PRICING_MODE = _bedrock_extension_pricing_mode_env()
 AGENTFLOW_RUNTIME_DIR = os.getenv("AGENTFLOW_RUNTIME_DIR", "/tmp/agentflow").strip() or "/tmp/agentflow"
 MODEL_CATALOG_SNAPSHOT_PATH = os.getenv(
     "MODEL_CATALOG_SNAPSHOT_PATH", os.path.join(AGENTFLOW_RUNTIME_DIR, "model_catalog_snapshot.json")
@@ -1028,6 +1041,7 @@ __all__ = [
     "AGENTFLOW_CONTROL_DATABASE_URL",
     "AGENTFLOW_INSTALLATION_ID",
     "AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS",
+    "AGENTFLOW_BEDROCK_EXTENSION_PRICING_MODE",
     "AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS",
     "MODEL_CATALOG_SNAPSHOT_PATH",
     "MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION",

@@ -10,13 +10,16 @@ from hashlib import sha256
 import json
 from math import isfinite
 from pathlib import Path
-from typing import Annotated, Any, Literal, Mapping, Self, TypeAlias, get_args
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Mapping, Self, TypeAlias, get_args
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.response_formats import validate_response_format
 from framework.llm.utils import extract_provider
+
+if TYPE_CHECKING:
+    from framework.extensions.contributions import ExtensionModelPricingProvenance
 
 SamplingParameter: TypeAlias = Literal["temperature", "top_p", "frequency_penalty", "presence_penalty"]
 SAMPLING_PARAMETER_NAMES: tuple[SamplingParameter, ...] = (
@@ -1132,6 +1135,15 @@ def _platform_model_replacements() -> dict[str, str]:
     return extension_contribution_registry.platform_model_replacements()
 
 
+def get_extension_model_pricing_provenance(
+    model_id: str,
+) -> "ExtensionModelPricingProvenance | None":
+    """Return explicit production ModelSpec pricing authority for an exact model ID."""
+    from framework.extensions.contributions import extension_contribution_registry
+
+    return extension_contribution_registry.production_model_pricing_for_model(model_id)
+
+
 def _code_model_specs() -> dict[str, ModelSpec]:
     return {**_CANONICAL_REGISTRY, **_extension_model_specs()}
 
@@ -1539,7 +1551,9 @@ def get_canonical_model_id(model: str) -> str | None:
     """
     if model in _CANONICAL_REGISTRY:
         return model
-    if model in _extension_model_specs():
+    from framework.extensions.contributions import extension_contribution_registry
+
+    if extension_contribution_registry.platform_model_spec(model) is not None:
         return model
     alias = _MODEL_ID_ALIASES.get(model)
     if alias is not None:
@@ -1839,7 +1853,12 @@ def get_model_spec(model: str) -> ModelSpec | None:
     discovered = _CATALOG_REGISTRY.get(canonical_model)
     if discovered is not None:
         return discovered
-    return _code_model_specs()[canonical_model]
+    from framework.extensions.contributions import extension_contribution_registry
+
+    contributed = extension_contribution_registry.platform_model_spec(canonical_model)
+    if contributed is not None:
+        return contributed
+    return _CANONICAL_REGISTRY.get(canonical_model)
 
 
 def normalize_temperature_for_model(model: str, temperature: float | None) -> float:

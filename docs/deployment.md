@@ -97,6 +97,29 @@ Incomplete LiteLLM pricing does not remove a discovered model: availability is
 retained with nullable pricing, and the request/accounting boundary must fail
 closed if no authoritative price or receipt is available.
 
+### Extension-owned Bedrock pricing
+
+With `AGENTFLOW_BEDROCK_EXTENSION_PRICING_MODE=extension_primary`, an explicitly
+authorized extension schedule prices its model uniformly across AWS source
+regions. AgentFlow still captures `source_region` as request evidence, but use
+the imported AWS rate-card path if the installation requires region-specific
+prices.
+
+Before dispatch, AgentFlow captures the exact extension profile's immutable
+rates and provenance. The shared funder admission path estimates the hold from
+the assembled request and output allowance using those captured rates. Each
+retry passes through the same admission path. This estimate is not a maximum
+possible charge; settlement records the full actual usage, including cache
+reads and writes, against the captured schedule.
+
+The extension schedule's `effective_at` is a strict activation boundary. A
+future-dated schedule fails closed in `extension_primary`; AgentFlow does not
+silently fall back to another pricing authority. Exact Bedrock inference-profile
+discovery also fails closed for the current paid request. Successful discovery
+results are cached for 300 seconds, while failures are not cached and the next
+request retries discovery. Discovery proves visibility, not `InvokeModel`
+authorization; AWS still evaluates runtime invocation permission at dispatch.
+
 ### Importing an authoritative provider rate card
 
 Use `scripts/import_provider_rate_card.py` for a provider-published or
@@ -611,6 +634,7 @@ so attempted changes fail with a clear message.
 | `AGENTFLOW_INSTALLATION_ID` | With control database | API, workers, control migration | Stable canonical non-nil UUID identifying this AgentFlow installation and owning its provider billing scopes, credential versions, rate cards, and execution charges. |
 | `AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS` | For authenticated platform model-catalog enrichment | API, workers | Exact comma-separated subset of `anthropic,google,openai,openrouter,xai`. There is no default. Only listed providers have platform credentials resolved for authenticated inventory refreshes. Public LiteLLM, Bedrock pricing, models.dev, and unauthenticated OpenRouter catalog sources remain active independently. This setting does not authorize pricing. |
 | `AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS` | For platform direct-provider accounts billed at public list prices | API, workers | Exact comma-separated subset of `anthropic,bedrock,google,openai,xai`. There is no production default. Omitted platform providers use `scope_bound` pricing and require an imported scoped card before paid dispatch. BYO authorization is stored per provider configuration. OpenRouter and xAI chat use provider receipts, while xAI TTS requires a published-rate card. Local development may set this explicitly to use standard-list compatibility. |
+| `AGENTFLOW_BEDROCK_EXTENSION_PRICING_MODE` | Optional Bedrock extension pricing rollback | API, workers | Defaults to `extension_primary`, which uses only exact models explicitly authorized by an installed extension and a `standard_list` billing scope. Set exactly `legacy_rate_card` to use the imported AWS card path for those models. Restart every API and worker process after changing it so all dispatchers use one authority. |
 | `MODEL_CATALOG_REPLICA_SYNC_INTERVAL_SECONDS` | Optional | API, workers | Positive polling interval for converging every replica to the latest committed global catalog snapshot. Defaults to `30`. |
 | `MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION` | Optional activation boundary | API, workers | Exact value `7` or `8`; defaults to `7`. Keep `7` until every replica reports schema-8 reader support, then activate `8` only through the separately authorized catalog rollout. Invalid values fail startup. |
 | `MODEL_CATALOG_LITELLM_PROJECTION_ENABLED` | Optional | API, workers | Defaults to `true`; installs exact provider-qualified custom LiteLLM cost entries derived from the active catalog snapshot. LiteLLM remains an adapter, not the billing authority. |

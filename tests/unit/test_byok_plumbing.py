@@ -10,6 +10,7 @@ No database required -- all external dependencies are mocked.
 """
 
 import contextlib
+from datetime import datetime, timezone
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
@@ -18,7 +19,7 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 
 from framework.context.tool_context import clear_context, current_tenant_id
-from framework.llm.litellm_service import _BudgetReservationBundle
+from framework.llm.litellm_service import ProviderChargePlan, _BudgetReservationBundle
 from framework.llm.utils import extract_provider
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 
@@ -1642,13 +1643,21 @@ class TestAutoResolveTenantId:
             patch(
                 "framework.llm.litellm_service.capture_provider_charge_plan",
                 new_callable=AsyncMock,
-                return_value=MagicMock(),
+                return_value=ProviderChargePlan(
+                    installation_id="installation-test",
+                    billing_scope_id="billing-scope-test",
+                    credential_version_id="credential-version-test",
+                    provider="openai",
+                    operation="chat_completion",
+                    effective_at=datetime(2026, 9, 7, tzinfo=timezone.utc),
+                    request_dimensions={},
+                ),
             ),
         ):
             yield
 
     @staticmethod
-    def _budget_spy(tenant_id, context=None, response_metadata=None):  # noqa: ARG004
+    def _budget_spy(tenant_id, context=None, response_metadata=None, reservation_amount=None):  # noqa: ARG004
         raise _BudgetSentinel(tenant_id)
 
     @staticmethod

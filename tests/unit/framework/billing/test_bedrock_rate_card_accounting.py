@@ -111,7 +111,10 @@ def test_bedrock_served_profile_resolves_using_captured_provider(model):
     from framework.llm.litellm_service import _rate_card_accounting_model_name
 
     plan = SimpleNamespace(
-        rate_card=_card(_entry("input_tokens", "3")), operation="chat_completion", provider="bedrock"
+        rate_card=_card(_entry("input_tokens", "3")),
+        operation="chat_completion",
+        provider="bedrock",
+        pricing_authority="provider_rate_card",
     )
     assert _rate_card_accounting_model_name(model, charge_plan=plan) == _MODEL
 
