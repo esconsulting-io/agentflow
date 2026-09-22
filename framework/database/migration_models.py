@@ -334,7 +334,8 @@ class EvaluationRun(Base):
 
     id = Column(String(255), primary_key=True)
     owner_user_id = Column(String(255), nullable=False)
-    status = Column(String(32), nullable=False, server_default="running")
+    status = Column(String(32), nullable=False, server_default="queued")
+    active_job_id = Column(String(255), nullable=True)
     question_set_ids = Column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
@@ -347,7 +348,10 @@ class EvaluationRun(Base):
     )
 
     __table_args__ = (
-        CheckConstraint("status IN ('running', 'completed', 'failed')", name="check_evaluation_run_status"),
+        CheckConstraint(
+            "status IN ('queued', 'running', 'completed', 'failed', 'cancelled')",
+            name="check_evaluation_run_status",
+        ),
         Index("idx_evaluation_runs_owner_created", "owner_user_id", "created_at"),
     )
 
@@ -407,7 +411,7 @@ class EvaluationCandidateAttempt(Base):
     __table_args__ = (
         CheckConstraint("attempt_number >= 1", name="check_evaluation_attempt_number"),
         CheckConstraint(
-            "status IN ('pending', 'running', 'completed', 'failed')",
+            "status IN ('pending', 'running', 'completed', 'failed', 'unknown', 'not_run')",
             name="check_evaluation_attempt_status",
         ),
         UniqueConstraint(
@@ -446,7 +450,7 @@ class EvaluationJudgeAttempt(Base):
     __table_args__ = (
         CheckConstraint("attempt_number >= 1", name="check_evaluation_judge_attempt_number"),
         CheckConstraint(
-            "status IN ('pending', 'running', 'completed', 'failed')",
+            "status IN ('pending', 'running', 'completed', 'failed', 'unknown', 'not_run')",
             name="check_evaluation_judge_attempt_status",
         ),
         UniqueConstraint(

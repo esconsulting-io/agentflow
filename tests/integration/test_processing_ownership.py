@@ -163,7 +163,7 @@ async def _job_row(job_id: str):
                 await session.execute(
                     sa.text(
                         """
-                    SELECT status, claim_token, claim_generation, failed_attempts,
+                    SELECT status, claim_token, claim_generation, failed_attempts, total_items,
                            lease_expires_at, heartbeat_at,
                            processed_items, abandonment_reason, metadata
                     FROM batch_jobs
@@ -186,6 +186,12 @@ async def test_reclaimed_job_rejects_every_old_claim_mutation(batch_job_id: str)
     assert claim_a is not None
     await _expire(batch_job_id)
     assert await recover_stale_batch_jobs(tenant_id=os.environ["TENANT"]) == 1
+    assert not await fail_queued_job_if_generation(
+        job_id=batch_job_id,
+        claim_generation=claim_a.generation - 1,
+        error="stale dispatch failure",
+    )
+    assert (await _job_row(batch_job_id))["status"] == "queued"
     claim_b = await mark_processing(batch_job_id)
     assert claim_b is not None
     assert claim_b.token != claim_a.token
@@ -404,6 +410,16 @@ async def test_preclaim_failure_terminalizes_the_observed_queued_generation(batc
     row = await _job_row(batch_job_id)
     assert row["status"] == "failed"
     assert row["claim_generation"] == 0
+    assert row["processed_items"] == row["total_items"]
+    async with (await get_database()).async_session_factory() as session:
+        item = (
+            await session.execute(
+                sa.text("SELECT status, error FROM batch_job_items WHERE job_id = :job_id AND item_index = 0"),
+                {"job_id": batch_job_id},
+            )
+        ).one()
+    assert item.status == "failed"
+    assert item.error == "preclaim failure"
 
 
 @pytest.mark.asyncio
@@ -671,6 +687,12 @@ async def test_async_recovery_requeues_unfinished_attempt_and_fences_old_worker(
 
     assert await recover_stale_async_jobs(tenant_id=os.environ["TENANT"]) == 1
     assert (await _job_row(batch_job_id))["abandonment_reason"] == "lease_expired"
+    assert not await fail_queued_job_if_generation(
+        job_id=batch_job_id,
+        claim_generation=claim_a.generation - 1,
+        error="stale dispatch failure",
+    )
+    assert (await _job_row(batch_job_id))["status"] == "queued"
     claim_b = await mark_processing(batch_job_id)
     assert claim_b is not None
     assert claim_b.generation == claim_a.generation + 1
