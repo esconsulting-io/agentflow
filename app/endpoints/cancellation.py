@@ -598,7 +598,7 @@ async def cancel_background_task(
     ),
     current_user: AuthenticatedPrincipal = Depends(get_cancellation_principal),
 ):
-    """Cancel a queued or running background async task (tool_async / sub_agent_async)."""
+    """Cancel a queued or running background async task."""
     job = await get_status(task_id)
     if not job:
         raise HTTPException(status_code=404, detail=f"Background task '{task_id}' not found")
