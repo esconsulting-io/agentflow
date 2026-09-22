@@ -96,6 +96,12 @@ async def isolated_attempts(monkeypatch, *, link=True, pool_size=3, legacy_cutof
                 retirement_migration.upgrade()
 
         await conn.run_sync(upgrade_retirement)
+
+        def upgrade_first_use(sync):
+            with Operations.context(MigrationContext.configure(sync)):
+                importlib.import_module("migrations.versions.0238_funder_first_use_barrier").upgrade()
+
+        await conn.run_sync(upgrade_first_use)
         if legacy_cutoff:
             cutoff_migration = importlib.import_module("migrations.versions.0231_legacy_attempt_cutoff")
 

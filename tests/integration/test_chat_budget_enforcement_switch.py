@@ -238,9 +238,11 @@ async def test_chat_dispatch_boundary_honors_switch_for_missing_authority(monkey
         monkeypatch.setattr(llm.config_settings, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", enforce)
         monkeypatch.setattr(llm.config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "")
         monkeypatch.setattr(funder_runtime, "_authority", authority)
+        from framework.budget import funder_first_use
+
         monkeypatch.setattr(
-            funder_runtime,
-            "load_runtime_fence",
+            funder_first_use,
+            "ensure_runtime_fence",
             AsyncMock(side_effect=funder_runtime.AuthorityNotEnrolled("not enrolled")),
         )
         kwargs = {

@@ -4389,15 +4389,16 @@ async def arm_provider_dispatch_accounting(
     )
     from framework.budget.funder_admission import log_unenforced_budget
     from framework.budget.funder_authority import AuthorityUnavailable
-    from framework.budget.funder_runtime import load_runtime_fence, recover_runtime_authority, runtime_authority
+    from framework.budget.funder_first_use import ensure_runtime_fence
+    from framework.budget.funder_runtime import recover_runtime_authority, runtime_authority
     from framework.database.connection import get_async_session
 
     try:
         admission_authority = runtime_authority() if enforce_budget else await recover_runtime_authority()
         if funding.context is None:
             raise AuthorityUnavailable("Redis admission requires a trusted funding context")
-        admission_fence = await load_runtime_fence(
-            get_async_session, context=funding.context, instant=funding.captured_at
+        admission_fence = await ensure_runtime_fence(
+            get_async_session, admission_authority, context=funding.context, instant=funding.captured_at
         )
     except AuthorityUnavailable as exc:
         if enforce_budget:
