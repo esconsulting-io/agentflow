@@ -583,6 +583,38 @@ async def _user_budget_payload(
     )
 
 
+@router.post("/prepare", response_model=BudgetResponse)
+async def prepare_budget(
+    current_user: AuthenticatedPrincipal = Depends(_resolve_scoped_budget_principal),
+) -> BudgetResponse:
+    """Prepare only the selected funder for ordinary budget management.
+
+    This explicit mutation shares chat's first-use barriers. Existing accounting,
+    rebuilding authorities and lost Redis state still require recovery. Budget
+    GETs remain read-only; callers can safely retry this operation after a save
+    or when opening a scope in a new month, without sending a paid request.
+    """
+    from framework.budget.funder_authority import AuthorityUnavailable
+    from framework.budget.funder_first_use import ensure_runtime_fence
+    from framework.budget.funder_policy_changes import finish_context_policy_change
+    from framework.budget.funder_runtime import runtime_authority
+
+    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
+    if get_current_tenant() != current_user.tenant_name:
+        raise HTTPException(status_code=403, detail="Budget mutation tenant context does not match the principal.")
+    context = current_user.runtime_budget_context or tenant_budget_context(current_user.tenant_name)
+    db = await get_database()
+    try:
+        authority = runtime_authority()
+        await finish_context_policy_change(db.async_session_factory, authority, context)
+        await ensure_runtime_fence(
+            db.async_session_factory, authority, context=context, instant=datetime.now(timezone.utc)
+        )
+    except AuthorityUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "30"}) from exc
+    return await _current_budget_payload(current_user)
+
+
 @router.get("", response_model=BudgetResponse)
 async def get_budget(
     current_user: AuthenticatedPrincipal = Depends(_resolve_scoped_budget_principal),

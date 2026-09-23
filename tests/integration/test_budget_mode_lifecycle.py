@@ -1,0 +1,261 @@
+"""A scoped mode save must make admin controls usable before the first paid call."""
+
+import asyncio
+from datetime import datetime, timezone
+from decimal import Decimal
+import importlib
+from types import SimpleNamespace
+import uuid
+
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+import pytest
+import sqlalchemy as sa
+
+from app.endpoints import admin_scopes, budget
+from config import settings as config
+from framework.billing.canonical_json import canonical_json_digest
+from framework.budget import funder_runtime
+from framework.budget.context import BudgetContext, BudgetSubject
+from framework.budget.funder_delivery import deliver_funder_events
+from framework.budget.funder_first_use import ensure_runtime_fence
+from framework.database.migration_models import ScopedConfigOverrideModel
+from framework.extensions.budget_context import (
+    ScopedBudgetFundingDefinition,
+    register_budget_primary_context_provider,
+    register_scoped_budget_definition_validator,
+    register_scoped_budget_funding_resolver,
+    restore_budget_contributions,
+    snapshot_budget_contributions,
+)
+from framework.llm import litellm_service as llm
+from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+from framework.services.scoped_config_override_service import ScopedConfigOverrideService
+from tests.fixtures.principals import authenticated_principal_fixture
+from tests.integration.test_durable_attempt_evidence import record
+from tests.integration.test_funder_first_use import dispatch
+from tests.integration.test_funder_recovery import recovery_stack
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+
+@pytest.mark.parametrize("competing_chat", [False, True])
+@pytest.mark.parametrize("enforce", [False, True])
+@pytest.mark.parametrize("saved_cap", [None, "2"])
+async def test_mode_save_refresh_and_chat_preserve_each_funders_money(monkeypatch, enforce, saved_cap, competing_chat):
+    snapshot = snapshot_budget_contributions()
+    monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
+    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", enforce)
+    monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
+    try:
+        async with recovery_stack(monkeypatch) as (sessions, database, _, _, authority):
+            monkeypatch.setattr(funder_runtime, "_authority", authority)
+            async with database.begin() as conn:
+                await conn.run_sync(lambda sync: ScopedConfigOverrideModel.__table__.create(sync))
+
+                def upgrade(sync):
+                    with Operations.context(MigrationContext.configure(sync)):
+                        importlib.import_module("migrations.versions.0214_budget_change_audit").upgrade()
+
+                await conn.run_sync(upgrade)
+
+            async def get_database():
+                return SimpleNamespace(async_session_factory=sessions)
+
+            service = ScopedConfigOverrideService(get_database)
+            owner = ScopeRef(provider="xplor", scope_type="account", scope_id=uuid.uuid4().hex)
+            account = BudgetSubject(provider=owner.provider, subject_type=owner.scope_type, subject_id=owner.scope_id)
+            pool = BudgetSubject(provider=owner.provider, subject_type="pool", subject_id=uuid.uuid4().hex)
+            path = ScopePath(segments=(ScopeOption(ref=owner, display_name="Account"),))
+
+            # This test provider owns its mode semantics; core sees only the extension contract.
+            async def resolve(*, principal, tenant_name, scope_path):
+                assert scope_path == path
+                saved = await service.get_override(
+                    provider=owner.provider, scope_type=owner.scope_type, scope_id=owner.scope_id
+                )
+                document = saved.override_document.get("budget", {}) if saved else {}
+                independent = document.get("mode") == "independent"
+                cap = document.get("cap") if independent else None
+                return BudgetContext(
+                    provider=owner.provider,
+                    funder_subject=account if independent else pool,
+                    attribution_subject=account,
+                    enabled_guardrail_kinds=(),
+                    override_path=(owner,) if independent else (),
+                    allowance_override_usd=Decimal(cap) if cap is not None else None,
+                    allowance_override_scope=owner if cap is not None else None,
+                    allowance_source_version=canonical_json_digest(document) if cap is not None else None,
+                )
+
+            register_budget_primary_context_provider(resolve)
+            register_scoped_budget_definition_validator(owner.provider, lambda **_: None)
+            register_scoped_budget_funding_resolver(
+                owner.provider,
+                lambda *, document, **_: ScopedBudgetFundingDefinition(
+                    (account,),
+                    "default",
+                    Decimal(document["cap"]) if "cap" in document else None,
+                ),
+            )
+            principal = authenticated_principal_fixture(
+                user_id="qa-admin", tenant_name="es268-disposable", token_scopes=["agentflow:admin"]
+            )
+
+            async def context():
+                return await resolve(principal=None, tenant_name=principal.tenant_name, scope_path=path)
+
+            async def budget_principal():
+                return principal.model_copy(update={"runtime_budget_context": await context()})
+
+            async def authorized_path(**_):
+                return (owner,)
+
+            async def revoke(*_args, **_kwargs):
+                return None
+
+            monkeypatch.setattr(admin_scopes, "_require_resolved_scope_leaf", authorized_path)
+            monkeypatch.setattr(admin_scopes, "_ensure_known_scope_provider", lambda value: value)
+            monkeypatch.setattr(
+                "framework.services.scoped_config_override_service.revoke_runtime_snapshots_for_scope_in_session",
+                revoke,
+            )
+            app = FastAPI()
+            app.include_router(admin_scopes.router)
+            app.include_router(budget.router)
+            app.dependency_overrides[admin_scopes._require_scope_admin] = lambda: principal
+            app.dependency_overrides[admin_scopes.get_scoped_config_override_service] = lambda: service
+            app.dependency_overrides[budget._resolve_scoped_budget_principal] = budget_principal
+            shared_context = await context()
+            shared = await ensure_runtime_fence(
+                sessions, authority, context=shared_context, instant=datetime.now(timezone.utc)
+            )
+            await record(await dispatch(shared_context))
+            await deliver_funder_events(sessions, authority, tenant_id=principal.tenant_name)
+            assert (await authority.read(shared)).settled_usd == Decimal("0.25")
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://qa") as client:
+                version = 0
+
+                async def save(fields):
+                    nonlocal version
+                    response = await client.patch(
+                        "/admin/scopes/overrides/budget",
+                        json={
+                            "provider_id": owner.provider,
+                            "scope_type": owner.scope_type,
+                            "scope_id": owner.scope_id,
+                            "fields": fields,
+                            "expected_lock_version": version,
+                        },
+                    )
+                    assert response.status_code == 200, response.text
+                    version = response.json()["lock_version"]
+
+                await save({"mode": "independent", **({"cap": saved_cap} if saved_cap else {})})
+                absent = await client.get("/admin/budget")
+                assert absent.status_code == 503
+                assert absent.headers["x-budget-authority-status"] == "not_enrolled"
+                independent_context = await context()
+                operations = [client.post("/admin/budget/prepare") for _ in range(3)]
+                if competing_chat:
+                    operations.append(dispatch(independent_context))
+                prepared = await asyncio.gather(*operations)
+                attempt = prepared.pop() if competing_chat else None
+                assert all(response.status_code == 200 for response in prepared), [
+                    response.text for response in prepared
+                ]
+                refreshed = prepared[0]
+                assert refreshed.status_code == 200, refreshed.text
+                assert refreshed.json()["primary_budget"]["effective_cap_usd"] == (2 if saved_cap else 1000)
+                independent_context = await context()
+                independent = await funder_runtime.load_runtime_fence(
+                    sessions, context=independent_context, instant=datetime.now(timezone.utc)
+                )
+                assert (await authority.read(independent)).settled_usd == 0
+                await record(attempt if attempt is not None else await dispatch(independent_context))
+                await deliver_funder_events(sessions, authority, tenant_id=principal.tenant_name)
+                assert (await authority.read(independent)).settled_usd == Decimal("0.25")
+                await save({"mode": "inherit"})
+                assert (await context()).funder_subject == pool
+                await save({"mode": "independent"})
+                await save({"mode": "independent"})  # idempotent save retry
+                retried = await client.post("/admin/budget/prepare")
+                assert retried.status_code == 200, retried.text
+                repeated = await funder_runtime.load_runtime_fence(
+                    sessions, context=await context(), instant=datetime.now(timezone.utc)
+                )
+                assert repeated == independent
+                assert (await authority.read(repeated)).settled_usd == Decimal("0.25")
+                assert (await authority.read(shared)).settled_usd == Decimal("0.25")
+                assert (await authority.read(repeated)).reserved_usd == 0
+                assert await deliver_funder_events(sessions, authority, tenant_id=principal.tenant_name) == 0
+                await save({"cap": "0.10"})
+                refreshed = await client.post("/admin/budget/prepare")
+                assert refreshed.status_code == 200, refreshed.text
+                assert refreshed.json()["primary_budget"]["over_limit"] is True
+                if enforce:
+                    with pytest.raises(llm.BudgetLimitReached):
+                        await dispatch(await context())
+                else:
+                    await record(await dispatch(await context()))
+                    assert await deliver_funder_events(sessions, authority, tenant_id=principal.tenant_name) == 1
+                latest = await funder_runtime.load_runtime_fence(
+                    sessions, context=await context(), instant=datetime.now(timezone.utc)
+                )
+                state = await authority.read(latest)
+                assert state.settled_usd == Decimal("0.25" if enforce else "0.50")
+                assert state.reserved_usd == 0
+                assert (await authority.read(shared)).settled_usd == Decimal("0.25")
+                async with sessions() as session:
+                    captured = (
+                        await session.execute(
+                            sa.text(
+                                "SELECT budget_subject_key, attribution_subject_key, phase "
+                                "FROM provider_attempt_evidence"
+                            )
+                        )
+                    ).all()
+                assert sum(row.budget_subject_key == shared.subject_key for row in captured) == 1
+                assert sum(
+                    row.budget_subject_key == independent.subject_key and row.phase == "settled" for row in captured
+                ) == (1 if enforce else 2)
+                assert sum(row.phase == "rejected" for row in captured) == int(enforce)
+                assert len({row.attribution_subject_key for row in captured}) == 1
+    finally:
+        restore_budget_contributions(snapshot)
+
+
+@pytest.mark.parametrize("failure", ["dirty", "rebuilding", "missing_redis"])
+async def test_admin_preparation_never_zeroes_an_unhealthy_existing_authority(monkeypatch, failure):
+    monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
+    async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
+        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        principal = authenticated_principal_fixture(
+            user_id="qa-admin",
+            tenant_name="es268-disposable",
+            token_scopes=["agentflow:admin"],
+            runtime_budget_context=context,
+        )
+        app = FastAPI()
+        app.include_router(budget.router)
+        app.dependency_overrides[budget._resolve_scoped_budget_principal] = lambda: principal
+        if failure == "missing_redis":
+            await authority.redis.delete(fence.state_key)
+        else:
+            async with sessions() as session:
+                await session.execute(
+                    sa.text("UPDATE funder_authorities SET legacy_dirty=:dirty, status=:status"),
+                    {"dirty": failure == "dirty", "status": "rebuilding"},
+                )
+                await session.commit()
+        async with sessions() as session:
+            before = (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().all()
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://qa") as client:
+            response = await client.post("/admin/budget/prepare")
+            assert response.status_code == 503, response.text
+        async with sessions() as session:
+            assert (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().all() == before
+        if failure == "missing_redis":
+            assert not await authority.redis.exists(fence.state_key)
