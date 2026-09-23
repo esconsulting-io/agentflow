@@ -29,7 +29,6 @@ from framework.extensions.eval_environments import (
 _ENVIRONMENT_ROOT = Path(__file__).resolve().parents[2] / "eval_environments"
 _SUPPORTED_FORMAT_VERSIONS = frozenset({1, 2})
 _REQUIRED_ENVIRONMENT_KEYS = frozenset({"format_version", "eval_environment", "initial_state", "interactions"})
-_ALLOWED_ENVIRONMENT_KEYS = _REQUIRED_ENVIRONMENT_KEYS
 _SESSION_TTL_SECONDS = 60 * 60
 _MAX_EVAL_SESSIONS = 1000
 _environment_cache: dict[str, EvalEnvironment] = {}
@@ -107,9 +106,12 @@ def _parse_interaction(index: int, item: dict[str, Any]) -> EvalInteraction:
     data_updates = item.get("data_updates", {})
     match_arguments = item.get("match_arguments")
     match_query_contains = item.get("match_query_contains")
-    is_default = bool(item.get("is_default", False))
     if not isinstance(arguments, dict) or not isinstance(data_updates, dict):
         raise ValueError(f"interactions[{index}] arguments/data_updates must be objects")
+    is_default = item.get("is_default", False)
+    argument_default = arguments.get("_default", False)
+    if not isinstance(is_default, bool) or not isinstance(argument_default, bool):
+        raise ValueError(f"interactions[{index}] default markers must be booleans")
     if match_arguments is not None and not isinstance(match_arguments, dict):
         raise ValueError(f"interactions[{index}] match_arguments must be an object")
     if match_query_contains is not None:
@@ -137,7 +139,7 @@ def _parse_interaction(index: int, item: dict[str, Any]) -> EvalInteraction:
         data_updates=copy.deepcopy(data_updates),
         match_arguments=copy.deepcopy(match_arguments) if match_arguments is not None else None,
         match_query_contains=match_query_contains,
-        is_default=is_default or arguments.get("_default") is True,
+        is_default=is_default or argument_default,
         raises=copy.deepcopy(raises) if raises is not None else None,
     )
 
@@ -146,7 +148,7 @@ def _validate_environment_shape(raw: Any, *, path: Path) -> None:
     if not isinstance(raw, dict):
         raise ValueError(f"Eval environment {path} has an invalid top-level shape")
     raw_keys = set(raw)
-    unknown_keys = raw_keys - _ALLOWED_ENVIRONMENT_KEYS
+    unknown_keys = raw_keys - _REQUIRED_ENVIRONMENT_KEYS
     if unknown_keys:
         raise ValueError(
             f"Eval environment {path} has an invalid top-level shape (unknown keys: {sorted(unknown_keys)})"
@@ -174,7 +176,7 @@ def _load_environment(eval_environment: str) -> EvalEnvironment:
         raise ValueError(f"Unknown eval environment {eval_environment!r}") from exc
     _validate_environment_shape(raw, path=path)
     format_version = raw["format_version"]
-    if format_version not in _SUPPORTED_FORMAT_VERSIONS:
+    if type(format_version) is not int or format_version not in _SUPPORTED_FORMAT_VERSIONS:
         raise ValueError(f"Eval environment {path} has unsupported format_version {format_version!r}")
     if raw["eval_environment"] != eval_environment:
         raise ValueError(f"Eval environment {path} eval_environment does not match its directory")
@@ -274,10 +276,7 @@ async def get_eval_account_snapshot(
     account_id: str,
 ) -> dict[str, Any] | None:
     """Return the eval session account entry for ``account_id``, if present."""
-    try:
-        environment = _load_environment(eval_environment)
-    except ValueError:
-        return None
+    environment = _load_environment(eval_environment)
     session = await _session_for(environment, conversation_id)
     async with session.lock:
         accounts = session.state.get("accounts")

@@ -17,7 +17,7 @@ from framework.batch.job_store import (
     save_results,
 )
 from framework.database.connection import parse_database_url
-from framework.database.migration_models import Conversation
+from framework.database.migration_models import Conversation, ConversationRun, ExecutionMetric
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.services import evaluation_run_service
 from framework.services.evaluation_run_service import (
@@ -355,6 +355,65 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
         assert len(final.questions[0].candidate_attempts[0].judge_attempts) == 2
         assert final.questions[0].candidate_attempts[2].status == "failed"
 
+        root_call_id = f"root_{uuid4().hex}"
+        child_call_id = f"child_{uuid4().hex}"
+        failed_root_call_id = f"failed_root_{uuid4().hex}"
+        async with database.async_session_factory() as session, session.begin():
+            session.add_all(
+                [
+                    ConversationRun(
+                        id=f"run_{uuid4().hex}",
+                        conversation_id=candidate_conversation_id,
+                        root_call_id=failed_root_call_id,
+                        user_id=owner_user_id,
+                        status="failed",
+                    ),
+                    ExecutionMetric(
+                        id=f"metric_{uuid4().hex}",
+                        call_id=failed_root_call_id,
+                        conversation_id=candidate_conversation_id,
+                        execution_type="agent",
+                        total_cost=0.4,
+                        total_tokens=400,
+                        duration_ms=9_000,
+                        success=True,
+                    ),
+                    ConversationRun(
+                        id=f"run_{uuid4().hex}",
+                        conversation_id=candidate_conversation_id,
+                        root_call_id=root_call_id,
+                        user_id=owner_user_id,
+                        status="completed",
+                    ),
+                    ExecutionMetric(
+                        id=f"metric_{uuid4().hex}",
+                        call_id=root_call_id,
+                        conversation_id=candidate_conversation_id,
+                        execution_type="agent",
+                        total_cost=0.1,
+                        total_tokens=100,
+                        duration_ms=2_000,
+                        success=True,
+                    ),
+                    ExecutionMetric(
+                        id=f"metric_{uuid4().hex}",
+                        call_id=child_call_id,
+                        conversation_id=candidate_conversation_id,
+                        execution_type="agent",
+                        total_cost=0.2,
+                        total_tokens=200,
+                        duration_ms=9_000,
+                        success=True,
+                    ),
+                ]
+            )
+        report = await EvaluationRunService.get_report(run_id=run_id, owner_user_id=owner_user_id)
+        assert report is not None
+        candidate_report = next(candidate for candidate in report.candidates if candidate.candidate_position == 0)
+        assert candidate_report.cost.value == pytest.approx(0.7)
+        assert candidate_report.tokens.value == 700
+        assert candidate_report.latency.value == pytest.approx(2)
+
         cancellation_run_id = await EvaluationRunService.create_run(
             owner_user_id=owner_user_id,
             question_set_ids=[question_set_id],
@@ -449,6 +508,9 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
                     text("DELETE FROM evaluation_runs WHERE id = :run_id"), {"run_id": cancellation_run_id}
                 )
             if conversation_ids:
+                await session.execute(
+                    delete(ExecutionMetric).where(ExecutionMetric.conversation_id.in_(conversation_ids))
+                )
                 await session.execute(delete(Conversation).where(Conversation.id.in_(conversation_ids)))
             if question_set_id is not None:
                 await session.execute(

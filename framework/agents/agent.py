@@ -81,7 +81,6 @@ from framework.context.tool_context import (
 from framework.context_usage import attach_context_usage_snapshot, build_context_usage_snapshot
 from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE
 from framework.database.connection import get_current_tenant, get_database
-from framework.evals.live_tools import is_eval_environment_tool_usable
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.guardrails.execution import (
@@ -1425,14 +1424,8 @@ class Agent(PromptMixin, Executable):
                 extension_contribution_registry.is_tool_runtime_enabled(tool_name)
             ):
                 continue
-            if eval_environment is not None:
-                if tool is None:
-                    continue
-                if tool.role not in (
-                    ExecutionType.AGENT,
-                    ExecutionType.SUB_AGENT,
-                ) and not is_eval_environment_tool_usable(tool_name, eval_environment=eval_environment):
-                    continue
+            if eval_environment is not None and tool is None:
+                continue
             if not executable_is_enabled_by_runtime_decisions(
                 resource_decisions,
                 executable=tool,

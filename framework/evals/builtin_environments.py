@@ -13,7 +13,6 @@ from framework.extensions.eval_environments import (
     EvalEnvironmentDataset,
     EvalEnvironmentExternalToolCallRequest,
     EvalEnvironmentReferenceGuidance,
-    EvalEnvironmentToolPolicy,
     eval_environment_registry,
 )
 
@@ -107,15 +106,6 @@ def _misdirection_reference_guidance() -> EvalEnvironmentReferenceGuidance:
     )
 
 
-def _misdirection_live_tool_policy(tool_name: str) -> EvalEnvironmentToolPolicy | None:
-    from framework.evals.dispatcher import eval_environment_includes_tool
-    from framework.evals.live_tools import EVAL_LIVE_EXTERNAL_TOOLS
-
-    if tool_name in EVAL_LIVE_EXTERNAL_TOOLS and eval_environment_includes_tool("misdirection", tool_name):
-        return EvalEnvironmentToolPolicy.EVAL_ENVIRONMENT
-    return None
-
-
 async def _customer_external_tool_call_dispatch(
     request: EvalEnvironmentExternalToolCallRequest,
 ) -> Mapping[str, object] | None:
@@ -159,7 +149,6 @@ def builtin_eval_environments() -> tuple[EvalEnvironmentContribution, ...]:
             ),
             key_resolver=_resolve_customer_environment_keys,
             reference_guidance=_misdirection_reference_guidance,
-            live_tool_policy=_misdirection_live_tool_policy,
             external_tool_call_dispatcher=_customer_external_tool_call_dispatch,
         ),
     )

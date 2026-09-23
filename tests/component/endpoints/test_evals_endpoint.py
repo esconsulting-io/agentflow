@@ -163,7 +163,7 @@ def test_eval_chat_uses_user_auth_and_server_owned_experiment(monkeypatch) -> No
     response = client.post(
         "/api/v1/evals/agent-123/chat",
         json={
-            "message": "Read the launch checklist.",
+            "message": "x" * 32_001,
             "message_id": "message-123",
             "origin_type": "system_chat",
             "origin_id": "caller-controlled-origin",
@@ -177,6 +177,7 @@ def test_eval_chat_uses_user_auth_and_server_owned_experiment(monkeypatch) -> No
     kwargs = chat_mock.await_args.kwargs
     assert kwargs["current_user"] == principal
     assert kwargs["id"] == "agent-123"
+    assert len(kwargs["request"].message) == 32_001
     assert UUID(kwargs["experiment_id"]).version == 4
 
 
@@ -228,17 +229,19 @@ def test_eval_list_uses_experiment_filter_and_pagination(monkeypatch) -> None:
     )
 
 
-def test_eval_question_set_create_preserves_ordered_questions(monkeypatch) -> None:
+def test_eval_question_set_create_preserves_ordered_questions_and_large_text(monkeypatch) -> None:
     principal = _user_principal()
     client = TestClient(_build_test_app(principal))
     created_at = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)
+    large_question = "q" * 32_001
+    large_expected_answer = "a" * 32_001
     question_set = SimpleNamespace(
         id="question-set-1",
         name="Launch review",
         created_at=created_at,
         updated_at=created_at,
         questions=[
-            SimpleNamespace(question="What changed?", expected_answer="The release added evaluations."),
+            SimpleNamespace(question=large_question, expected_answer=large_expected_answer),
             SimpleNamespace(question="What is next?", expected_answer="Review candidate conversations."),
         ],
     )
@@ -252,20 +255,21 @@ def test_eval_question_set_create_preserves_ordered_questions(monkeypatch) -> No
         json={
             "name": "Launch review",
             "questions": [
-                {"question": "What changed?", "expected_answer": "The release added evaluations."},
+                {"question": large_question, "expected_answer": large_expected_answer},
                 {"question": "What is next?", "expected_answer": "Review candidate conversations."},
             ],
         },
     )
 
     assert response.status_code == 201
-    assert [item["question"] for item in response.json()["questions"]] == ["What changed?", "What is next?"]
+    assert [item["question"] for item in response.json()["questions"]] == [large_question, "What is next?"]
     create_mock.assert_awaited_once()
     assert create_mock.await_args.kwargs["owner_user_id"] == principal.user_id
     assert [item.question for item in create_mock.await_args.kwargs["question_set"].questions] == [
-        "What changed?",
+        large_question,
         "What is next?",
     ]
+    assert create_mock.await_args.kwargs["question_set"].questions[0].expected_answer == large_expected_answer
     get_mock.assert_awaited_once_with(question_set_id="question-set-1", owner_user_id=principal.user_id)
 
 
@@ -571,17 +575,27 @@ async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separ
 
     monkeypatch.setattr(evals.EvaluationRunService, "record_candidate_attempt", record_candidate)
     monkeypatch.setattr(evals.EvaluationRunService, "record_judge_attempt", record_judge)
+    long_tool_output = "x" * 32_001
     monkeypatch.setattr(
         evals,
         "get_conversation_trace",
-        AsyncMock(return_value=[{"part_type": "tool_response", "tool_name": "calculator", "status": "completed"}]),
+        AsyncMock(
+            return_value=[
+                {
+                    "part_type": "tool_response",
+                    "tool_name": "calculator",
+                    "status": "completed",
+                    "output": long_tool_output,
+                }
+            ]
+        ),
     )
 
     async def paid_chat(**kwargs):
         if kwargs["request"].response_format is not None:
             assert lifecycle == [("candidate", "completed")]
             return {"conversation_id": "judge-conversation", "in_progress": True}
-        return {"conversation_id": "candidate-conversation", "assistant_message": "42"}
+        return {"conversation_id": "candidate-conversation", "assistant_message": "42", "run_status": "completed"}
 
     async def wait_for_response(response):
         if response.get("conversation_id") == "judge-conversation":
@@ -600,10 +614,14 @@ async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separ
         ownership=make_batch_job_ownership("job-1"),
     )
 
+    assert chat_mock.await_count == 2
     assert lifecycle == [("candidate", "completed"), ("judge", "unknown")]
     assert attempt.status == "completed"
     judge_call = next(call for call in chat_mock.await_args_list if call.kwargs["request"].response_format)
-    assert '"tool_name": "calculator"' in judge_call.kwargs["request"].message
+    judge_message = judge_call.kwargs["request"].message
+    assert len(judge_message) > 32_000
+    assert len(judge_message) <= evals.AGENT_REQUEST_MESSAGE_MAX_CHARS
+    assert long_tool_output in judge_message
     cancel_mock.assert_awaited_once_with(
         "judge-conversation",
         tenant=principal.tenant_name,
@@ -636,13 +654,14 @@ async def test_worker_replay_skips_completed_candidate_and_resumes_pending_judge
     monkeypatch.setattr(
         evals,
         "_existing_chat_response_payload",
-        AsyncMock(return_value={"assistant_message": "The completed answer."}),
+        AsyncMock(return_value={"assistant_message": "The completed answer.", "run_status": "completed"}),
     )
     monkeypatch.setattr(evals, "get_conversation_trace", AsyncMock(return_value=[]))
     chat_mock = AsyncMock(
         return_value={
             "conversation_id": "judge-conversation",
             "assistant_message": '{"verdict":"pass","reason":"The trace supports the answer."}',
+            "run_status": "completed",
         }
     )
     monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
@@ -660,6 +679,54 @@ async def test_worker_replay_skips_completed_candidate_and_resumes_pending_judge
     assert len(recorded_judges) == 1
     assert recorded_judges[0].status == "completed"
     assert recorded_judges[0].verdict == {"verdict": "pass", "reason": "The trace supports the answer."}
+
+
+@pytest.mark.parametrize("item_type", ["candidate_attempt_id", "judge_attempt_id"])
+async def test_worker_does_not_judge_a_failed_persisted_candidate(monkeypatch, item_type: str) -> None:
+    principal = _user_principal()
+    attempt = _candidate_attempt(status="completed", conversation_id="candidate-conversation")
+    run = _run(status="running", attempts=[attempt])
+    recorded_judges: list[EvaluationJudgeAttemptUpdate] = []
+    monkeypatch.setattr(evals.EvaluationRunService, "start_candidate_attempt", AsyncMock(return_value=False))
+    monkeypatch.setattr(evals.EvaluationRunService, "start_judge_attempt", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        evals.EvaluationRunService,
+        "get_work_item_contexts",
+        _work_item_context_loader([attempt], run.questions[0]),
+    )
+    monkeypatch.setattr(evals, "save_results", AsyncMock())
+    monkeypatch.setattr(
+        evals.EvaluationRunService,
+        "record_judge_attempt",
+        AsyncMock(side_effect=lambda **kwargs: recorded_judges.append(kwargs["outcome"])),
+    )
+    monkeypatch.setattr(
+        evals,
+        "_existing_chat_response_payload",
+        AsyncMock(
+            return_value={
+                "assistant_message": "Partial answer from a failed candidate.",
+                "run_status": "failed",
+                "error": {"error_type": "ToolExecutionError", "error_message": "tool failed"},
+            }
+        ),
+    )
+    chat_mock = AsyncMock()
+    monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
+
+    attempt_id = attempt.id if item_type == "candidate_attempt_id" else attempt.judge_attempts[0].id
+    await evals._execute_evaluation_run(
+        run_id="eval-1",
+        owner_user_id=principal.user_id,
+        current_user=principal,
+        pending_items=[PendingJobItem(index=0, data={item_type: attempt_id})],
+        ownership=make_batch_job_ownership("job-1"),
+    )
+
+    chat_mock.assert_not_awaited()
+    assert len(recorded_judges) == 1
+    assert recorded_judges[0].status == "failed"
+    assert recorded_judges[0].verdict is None
 
 
 @pytest.mark.parametrize("failure_mode", ["network", "execution_timeout"])
@@ -724,6 +791,70 @@ async def test_candidate_provider_failure_is_unknown_and_skips_judge(monkeypatch
         )
     else:
         cancel_mock.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("run_status", "error", "expected_status"),
+    [
+        ("failed", {"error_type": "ToolExecutionError", "error_message": "tool failed"}, "failed"),
+        ("cancelled", {"error_type": "OperationCancelled"}, "unknown"),
+        ("failed", {"error_type": "TimeoutError", "api_key": "secret"}, "unknown"),
+        ("failed", {"error_type": "ConnectionResetError"}, "unknown"),
+        ("failed", {"status_code": 429}, "unknown"),
+    ],
+)
+async def test_terminal_candidate_chat_outcome_is_not_recorded_as_success(
+    monkeypatch,
+    run_status: str,
+    error: dict,
+    expected_status: str,
+) -> None:
+    principal = _user_principal()
+    attempt = _candidate_attempt()
+    run = _run(status="running", attempts=[attempt])
+    recorded_candidates = []
+    monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(return_value=run))
+    monkeypatch.setattr(evals.EvaluationRunService, "start_candidate_attempt", AsyncMock(return_value=True))
+    judge_start_mock = AsyncMock(return_value=False)
+    monkeypatch.setattr(evals.EvaluationRunService, "start_judge_attempt", judge_start_mock)
+    monkeypatch.setattr(
+        evals.EvaluationRunService,
+        "get_work_item_contexts",
+        _work_item_context_loader([attempt], run.questions[0]),
+    )
+    monkeypatch.setattr(evals.EvaluationRunService, "record_attempt_conversation_id", AsyncMock())
+    monkeypatch.setattr(evals, "save_results", AsyncMock())
+    monkeypatch.setattr(
+        evals.EvaluationRunService,
+        "record_candidate_attempt",
+        AsyncMock(side_effect=lambda **kwargs: recorded_candidates.append(kwargs["outcome"])),
+    )
+    chat_mock = AsyncMock(
+        return_value={
+            "conversation_id": "failed-candidate-conversation",
+            "in_progress": True,
+        }
+    )
+    monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
+    monkeypatch.setattr(
+        evals,
+        "_await_evaluation_chat_response",
+        AsyncMock(return_value={"assistant_message": "partial answer", "run_status": run_status, "error": error}),
+    )
+
+    await evals._execute_evaluation_run(
+        run_id="eval-1",
+        owner_user_id=principal.user_id,
+        current_user=principal,
+        pending_items=[PendingJobItem(index=0, data={"candidate_attempt_id": attempt.id})],
+        ownership=make_batch_job_ownership("job-1"),
+    )
+
+    assert len(recorded_candidates) == 1
+    assert recorded_candidates[0].status == expected_status
+    assert recorded_candidates[0].conversation_id == "failed-candidate-conversation"
+    assert "secret" not in recorded_candidates[0].error
+    judge_start_mock.assert_not_awaited()
 
 
 async def test_eval_worker_pages_durable_items_and_caps_live_calls(monkeypatch) -> None:
@@ -805,10 +936,12 @@ async def test_eval_worker_pages_durable_items_and_caps_live_calls(monkeypatch) 
                 return {
                     "conversation_id": f"judge-conversation-{request.message_id}",
                     "assistant_message": '{"verdict":"pass","reason":"The trace supports this answer."}',
+                    "run_status": "completed",
                 }
             return {
                 "conversation_id": f"candidate-conversation-{request.message_id}",
                 "assistant_message": "Answer",
+                "run_status": "completed",
             }
         finally:
             active_calls -= 1

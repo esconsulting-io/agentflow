@@ -9,7 +9,7 @@ import json
 from typing import Any, Literal, cast
 import uuid
 
-from sqlalchemy import case, func, or_, select, text, update
+from sqlalchemy import and_, case, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
@@ -25,6 +25,7 @@ from framework.batch.job_store import (
 )
 from framework.database.connection import get_database
 from framework.database.migration_models import (
+    ConversationRun,
     EvaluationCandidateAttempt,
     EvaluationJudgeAttempt,
     EvaluationQuestion,
@@ -137,29 +138,8 @@ class _ExecutionMetricAggregate:
 
     total_cost: float
     total_tokens: int
-    duration_ms: int
-    successful_duration_rows: int
-
-
-def _report_metric(
-    *,
-    value: float | None,
-    unit: EvaluationReportMetricUnit,
-    status: EvaluationReportMetricStatus,
-    numerator: float | None,
-    denominator: int | None,
-    provenance: EvaluationReportMetricProvenance,
-    reason: str | None = None,
-) -> EvaluationReportMetric:
-    return EvaluationReportMetric(
-        value=value,
-        unit=unit,
-        status=status,
-        numerator=numerator,
-        denominator=denominator,
-        provenance=provenance,
-        reason=reason,
-    )
+    root_duration_ms: int
+    successful_root_duration_rows: int
 
 
 def build_evaluation_run_report(
@@ -205,7 +185,7 @@ def build_evaluation_run_report(
             for _, attempt in slots
         )
         quality_complete = scored_count == planned_count and not has_active_attempts
-        planned_success = _report_metric(
+        planned_success = EvaluationReportMetric(
             value=passed_count / planned_count if quality_complete else None,
             unit="ratio",
             status="available" if quality_complete else "incomplete",
@@ -216,7 +196,7 @@ def build_evaluation_run_report(
             if quality_complete
             else "One or more planned question/model slots has no completed judge verdict.",
         )
-        conditional_accuracy = _report_metric(
+        conditional_accuracy = EvaluationReportMetric(
             value=passed_count / scored_count if scored_count else None,
             unit="ratio",
             status="available" if scored_count else "incomplete" if has_active_attempts else "unavailable",
@@ -225,7 +205,7 @@ def build_evaluation_run_report(
             provenance="judge_verdicts",
             reason=None if scored_count else "No completed judge verdicts.",
         )
-        scoring_coverage = _report_metric(
+        scoring_coverage = EvaluationReportMetric(
             value=scored_count / planned_count if not has_active_attempts else None,
             unit="ratio",
             status="available" if not has_active_attempts else "incomplete",
@@ -248,8 +228,8 @@ def build_evaluation_run_report(
         metrics_incomplete = run.status in {"queued", "running"} or has_unreported_conversation
         cost_numerator = sum(metric.total_cost for metric in metric_values)
         token_numerator = sum(metric.total_tokens for metric in metric_values)
-        successful_duration_rows = sum(metric.successful_duration_rows for metric in metric_values)
-        duration_numerator_ms = sum(metric.duration_ms for metric in metric_values)
+        successful_root_duration_rows = sum(metric.successful_root_duration_rows for metric in metric_values)
+        duration_numerator_ms = sum(metric.root_duration_ms for metric in metric_values)
         call_count = len(metric_values)
         metric_status: EvaluationReportMetricStatus = (
             "incomplete" if metrics_incomplete else "available" if call_count else "unavailable"
@@ -261,7 +241,7 @@ def build_evaluation_run_report(
             if not call_count
             else None
         )
-        cost = _report_metric(
+        cost = EvaluationReportMetric(
             value=cost_numerator / call_count if call_count and not metrics_incomplete else None,
             unit="usd_per_eligible_attempt",
             status=metric_status,
@@ -270,7 +250,7 @@ def build_evaluation_run_report(
             provenance="execution_metrics",
             reason=metrics_reason,
         )
-        tokens = _report_metric(
+        tokens = EvaluationReportMetric(
             value=token_numerator / call_count if call_count and not metrics_incomplete else None,
             unit="tokens_per_eligible_attempt",
             status=metric_status,
@@ -280,17 +260,19 @@ def build_evaluation_run_report(
             reason=metrics_reason,
         )
         latency_status: EvaluationReportMetricStatus = (
-            "incomplete" if metrics_incomplete else "available" if successful_duration_rows else "unavailable"
+            "incomplete" if metrics_incomplete else "available" if successful_root_duration_rows else "unavailable"
         )
-        latency = _report_metric(
-            value=duration_numerator_ms / successful_duration_rows / 1000 if latency_status == "available" else None,
+        latency = EvaluationReportMetric(
+            value=duration_numerator_ms / successful_root_duration_rows / 1000
+            if latency_status == "available"
+            else None,
             unit="seconds_per_completed_attempt",
             status=latency_status,
             numerator=duration_numerator_ms / 1000 if latency_status == "available" else None,
-            denominator=successful_duration_rows or None,
+            denominator=successful_root_duration_rows or None,
             provenance="execution_metrics",
             reason=metrics_reason
-            or ("No successful execution durations are available." if not successful_duration_rows else None),
+            or ("No successful root execution durations are available." if not successful_root_duration_rows else None),
         )
 
         first_attempt = slots[0][1]
@@ -1229,18 +1211,7 @@ class EvaluationRunService:
                     idempotency_key=job_key,
                     request_fingerprint=fingerprint,
                 )
-        except ValueError:
-            existing_id = await EvaluationRunService._existing_work_item_id(
-                owner_user_id=owner_user_id,
-                tenant_id=execution_principal.tenant_name,
-                idempotency_key=job_key,
-                request_fingerprint=fingerprint,
-                item_key="candidate_attempt_id",
-            )
-            if existing_id is not None:
-                return existing_id
-            raise
-        except IntegrityError:
+        except (ValueError, IntegrityError):
             existing_id = await EvaluationRunService._existing_work_item_id(
                 owner_user_id=owner_user_id,
                 tenant_id=execution_principal.tenant_name,
@@ -1332,18 +1303,7 @@ class EvaluationRunService:
                     idempotency_key=job_key,
                     request_fingerprint=fingerprint,
                 )
-        except ValueError:
-            existing_id = await EvaluationRunService._existing_work_item_id(
-                owner_user_id=owner_user_id,
-                tenant_id=execution_principal.tenant_name,
-                idempotency_key=job_key,
-                request_fingerprint=fingerprint,
-                item_key="judge_attempt_id",
-            )
-            if existing_id is not None:
-                return existing_id
-            raise
-        except IntegrityError:
+        except (ValueError, IntegrityError):
             existing_id = await EvaluationRunService._existing_work_item_id(
                 owner_user_id=owner_user_id,
                 tenant_id=execution_principal.tenant_name,
@@ -1474,6 +1434,12 @@ class EvaluationRunService:
         if conversation_ids:
             database = await get_database()
             async with database.async_session_factory() as session:
+                successful_root_duration = and_(
+                    ConversationRun.id.is_not(None),
+                    ConversationRun.status == "completed",
+                    ExecutionMetric.success.is_(True),
+                    ExecutionMetric.duration_ms.is_not(None),
+                )
                 result = await session.execute(
                     select(
                         ExecutionMetric.conversation_id,
@@ -1483,26 +1449,33 @@ class EvaluationRunService:
                             func.sum(
                                 case(
                                     (
-                                        ExecutionMetric.success.is_(True) & ExecutionMetric.duration_ms.is_not(None),
+                                        successful_root_duration,
                                         ExecutionMetric.duration_ms,
                                     ),
                                     else_=0,
                                 )
                             ),
                             0,
-                        ).label("duration_ms"),
+                        ).label("root_duration_ms"),
                         func.coalesce(
                             func.sum(
                                 case(
                                     (
-                                        ExecutionMetric.success.is_(True) & ExecutionMetric.duration_ms.is_not(None),
+                                        successful_root_duration,
                                         1,
                                     ),
                                     else_=0,
                                 )
                             ),
                             0,
-                        ).label("successful_duration_rows"),
+                        ).label("successful_root_duration_rows"),
+                    )
+                    .outerjoin(
+                        ConversationRun,
+                        and_(
+                            ConversationRun.conversation_id == ExecutionMetric.conversation_id,
+                            ConversationRun.root_call_id == ExecutionMetric.call_id,
+                        ),
                     )
                     .where(
                         ExecutionMetric.conversation_id.in_(conversation_ids),
@@ -1514,8 +1487,8 @@ class EvaluationRunService:
                     execution_metrics[row.conversation_id] = _ExecutionMetricAggregate(
                         total_cost=float(row.total_cost),
                         total_tokens=int(row.total_tokens),
-                        duration_ms=int(row.duration_ms),
-                        successful_duration_rows=int(row.successful_duration_rows),
+                        root_duration_ms=int(row.root_duration_ms),
+                        successful_root_duration_rows=int(row.successful_root_duration_rows),
                     )
 
         return build_evaluation_run_report(run, execution_metrics)

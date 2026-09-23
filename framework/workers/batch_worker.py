@@ -13,6 +13,7 @@ import argparse
 import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
 import json
+import math
 import os
 import time
 from typing import Any
@@ -72,10 +73,11 @@ def _positive_float_env(name: str, default: float) -> float:
         return default
     try:
         parsed = float(value)
-    except ValueError:
-        logger.warning(f"Ignoring invalid numeric value for {name}: {value!r}")
-        return default
-    return max(0.1, parsed)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a finite number greater than or equal to 0.1") from exc
+    if not math.isfinite(parsed) or parsed < 0.1:
+        raise ValueError(f"{name} must be a finite number greater than or equal to 0.1")
+    return parsed
 
 
 def batch_worker_poll_interval_seconds() -> float:

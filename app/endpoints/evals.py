@@ -26,7 +26,6 @@ from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import require_user_principal
 from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.shared import (
-    MESSAGE_MAX_CHARS,
     BaseAgentRequest,
     ConversationAccessPolicy,
     ConversationAccessShare,
@@ -36,6 +35,7 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
 from config.settings import EVALUATION_CANDIDATE_CONCURRENCY_LIMIT
+from framework.agent_request_options import AGENT_REQUEST_MESSAGE_MAX_CHARS
 from framework.batch.job_store import (
     BatchJobClaimLost,
     BatchJobOwnership,
@@ -53,7 +53,7 @@ from framework.context.tool_context import clear_context
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.llm.model_registry import SupportedModelId, supports_json_schema_response_format
 from framework.llm.retry_manager import LiteLLMAPIConnectionError, LiteLLMTimeout
-from framework.security.redaction import redact_text
+from framework.security.redaction import redact_text, redact_value
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.evaluation_run_service import (
@@ -78,6 +78,63 @@ EvaluationRunStatus = Literal["queued", "running", "completed", "failed", "cance
 EvaluationCandidateAttemptStatus = Literal["pending", "running", "completed", "failed", "unknown", "not_run"]
 EvaluationJudgeAttemptStatus = Literal["pending", "running", "completed", "failed", "unknown", "not_run"]
 EVALUATION_CHAT_TIMEOUT_SECONDS = 120
+_TRANSIENT_EVALUATION_ERROR_TYPES = frozenset(
+    {
+        "TimeoutError",
+        "ConnectionError",
+        "ConnectionResetError",
+        "BrokenPipeError",
+        "LiteLLMAPIConnectionError",
+        "LiteLLMTimeout",
+        "NetworkError",
+        "ConnectError",
+        "ConnectTimeout",
+        "ReadError",
+        "ReadTimeout",
+        "WriteError",
+        "WriteTimeout",
+        "PoolTimeout",
+        "RemoteProtocolError",
+    }
+)
+
+
+class _EvaluationChatFailure(RuntimeError):
+    status: Literal["failed", "unknown"]
+
+    def __init__(self, status: Literal["failed", "unknown"], message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def _is_transient_evaluation_failure(*, error_type: str | None, status_code: Any) -> bool:
+    return error_type in _TRANSIENT_EVALUATION_ERROR_TYPES or (
+        type(status_code) is int and (status_code in {408, 429} or status_code >= 500)
+    )
+
+
+def _require_completed_evaluation_chat(response: dict[str, Any], *, role: str) -> None:
+    run_status = response.get("run_status")
+    if run_status == "completed":
+        return
+    if run_status not in {"failed", "cancelled"}:
+        raise RuntimeError(f"Evaluation {role} chat has invalid terminal run_status {run_status!r}")
+
+    error = response.get("error")
+    safe_error = redact_value(error, max_string=500)
+    error_text = (
+        json.dumps(safe_error, ensure_ascii=False, sort_keys=True) if safe_error is not None else "no error detail"
+    )
+    if run_status == "cancelled":
+        status: Literal["failed", "unknown"] = "unknown"
+    else:
+        error_type = error.get("error_type") if isinstance(error, dict) else None
+        status_code = error.get("status_code") if isinstance(error, dict) else None
+        status = (
+            "unknown" if _is_transient_evaluation_failure(error_type=error_type, status_code=status_code) else "failed"
+        )
+    message = redact_text(f"Evaluation {role} chat ended with {run_status}: {error_text}", max_chars=500)
+    raise _EvaluationChatFailure(status, message)
 
 
 class EvaluationQuestionCreateRequest(BaseModel):
@@ -93,8 +150,8 @@ class EvaluationQuestionCreateRequest(BaseModel):
     def validate_text(cls, value: str) -> str:
         if not value or value != value.strip():
             raise ValueError("question and expected_answer must be non-empty strings without surrounding whitespace")
-        if len(value) > MESSAGE_MAX_CHARS:
-            raise ValueError(f"question and expected_answer cannot exceed {MESSAGE_MAX_CHARS} characters")
+        if len(value) > AGENT_REQUEST_MESSAGE_MAX_CHARS:
+            raise ValueError(f"question and expected_answer cannot exceed {AGENT_REQUEST_MESSAGE_MAX_CHARS} characters")
         return value
 
 
@@ -509,6 +566,8 @@ async def _execute_evaluation_run(
         raise ValueError("Evaluation job references an attempt outside its run")
 
     def failure_status(exc: Exception) -> Literal["failed", "unknown"]:
+        if isinstance(exc, _EvaluationChatFailure):
+            return exc.status
         if isinstance(
             exc,
             (
@@ -522,7 +581,7 @@ async def _execute_evaluation_run(
         ):
             return "unknown"
         status_code = getattr(exc, "status_code", None)
-        if status_code == 408 or isinstance(status_code, int) and status_code >= 500:
+        if _is_transient_evaluation_failure(error_type=type(exc).__name__, status_code=status_code):
             return "unknown"
         return "failed"
 
@@ -563,7 +622,9 @@ async def _execute_evaluation_run(
                             question=question.question,
                             expected_answer=question.expected_answer,
                             candidate_answer=candidate_answer,
-                            candidate_trace=json.dumps(trace, ensure_ascii=False, sort_keys=True),
+                            candidate_trace=json.dumps(
+                                trace, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                            ),
                         ),
                         message_id=f"message_{judge.id}",
                         stream=False,
@@ -588,9 +649,11 @@ async def _execute_evaluation_run(
                         conversation_id=judge_conversation_id,
                     )
                 judge_response = await _await_evaluation_chat_response(submitted)
-            judge_conversation_id = judge_response.get("conversation_id")
-            if not isinstance(judge_conversation_id, str) or not judge_conversation_id:
+                _require_completed_evaluation_chat(judge_response, role="judge")
+            response_conversation_id = judge_response.get("conversation_id")
+            if not isinstance(response_conversation_id, str) or not response_conversation_id:
                 raise RuntimeError("Evaluation judge response is missing conversation_id")
+            judge_conversation_id = response_conversation_id
             verdict = _parse_judge_verdict(judge_response)
             outcome = EvaluationJudgeAttemptUpdate(
                 judge_attempt_id=judge.id,
@@ -664,10 +727,12 @@ async def _execute_evaluation_run(
                             conversation_id=conversation_id,
                         )
                     response = await _await_evaluation_chat_response(submitted)
-                conversation_id = response.get("conversation_id")
-                candidate_answer = response.get("assistant_message")
-                if not isinstance(conversation_id, str) or not conversation_id:
+                response_conversation_id = response.get("conversation_id")
+                _require_completed_evaluation_chat(response, role="candidate")
+                if not isinstance(response_conversation_id, str) or not response_conversation_id:
                     raise RuntimeError("Evaluation attempt response is missing conversation_id")
+                conversation_id = response_conversation_id
+                candidate_answer = response.get("assistant_message")
                 if not isinstance(candidate_answer, str) or not candidate_answer:
                     raise RuntimeError("Evaluation attempt response is missing assistant_message")
             except Exception as exc:  # noqa: BLE001 - isolate provider failures to this attempt
@@ -706,19 +771,18 @@ async def _execute_evaluation_run(
                     attempt.conversation_id,
                     f"message_{attempt.id}",
                 )
+                if not isinstance(response, dict):
+                    raise RuntimeError("Evaluation candidate response was unavailable for judging.")
+                _require_completed_evaluation_chat(response, role="candidate")
+                candidate_answer = response.get("assistant_message")
+                if not isinstance(candidate_answer, str) or not candidate_answer:
+                    raise RuntimeError("Candidate response was unavailable for judging.")
+            except BatchJobClaimLost:
+                raise
             except Exception as exc:  # noqa: BLE001 - fail only the judge work item
                 for judge in judge_attempts:
                     if judge.status == "pending":
                         await record_judge_failure(judge, exc)
-                return
-            candidate_answer = response.get("assistant_message") if isinstance(response, dict) else None
-            if not isinstance(candidate_answer, str) or not candidate_answer:
-                for judge in judge_attempts:
-                    if judge.status == "pending":
-                        await record_judge_failure(
-                            judge,
-                            RuntimeError("Candidate response was unavailable for judging."),
-                        )
                 return
 
         for judge in judge_attempts:
@@ -738,12 +802,16 @@ async def _execute_evaluation_run(
                 attempt.conversation_id,
                 f"message_{attempt.id}",
             )
+            if not isinstance(response, dict):
+                raise RuntimeError("Evaluation candidate response was unavailable for judging.")
+            _require_completed_evaluation_chat(response, role="candidate")
+            candidate_answer = response.get("assistant_message")
+            if not isinstance(candidate_answer, str) or not candidate_answer:
+                raise RuntimeError("Evaluation candidate response is unavailable for judging.")
+        except BatchJobClaimLost:
+            raise
         except Exception as exc:  # noqa: BLE001 - keep candidate complete when judge input lookup fails
             await record_judge_failure(judge, exc)
-            return
-        candidate_answer = response.get("assistant_message") if isinstance(response, dict) else None
-        if not isinstance(candidate_answer, str) or not candidate_answer:
-            await record_judge_failure(judge, RuntimeError("Evaluation candidate response is unavailable for judging."))
             return
         await execute_judge(question, attempt, judge, candidate_answer)
 

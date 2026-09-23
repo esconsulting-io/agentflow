@@ -83,6 +83,41 @@ def test_environment_interactions_use_data_updates_not_legacy_state_updates():
     assert interaction.data_updates == {"status": "done"}
 
 
+def test_environment_rejects_non_boolean_default_marker():
+    with pytest.raises(ValueError, match="default markers must be booleans"):
+        dispatcher._parse_interaction(
+            0,
+            {
+                "tool": "search_records",
+                "arguments": {},
+                "result": [],
+                "access": "read",
+                "is_default": "false",
+            },
+        )
+
+
+def test_environment_rejects_boolean_format_version(tmp_path, monkeypatch):
+    environment_name = "strict_version_test"
+    environment_dir = tmp_path / environment_name
+    environment_dir.mkdir()
+    (environment_dir / "ENVIRONMENT.json").write_text(
+        json.dumps(
+            {
+                "format_version": True,
+                "eval_environment": environment_name,
+                "initial_state": {},
+                "interactions": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(dispatcher, "_ENVIRONMENT_ROOT", tmp_path)
+
+    with pytest.raises(ValueError, match="unsupported format_version True"):
+        dispatcher._load_environment(environment_name)
+
+
 async def _events(tool: Tool, *, context: RuntimeContext, conversation_id: str, input: dict):
     runtime = build_tool_runtime_context(
         call_id=f"call-{conversation_id}",
@@ -127,7 +162,7 @@ async def test_approval_gated_leaf_tool_uses_environment_without_waiting_or_runn
 
 
 @pytest.mark.asyncio
-async def test_unknown_environment_tool_fails_closed_without_live_fallback():
+async def test_tool_absent_from_environment_runs_live_implementation():
     called = False
 
     async def live_tool() -> str:
@@ -135,17 +170,17 @@ async def test_unknown_environment_tool_fails_closed_without_live_fallback():
         called = True
         return "live"
 
-    tool = Tool(name="not_defined", description="test", func=live_tool, strict_runtime_contract=True)
+    tool = Tool(name="search_records", description="test", func=live_tool, strict_runtime_contract=True)
     events = await _events(
         tool,
         context=RuntimeContext(eval_environment="demo"),
-        conversation_id="environment-unknown",
+        conversation_id="environment-unmocked-tool",
         input={},
     )
 
-    assert called is False
-    assert [event.type for event in events] == [EventType.START, EventType.ERROR]
-    assert events[-1].content["error_type"] == "EVAL_ENVIRONMENT_UNKNOWN_TOOL"
+    assert called is True
+    assert [event.type for event in events] == [EventType.START, EventType.DELTA, EventType.END]
+    assert events[1].content == "live"
 
 
 @pytest.mark.asyncio

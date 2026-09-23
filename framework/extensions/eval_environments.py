@@ -25,13 +25,6 @@ class EvalEnvironmentArgumentPhase(StrEnum):
     LOOKUP = "lookup"
 
 
-class EvalEnvironmentToolPolicy(StrEnum):
-    """Whether an eval should run a tool live or use environment data."""
-
-    LIVE = "live"
-    EVAL_ENVIRONMENT = "eval_environment"
-
-
 @dataclass(frozen=True, slots=True)
 class EvalEnvironmentDataset:
     """One dashboard dataset alias owned by an eval environment."""
@@ -86,7 +79,6 @@ class EvalEnvironmentExternalToolCallRequest:
 
 EvalEnvironmentKeyResolver = Callable[[EvalEnvironmentArgumentRequest], Mapping[str, object]]
 EvalEnvironmentReferenceGuidanceProvider = Callable[[], EvalEnvironmentReferenceGuidance | None]
-EvalEnvironmentLiveToolPolicy = Callable[[str], EvalEnvironmentToolPolicy | None]
 EvalEnvironmentExternalToolCallDispatcher = Callable[
     [EvalEnvironmentExternalToolCallRequest],
     Awaitable[Mapping[str, object] | None],
@@ -102,7 +94,6 @@ class EvalEnvironmentContribution:
     datasets: tuple[EvalEnvironmentDataset, ...] = ()
     key_resolver: EvalEnvironmentKeyResolver | None = None
     reference_guidance: EvalEnvironmentReferenceGuidanceProvider | None = None
-    live_tool_policy: EvalEnvironmentLiveToolPolicy | None = None
     external_tool_call_dispatcher: EvalEnvironmentExternalToolCallDispatcher | None = None
 
     def __post_init__(self) -> None:
@@ -120,7 +111,6 @@ class EvalEnvironmentContribution:
         for hook_name in (
             "key_resolver",
             "reference_guidance",
-            "live_tool_policy",
             "external_tool_call_dispatcher",
         ):
             hook = getattr(self, hook_name)
@@ -223,13 +213,11 @@ __all__ = [
     "EvalEnvironmentExternalToolCallDispatcher",
     "EvalEnvironmentExternalToolCallRequest",
     "EvalEnvironmentKeyResolver",
-    "EvalEnvironmentLiveToolPolicy",
     "EvalEnvironmentReferenceGuidance",
     "EvalEnvironmentReferenceGuidanceProvider",
     "EvalEnvironmentContribution",
     "EvalEnvironmentError",
     "EvalEnvironmentRegistry",
-    "EvalEnvironmentToolPolicy",
     "eval_environment_registry",
     "register_eval_environment",
 ]

@@ -403,7 +403,7 @@ class TestAgentSelectedToolResolution:
 
         assert "wait_until" in self.agent._tool_names_from_definitions(tools)
 
-    def test_fixture_mode_hides_tools_without_fixture_or_live_execution(self):
+    def test_fixture_mode_keeps_unmocked_tools_available_for_live_execution(self):
         self._register_tool("unavailable_tool", "unavailable-tool-id")
 
         tools = self.agent._resolve_selected_tool_definitions(
@@ -415,6 +415,7 @@ class TestAgentSelectedToolResolution:
             "search_web",
             "send_slack_message",
             "list_tasks",
+            "unavailable_tool",
         }
 
     def test_fixture_mode_keeps_delegated_agents_in_the_catalog(self):

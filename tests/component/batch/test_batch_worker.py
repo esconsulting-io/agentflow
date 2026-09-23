@@ -38,6 +38,14 @@ def test_batch_worker_uses_short_configurable_poll_interval(monkeypatch):
     assert batch_worker_poll_interval_seconds() == 0.25
 
 
+@pytest.mark.parametrize("value", ["0", "0.05", "nan", "inf", "not-a-number"])
+def test_batch_worker_rejects_invalid_poll_intervals(monkeypatch, value: str):
+    monkeypatch.setenv("BATCH_WORKER_POLL_INTERVAL_SECONDS", value)
+
+    with pytest.raises(ValueError, match="finite number greater than or equal to 0.1"):
+        batch_worker_poll_interval_seconds()
+
+
 def test_batch_worker_cli_preserves_legacy_poll_interval_default(monkeypatch):
     monkeypatch.delenv("BATCH_WORKER_POLL_INTERVAL_SECONDS", raising=False)
     args = _build_arg_parser().parse_args([])

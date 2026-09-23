@@ -447,6 +447,10 @@ async def test_mcp_tool_runs_through_native_events_without_auth_leak(monkeypatch
 async def test_mcp_tool_uses_eval_environment_before_credentials_or_remote_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(
+        "framework.evals.dispatcher.eval_environment_includes_tool",
+        lambda _environment, tool_name: tool_name == "mcp_retail_demo_return_policy",
+    )
     environment_result = {
         "content": [{"type": "text", "text": "Eval return policy"}],
         "structuredContent": None,

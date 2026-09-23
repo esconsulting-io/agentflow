@@ -50,14 +50,16 @@ def test_live_external_tool_allowlist_covers_research_tools():
     assert len(EVAL_LIVE_EXTERNAL_TOOLS) == 11
 
 
-def test_should_execute_real_tool_stubs_when_environment_defines_the_tool():
+def test_tool_is_mocked_only_when_environment_defines_it():
     assert should_execute_real_tool("search_web", eval_environment="core") is False
     assert should_execute_real_tool("company_news", eval_environment="core") is False
     assert should_execute_real_tool("search_company_x_mentions", eval_environment="core") is False
     assert should_execute_real_tool("search_web", eval_environment="misdirection") is False
     assert should_execute_real_tool("search_web", eval_environment="demo") is True
     assert should_execute_real_tool("search_records", eval_environment="core") is False
+    assert should_execute_real_tool("search_records", eval_environment="demo") is True
     assert should_execute_real_tool("get_cached_result", eval_environment="core") is True
+    assert should_execute_real_tool("search_records") is True
 
 
 @pytest.mark.asyncio
@@ -191,7 +193,7 @@ async def test_current_conversation_link_still_runs_live_during_environment_eval
 
 
 @pytest.mark.asyncio
-async def test_read_conversation_does_not_route_synthetic_environment_ids_to_live_storage():
+async def test_unmocked_read_conversation_uses_live_storage():
     called = False
 
     async def live_read_conversation(
@@ -216,8 +218,8 @@ async def test_read_conversation_does_not_route_synthetic_environment_ids_to_liv
         input={"target_conversation_id": "conv-adams-001"},
     )
 
-    assert called is False
-    assert events[-1].content["error_type"] == "EVAL_ENVIRONMENT_UNKNOWN_TOOL"
+    assert called is True
+    assert events[1].content == "live conversation conv-adams-001"
 
 
 @pytest.mark.asyncio
@@ -353,13 +355,13 @@ async def test_company_news_graphql_bridge_noops_cache_and_writeback():
 
 
 @pytest.mark.asyncio
-async def test_get_eval_account_snapshot_returns_none_for_invalid_eval_environment():
-    result = await dispatcher.get_eval_account_snapshot(
-        eval_environment="does-not-exist",
-        conversation_id="conv",
-        account_id="acc-acme-001",
-    )
-    assert result is None
+async def test_get_eval_account_snapshot_surfaces_invalid_eval_environment():
+    with pytest.raises(ValueError, match="Unknown eval environment"):
+        await dispatcher.get_eval_account_snapshot(
+            eval_environment="does-not-exist",
+            conversation_id="conv",
+            account_id="acc-acme-001",
+        )
 
 
 @pytest.mark.asyncio
