@@ -325,6 +325,7 @@ def _integration_dependencies_payload(deps: list[dict[str, Any]] | None) -> list
 def _resolve_tool_registration_runtime(
     request: ToolRegistrationRequest,
 ) -> dict[str, Any]:
+    from framework.tools.sandbox.deno_discover import DenoValidationUnavailable
     from framework.tools.sandbox.registration import (
         DenoToolRegistrationError,
         resolve_deno_tool_registration,
@@ -344,6 +345,8 @@ def _resolve_tool_registration_runtime(
             network_allowlist=request.network_allowlist,
             supports_async=request.supports_async,
         )
+    except DenoValidationUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except DenoToolRegistrationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {
@@ -1771,6 +1774,43 @@ async def update_tool_enabled(
 # =============================================================================
 # TOOL REGISTRATION
 # =============================================================================
+
+
+@router.post("/{id}/tools/validate")
+async def validate_tool_draft(
+    request: dict[str, Any],
+    id: str = Path(..., description="The agent ID"),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Check registration structure without executing, persisting, or assigning a tool."""
+    from framework.tools.draft import ToolDraftContent
+
+    await _require_agent_control_plane_admin(current_user)
+    require_tool_scope_for_machine(current_user, "tools:write")
+    try:
+        registration = ToolRegistrationRequest.model_validate(request)
+        ToolDraftContent.model_validate(
+            {key: value for key, value in request.items() if key in ToolDraftContent.model_fields}
+        )
+    except ValidationError as exc:
+        return {
+            "valid": False,
+            "errors": [{"field": str(error["loc"][0]), "message": redact_text(error["msg"])} for error in exc.errors()],
+        }
+    try:
+        _require_catalog_exposed_tool(registration.name, registration.name)
+        if registration.secure_execution is not True:
+            raise HTTPException(status_code=422, detail="Custom tools must use secure_execution=true")
+        await asyncio.to_thread(_resolve_tool_registration_runtime, registration)
+    except HTTPException as exc:
+        if exc.status_code == 503:
+            return {"valid": False, "unavailable": True, "errors": [], "message": str(exc.detail)}
+        if exc.status_code != 422:
+            raise
+        message = str(exc.detail)
+        field = "args_schema" if "args_schema" in message else "function_code"
+        return {"valid": False, "errors": [{"field": field, "message": redact_text(message)}]}
+    return {"valid": True, "errors": [], "execution_tested": False}
 
 
 @router.post("/{id}/tools")
