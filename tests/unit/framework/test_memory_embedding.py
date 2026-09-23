@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -39,11 +39,11 @@ async def test_memory_preflight_uses_materialized_embedding_card_without_paid_di
         card = replace(card, entries=tuple(entry for entry in card.entries if entry.operation != "embedding"))
     credentials = SimpleNamespace(params={}, billing_scope_id="memory-scope", credential_version_id="memory-key")
     resolve = AsyncMock(return_value=credentials)
-    lookup = AsyncMock(return_value=card)
+    lookup = MagicMock(return_value=card)
     dispatch = AsyncMock()
     reserve = AsyncMock()
     monkeypatch.setattr(embedding, "resolve_tenant_litellm_credentials", resolve)
-    monkeypatch.setattr(litellm_service, "get_effective_rate_card", lookup)
+    monkeypatch.setattr(litellm_service, "_code_catalog_rate_card", lookup)
     monkeypatch.setattr(litellm_service.config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql://test")
     monkeypatch.setattr(litellm_service.config_settings, "AGENTFLOW_INSTALLATION_ID", "memory-installation")
     monkeypatch.setattr(litellm_service, "arm_provider_dispatch_accounting", dispatch)
@@ -56,7 +56,7 @@ async def test_memory_preflight_uses_materialized_embedding_card_without_paid_di
             await embedding.validate_memory_embedding_pricing("memory-tenant")
 
     resolve.assert_awaited_once_with("memory-tenant", "openai/text-embedding-3-small")
-    assert lookup.call_args.kwargs["billing_scope_id"] == "memory-scope"
+    assert lookup.call_args.kwargs["operation"] == "embedding"
     assert lookup.call_args.kwargs["provider"] == "openai"
     dispatch.assert_not_awaited()
     reserve.assert_not_awaited()

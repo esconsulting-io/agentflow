@@ -5,7 +5,7 @@ from decimal import Decimal
 import json
 import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -110,25 +110,25 @@ def _stub_tts_provider_dispatch_accounting(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_xai_tts_capture_rejects_missing_billing_identity_before_rate_card_lookup(monkeypatch):
-    get_rate_card = AsyncMock()
+    get_rate_card = MagicMock()
     monkeypatch.setattr(
         xai_tts_service,
         "resolve_tenant_litellm_credentials",
         AsyncMock(return_value=ResolvedLiteLLMCredentials(params={"api_key": "xai-key"})),
     )
-    monkeypatch.setattr(xai_tts_service, "get_effective_rate_card", get_rate_card)
+    monkeypatch.setattr(xai_tts_service, "code_catalog_rate_card", get_rate_card)
 
     with pytest.raises(ToolError, match="billing identity"):
         await podcast_module._resolve_xai_tts_execution_plan("tenant-a")
 
-    get_rate_card.assert_not_awaited()
+    get_rate_card.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_xai_tts_capture_rejects_unreadable_rate_card_before_provider_request(monkeypatch):
     from framework.billing.provider_rate_cards import ProviderRateCardStoreError
 
-    get_rate_card = AsyncMock(side_effect=ProviderRateCardStoreError("xAI rate card could not be loaded"))
+    get_rate_card = MagicMock(side_effect=ProviderRateCardStoreError("xAI rate card could not be loaded"))
     monkeypatch.setattr(
         xai_tts_service,
         "resolve_tenant_litellm_credentials",
@@ -141,13 +141,13 @@ async def test_xai_tts_capture_rejects_unreadable_rate_card_before_provider_requ
             )
         ),
     )
-    monkeypatch.setattr(xai_tts_service, "get_effective_rate_card", get_rate_card)
+    monkeypatch.setattr(xai_tts_service, "code_catalog_rate_card", get_rate_card)
     monkeypatch.setattr(xai_tts_service, "configured_installation_id", lambda: "installation-test")
 
     with pytest.raises(ToolError, match="pricing is unavailable"):
         await xai_tts_service.resolve_xai_tts_execution_plan("tenant-a")
 
-    get_rate_card.assert_awaited_once()
+    get_rate_card.assert_called_once()
 
 
 @pytest.mark.asyncio

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import os
 from pathlib import Path
 import sys
@@ -38,22 +37,6 @@ def main() -> int:
     config.set_main_option("script_location", str(PROJECT_ROOT / "catalog_migrations"))
     config.attributes["database_url"] = database_url
     command.upgrade(config, "head")
-    # Persisted snapshots may contain extension-contributed model facts. Load
-    # configured extension registrations before validating or restoring them.
-    from framework.extensions import load_configured_extensions
-    from framework.extensions.shutdown import run_extension_shutdown_hooks
-    from framework.llm.model_catalog import reconcile_persisted_provider_rate_cards
-    from framework.llm.model_catalog_store import ensure_control_database_identity
-
-    async def finalize_control_catalog() -> None:
-        try:
-            load_configured_extensions()
-            await ensure_control_database_identity()
-            await reconcile_persisted_provider_rate_cards()
-        finally:
-            await run_extension_shutdown_hooks(timeout_seconds=10.0)
-
-    asyncio.run(finalize_control_catalog())
     return 0
 
 

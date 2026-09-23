@@ -48,150 +48,46 @@ the Make targets and scripts below.
    open http://localhost:8001/docs
    ```
 
-The provider model catalog and AgentFlow execution spend authority are installation-global.
-For every non-local deployment, including a single-replica standalone AgentFlow installation,
-set `AGENTFLOW_CONTROL_DATABASE_URL` to a dedicated PostgreSQL database on both the
-application services and the migration task, and keep `DATABASE_URL`/`AURORA_*`
-reserved for tenant application databases. The normal rollout command,
-`scripts/migrate_tenants.py`, applies the dedicated catalog lineage once before
-it discovers or migrates tenant databases and aborts the rollout if that step
-fails. `make db-migrate-model-catalog` remains a local/recovery command, not a
-manual deployment prerequisite. Local development may omit the global DSN; in that mode the catalog
-uses the local JSON snapshot and cannot provide durable installation accounting. A
-validated local snapshot is immediately servable after restart, but status
-reports it as stale/degraded until a live refresh succeeds. With the global
-DSN, each committed database head is also mirrored locally so a replica can
-restore a validated last-known-good catalog during a transient database outage.
-That mirror supports diagnosis and recovery, but `/ready` remains `503 control
-database unavailable` because paid execution cannot capture billing identities
-or rate cards while the authority is unreachable. An unreachable or unmigrated
-configured database is a startup/load error when no valid local mirror exists;
-it is never treated as an empty catalog. A newly migrated empty control database
-is bootstrapped with a live validated catalog refresh before startup completes;
-failure to produce that first snapshot fails startup closed. `/ready` also
-returns `503 model catalog unavailable` whenever no fresh validated active
-snapshot is installed, and control-database health requires the exact catalog
-Alembic head `catalog_0004_provider_rate_cards`.
-The installation-operator principal used for `POST /api/v1/llm/catalog/refresh`
-and `POST /api/v1/llm/catalog/rollback` must carry the
-`agentflow:model-catalog:manage` scope before rollout. Tenant-admin permission
-alone intentionally grants read-only catalog status, not installation-global mutation.
-The catalog lineage records its head in `model_catalog_alembic_version`, so its
-migration metadata cannot collide with AgentFlow's main `alembic_version` table.
-Replicas poll the committed global snapshot every 30 seconds by default; tune
-that convergence bound with `MODEL_CATALOG_REPLICA_SYNC_INTERVAL_SECONDS`.
-Persisted catalog schema changes use a reader-first expand/contract rollout.
-`MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION` defaults to `7`; do not set it to
-`8` until every serving replica's catalog status reports readable versions
-`[7, 8]`. Deploying the reader does not activate the writer. After activation,
-rollback may return to the compatible reader release but must not return to a
-release that reads only schema 7. Treat changing the setting as a separately
-authorized rollout action, not as part of an application image deployment.
-LiteLLM supplies discovery, routing, deprecation, and capability metadata. It
-does not own prices for direct OpenAI, Anthropic, Bedrock, or Google models;
-those rates remain reviewed code-owned copies of first-party provider rate
-cards. OpenRouter and xAI chat provider APIs own their respective receipt prices.
-xAI TTS uses its reviewed provider-published rate card because that endpoint does
-not return a lossless cost receipt.
-Incomplete LiteLLM pricing does not remove a discovered model: availability is
-retained with nullable pricing, and the request/accounting boundary must fail
-closed if no authoritative price or receipt is available.
+AgentFlow execution billing identities remain installation-global. For every
+non-local deployment, set `AGENTFLOW_CONTROL_DATABASE_URL` on application services
+and migration tasks, keeping `DATABASE_URL`/`AURORA_*` for tenant databases.
+`scripts/migrate_tenants.py` still applies the control-database lineage before
+tenant migrations. Existing rate-card and catalog snapshot rows are retained as
+historical evidence; startup no longer loads or refreshes them for pricing.
 
-### Extension-owned Bedrock pricing
+`/ready` checks the code-owned catalog and independently checks configured control
+DB health. Loss of that DB still produces `503 control database unavailable`
+because installation/provider identity has not yet moved to tenant storage.
+No catalog refresh, snapshot replica poll, or pricing-table lookup is required to
+serve reviewed prices. The catalog refresh and rollback HTTP routes are removed;
+`GET /api/v1/llm/catalog` remains tenant-admin readable. Price changes require a
+reviewed code release. Retained snapshot migration utilities are historical
+maintenance surfaces, not runtime pricing controls.
 
-With `AGENTFLOW_BEDROCK_EXTENSION_PRICING_MODE=extension_primary`, an explicitly
-authorized extension schedule prices its model uniformly across AWS source
-regions. AgentFlow still captures `source_region` as request evidence, but use
-the imported AWS rate-card path if the installation requires region-specific
-prices.
+### Code-owned standard pricing
 
-Before dispatch, AgentFlow captures the exact extension profile's immutable
-rates and provenance. The shared funder admission path estimates the hold from
-the assembled request and output allowance using those captured rates. Each
-retry passes through the same admission path. This estimate is not a maximum
-possible charge; settlement records the full actual usage, including cache
-reads and writes, against the captured schedule.
+Future attempts use reviewed JSON prices from `framework/llm/catalog/models.json`,
+`framework/llm/catalog/operations.json`, and registered code-owned extension ModelSpecs.
+Custom/scope-bound price selection, the rate-card importer, runtime refresh/rollback,
+and pricing-store readiness are removed. No pricing database or LiteLLM rate fallback
+is consulted. Existing `scope_bound` and `unconfigured` markers do not select a price
+and do not require a tenant re-save. Stored billing identities and historical rate cards
+are retained; registration still checks installation, provider, and ownership identity.
 
-The extension schedule's `effective_at` is a strict activation boundary. A
-future-dated schedule fails closed in `extension_primary`; AgentFlow does not
-silently fall back to another pricing authority. Exact Bedrock inference-profile
-discovery also fails closed for the current paid request. Successful discovery
-results are cached for 300 seconds, while failures are not cached and the next
-request retries discovery. Discovery proves visibility, not `InvokeModel`
-authorization; AWS still evaluates runtime invocation permission at dispatch.
+The LLM configuration API accepts only the optional constant `standard_list`; it no longer
+allows selecting custom prices. All configuration responses report `standard_list`.
+OpenRouter and xAI chat still require exact provider receipts for actual spend; a JSON
+estimate is never substituted for a missing receipt. xAI TTS uses the reviewed JSON
+character rate and the provider's character count.
 
-### Importing an authoritative provider rate card
+Missing reviewed prices fail closed. The operation catalog currently covers the three
+OpenAI embedding models and xAI TTS. Titan embedding and rerank models have no reviewed
+operation price and are unavailable. Add exact prices, units, provenance and tests through
+review before enabling them; do not copy a live LiteLLM price map into runtime state.
 
-Use `scripts/import_provider_rate_card.py` for a provider-published or
-contract-specific price schedule that has no automated first-party pricing
-feed. The command validates only by default. It writes one immutable card only
-when `--apply` is explicit; apply mode uses the migrated control database and
-its `AGENTFLOW_INSTALLATION_ID` ownership fence. A non-null
-`billing_scope_id` must already be registered for the same provider and
-installation. Omit it (or set it to `null`) for a provider-global card.
-Provider-global cards are selectable only when a billing scope persists the
-independent `standard_list` pricing authorization. Scope ownership does not imply
-that authorization: each BYO provider configuration explicitly chooses `standard_list`
-or `scope_bound` when it is created. Platform scopes not explicitly listed in
-`AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS` use `scope_bound` pricing and
-require a card with the exact `billing_scope_id`. Missing scoped
-pricing blocks direct-provider dispatch. OpenRouter and xAI chat remain receipt-authoritative
-and do not require a local card. xAI TTS does not return a lossless cost receipt, so a platform
-xAI scope must either be explicitly authorized for the catalog's provider-global published TTS
-rate or have an imported scope-bound TTS card. Set the platform authorization before a scope is
-first registered; changing the allowlist later cannot reclassify that stable scope ID
-and fails closed as an immutable-fact conflict.
-
-```json
-{
-  "rate_card_id": "openai-public-2026-08-22",
-  "billing_scope_id": null,
-  "provider": "openai",
-  "source": "provider-published",
-  "source_version": "2026-08-22",
-  "effective_from": "2026-08-22T00:00:00Z",
-  "effective_until": null,
-  "currency": "USD",
-  "entries": [
-    {
-      "model": "openai/gpt-5",
-      "operation": "chat_completion",
-      "meter": "input_tokens",
-      "unit": "token",
-      "unit_size": 1000000,
-      "unit_price": "1.25",
-      "dimensions": {"service_tier": "standard"}
-    }
-  ]
-}
-```
-
-Every field is exact: JSON numbers are parsed directly as decimals, decimal
-strings are accepted, duplicate JSON fields and binary floats are rejected,
-and prices are never inferred. `effective_until` must currently be explicit
-`null`; a later card's `effective_from` ends the previous card's effective
-window. Validate and then apply the same reviewed file:
-
-```bash
-uv run python scripts/import_provider_rate_card.py provider-rate-card.json
-AGENTFLOW_CONTROL_DATABASE_URL=postgresql://... \
-AGENTFLOW_INSTALLATION_ID=00000000-0000-0000-0000-000000000001 \
-uv run python scripts/import_provider_rate_card.py provider-rate-card.json --apply
-```
-
-Each imported card is the complete effective schedule for its provider and
-scope. Include every model, operation, meter, and price dimension that may be
-used after `effective_from`; a newer partial card would intentionally replace
-the older effective schedule and make omitted executions fail closed.
-
-The command prints only the card identity, scope, entry count, immutable
-content digest, and status. It does not fetch provider prices, route inference,
-or reconcile provider statements.
-
-`MODEL_CATALOG_LITELLM_PROJECTION_ENABLED` defaults to `true`; it projects the
-resulting catalog-owned rate facts into LiteLLM's custom cost map for
-compatibility consumers while AgentFlow remains the billing authority. Set it
-to `false` only when a process must not mutate LiteLLM's process-global map.
+See [pricing cutover and local QA](pricing-cutover-qa.md) for covered paths and the separate
+shared-database retirement work. The control database is still required for accounting
+identity, independent of pricing. Do not remove its secret or health gate in this release.
 
 ## Health/Docs-Only Mode
 
@@ -502,22 +398,9 @@ column existed a stored BYO configuration was validated and priced from the
 published model catalog alone. No re-save is required, and tenants keep billing
 at the same published rates across the rollout.
 
-`scope_bound` — an imported account-specific rate card — is only ever set by an
-explicit save, and only a configuration whose billing scope has such a card
-imported can use it. New rows still default to `unconfigured`, which the
-runtime refuses, so a configuration written without an explicit choice fails
-loudly rather than guessing a rate.
-
-Confirm the backfill left no unresolved rows before reopening traffic:
-
-```sql
-SELECT COUNT(*) AS configurations_missing_pricing_authorization
-FROM llm_configurations
-WHERE pricing_authorization = 'unconfigured';
-```
-
-A nonzero result before any new configuration has been saved means the backfill
-did not run; do not start the new API until it reports zero.
+The column remains retained migration history. Current code treats all prior markers
+as standard pricing for future attempts; it neither reuses custom rates nor reprices
+historical attempts. No configuration backfill is required for this cutover.
 
 ### Revision 0209 message-count field removal
 
@@ -630,14 +513,8 @@ so attempted changes fail with a clear message.
 | `WORKER_MODE` | Non-local | API, workers | `web`, `worker`, or `both`. Omission defaults to `both` only in local/dev/test environments; all other environments fail startup. |
 | `AURORA_ENDPOINT`, `AURORA_USERNAME`, `AURORA_PASSWORD` | Production | API, migrations | Preferred tenant database connection settings. |
 | `DATABASE_URL` | Local/fallback | API, migrations | Fallback DSN when `AURORA_*` is not set. |
-| `AGENTFLOW_CONTROL_DATABASE_URL` | Every non-local deployment | API, workers, control migration | Dedicated installation-control PostgreSQL DSN for provider catalog and exact AgentFlow execution spend metadata, including single-replica standalone installations; do not point it at a tenant database. Paid provider dispatch fails closed without it outside explicit local development. |
+| `AGENTFLOW_CONTROL_DATABASE_URL` | Every non-local deployment | API, workers, control migration | Dedicated installation-control PostgreSQL DSN for installation/provider billing identities and retained historical catalog data. Still required outside local development; runtime prices come from code. Do not point it at a tenant database. |
 | `AGENTFLOW_INSTALLATION_ID` | With control database | API, workers, control migration | Stable canonical non-nil UUID identifying this AgentFlow installation and owning its provider billing scopes, credential versions, rate cards, and execution charges. |
-| `AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS` | For authenticated platform model-catalog enrichment | API, workers | Exact comma-separated subset of `anthropic,google,openai,openrouter,xai`. There is no default. Only listed providers have platform credentials resolved for authenticated inventory refreshes. Public LiteLLM, Bedrock pricing, models.dev, and unauthenticated OpenRouter catalog sources remain active independently. This setting does not authorize pricing. |
-| `AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS` | For platform direct-provider accounts billed at public list prices | API, workers | Exact comma-separated subset of `anthropic,bedrock,google,openai,xai`. There is no production default. Omitted platform providers use `scope_bound` pricing and require an imported scoped card before paid dispatch. BYO authorization is stored per provider configuration. OpenRouter and xAI chat use provider receipts, while xAI TTS requires a published-rate card. Local development may set this explicitly to use standard-list compatibility. |
-| `AGENTFLOW_BEDROCK_EXTENSION_PRICING_MODE` | Optional Bedrock extension pricing rollback | API, workers | Defaults to `extension_primary`, which uses only exact models explicitly authorized by an installed extension and a `standard_list` billing scope. Set exactly `legacy_rate_card` to use the imported AWS card path for those models. Restart every API and worker process after changing it so all dispatchers use one authority. |
-| `MODEL_CATALOG_REPLICA_SYNC_INTERVAL_SECONDS` | Optional | API, workers | Positive polling interval for converging every replica to the latest committed global catalog snapshot. Defaults to `30`. |
-| `MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION` | Optional activation boundary | API, workers | Exact value `7` or `8`; defaults to `7`. Keep `7` until every replica reports schema-8 reader support, then activate `8` only through the separately authorized catalog rollout. Invalid values fail startup. |
-| `MODEL_CATALOG_LITELLM_PROJECTION_ENABLED` | Optional | API, workers | Defaults to `true`; installs exact provider-qualified custom LiteLLM cost entries derived from the active catalog snapshot. LiteLLM remains an adapter, not the billing authority. |
 | `DB_HEALTHCHECK_DATABASE` | Optional | API | Database used by `/ready` before a tenant is bound. Defaults to `postgres`; it does not exclude that database from tenant discovery. |
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | Optional | API, workers | Per-tenant SQLAlchemy pool budget per process. Worst-case slots are roughly `replicas * warm tenants * DB_POOL_SIZE` held while idle, plus `replicas * bursting tenants * DB_MAX_OVERFLOW` borrowed during bursts (overflow connections close on return), plus one readiness slot per process. Defaults: `5` and `10`. Size against ~80% of the server's `max_connections`; past that, add pgbouncer rather than lowering tenant capacity. Pool env vars are strict: malformed values fail startup instead of silently falling back. |
 | `DB_POOL_PRE_PING`, `DB_POOL_USE_LIFO` | Optional | API, workers | QueuePool hygiene switches for stale sockets and idle-slot reuse. Both default to `true`. |

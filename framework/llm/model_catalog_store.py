@@ -17,7 +17,6 @@ from sqlalchemy.exc import SQLAlchemyError
 from framework.billing.provider_rate_cards import (
     ProviderRateCard,
     insert_provider_rate_card_in_session,
-    invalidate_provider_rate_card_headers,
 )
 from framework.control_database import (
     ControlDatabaseError as ModelCatalogStoreError,
@@ -246,7 +245,6 @@ async def commit_model_catalog_snapshot(
             )
         # The published cards and the new catalog head both change which card is
         # effective, so cached selections must not outlive this commit.
-        invalidate_provider_rate_card_headers()
         return committed
     except (ImportError, OSError, SQLAlchemyError, RuntimeError, ValueError) as exc:
         logger.warning(

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -10,7 +9,6 @@ from decimal import Decimal
 from fractions import Fraction
 import hashlib
 import json
-from threading import Lock
 from types import MappingProxyType
 from typing import Any, Literal
 
@@ -25,11 +23,7 @@ from sqlalchemy import (
     String,
     Table,
     Text,
-    and_,
-    case,
-    or_,
     select,
-    true,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID, insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -47,7 +41,6 @@ from framework.control_database import (
     ensure_control_database_identity,
 )
 from framework.llm.model_registry import get_canonical_model_id
-from framework.utils.local_ttl_cache import MISSING, TtlLruCache
 
 ProviderBillingScopeKind = Literal["platform", "byo"]
 ProviderPricingAuthorization = Literal["standard_list", "scope_bound"]
@@ -300,45 +293,6 @@ class ProviderRateCard:
             "effective_from": self.effective_from.astimezone(timezone.utc).isoformat(timespec="microseconds"),
             "entries": entries,
         }
-
-
-_RATE_CARD_CACHE_MAX_SIZE = 128
-_rate_card_cache: OrderedDict[tuple[str, str, str], ProviderRateCard] = OrderedDict()
-_rate_card_cache_lock = Lock()
-
-RATE_CARD_HEADER_CACHE_TTL_SECONDS = 30.0
-
-
-@dataclass(frozen=True, slots=True)
-class _EffectiveRateCardHeader:
-    """The card-selection half of one effective-rate-card resolution.
-
-    Which card is effective for a scope changes only when a card is published,
-    so this half is cached for a short window while the (already LRU-cached)
-    entry hydration stays keyed by the immutable ``rate_card_id`` + digest.
-    ``rate_card_id is None`` is a real answer -- the scope has no effective card
-    -- and is cached like any other.
-    """
-
-    rate_card_id: str
-    billing_scope_id: str | None
-    provider: str
-    source: str
-    source_version: str
-    content_digest: str
-    currency: str
-    effective_from: datetime
-
-
-_rate_card_header_cache: TtlLruCache[tuple[str, str, str, bool], _EffectiveRateCardHeader | None] = TtlLruCache(
-    max_entries=512,
-    ttl_seconds=RATE_CARD_HEADER_CACHE_TTL_SECONDS,
-)
-
-
-def invalidate_provider_rate_card_headers() -> None:
-    """Drop cached card selections after a publication changes which card wins."""
-    _rate_card_header_cache.clear()
 
 
 def _exact_decimal_from_fraction(value: Fraction) -> Decimal:
@@ -609,7 +563,6 @@ async def register_provider_billing_scope(scope: ProviderBillingScope) -> None:
                             _scopes.c.installation_id,
                             _scopes.c.provider,
                             _scopes.c.scope_kind,
-                            _scopes.c.pricing_authorization,
                         ).where(_scopes.c.billing_scope_id == scope.billing_scope_id)
                     )
                 )
@@ -620,7 +573,6 @@ async def register_provider_billing_scope(scope: ProviderBillingScope) -> None:
                 "installation_id": installation_id,
                 "provider": scope.provider,
                 "scope_kind": scope.scope_kind,
-                "pricing_authorization": scope.pricing_authorization,
             }
             actual = {**existing, "installation_id": str(existing["installation_id"])}
             if actual != expected:
@@ -782,7 +734,6 @@ async def insert_provider_rate_card(rate_card: ProviderRateCard) -> None:
     try:
         async with control_database_engine().begin() as session:
             await insert_provider_rate_card_in_session(session, rate_card)
-        invalidate_provider_rate_card_headers()
     except ProviderRateCardStoreError:
         raise
     except (IntegrityError, SQLAlchemyError, RuntimeError, ValueError) as exc:
@@ -802,243 +753,10 @@ async def insert_provider_global_rate_cards(rate_cards: Sequence[ProviderRateCar
                 if rate_card.billing_scope_id is not None:
                     raise ProviderRateCardStoreError("Bulk catalog rate cards must be provider-global")
                 await insert_provider_rate_card_in_session(session, rate_card)
-        invalidate_provider_rate_card_headers()
     except ProviderRateCardStoreError:
         raise
     except (IntegrityError, SQLAlchemyError, RuntimeError, ValueError) as exc:
         raise ProviderRateCardStoreError(f"Provider rate cards could not be stored: {exc}") from exc
-
-
-async def get_effective_rate_card(
-    *,
-    provider: str,
-    billing_scope_id: str,
-    effective_at: datetime,
-    include_standard_list_card: bool = True,
-) -> ProviderRateCard | None:
-    """Select the effective card and hydrate immutable entries once per process."""
-    installation_id = _require_store()
-    require_exact_string(provider, field_name="provider")
-    require_exact_string(billing_scope_id, field_name="billing_scope_id")
-    if effective_at.tzinfo is None or effective_at.utcoffset() is None:
-        raise ValueError("effective_at must be timezone-aware")
-    await ensure_control_database_identity()
-
-    # A cached selection is at most one TTL old, so it answers "which card is
-    # effective now" and nothing else. A historical or future ``effective_at``
-    # asks a different question and always goes to the database.
-    header_cache_key = (installation_id, billing_scope_id, provider, include_standard_list_card)
-    query_age_seconds = (datetime.now(timezone.utc) - effective_at).total_seconds()
-    header_cacheable = -1.0 <= query_age_seconds <= RATE_CARD_HEADER_CACHE_TTL_SECONDS
-    if header_cacheable:
-        cached_header = _rate_card_header_cache.get(header_cache_key)
-        if cached_header is not MISSING:
-            if cached_header is None:
-                return None
-            cached_card = _cached_rate_card(installation_id, cached_header)
-            if cached_card is not None:
-                return cached_card
-            return await _hydrate_rate_card(installation_id=installation_id, header=cached_header)
-
-    registered_provider = (
-        select(_scopes.c.provider)
-        .where(
-            _scopes.c.billing_scope_id == billing_scope_id,
-            _scopes.c.installation_id == installation_id,
-        )
-        .scalar_subquery()
-    )
-    registered_scope_kind = (
-        select(_scopes.c.scope_kind)
-        .where(
-            _scopes.c.billing_scope_id == billing_scope_id,
-            _scopes.c.installation_id == installation_id,
-        )
-        .scalar_subquery()
-    )
-    registered_pricing_authorization = (
-        select(_scopes.c.pricing_authorization)
-        .where(
-            _scopes.c.billing_scope_id == billing_scope_id,
-            _scopes.c.installation_id == installation_id,
-        )
-        .scalar_subquery()
-    )
-    anchor = select(
-        registered_provider.label("registered_provider"),
-        registered_scope_kind.label("registered_scope_kind"),
-        registered_pricing_authorization.label("registered_pricing_authorization"),
-    ).cte("requested_provider_scope")
-    active_catalog_snapshot_id = (
-        select(_catalog_head.c.snapshot_id).where(_catalog_head.c.singleton_id == 1).scalar_subquery()
-    )
-    scope_candidates = _rate_cards.c.billing_scope_id == billing_scope_id
-    if include_standard_list_card:
-        scope_candidates = or_(
-            scope_candidates,
-            and_(
-                registered_pricing_authorization == "standard_list",
-                _rate_cards.c.billing_scope_id.is_(None),
-                or_(
-                    _rate_cards.c.catalog_snapshot_id.is_(None),
-                    _rate_cards.c.catalog_snapshot_id == active_catalog_snapshot_id,
-                ),
-            ),
-        )
-    chosen_card = (
-        select(
-            _rate_cards.c.rate_card_id,
-            _rate_cards.c.billing_scope_id,
-            _rate_cards.c.provider,
-            _rate_cards.c.source,
-            _rate_cards.c.source_version,
-            _rate_cards.c.content_digest,
-            _rate_cards.c.currency,
-            _rate_cards.c.effective_from,
-        )
-        .where(
-            _rate_cards.c.installation_id == installation_id,
-            _rate_cards.c.provider == provider,
-            _rate_cards.c.effective_from <= effective_at,
-            _rate_cards.c.sealed.is_(True),
-            scope_candidates,
-        )
-        .order_by(
-            case((_rate_cards.c.billing_scope_id == billing_scope_id, 0), else_=1),
-            _rate_cards.c.effective_from.desc(),
-        )
-        .limit(1)
-        .cte("effective_provider_rate_card")
-    )
-    header_statement = select(
-        anchor.c.registered_provider,
-        anchor.c.registered_scope_kind,
-        anchor.c.registered_pricing_authorization,
-        chosen_card.c.rate_card_id,
-        chosen_card.c.billing_scope_id,
-        chosen_card.c.provider,
-        chosen_card.c.source,
-        chosen_card.c.source_version,
-        chosen_card.c.content_digest,
-        chosen_card.c.currency,
-        chosen_card.c.effective_from,
-    ).select_from(anchor.outerjoin(chosen_card, true()))
-    try:
-        async with control_database_engine().connect() as connection:
-            row = (await connection.execute(header_statement)).mappings().one()
-            if row["registered_provider"] is None:
-                raise ProviderRateCardStoreError(
-                    f"Provider billing scope {billing_scope_id!r} is not registered for this installation"
-                )
-            if row["registered_provider"] != provider:
-                raise ProviderRateCardStoreError(
-                    f"Provider billing scope {billing_scope_id!r} is registered for provider "
-                    f"{row['registered_provider']!r}, not {provider!r}"
-                )
-            if row["registered_scope_kind"] not in {"platform", "byo"}:
-                raise ProviderRateCardStoreError(f"Provider billing scope {billing_scope_id!r} has invalid scope kind")
-            if row["registered_pricing_authorization"] not in {"standard_list", "scope_bound"}:
-                raise ProviderRateCardStoreError(
-                    f"Provider billing scope {billing_scope_id!r} has invalid pricing authorization"
-                )
-    except ProviderRateCardStoreError:
-        raise
-    except (SQLAlchemyError, RuntimeError, ValueError) as exc:
-        raise ProviderRateCardStoreError(f"Effective provider rate card could not be loaded: {exc}") from exc
-
-    header = (
-        None
-        if row["rate_card_id"] is None
-        else _EffectiveRateCardHeader(
-            rate_card_id=str(row["rate_card_id"]),
-            billing_scope_id=row["billing_scope_id"],
-            provider=str(row["provider"]),
-            source=str(row["source"]),
-            source_version=str(row["source_version"]),
-            content_digest=str(row["content_digest"]),
-            currency=str(row["currency"]),
-            effective_from=row["effective_from"],
-        )
-    )
-    if header_cacheable:
-        _rate_card_header_cache.set(header_cache_key, header)
-    if header is None:
-        return None
-    cached_card = _cached_rate_card(installation_id, header)
-    if cached_card is not None:
-        return cached_card
-    return await _hydrate_rate_card(installation_id=installation_id, header=header)
-
-
-def _cached_rate_card(installation_id: str, header: _EffectiveRateCardHeader) -> ProviderRateCard | None:
-    cache_key = (installation_id, header.rate_card_id, header.content_digest)
-    with _rate_card_cache_lock:
-        cached = _rate_card_cache.get(cache_key)
-        if cached is not None:
-            _rate_card_cache.move_to_end(cache_key)
-        return cached
-
-
-async def _hydrate_rate_card(*, installation_id: str, header: _EffectiveRateCardHeader) -> ProviderRateCard:
-    """Load one card's immutable entries and verify them against its digest."""
-    try:
-        async with control_database_engine().connect() as connection:
-            rows = (
-                (
-                    await connection.execute(
-                        select(
-                            _rate_entries.c.entry_digest,
-                            _rate_entries.c.model,
-                            _rate_entries.c.operation,
-                            _rate_entries.c.meter,
-                            _rate_entries.c.unit,
-                            _rate_entries.c.unit_size,
-                            _rate_entries.c.unit_price,
-                            _rate_entries.c.dimensions,
-                        )
-                        .where(_rate_entries.c.rate_card_id == header.rate_card_id)
-                        .order_by(_rate_entries.c.entry_digest)
-                    )
-                )
-                .mappings()
-                .all()
-            )
-    except (SQLAlchemyError, RuntimeError, ValueError) as exc:
-        raise ProviderRateCardStoreError(f"Effective provider rate card could not be loaded: {exc}") from exc
-
-    entries = tuple(
-        ProviderRateEntry(
-            model=str(row["model"]),
-            operation=str(row["operation"]),
-            meter=str(row["meter"]),
-            unit=str(row["unit"]),
-            unit_size=row["unit_size"],
-            unit_price=row["unit_price"],
-            dimensions=row["dimensions"],
-        )
-        for row in rows
-    )
-    rate_card = ProviderRateCard(
-        rate_card_id=header.rate_card_id,
-        billing_scope_id=header.billing_scope_id,
-        provider=header.provider,
-        source=header.source,
-        source_version=header.source_version,
-        currency=header.currency,
-        effective_from=header.effective_from,
-        entries=entries,
-    )
-    if rate_card.digest != header.content_digest:
-        raise ProviderRateCardStoreError(
-            f"Stored provider rate card {rate_card.rate_card_id!r} does not match its immutable digest"
-        )
-    cache_key = (installation_id, header.rate_card_id, header.content_digest)
-    with _rate_card_cache_lock:
-        _rate_card_cache[cache_key] = rate_card
-        _rate_card_cache.move_to_end(cache_key)
-        while len(_rate_card_cache) > _RATE_CARD_CACHE_MAX_SIZE:
-            _rate_card_cache.popitem(last=False)
-    return rate_card
 
 
 __all__ = [
@@ -1056,11 +774,9 @@ __all__ = [
     "ProviderRateCardStoreError",
     "ProviderRateEntry",
     "canonical_provider_rate_card_model_id",
-    "get_effective_rate_card",
     "insert_provider_rate_card",
     "insert_provider_global_rate_cards",
     "insert_provider_rate_card_in_session",
-    "invalidate_provider_rate_card_headers",
     "price_provider_rate_card",
     "register_provider_billing_scope",
     "register_provider_credential_version",

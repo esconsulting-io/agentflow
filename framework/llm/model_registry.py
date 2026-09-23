@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, Mapping, Self, TypeAl
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
+from framework.llm.operation_catalog import OPERATION_PRICES
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.response_formats import validate_response_format
 from framework.llm.utils import extract_provider
@@ -989,7 +990,12 @@ _EMBEDDING_MODEL_SPECS: dict[str, ModelSpec] = {
         8191,
         "openai",
         "OpenAI text embedding model",
-        cost_per_1k_tokens={"input": Decimal("0.00002"), "output": Decimal("0"), "cached": None, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": OPERATION_PRICES["openai/text-embedding-3-small"].unit_price,
+            "output": Decimal("0"),
+            "cached": None,
+            "cache_write": None,
+        },
         released_at="2024-01-25",
     ),
     "openai/text-embedding-3-large": ModelSpec(
@@ -997,7 +1003,12 @@ _EMBEDDING_MODEL_SPECS: dict[str, ModelSpec] = {
         8191,
         "openai",
         "OpenAI text embedding model",
-        cost_per_1k_tokens={"input": Decimal("0.00013"), "output": Decimal("0"), "cached": None, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": OPERATION_PRICES["openai/text-embedding-3-large"].unit_price,
+            "output": Decimal("0"),
+            "cached": None,
+            "cache_write": None,
+        },
         released_at="2024-01-25",
     ),
     "openai/text-embedding-ada-002": ModelSpec(
@@ -1005,7 +1016,12 @@ _EMBEDDING_MODEL_SPECS: dict[str, ModelSpec] = {
         8191,
         "openai",
         "OpenAI text embedding model",
-        cost_per_1k_tokens={"input": Decimal("0.0001"), "output": Decimal("0"), "cached": None, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": OPERATION_PRICES["openai/text-embedding-ada-002"].unit_price,
+            "output": Decimal("0"),
+            "cached": None,
+            "cache_write": None,
+        },
         released_at="2022-12-15",
     ),
     "bedrock/amazon.titan-embed-text-v2:0": ModelSpec(

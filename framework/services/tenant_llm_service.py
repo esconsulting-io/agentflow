@@ -5,7 +5,7 @@ from collections import OrderedDict
 from collections.abc import Sequence
 import contextlib
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from decimal import Decimal
 from functools import cache
 import json
@@ -23,12 +23,7 @@ from framework.billing.bedrock_billing_dimensions import (
     BedrockBillingDimensionError,
     bedrock_pricing_model_id,
 )
-from framework.billing.extension_model_pricing_authority import (
-    ExtensionModelPricingNotEffectiveError,
-    ExtensionModelPricingProvenanceMismatchError,
-    build_extension_model_spec_rate_card,
-    select_extension_model_pricing_authority,
-)
+from framework.billing.code_pricing import code_catalog_rate_card
 from framework.billing.provider_billing_identity import (
     ProviderBillingIdentity,
     byo_billing_identity,
@@ -41,10 +36,8 @@ from framework.billing.provider_rate_cards import (
     ProviderPricingAuthorization,
     ProviderRateCard,
     ProviderRateCardPricingError,
-    ProviderRateCardStoreError,
     ProviderRateEntry,
     canonical_provider_rate_card_model_id,
-    get_effective_rate_card,
     register_provider_billing_scope,
     register_provider_credential_version,
 )
@@ -928,7 +921,9 @@ class TenantLLMService:
     ) -> tuple[ProviderRateEntry, ...]:
         operation = _RATE_CARD_OPERATION_BY_MODEL_CATEGORY[get_model_category(model_id)]
         priced_model = model_id
-        if get_model_provider(model_id, default=None) == BEDROCK_PROVIDER_ID:
+        if get_model_provider(
+            model_id, default=None
+        ) == BEDROCK_PROVIDER_ID and not rate_card.entries_for_model_operation(model_id, operation):
             try:
                 priced_model = bedrock_pricing_model_id(model_id)
             except BedrockBillingDimensionError:
@@ -959,207 +954,31 @@ class TenantLLMService:
         *,
         credential_mode: Literal["platform", "byo"],
     ) -> dict[str, ResolvedModelPricing]:
-        """Resolve exact pricing evidence once per direct-provider billing scope."""
-        unique_model_ids = list(dict.fromkeys(model_ids))
-        details = {
-            model_id: ResolvedModelPricing(priceable=requires_exact_provider_cost_receipt(model_id))
-            for model_id in unique_model_ids
-        }
-        direct_models_by_provider: dict[str, list[str]] = {}
-        extension_credentials_by_provider: dict[str, ResolvedLiteLLMCredentials | BaseException] = {}
-        pricing_effective_at = datetime.now(UTC)
-        for model_id in unique_model_ids:
-            if details[model_id].priceable:
+        """Resolve code prices in memory; credentials/access are independently validated."""
+        del tenant_id, credential_mode
+        details = {}
+        for model_id in dict.fromkeys(model_ids):
+            if requires_exact_provider_cost_receipt(model_id):
+                details[model_id] = ResolvedModelPricing(priceable=True)
                 continue
             try:
-                extension_selection = select_extension_model_pricing_authority(
-                    model_id=model_id,
-                    operation=_RATE_CARD_OPERATION_BY_MODEL_CATEGORY.get(get_model_category(model_id), ""),
-                    effective_at=pricing_effective_at,
+                card = code_catalog_rate_card(
+                    model=model_id,
+                    provider=get_model_provider(model_id, default=""),
+                    operation=_RATE_CARD_OPERATION_BY_MODEL_CATEGORY[get_model_category(model_id)],
                 )
-            except ExtensionModelPricingNotEffectiveError:
+                entries = self._rate_card_entries_for_model_operation(card, model_id)
                 details[model_id] = ResolvedModelPricing(
-                    priceable=False,
-                    unavailable_reason="The authorized extension price schedule is not yet effective.",
+                    priceable=bool(entries),
+                    rate_card_id=card.rate_card_id,
+                    rate_card_source=card.source,
+                    rate_card_source_version=card.source_version,
+                    rate_card_effective_from=card.effective_from,
+                    rate_card_entries=entries,
                 )
-                continue
-            if extension_selection is not None and extension_selection.authority == "extension_model_spec":
-                extension_provenance = extension_selection.provenance
-                provider = get_model_provider(model_id, default="") or "bedrock"
-                if provider not in extension_credentials_by_provider:
-                    try:
-                        extension_credentials_by_provider[provider] = await self.resolve_litellm_credentials(
-                            tenant_id,
-                            model_id,
-                            credential_mode=credential_mode,
-                        )
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as exc:  # noqa: BLE001 - surface credential resolution as model unavailability.
-                        extension_credentials_by_provider[provider] = exc
-                credentials = extension_credentials_by_provider[provider]
-                if isinstance(credentials, BaseException):
-                    self._mark_pricing_unresolved(
-                        details,
-                        model_ids=[model_id],
-                        tenant_id=tenant_id,
-                        provider=provider,
-                        stage="credentials",
-                        error=credentials,
-                    )
-                    continue
-                if credentials.pricing_authorization != "standard_list":
-                    details[model_id] = ResolvedModelPricing(
-                        priceable=False,
-                        unavailable_reason=(
-                            "The resolved billing scope is not authorized to use the extension's standard-list prices."
-                        ),
-                    )
-                    continue
-                try:
-                    rate_card = build_extension_model_spec_rate_card(
-                        model_id=model_id,
-                        operation=_RATE_CARD_OPERATION_BY_MODEL_CATEGORY.get(get_model_category(model_id), ""),
-                        provenance=extension_provenance,
-                    )
-                except ExtensionModelPricingProvenanceMismatchError:
-                    rate_card = None
-                if rate_card is not None:
-                    details[model_id] = ResolvedModelPricing(
-                        priceable=True,
-                        rate_card_id=rate_card.rate_card_id,
-                        rate_card_source=rate_card.source,
-                        rate_card_source_version=rate_card.source_version,
-                        rate_card_effective_from=rate_card.effective_from,
-                        rate_card_entries=rate_card.entries,
-                    )
-                    continue
-            provider = get_model_provider(model_id, default="")
-            if provider:
-                direct_models_by_provider.setdefault(provider, []).append(model_id)
-
-        if not direct_models_by_provider:
-            return details
-        if not config_settings.AGENTFLOW_CONTROL_DATABASE_URL:
-            if config_settings.local_development_features_enabled():
-                for model_ids_for_provider in direct_models_by_provider.values():
-                    for model_id in model_ids_for_provider:
-                        spec = get_model_spec(model_id)
-                        details[model_id] = ResolvedModelPricing(
-                            priceable=spec is not None and spec.cost_per_1k_tokens is not None
-                        )
-            return details
-
-        providers = sorted(direct_models_by_provider)
-        credential_results = await asyncio.gather(
-            *(
-                self.resolve_litellm_credentials(
-                    tenant_id,
-                    direct_models_by_provider[provider][0],
-                    credential_mode=credential_mode,
-                )
-                for provider in providers
-            ),
-            return_exceptions=True,
-        )
-        models_by_card: dict[tuple[str, str], list[str]] = {}
-        for provider, credentials in zip(providers, credential_results, strict=True):
-            if isinstance(credentials, asyncio.CancelledError):
-                raise credentials
-            if isinstance(credentials, BaseException):
-                self._mark_pricing_unresolved(
-                    details,
-                    model_ids=direct_models_by_provider[provider],
-                    tenant_id=tenant_id,
-                    provider=provider,
-                    stage="credentials",
-                    error=credentials,
-                )
-                continue
-            billing_scope_id = credentials.billing_scope_id
-            if not isinstance(billing_scope_id, str) or not billing_scope_id:
-                self._mark_pricing_unresolved(
-                    details,
-                    model_ids=direct_models_by_provider[provider],
-                    tenant_id=tenant_id,
-                    provider=provider,
-                    stage="billing_scope",
-                    error=None,
-                )
-                continue
-            models_by_card[(provider, billing_scope_id)] = direct_models_by_provider[provider]
-
-        effective_at = pricing_effective_at
-        card_keys = sorted(models_by_card)
-        card_results = await asyncio.gather(
-            *(
-                get_effective_rate_card(
-                    provider=provider,
-                    billing_scope_id=billing_scope_id,
-                    effective_at=effective_at,
-                )
-                for provider, billing_scope_id in card_keys
-            ),
-            return_exceptions=True,
-        )
-        for card_key, rate_card in zip(card_keys, card_results, strict=True):
-            if isinstance(rate_card, asyncio.CancelledError):
-                raise rate_card
-            if isinstance(rate_card, BaseException):
-                self._mark_pricing_unresolved(
-                    details,
-                    model_ids=models_by_card[card_key],
-                    tenant_id=tenant_id,
-                    provider=card_key[0],
-                    stage="rate_card",
-                    error=rate_card,
-                )
-                continue
-            if rate_card is None:
-                continue
-            for model_id in models_by_card[card_key]:
-                entries = self._rate_card_entries_for_model_operation(rate_card, model_id)
-                if entries:
-                    details[model_id] = ResolvedModelPricing(
-                        priceable=True,
-                        rate_card_id=rate_card.rate_card_id,
-                        rate_card_source=rate_card.source,
-                        rate_card_source_version=rate_card.source_version,
-                        rate_card_effective_from=rate_card.effective_from,
-                        rate_card_entries=entries,
-                    )
+            except ProviderRateCardPricingError:
+                details[model_id] = ResolvedModelPricing(priceable=False)
         return details
-
-    @staticmethod
-    def _mark_pricing_unresolved(
-        details: dict[str, ResolvedModelPricing],
-        *,
-        model_ids: Sequence[str],
-        tenant_id: str,
-        provider: str,
-        stage: Literal["credentials", "billing_scope", "rate_card"],
-        error: BaseException | None,
-    ) -> None:
-        """Surface a pricing-resolution failure instead of silently dropping the provider."""
-        reason = (
-            f"Pricing for {provider} could not be resolved ({stage}); "
-            "the model stays listed but cannot be dispatched until it resolves."
-        )
-        logger.error(
-            f"Model pricing resolution failed for provider {provider} at {stage}: "
-            f"{type(error).__name__ if error is not None else 'no billing scope on resolved credentials'}",
-            event="tenant_llm.model_pricing_unresolved",
-            data={
-                "tenant_id": tenant_id,
-                "provider": provider,
-                "stage": stage,
-                "error_type": type(error).__name__ if error is not None else None,
-                "error": str(error) if error is not None else None,
-                "model_count": len(model_ids),
-            },
-        )
-        for model_id in model_ids:
-            details[model_id] = ResolvedModelPricing(priceable=False, unavailable_reason=reason)
 
     async def resolve_model_pricing_availability(
         self,
@@ -1204,6 +1023,7 @@ class TenantLLMService:
         model_ids: Sequence[str],
         retained_model_ids: set[str] | frozenset[str],
     ) -> None:
+        del billing_scope_id
         new_direct_model_ids = [
             model_id
             for model_id in model_ids
@@ -1212,32 +1032,17 @@ class TenantLLMService:
         if not new_direct_model_ids:
             return
 
-        if not config_settings.AGENTFLOW_CONTROL_DATABASE_URL:
-            if config_settings.local_development_features_enabled() and all(
-                (spec := get_model_spec(model_id)) is not None and spec.cost_per_1k_tokens is not None
-                for model_id in new_direct_model_ids
-            ):
-                return
-            raise ValueError(f"Unavailable BYO model id: {new_direct_model_ids[0]!r}")
-
-        try:
-            rate_card = await get_effective_rate_card(
-                provider=provider,
-                billing_scope_id=billing_scope_id,
-                effective_at=datetime.now(UTC),
-            )
-        except ProviderRateCardStoreError:
-            rate_card = None
-        unavailable = next(
-            (
-                model_id
-                for model_id in new_direct_model_ids
-                if rate_card is None or not self._rate_card_covers_model_operation(rate_card, model_id)
-            ),
-            None,
-        )
-        if unavailable is not None:
-            raise ValueError(f"Unavailable BYO model id: {unavailable!r}")
+        for model_id in new_direct_model_ids:
+            try:
+                card = code_catalog_rate_card(
+                    model=model_id,
+                    provider=provider,
+                    operation=_RATE_CARD_OPERATION_BY_MODEL_CATEGORY[get_model_category(model_id)],
+                )
+                if not self._rate_card_covers_model_operation(card, model_id):
+                    raise ValueError(f"Unavailable BYO model id: {model_id!r}")
+            except ProviderRateCardPricingError as exc:
+                raise ValueError(f"Unavailable BYO model id: {model_id!r}") from exc
 
     @staticmethod
     def _key_metadata(api_key: str) -> tuple[str, str]:
@@ -1245,31 +1050,10 @@ class TenantLLMService:
         return stripped[-4:] if len(stripped) >= 4 else stripped, credential_fingerprint(stripped)
 
     @staticmethod
-    def pricing_authorization_for_configuration(config: Any) -> ProviderPricingAuthorization:
-        authorization = getattr(config, "pricing_authorization", None)
-        if authorization not in {"standard_list", "scope_bound"}:
-            raise RuntimeError("Stored LLM configuration has an invalid pricing authorization.")
-        return cast(ProviderPricingAuthorization, authorization)
-
-    @classmethod
-    def _configuration_pricing_authorization(
-        cls,
-        existing: Any | None,
-        requested: ProviderPricingAuthorization | None,
-    ) -> ProviderPricingAuthorization:
-        if existing is None:
-            if requested not in {"standard_list", "scope_bound"}:
-                raise ValueError("New provider configurations require standard_list or scope_bound pricing.")
-            return requested
-        stored = getattr(existing, "pricing_authorization", None)
-        if stored == "unconfigured":
-            if requested not in {"standard_list", "scope_bound"}:
-                raise ValueError("Existing provider configuration requires standard_list or scope_bound pricing.")
-            return requested
-        stored = cls.pricing_authorization_for_configuration(existing)
-        if requested is not None and requested != stored:
-            raise ValueError("A provider configuration's pricing authorization cannot be changed.")
-        return stored
+    def pricing_authorization_for_configuration(_config: Any) -> ProviderPricingAuthorization:
+        # Legacy scope_bound/unconfigured values are retained as historical data,
+        # but no longer authorize a different pricing source for future attempts.
+        return "standard_list"
 
     @staticmethod
     async def _register_byo_billing_scope(
@@ -2446,7 +2230,7 @@ class TenantLLMService:
                     if api_key
                     else {"auth_mode": "provider_default_chain"},
                 )
-                pricing_authorization = config_settings.platform_provider_pricing_authorization(provider)
+                pricing_authorization = "standard_list"
             if provider == OPENROUTER_PROVIDER_ID:
                 params = openrouter_litellm_params(api_key)
             else:
@@ -2507,7 +2291,7 @@ class TenantLLMService:
             identity,
             provider=provider,
             scope_kind="platform",
-            pricing_authorization=config_settings.platform_provider_pricing_authorization(provider),
+            pricing_authorization="standard_list",
         )
 
     @staticmethod
@@ -2572,7 +2356,6 @@ class TenantLLMService:
         user_id: str,
         model_preferences: dict | None = None,
         allowed_models: list[str] | None = None,
-        pricing_authorization: ProviderPricingAuthorization | None = None,
     ) -> LLMConfigurationModel:
         """
         Save or update tenant API key configuration.
@@ -2612,10 +2395,7 @@ class TenantLLMService:
             configuration_id = (
                 str(cast(Any, existing).uuid) if existing is not None else cast(str, new_configuration_id)
             )
-            effective_pricing_authorization = self._configuration_pricing_authorization(
-                existing,
-                pricing_authorization,
-            )
+            effective_pricing_authorization = "standard_list"
             normalized_allowed = (
                 list(cast(Any, existing).allowed_models or [])
                 if existing is not None and allowed_models is None
@@ -2701,10 +2481,7 @@ class TenantLLMService:
                     )
                 )
                 existing = result.scalar_one()
-                retry_pricing_authorization = self._configuration_pricing_authorization(
-                    existing,
-                    pricing_authorization,
-                )
+                retry_pricing_authorization = "standard_list"
                 await self._register_byo_billing_scope(
                     tenant_id=tenant_id,
                     configuration_id=str(cast(Any, existing).uuid),
@@ -2767,7 +2544,6 @@ class TenantLLMService:
         aws_session_token: str | None = None,
         model_preferences: dict | None = None,
         allowed_models: list[str] | None = None,
-        pricing_authorization: ProviderPricingAuthorization | None = None,
     ) -> LLMConfigurationModel:
         validated_auth_mode = validate_bedrock_auth_mode(auth_mode, default_api_key=True)
         validated_region = validate_bedrock_region(aws_region)
@@ -2832,10 +2608,7 @@ class TenantLLMService:
             configuration_id = (
                 str(cast(Any, existing).uuid) if existing is not None else cast(str, new_configuration_id)
             )
-            effective_pricing_authorization = self._configuration_pricing_authorization(
-                existing,
-                pricing_authorization,
-            )
+            effective_pricing_authorization = "standard_list"
             normalized_allowed = (
                 list(cast(Any, existing).allowed_models or [])
                 if existing is not None and allowed_models is None

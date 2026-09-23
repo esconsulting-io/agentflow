@@ -11,12 +11,12 @@ import uuid
 
 import httpx
 
+from framework.billing.code_pricing import code_catalog_rate_card
 from framework.billing.execution_charges import ExecutionCharge, as_estimated_ceiling
 from framework.billing.provider_dispatch_attempt import cancel_provider_dispatch_attempt
 from framework.billing.provider_rate_cards import (
     ProviderRateCard,
     ProviderRateCardStoreError,
-    get_effective_rate_card,
     price_provider_rate_card,
 )
 from framework.context.tool_context import get_tenant_id
@@ -114,11 +114,7 @@ async def resolve_xai_tts_execution_plan(tenant_id: str | None) -> XAITTSExecuti
     effective_at = datetime.now(timezone.utc)
     try:
         installation_id = configured_installation_id()
-        rate_card = await get_effective_rate_card(
-            provider="xai",
-            billing_scope_id=credentials.billing_scope_id,
-            effective_at=effective_at,
-        )
+        rate_card = code_catalog_rate_card(model=XAI_TTS_MODEL, provider="xai", operation=XAI_TTS_OPERATION)
     except (ControlDatabaseError, ProviderRateCardStoreError, RuntimeError, ValueError) as exc:
         logger.error(
             "Authoritative xAI TTS pricing could not be captured",

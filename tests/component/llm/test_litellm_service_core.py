@@ -81,7 +81,7 @@ def _successful_usage_accounting(total: str = "0") -> dict[str, object]:
 
 def _local_charge_plan(model: str):
     from framework.billing.provider_receipts import provider_for_model, requires_exact_provider_cost_receipt
-    from framework.llm.litellm_service import ProviderChargePlan, _local_development_rate_card
+    from framework.llm.litellm_service import ProviderChargePlan, _code_catalog_rate_card
 
     effective_at = datetime(2026, 8, 22, tzinfo=timezone.utc)
     provider = provider_for_model(model) or model.split("/", 1)[0]
@@ -96,11 +96,10 @@ def _local_charge_plan(model: str):
         rate_card=(
             None
             if requires_exact_provider_cost_receipt(model)
-            else _local_development_rate_card(
+            else _code_catalog_rate_card(
                 model=model,
                 provider=provider,
                 operation="chat_completion",
-                effective_at=effective_at,
             )
         ),
     )
@@ -2164,8 +2163,8 @@ async def test_non_stream_completion_enqueues_usage_event(service):
                 new=AsyncMock(return_value=_BudgetReservationBundle()),
             ),
             patch(
-                "framework.llm.litellm_service.get_effective_rate_card",
-                new=AsyncMock(return_value=_local_charge_plan("openai/gpt-5.4").rate_card),
+                "framework.llm.litellm_service._code_catalog_rate_card",
+                new=MagicMock(return_value=_local_charge_plan("openai/gpt-5.4").rate_card),
             ),
             patch("framework.llm.litellm_service._prepare_provider_budget_attempt", new=AsyncMock(return_value=None)),
             patch("framework.llm.litellm_service.enqueue_outbox", new=AsyncMock()) as enqueue,

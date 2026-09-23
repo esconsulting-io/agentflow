@@ -741,36 +741,6 @@ class TestReadinessGatedOnAppInit:
         assert json.loads(resp.body) == {"ready": False, "reason": "pending migrations"}
 
     @pytest.mark.asyncio
-    async def test_configured_catalog_database_without_usable_snapshot_is_not_ready(self, monkeypatch):
-        from app.asgi import app, readiness_check
-        from framework.llm import model_catalog, model_catalog_store
-
-        async def db_ok():
-            return True
-
-        async def migrations_current():
-            return True
-
-        service = SimpleNamespace(
-            status=lambda: {
-                "catalog_ready": False,
-                "snapshot_active": False,
-                "snapshot_id": None,
-            }
-        )
-        monkeypatch.setattr("framework.database.connection.health_check_database", db_ok)
-        monkeypatch.setattr("framework.database.connection.check_migrations_current", migrations_current)
-        monkeypatch.setattr(model_catalog_store, "database_catalog_persistence_configured", lambda: True)
-        monkeypatch.setattr(model_catalog_store, "load_model_catalog_head", AsyncMock(return_value=None))
-        monkeypatch.setattr(model_catalog, "get_model_catalog_service", lambda: service)
-        monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
-
-        resp = await readiness_check()
-
-        assert resp.status_code == 503
-        assert json.loads(resp.body) == {"ready": False, "reason": "model catalog unavailable"}
-
-    @pytest.mark.asyncio
     async def test_configured_control_database_down_is_not_ready_even_with_local_catalog(self, monkeypatch):
         from app.asgi import app, readiness_check
         from framework.llm import model_catalog, model_catalog_store
@@ -791,7 +761,7 @@ class TestReadinessGatedOnAppInit:
         monkeypatch.setattr("framework.database.connection.health_check_database", healthy)
         monkeypatch.setattr("framework.database.connection.check_migrations_current", healthy)
         monkeypatch.setattr("framework.control_database.health_check_control_database", control_database_down)
-        monkeypatch.setattr(model_catalog_store, "database_catalog_persistence_configured", lambda: True)
+        monkeypatch.setattr("framework.control_database.control_database_configured", lambda: True)
         monkeypatch.setattr(
             model_catalog_store,
             "load_model_catalog_head",
@@ -804,42 +774,6 @@ class TestReadinessGatedOnAppInit:
 
         assert resp.status_code == 503
         assert json.loads(resp.body) == {"ready": False, "reason": "control database unavailable"}
-
-    @pytest.mark.asyncio
-    async def test_configured_catalog_database_with_degraded_validated_lkg_is_not_ready(self, monkeypatch):
-        from app.asgi import app, readiness_check
-        from framework.llm import model_catalog, model_catalog_store
-
-        async def db_ok():
-            return True
-
-        async def migrations_current():
-            return True
-
-        service = SimpleNamespace(
-            status=lambda: {
-                "catalog_ready": True,
-                "snapshot_active": True,
-                "snapshot_id": "catalog:validated-local-lkg",
-                "snapshot_stale": True,
-                "database_revision": 1,
-            }
-        )
-        monkeypatch.setattr("framework.database.connection.health_check_database", db_ok)
-        monkeypatch.setattr("framework.database.connection.check_migrations_current", migrations_current)
-        monkeypatch.setattr(model_catalog_store, "database_catalog_persistence_configured", lambda: True)
-        monkeypatch.setattr(
-            model_catalog_store,
-            "load_model_catalog_head",
-            AsyncMock(return_value=SimpleNamespace(snapshot_id="catalog:validated-local-lkg", revision=1)),
-        )
-        monkeypatch.setattr(model_catalog, "get_model_catalog_service", lambda: service)
-        monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
-
-        resp = await readiness_check()
-
-        assert resp.status_code == 503
-        assert json.loads(resp.body) == {"ready": False, "reason": "model catalog unavailable"}
 
     @pytest.mark.asyncio
     async def test_configured_catalog_database_with_fresh_validated_snapshot_is_ready(self, monkeypatch):
@@ -861,7 +795,7 @@ class TestReadinessGatedOnAppInit:
         monkeypatch.setattr("framework.database.connection.health_check_database", healthy)
         monkeypatch.setattr("framework.database.connection.check_migrations_current", healthy)
         monkeypatch.setattr("framework.control_database.health_check_control_database", healthy)
-        monkeypatch.setattr(model_catalog_store, "database_catalog_persistence_configured", lambda: True)
+        monkeypatch.setattr("framework.control_database.control_database_configured", lambda: True)
         monkeypatch.setattr(
             model_catalog_store,
             "load_model_catalog_head",
@@ -874,71 +808,3 @@ class TestReadinessGatedOnAppInit:
 
         assert resp.status_code == 200
         assert json.loads(resp.body) == {"ready": True}
-
-    @pytest.mark.asyncio
-    async def test_configured_catalog_database_with_lagging_replica_is_not_ready(self, monkeypatch):
-        from app.asgi import app, readiness_check
-        from framework.llm import model_catalog, model_catalog_store
-
-        async def healthy() -> bool:
-            return True
-
-        service = SimpleNamespace(
-            status=lambda: {
-                "catalog_ready": True,
-                "snapshot_active": True,
-                "snapshot_id": "catalog:replica-old",
-                "snapshot_stale": False,
-                "database_revision": 6,
-            }
-        )
-        monkeypatch.setattr("framework.database.connection.health_check_database", healthy)
-        monkeypatch.setattr("framework.database.connection.check_migrations_current", healthy)
-        monkeypatch.setattr("framework.control_database.health_check_control_database", healthy)
-        monkeypatch.setattr(model_catalog_store, "database_catalog_persistence_configured", lambda: True)
-        monkeypatch.setattr(
-            model_catalog_store,
-            "load_model_catalog_head",
-            AsyncMock(return_value=SimpleNamespace(snapshot_id="catalog:database-new", revision=7)),
-        )
-        monkeypatch.setattr(model_catalog, "get_model_catalog_service", lambda: service)
-        monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
-
-        resp = await readiness_check()
-
-        assert resp.status_code == 503
-        assert json.loads(resp.body) == {"ready": False, "reason": "model catalog unavailable"}
-
-    @pytest.mark.asyncio
-    async def test_configured_catalog_database_head_read_failure_is_not_ready(self, monkeypatch):
-        from app.asgi import app, readiness_check
-        from framework.llm import model_catalog, model_catalog_store
-
-        async def healthy() -> bool:
-            return True
-
-        service = SimpleNamespace(
-            status=lambda: {
-                "catalog_ready": True,
-                "snapshot_active": True,
-                "snapshot_stale": False,
-                "snapshot_id": "catalog:local",
-                "database_revision": 7,
-            }
-        )
-        monkeypatch.setattr("framework.database.connection.health_check_database", healthy)
-        monkeypatch.setattr("framework.database.connection.check_migrations_current", healthy)
-        monkeypatch.setattr("framework.control_database.health_check_control_database", healthy)
-        monkeypatch.setattr(model_catalog_store, "database_catalog_persistence_configured", lambda: True)
-        monkeypatch.setattr(
-            model_catalog_store,
-            "load_model_catalog_head",
-            AsyncMock(side_effect=model_catalog_store.ModelCatalogStoreError("head unavailable")),
-        )
-        monkeypatch.setattr(model_catalog, "get_model_catalog_service", lambda: service)
-        monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
-
-        resp = await readiness_check()
-
-        assert resp.status_code == 503
-        assert json.loads(resp.body) == {"ready": False, "reason": "model catalog unavailable"}

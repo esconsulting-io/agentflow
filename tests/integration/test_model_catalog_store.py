@@ -24,7 +24,6 @@ from framework.billing.provider_rate_cards import (
     ProviderBillingScope,
     ProviderRateCard,
     ProviderRateEntry,
-    get_effective_rate_card,
     register_provider_billing_scope,
 )
 from framework.database.tenant_provisioning import TenantProvisioner
@@ -104,33 +103,6 @@ async def _migrate_catalog_database(database_url: str, *, extension_modules: str
     )
     stdout, stderr = await process.communicate()
     assert process.returncode == 0, (stdout + stderr).decode(errors="replace")
-
-
-async def _run_rollback_command(
-    database_url: str,
-    *,
-    target_snapshot_id: str,
-    expected_revision: int,
-) -> tuple[int, str, str]:
-    root = Path(__file__).parents[2]
-    env = os.environ.copy()
-    env["AGENTFLOW_CONTROL_DATABASE_URL"] = database_url
-    env["AGENTFLOW_INSTALLATION_ID"] = TEST_INSTALLATION_ID
-    env["PYTHON_DOTENV_DISABLED"] = "1"
-    process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        str(root / "scripts" / "rollback_model_catalog.py"),
-        "--target-snapshot-id",
-        target_snapshot_id,
-        "--expected-head-revision",
-        str(expected_revision),
-        cwd=root,
-        env=env,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    stdout, stderr = await process.communicate()
-    return process.returncode or 0, stdout.decode(), stderr.decode()
 
 
 def _run_catalog_migration(database_url: str, target: str, *, downgrade: bool = False) -> None:
@@ -257,7 +229,7 @@ async def test_transactional_head_cas_and_restart_safe_rollback(monkeypatch: pyt
     ),
     ids=("canonical-model", "extension-model"),
 )
-async def test_control_migration_republishes_standard_list_rates_from_a_preexisting_catalog_head(
+async def test_control_migration_retains_snapshot_without_republishing_prices(
     monkeypatch: pytest.MonkeyPatch,
     model_id: str,
     spec: ModelSpec,
@@ -288,8 +260,9 @@ async def test_control_migration_republishes_standard_list_rates_from_a_preexist
         monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", database_url)
         monkeypatch.setattr(config_settings, "AGENTFLOW_INSTALLATION_ID", TEST_INSTALLATION_ID)
         await model_catalog_store.close_model_catalog_store()
+        original_payload = _catalog_snapshot_to_payload(snapshot)
         committed = await model_catalog_store.commit_model_catalog_snapshot(
-            _catalog_snapshot_to_payload(snapshot),
+            original_payload,
             expected_revision=0,
         )
         assert committed is not None and committed.committed is True
@@ -303,15 +276,9 @@ async def test_control_migration_republishes_standard_list_rates_from_a_preexist
             pricing_authorization="standard_list",
         )
         await register_provider_billing_scope(scope)
-        restored = await get_effective_rate_card(
-            provider=provider,
-            billing_scope_id=scope.billing_scope_id,
-            effective_at=datetime.now(timezone.utc),
-        )
-
-        assert restored is not None
-        assert restored.provider == provider
-        assert model_id in restored.models_for_operation("chat_completion")
+        retained = await model_catalog_store.load_model_catalog_state()
+        assert retained is not None
+        assert retained.payload == original_payload
 
         await _migrate_catalog_database(database_url, extension_modules=extension_modules)
         engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
@@ -326,11 +293,11 @@ async def test_control_migration_republishes_standard_list_rates_from_a_preexist
                 )
         finally:
             engine.dispose()
-        assert global_provider_cards == 1
+        assert global_provider_cards == 0
 
 
 @pytest.mark.asyncio
-async def test_failed_or_losing_catalog_publication_cannot_change_independent_effective_rate_card(
+async def test_failed_or_losing_historical_catalog_publication_is_atomic(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(config_settings, "MODEL_CATALOG_REFRESH_INTERVAL_SECONDS", 10**9)
@@ -401,24 +368,10 @@ async def test_failed_or_losing_catalog_publication_cannot_change_independent_ef
         )
         assert failed is None
 
-        selected_before_rollback = await get_effective_rate_card(
-            provider="openai",
-            billing_scope_id=scope.billing_scope_id,
-            effective_at=datetime(2026, 8, 31, tzinfo=timezone.utc),
-        )
-        assert selected_before_rollback == winner_card
-
         rollback = await model_catalog_store.rollback_model_catalog_head(expected_revision=2)
         assert rollback is not None and rollback.committed is True
-        selected_after_rollback = await get_effective_rate_card(
-            provider="openai",
-            billing_scope_id=scope.billing_scope_id,
-            effective_at=datetime(2026, 8, 31, tzinfo=timezone.utc),
-        )
-        # Catalog inventory rollback is not a pricing rollback. The last
-        # durably published provider rate schedule remains effective because
-        # pricing provenance and lifecycle are independent from inventory.
-        assert selected_after_rollback == winner_card
+        # Historical transactional persistence remains testable, but runtime
+        # prices no longer select any of these stored cards.
 
         engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
         try:
@@ -543,7 +496,7 @@ async def test_control_database_is_fenced_to_one_installation(monkeypatch: pytes
 
 
 @pytest.mark.asyncio
-async def test_lifespan_serves_static_catalog_for_unmigrated_store_then_validated_local_lkg(
+async def test_lifespan_ignores_unmigrated_store_and_local_snapshot(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -582,63 +535,12 @@ async def test_lifespan_serves_static_catalog_for_unmigrated_store_then_validate
 
         try:
             await lifespan_module._initialize_model_catalog_readiness()
-            assert service.active_snapshot_id == snapshot.snapshot_id
+            assert service.active_snapshot_id is None
             assert get_agentflow_model_catalog_ids()
-            assert service.status()["snapshot_stale"] is True
+            assert service.status()["snapshot_stale"] is False
             assert service.status()["persisted_snapshot_path"] == str(snapshot_path)
         finally:
             service.clear()
-
-
-@pytest.mark.asyncio
-async def test_operator_rollback_command_validates_target_and_rejects_cas_loser(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async with _disposable_catalog_database() as database_url:
-        await _migrate_catalog_database(database_url)
-        monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", database_url)
-        monkeypatch.setattr(config_settings, "AGENTFLOW_INSTALLATION_ID", TEST_INSTALLATION_ID)
-        await model_catalog_store.close_model_catalog_store()
-
-        first = await model_catalog_store.commit_model_catalog_snapshot(_snapshot_payload(1), expected_revision=0)
-        second = await model_catalog_store.commit_model_catalog_snapshot(_snapshot_payload(2), expected_revision=1)
-        assert first is not None and first.committed
-        assert second is not None and second.committed
-
-        invalid_code, _invalid_stdout, invalid_stderr = await _run_rollback_command(
-            database_url,
-            target_snapshot_id="catalog-snapshot-not-a-candidate",
-            expected_revision=2,
-        )
-        assert invalid_code == 2
-        assert json.loads(invalid_stderr)["status"] == "rejected"
-        unchanged = await model_catalog_store.load_model_catalog_state()
-        assert unchanged is not None and unchanged.revision == 2
-
-        success_code, success_stdout, success_stderr = await _run_rollback_command(
-            database_url,
-            target_snapshot_id="catalog-snapshot-0001",
-            expected_revision=2,
-        )
-        assert success_code == 0
-        assert success_stderr == ""
-        assert json.loads(success_stdout) == {
-            "previous_snapshot_id": "catalog-snapshot-0002",
-            "revision": 3,
-            "snapshot_id": "catalog-snapshot-0001",
-            "status": "rolled_back",
-        }
-
-        loser_code, _loser_stdout, loser_stderr = await _run_rollback_command(
-            database_url,
-            target_snapshot_id="catalog-snapshot-0002",
-            expected_revision=2,
-        )
-        assert loser_code == 3
-        assert json.loads(loser_stderr)["status"] == "cas_lost"
-        winner = await model_catalog_store.load_model_catalog_state()
-        assert winner is not None and winner.revision == 3
-        assert winner.payload == _snapshot_payload(1)
 
 
 @pytest.mark.asyncio

@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from config import settings as config_settings
 from framework.billing.model_spec_pricing import model_spec_rate_card_entries
 from framework.billing.provider_rate_cards import ProviderRateCard
 from framework.extensions.contributions import (
@@ -92,12 +91,11 @@ def select_extension_model_pricing_authority(
         return None
     if effective_at.tzinfo is None or effective_at.utcoffset() is None:
         raise ValueError("extension pricing authority effective_at must be timezone-aware")
-    mode = config_settings.AGENTFLOW_BEDROCK_EXTENSION_PRICING_MODE
-    if mode == "extension_primary" and provenance.effective_at > effective_at:
+    if provenance.effective_at > effective_at:
         raise ExtensionModelPricingNotEffectiveError(model_id)
     return ExtensionModelPricingAuthority(
         provenance=provenance,
-        authority="extension_model_spec" if mode == "extension_primary" else "provider_rate_card",
+        authority="extension_model_spec",
     )
 
 

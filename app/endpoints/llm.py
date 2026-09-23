@@ -880,10 +880,7 @@ class SaveLLMConfigRequest(BaseModel):
     aws_session_token: str | None = Field(None, description="Optional AWS session token for Bedrock")
     model_preferences: dict | None = Field(None, description="Model preferences for LLM providers")
     allowed_models: list[str] | None = Field(None, description="Provider models allowed for this BYO key")
-    pricing_authorization: Literal["standard_list", "scope_bound"] | None = Field(
-        None,
-        description="Published provider list pricing or an imported account-specific rate card",
-    )
+    pricing_authorization: Literal["standard_list"] | None = None
 
 
 class LLMConfigResponse(BaseModel):
@@ -897,7 +894,7 @@ class LLMConfigResponse(BaseModel):
     allowed_models: list[str]
     key_last_four: str | None = None
     billing_scope_id: str
-    pricing_authorization: Literal["unconfigured", "standard_list", "scope_bound"]
+    pricing_authorization: Literal["standard_list"] = "standard_list"
     auth_mode: str | None = None
     aws_region: str | None = None
     is_active: bool
@@ -1120,9 +1117,6 @@ def _api_key_provider_options() -> list[APIKeyProviderOption]:
 
 def _configuration_response(config: Any, *, tenant_id: str) -> LLMConfigResponse:
     provider = str(config.provider).strip().lower()
-    pricing_authorization = getattr(config, "pricing_authorization", None)
-    if pricing_authorization not in {"unconfigured", "standard_list", "scope_bound"}:
-        raise ValueError("Stored LLM configuration has an invalid pricing authorization.")
     model_preferences = getattr(config, "model_preferences", None)
     auth_mode: str | None = None
     aws_region: str | None = None
@@ -1147,7 +1141,6 @@ def _configuration_response(config: Any, *, tenant_id: str) -> LLMConfigResponse
             configuration_id=str(config.uuid),
             provider=provider,
         ),
-        pricing_authorization=pricing_authorization,
         auth_mode=auth_mode,
         aws_region=aws_region,
         is_active=config.is_active,
@@ -1580,7 +1573,6 @@ async def save_llm_configuration(
                 user_id=current_user.user_id,
                 model_preferences=request.model_preferences,
                 allowed_models=request.allowed_models,
-                pricing_authorization=request.pricing_authorization,
             )
         elif request_provider == BEDROCK_PROVIDER_ID and existing:
             config = await tenant_service.update_model_preferences(
@@ -1599,7 +1591,6 @@ async def save_llm_configuration(
                 user_id=current_user.user_id,
                 model_preferences=request.model_preferences,
                 allowed_models=request.allowed_models,
-                pricing_authorization=request.pricing_authorization,
             )
         elif existing:
             # Update model preferences only (no API key change)

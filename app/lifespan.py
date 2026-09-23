@@ -74,7 +74,7 @@ def _validate_control_database_configured() -> None:
         return
     raise RuntimeError(
         "AGENTFLOW_CONTROL_DATABASE_URL is required outside local development so every "
-        "AgentFlow deployment has durable model-catalog and AgentFlow execution spend state"
+        "AgentFlow deployment has durable installation and provider billing identity state"
     )
 
 
@@ -98,103 +98,11 @@ def _enable_llmobs() -> None:
 
 
 async def _initialize_model_catalog_readiness() -> None:
-    """Load a usable catalog before a configured global store can serve traffic."""
-    from framework.llm.model_catalog import get_model_catalog_service
-    from framework.llm.model_catalog_store import database_catalog_persistence_configured
-    from framework.llm.model_registry import is_model_catalog_ready, set_model_catalog_ready
+    """Validate code-owned candidates without a pricing store or network refresh."""
+    from framework.llm.model_registry import is_model_catalog_ready
 
-    service = get_model_catalog_service()
-
-    def active_snapshot_id() -> str | None:
-        value = service.active_snapshot_id
-        return value if isinstance(value, str) and value else None
-
-    async def bootstrap_catalog() -> None:
-        try:
-            await service.refresh()
-        except Exception:  # noqa: BLE001 - the code-owned catalog is the startup fallback
-            if not is_model_catalog_ready():
-                raise
-            logger.warning(
-                "Dynamic model catalog refresh failed; serving the static code-owned catalog",
-                event="model_catalog.startup_static_fallback",
-                exc_info=True,
-            )
-            return
-        if active_snapshot_id() is None:
-            if not is_model_catalog_ready():
-                raise RuntimeError("Initial model catalog refresh completed without activating a validated snapshot")
-            logger.warning(
-                "Dynamic model catalog refresh produced no active snapshot; serving the static code-owned catalog",
-                event="model_catalog.startup_static_fallback",
-            )
-
-    set_model_catalog_ready(False)
-    try:
-        loaded = await service.load_persisted_snapshot_from_database()
-    except Exception as exc:  # noqa: BLE001 - startup must classify every store failure
-        if active_snapshot_id() is not None:
-            set_model_catalog_ready(True)
-            logger.warning(
-                "Configured model catalog database could not be loaded; serving the active validated snapshot",
-                event="model_catalog.startup_degraded",
-                data={"active_snapshot_id": active_snapshot_id()},
-                exc_info=True,
-            )
-            return
-        if service.load_persisted_snapshot() and active_snapshot_id() is not None:
-            logger.warning(
-                "Configured model catalog database could not be loaded; serving a validated local snapshot",
-                event="model_catalog.startup_degraded",
-                data={"active_snapshot_id": active_snapshot_id()},
-                exc_info=True,
-            )
-            return
-        if database_catalog_persistence_configured():
-            from framework.control_database import health_check_control_database
-
-            if await health_check_control_database():
-                await bootstrap_catalog()
-                return
-            if not is_model_catalog_ready():
-                raise RuntimeError(
-                    "Configured model catalog database is unavailable and no validated catalog snapshot can be served"
-                ) from exc
-            logger.warning(
-                "Configured model catalog database is unavailable; serving the static code-owned catalog",
-                event="model_catalog.startup_static_fallback",
-                exc_info=True,
-            )
-            return
-        logger.warning(
-            "Persisted model catalog snapshot load failed unexpectedly; serving static candidates until refresh",
-            event="model_catalog.snapshot_load_unexpected_error",
-            exc_info=True,
-        )
-        return
-
-    if loaded and active_snapshot_id() is not None:
-        return
-    database_configured = database_catalog_persistence_configured()
-    if active_snapshot_id() is not None:
-        set_model_catalog_ready(True)
-        if database_configured:
-            logger.warning(
-                "Configured model catalog database has no usable head; serving the active validated snapshot",
-                event="model_catalog.startup_degraded",
-                data={"active_snapshot_id": active_snapshot_id()},
-            )
-        return
-    if not database_configured:
-        return
-    if service.load_persisted_snapshot() and active_snapshot_id() is not None:
-        logger.warning(
-            "Configured model catalog database has no usable head; serving a validated local snapshot",
-            event="model_catalog.startup_degraded",
-            data={"active_snapshot_id": active_snapshot_id()},
-        )
-        return
-    await bootstrap_catalog()
+    if not is_model_catalog_ready():
+        raise RuntimeError("Code-owned model catalog is unavailable")
 
 
 @asynccontextmanager
@@ -216,8 +124,7 @@ async def lifespan(app: FastAPI):
     _report_budget_enforcement_unconfigured()
     _enable_llmobs()
 
-    # Persisted snapshots may contain extension-contributed model facts. Load
-    # configured extension registrations before validating or restoring them;
+    # Load extension-contributed code prices before validating the catalog;
     # Application.startup repeats this idempotently for non-ASGI callers.
     from framework.extensions import load_configured_extensions
 
@@ -269,42 +176,6 @@ async def lifespan(app: FastAPI):
         await _initialize_worker_tenant_names()
 
     app.state.worker_tasks = []
-
-    # The catalog was loaded before application initialization so a configured
-    # but unusable global store cannot expose a healthy HTTP surface.
-    from config.settings import MODEL_CATALOG_AUTO_REFRESH
-    from framework.llm.model_catalog_store import database_catalog_persistence_configured
-    from framework.llm.model_registry import set_initial_catalog_refresh_complete, set_model_catalog_ready
-
-    if MODEL_CATALOG_AUTO_REFRESH:
-        from framework.llm.model_catalog import get_model_catalog_service
-
-        set_model_catalog_ready(False)
-        set_initial_catalog_refresh_complete(False)
-        try:
-            get_model_catalog_service().load_persisted_snapshot()
-        except Exception:  # noqa: BLE001
-            logger.warning(
-                "Persisted model catalog snapshot load failed unexpectedly; serving static candidates until refresh",
-                event="model_catalog.snapshot_load_unexpected_error",
-                exc_info=True,
-            )
-        app.state.worker_tasks.append(asyncio.create_task(_run_model_catalog_refresh()))
-        logger.info("Model catalog refresh task started")
-    else:
-        from framework.llm.model_catalog import get_model_catalog_service
-
-        catalog_ready = get_model_catalog_service().active_snapshot_id is not None
-        set_model_catalog_ready(catalog_ready)
-        set_initial_catalog_refresh_complete(True)
-        if catalog_ready:
-            logger.info("Model catalog auto-refresh disabled; serving the restored validated snapshot")
-        else:
-            logger.info("Model catalog auto-refresh disabled; serving static code-owned candidates")
-
-    if database_catalog_persistence_configured():
-        app.state.worker_tasks.append(asyncio.create_task(_run_model_catalog_replica_sync()))
-        logger.info("Model catalog replica synchronization task started")
 
     if worker_mode in ("both", "worker"):
         app.state.worker_tasks.append(asyncio.create_task(_run_worker_tenant_discovery()))
@@ -739,62 +610,6 @@ async def _run_batch_worker() -> None:
             await asyncio.gather(
                 *(worker.shutdown_background_tasks() for worker in workers.values()),
                 return_exceptions=True,
-            )
-
-
-async def _run_model_catalog_refresh() -> None:
-    """Periodically refresh the model-catalog overlay and live availability.
-
-    A failed refresh retains the previous snapshot for diagnostics but gates
-    catalog endpoints until LiteLLM is verified again; it must never kill the
-    loop. Expected refresh failures are logged and metered inside ``refresh()``;
-    anything else logs with traceback and emits a metric. The next interval
-    retries. Each pass then alerts if the active snapshot has aged past its
-    refresh budget, which pages operators without denying any model.
-    """
-    from config.settings import MODEL_CATALOG_REFRESH_INTERVAL_SECONDS
-    from framework.llm.model_catalog import ModelCatalogRefreshError, get_model_catalog_service
-    from framework.llm.model_registry import set_initial_catalog_refresh_complete
-    from framework.observability.metrics import safe_increment
-
-    service = get_model_catalog_service()
-    first_refresh = True
-    while True:
-        try:
-            await service.refresh()
-        except asyncio.CancelledError:
-            raise
-        except ModelCatalogRefreshError:
-            # Already logged and metered inside refresh(); the next interval retries.
-            pass
-        except Exception:
-            logger.error("Model catalog refresh failed unexpectedly; retaining the committed catalog", exc_info=True)
-            safe_increment("model_catalog.refresh_loop_error")
-        finally:
-            if first_refresh:
-                set_initial_catalog_refresh_complete(True)
-                first_refresh = False
-        service.check_snapshot_age()
-        await asyncio.sleep(MODEL_CATALOG_REFRESH_INTERVAL_SECONDS)
-
-
-async def _run_model_catalog_replica_sync() -> None:
-    """Bound cross-replica catalog drift by polling the dedicated shared store."""
-    from config.settings import MODEL_CATALOG_REPLICA_SYNC_INTERVAL_SECONDS
-    from framework.llm.model_catalog import get_model_catalog_service
-
-    service = get_model_catalog_service()
-    while True:
-        try:
-            await asyncio.sleep(MODEL_CATALOG_REPLICA_SYNC_INTERVAL_SECONDS)
-            await service.load_persisted_snapshot_from_database()
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.warning(
-                "Model catalog replica synchronization failed; the next interval will retry",
-                event="model_catalog.replica_sync_failed",
-                exc_info=True,
             )
 
 

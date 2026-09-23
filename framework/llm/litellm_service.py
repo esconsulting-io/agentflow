@@ -94,11 +94,8 @@ from framework.billing.bedrock_billing_dimensions import (
     bedrock_billing_dimensions,
     bedrock_pricing_model_id,
 )
-from framework.billing.bedrock_price_list import (
-    AWS_BEDROCK_RATE_CARD_SOURCE,
-    is_exact_bedrock_source_version,
-)
 from framework.billing.budget_reservation_release import BUDGET_RESERVATION_METADATA_KEY
+from framework.billing.code_pricing import code_catalog_rate_card
 from framework.billing.execution_charges import (
     BillableLineItem,
     ExecutionCharge,
@@ -113,7 +110,6 @@ from framework.billing.extension_model_pricing_authority import (
     select_extension_model_pricing_authority,
 )
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
-from framework.billing.model_spec_pricing import model_spec_rate_card_entries
 from framework.billing.openrouter_exact_receipt_adapter import install_openrouter_exact_receipt_adapter
 from framework.billing.pricing import (
     CacheBucket,
@@ -134,9 +130,7 @@ from framework.billing.provider_rate_cards import (
     ProviderRateCardMissingEntryError,
     ProviderRateCardModelResolutionError,
     ProviderRateCardPricingError,
-    ProviderRateEntry,
     canonical_provider_rate_card_model_id,
-    get_effective_rate_card,
     price_provider_rate_card,
 )
 from framework.billing.provider_receipts import (
@@ -191,9 +185,6 @@ from framework.llm.model_registry import (
     encode_openrouter_reasoning,
     encode_openrouter_reasoning_visibility,
     get_canonical_model_id,
-    get_code_catalog_digest,
-    get_code_catalog_metadata,
-    get_code_model_spec,
     get_model_context_window,
     get_model_provider,
     get_model_spec,
@@ -208,7 +199,6 @@ from framework.llm.retry_manager import RetryManager
 from framework.llm.service_tier import service_tier_for_model
 from framework.llm.usage_helpers import (
     embedding_input_pricing,
-    rerank_input_pricing,
     usage_details,
     usage_field,
     usage_int,
@@ -1751,54 +1741,6 @@ def require_provider_execution_accounting(*, enabled: bool, tenant_id: str | Non
         raise LLMUsageAccountingError("Paid provider execution requires a tenant_id outside local development")
 
 
-def _local_development_rate_card(
-    *,
-    model: str,
-    provider: str,
-    operation: str,
-    effective_at: datetime,
-) -> ProviderRateCard:
-    """Snapshot local adapter pricing into an immutable, local-only card."""
-    canonical_model = get_canonical_model_id(model) or model
-    source_version = get_pricing_version()
-    if operation == "chat_completion":
-        spec = get_model_spec(canonical_model)
-        if spec is None or spec.cost_per_1k_tokens is None:
-            raise ModelPricingMissingError(model)
-        entries = model_spec_rate_card_entries(model=canonical_model, spec=spec)
-    else:
-        pricing = (
-            embedding_input_pricing(canonical_model)
-            if operation == "embedding"
-            else rerank_input_pricing(canonical_model)
-        )
-        if pricing is None:
-            raise ModelPricingMissingError(model)
-        source_version = pricing["pricing_version"]
-        meter = "input_tokens" if pricing["basis"] == "token" else "search_queries"
-        entries = (
-            ProviderRateEntry(
-                model=canonical_model,
-                operation=operation,
-                meter=meter,
-                unit="token" if pricing["basis"] == "token" else "query",
-                unit_size=Decimal(1),
-                unit_price=pricing["rate"],
-                dimensions={"service_tier": "default"},
-            ),
-        )
-    return ProviderRateCard(
-        rate_card_id=f"local-development:{source_version}:{provider}:{canonical_model}:{operation}",
-        billing_scope_id=None,
-        provider=provider,
-        source="local-development-compatibility",
-        source_version=source_version,
-        currency="USD",
-        effective_from=effective_at,
-        entries=entries,
-    )
-
-
 def _preflight_provider_rate_card(
     *,
     rate_card: ProviderRateCard,
@@ -1913,25 +1855,11 @@ def _preflight_provider_rate_card(
     return resolved_dimensions
 
 
-def _code_catalog_rate_card(*, model: str, provider: str) -> ProviderRateCard:
-    canonical_model = get_canonical_model_id(model) or model
+def _code_catalog_rate_card(*, model: str, provider: str, operation: str = "chat_completion") -> ProviderRateCard:
     try:
-        spec = get_code_model_spec(canonical_model)
-        pricing_model = bedrock_pricing_model_id(model) if provider == BEDROCK_PROVIDER_ID else canonical_model
-        entries = model_spec_rate_card_entries(model=pricing_model, spec=spec)
+        return code_catalog_rate_card(model=model, provider=provider, operation=operation)
     except (KeyError, ProviderRateCardPricingError) as exc:
         raise ModelPricingMissingError(model) from exc
-    catalog_version = get_code_catalog_digest()
-    return ProviderRateCard(
-        rate_card_id=f"code-catalog:{catalog_version}:{canonical_model}:chat_completion",
-        billing_scope_id=None,
-        provider=provider,
-        source="code_model_catalog",
-        source_version=catalog_version,
-        currency="USD",
-        effective_from=datetime.fromisoformat(get_code_catalog_metadata()["captured_at"]).replace(tzinfo=timezone.utc),
-        entries=entries,
-    )
 
 
 async def capture_provider_charge_plan(
@@ -1948,10 +1876,6 @@ async def capture_provider_charge_plan(
     local_compatibility = (
         not config_settings.AGENTFLOW_CONTROL_DATABASE_URL and config_settings.local_development_features_enabled()
     )
-    if not config_settings.AGENTFLOW_CONTROL_DATABASE_URL and not local_compatibility:
-        raise LLMUsageAccountingError(
-            "AGENTFLOW_CONTROL_DATABASE_URL is required for provider execution spend outside local development"
-        )
     billing_scope_id = getattr(credentials, "billing_scope_id", None)
     credential_version_id = getattr(credentials, "credential_version_id", None)
     if local_compatibility and billing_scope_id is None and credential_version_id is None:
@@ -1983,29 +1907,12 @@ async def capture_provider_charge_plan(
     extension_owned_bedrock_pricing = extension_selection is not None
     use_extension_pricing = extension_selection is not None and extension_selection.authority == "extension_model_spec"
     rate_card = None
-    catalog_pricing = (
-        not extension_owned_bedrock_pricing
-        and operation == "chat_completion"
-        and (
-            getattr(credentials, "pricing_authorization", None) == "standard_list"
-            or (
-                getattr(credentials, "pricing_authorization", None) == "scope_bound"
-                and getattr(credentials, "billing_scope_kind", None) == "platform"
-                and config_settings.platform_provider_defaults_to_code_prices(provider)
-            )
-        )
-        and not requires_exact_provider_cost_receipt(model)
-    )
     if extension_owned_bedrock_pricing:
         if not tenant_id:
             raise LLMUsageAccountingError("Extension-owned Bedrock dispatch requires a tenant_id")
         credential_mode = getattr(credentials, "billing_scope_kind", None)
         if credential_mode not in {"platform", "byo"}:
             raise LLMUsageAccountingError("Extension-owned Bedrock dispatch requires an exact credential mode")
-        if use_extension_pricing and getattr(credentials, "pricing_authorization", None) != "standard_list":
-            raise LLMUsageAccountingError(
-                "Extension ModelSpec pricing requires standard-list authorization for the resolved billing scope"
-            )
         # This control-plane probe proves that the exact inference profile is
         # active and visible to the same credential version that will pay for
         # the request. It is deliberately not described as InvokeModel
@@ -2037,40 +1944,9 @@ async def capture_provider_charge_plan(
             raise ModelPricingMissingError(model) from exc
         if rate_card is None:
             raise ModelPricingMissingError(model)
-    elif catalog_pricing:
-        rate_card = _code_catalog_rate_card(model=model, provider=provider)
-    elif config_settings.AGENTFLOW_CONTROL_DATABASE_URL and not requires_exact_provider_cost_receipt(model):
-        if extension_owned_bedrock_pricing:
-            logger.warning(
-                "Using the operator-selected legacy Bedrock rate-card authority for an extension-priced model",
-                event="billing.bedrock_extension_pricing.legacy_rate_card",
-                data={"model": canonical_model, "policy_id": extension_provenance.policy_id},
-            )
-        rate_card = await get_effective_rate_card(
-            provider=provider,
-            billing_scope_id=billing_scope_id,
-            effective_at=effective_at,
-        )
-        if rate_card is None:
-            raise ModelPricingMissingError(model)
     elif not requires_exact_provider_cost_receipt(model):
-        rate_card = _local_development_rate_card(
-            model=model,
-            provider=provider,
-            operation=operation,
-            effective_at=effective_at,
-        )
+        rate_card = _code_catalog_rate_card(model=model, provider=provider, operation=operation)
     if rate_card is not None:
-        if (
-            provider == BEDROCK_PROVIDER_ID
-            and not use_extension_pricing
-            and not catalog_pricing
-            and (
-                rate_card.source != AWS_BEDROCK_RATE_CARD_SOURCE
-                or not is_exact_bedrock_source_version(rate_card.source_version)
-            )
-        ):
-            raise ModelPricingMissingError(model)
         dimensions = _preflight_provider_rate_card(
             rate_card=rate_card,
             model=model,
@@ -2078,7 +1954,7 @@ async def capture_provider_charge_plan(
             request_dimensions=dimensions,
             preserve_exact_bedrock_model=use_extension_pricing,
         )
-    if provider == BEDROCK_PROVIDER_ID:
+    if provider == BEDROCK_PROVIDER_ID and operation == "chat_completion":
         if rate_card is None:
             raise ModelPricingMissingError(model)
         dispatch_spec = get_model_spec(model)

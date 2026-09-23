@@ -278,7 +278,6 @@ class TestResolveLiteLLMCredentials:
             "AGENTFLOW_CONTROL_DATABASE_URL",
             "postgresql+asyncpg://control/agentflow",
         )
-        monkeypatch.setattr(config_settings, "AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS", frozenset())
         register_scope = AsyncMock()
         register_version = AsyncMock()
         monkeypatch.setattr(tenant_llm_service, "register_provider_billing_scope", register_scope)
@@ -289,44 +288,17 @@ class TestResolveLiteLLMCredentials:
         resolved = await service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
 
         assert resolved.billing_scope_kind == "platform"
-        assert resolved.pricing_authorization == "scope_bound"
+        assert resolved.pricing_authorization == "standard_list"
         scope = register_scope.await_args.args[0]
         version = register_version.await_args.args[0]
         assert scope.provider == "openai"
         assert scope.scope_kind == "platform"
-        assert scope.pricing_authorization == "scope_bound"
+        assert scope.pricing_authorization == "standard_list"
         assert scope.billing_scope_id == resolved.billing_scope_id
         assert version.billing_scope_id == resolved.billing_scope_id
         assert version.credential_version_id == resolved.credential_version_id
         assert register_scope.await_count == 1
         assert register_version.await_count == 1
-
-    async def test_platform_standard_list_authorization_requires_explicit_operator_configuration(
-        self, service, monkeypatch
-    ):
-        from config import settings as config_settings
-        from framework.services import tenant_llm_service
-
-        monkeypatch.setattr(
-            config_settings,
-            "AGENTFLOW_CONTROL_DATABASE_URL",
-            "postgresql+asyncpg://control/agentflow",
-        )
-        monkeypatch.setattr(
-            config_settings,
-            "AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS",
-            frozenset({"openai"}),
-        )
-        register_scope = AsyncMock()
-        monkeypatch.setattr(tenant_llm_service, "register_provider_billing_scope", register_scope)
-        monkeypatch.setattr(tenant_llm_service, "register_provider_credential_version", AsyncMock())
-        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
-        service.secrets_manager.get_api_key = AsyncMock(return_value="sk-platform")
-
-        resolved = await service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
-
-        assert resolved.pricing_authorization == "standard_list"
-        assert register_scope.await_args.args[0].pricing_authorization == "standard_list"
 
     async def test_local_development_uses_one_stable_non_persisted_installation_scope(self, service, monkeypatch):
         from config import settings as config_settings
@@ -507,7 +479,7 @@ class TestResolveLiteLLMCredentials:
                 "X-OpenRouter-Title": "AgentFlow",
             },
         }
-        assert resolved.pricing_authorization == "scope_bound"
+        assert resolved.pricing_authorization == "standard_list"
 
     async def test_bedrock_byo_api_key_auth_returns_region_and_api_key(self, service):
         from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_API_KEY, BedrockCredentialPayload
@@ -1334,7 +1306,6 @@ class TestKeyCaching:
                 "openai",
                 "sk-new",
                 "user-1",
-                pricing_authorization="standard_list",
             )
 
         # The decrypted key cache should be invalidated.
@@ -1378,55 +1349,6 @@ class TestKeyCaching:
         assert saved.allowed_models == [retained]
         assert saved.pricing_authorization == "standard_list"
         service._validate_model_list.assert_not_called()
-
-    async def test_existing_provider_pricing_authorization_cannot_change(self, service):
-        existing = SimpleNamespace(
-            uuid="openai-config",
-            provider="openai",
-            key_source="tenant",
-            encrypted_api_key="encrypted-old-key",
-            allowed_models=[],
-            model_preferences=None,
-            key_fingerprint=service._key_metadata("sk-same")[1],
-            pricing_authorization="standard_list",
-        )
-        result = MagicMock()
-        result.scalar_one_or_none.return_value = existing
-        session = MagicMock()
-        session.execute = AsyncMock(return_value=result)
-        session.commit = AsyncMock()
-        session.refresh = AsyncMock()
-        session.__aenter__ = AsyncMock(return_value=session)
-        session.__aexit__ = AsyncMock(return_value=False)
-        database = SimpleNamespace(async_session_factory=MagicMock(return_value=session))
-
-        @contextlib.asynccontextmanager
-        async def database_for_tenant(_tenant_id: str):
-            yield database
-
-        service._database_for_tenant = database_for_tenant
-        service._get_encryption = MagicMock()
-        service._get_encryption.return_value.encrypt.return_value = "encrypted-new-envelope"
-        service._lock_model_policy_state_in_session = AsyncMock(return_value=SimpleNamespace(mode="platform"))
-        service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
-
-        with pytest.raises(ValueError, match="pricing authorization cannot be changed"):
-            await service.save_tenant_key(
-                "tenant-a",
-                "openai",
-                "sk-same",
-                "user-1",
-                pricing_authorization="scope_bound",
-            )
-
-    def test_migrated_provider_requires_one_explicit_pricing_choice(self, service):
-        existing = SimpleNamespace(pricing_authorization="unconfigured")
-
-        with pytest.raises(ValueError, match="requires standard_list or scope_bound"):
-            service._configuration_pricing_authorization(existing, None)
-
-        assert service._configuration_pricing_authorization(existing, "standard_list") == "standard_list"
-        assert service._configuration_pricing_authorization(existing, "scope_bound") == "scope_bound"
 
     async def test_bedrock_rotation_without_allowed_models_preserves_existing_unavailable_id(self, service):
         from framework.services.bedrock_llm import (
@@ -1535,7 +1457,6 @@ class TestKeyCaching:
                 "openai",
                 "sk-new",
                 "user-1",
-                pricing_authorization="standard_list",
             )
 
         assert saved.allowed_models == [retained]
@@ -1943,6 +1864,7 @@ class TestRerankerErrorPropagation:
         ):
             await reranker.rerank("query", docs)
 
+    @pytest.mark.usefixtures("reviewed_rerank_test_price")
     async def test_arerank_failure_raises(self):
         """Reranker API failures propagate so misconfigured rerank models surface."""
         from framework.knowledge.rerankers import litellm_reranker as reranker_module
@@ -2098,6 +2020,7 @@ class TestBudgetGating:
             await embedder.embed_query("test query")
             mock_budget.assert_awaited_once_with("budget-tenant")
 
+    @pytest.mark.usefixtures("reviewed_rerank_test_price")
     async def test_rerank_calls_budget_check(self):
         from framework.knowledge.base.document import Document
         from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
@@ -2212,3 +2135,21 @@ class TestSingleton:
             assert first is second
         finally:
             mod.get_tenant_llm_service.cache_clear()
+
+
+@pytest.fixture
+def reviewed_rerank_test_price(monkeypatch):
+    from decimal import Decimal
+
+    from framework.billing import code_pricing
+    from framework.llm import operation_catalog
+    from framework.llm.operation_catalog import OperationPrice
+
+    prices = {
+        **operation_catalog.OPERATION_PRICES,
+        "cohere/rerank-english-v3.0": OperationPrice(
+            "rerank", "input_tokens", "token", Decimal(1), Decimal("0.000001"), "test-fixture"
+        ),
+    }
+    monkeypatch.setattr(operation_catalog, "OPERATION_PRICES", prices)
+    monkeypatch.setattr(code_pricing, "OPERATION_PRICES", prices)
