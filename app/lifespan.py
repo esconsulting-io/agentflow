@@ -5,7 +5,6 @@ import os
 
 from fastapi import FastAPI
 
-from config import settings as config_settings
 from config.settings import LOCAL_DEVELOPMENT_ENVIRONMENTS, REDIS_URL, settings
 from framework.knowledge import kb_registry
 from framework.logging.enhanced_logger import get_logger
@@ -66,18 +65,6 @@ def _report_budget_enforcement_unconfigured() -> None:
         )
 
 
-def _validate_control_database_configured() -> None:
-    """Require the installation-wide accounting authority outside local development."""
-    if settings.ENVIRONMENT.strip().lower() in LOCAL_DEVELOPMENT_ENVIRONMENTS:
-        return
-    if config_settings.AGENTFLOW_CONTROL_DATABASE_URL:
-        return
-    raise RuntimeError(
-        "AGENTFLOW_CONTROL_DATABASE_URL is required outside local development so every "
-        "AgentFlow deployment has durable installation and provider billing identity state"
-    )
-
-
 def _enable_llmobs() -> None:
     """Enable Datadog LLM Observability if configured."""
     if os.environ.get("DD_LLMOBS_ENABLED", "").strip().lower() not in {"1", "true", "yes", "on"}:
@@ -114,7 +101,6 @@ async def lifespan(app: FastAPI):
     # any asynchronous work. A deployment configuration error must fail before
     # this replica can produce side effects.
     worker_mode = resolve_worker_mode()
-    _validate_control_database_configured()
     app.state.worker_mode = worker_mode
     logger.info(
         f"Application process role resolved (WORKER_MODE={worker_mode})",
@@ -321,16 +307,6 @@ async def lifespan(app: FastAPI):
         except Exception as http_close_error:  # noqa: BLE001 — shutdown must not raise
             logger.error(
                 f"Error closing shared HTTP client: {http_close_error}",
-                exc_info=True,
-            )
-
-        try:
-            from framework.llm.model_catalog_store import close_model_catalog_store
-
-            await close_model_catalog_store()
-        except Exception as catalog_close_error:  # noqa: BLE001 — shutdown must not raise
-            logger.error(
-                f"Error closing model catalog database connection: {catalog_close_error}",
                 exc_info=True,
             )
 

@@ -290,7 +290,7 @@ def _deserialize_provider_charge_plan(provider_metadata: dict[str, Any]) -> Prov
             raise ProviderBatchError("Provider batch execution charge plan rate card digest does not match")
 
     charge_plan = ProviderChargePlan(
-        installation_id=required_string("installation_id"),
+        installation_id=required_string("installation_id") if payload.get("installation_id") is not None else None,
         billing_scope_id=required_string("billing_scope_id"),
         credential_version_id=required_string("credential_version_id"),
         provider=required_string("provider"),

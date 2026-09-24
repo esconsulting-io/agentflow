@@ -15,14 +15,12 @@ import pytest
     ],
 )
 async def test_capture_code_prices_without_pricing_database(monkeypatch, authorization, operation, model):
-    from framework.billing import provider_rate_cards
     from framework.llm import litellm_service as service
 
     monkeypatch.setattr(service.config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "")
-    monkeypatch.setattr(service.config_settings, "AGENTFLOW_INSTALLATION_ID", "installation-test")
     monkeypatch.setattr(service.config_settings, "local_development_features_enabled", lambda: False)
     store = AsyncMock(side_effect=AssertionError("Pricing attempted database I/O"))
-    monkeypatch.setattr(provider_rate_cards, "control_database_engine", store)
+    monkeypatch.setattr("sqlalchemy.ext.asyncio.create_async_engine", store)
     credentials = SimpleNamespace(
         billing_scope_id="scope",
         credential_version_id="version",
@@ -69,13 +67,12 @@ def test_old_capture_remains_exact_after_catalog_changes(monkeypatch):
 
 @pytest.mark.parametrize("count", [1, 500])
 async def test_listing_pricing_has_zero_database_or_credential_io(monkeypatch, count):
-    from framework.billing import provider_rate_cards
     from framework.services.tenant_llm_service import TenantLLMService
 
     service = TenantLLMService()
     blocked = AsyncMock(side_effect=AssertionError("Pricing must be in memory"))
     monkeypatch.setattr(service, "resolve_litellm_credentials", blocked)
-    monkeypatch.setattr(provider_rate_cards, "control_database_engine", blocked)
+    monkeypatch.setattr("sqlalchemy.ext.asyncio.create_async_engine", blocked)
     result = await service.resolve_model_pricing_details("tenant", ["openai/gpt-5.4"] * count, credential_mode="byo")
     assert result["openai/gpt-5.4"].priceable
     blocked.assert_not_called()
@@ -165,50 +162,10 @@ def test_configuration_api_cannot_select_custom_prices():
     assert SaveLLMConfigRequest(provider="openai", pricing_authorization="standard_list")
 
 
-@pytest.mark.parametrize("stored_provider", ["openai", "anthropic"])
-async def test_legacy_scope_marker_does_not_reclassify_or_break_identity(monkeypatch, stored_provider):
-    from contextlib import asynccontextmanager
-    from unittest.mock import MagicMock
-
-    from framework.billing import provider_rate_cards as store
-
-    connection = MagicMock()
-    inserted = MagicMock()
-    inserted.scalar_one_or_none.return_value = None
-    stored = MagicMock()
-    stored.mappings.return_value.one.return_value = {
-        "installation_id": "installation",
-        "provider": stored_provider,
-        "scope_kind": "platform",
-    }
-    connection.execute = AsyncMock(side_effect=[inserted, stored])
-
-    @asynccontextmanager
-    async def begin():
-        yield connection
-
-    monkeypatch.setattr(store, "_require_store", lambda: "installation")
-    monkeypatch.setattr(store, "ensure_control_database_identity", AsyncMock())
-    monkeypatch.setattr(store, "control_database_engine", lambda: SimpleNamespace(begin=begin))
-    scope = store.ProviderBillingScope(
-        billing_scope_id="old-scope", provider="openai", scope_kind="platform", pricing_authorization="standard_list"
-    )
-    if stored_provider == "openai":
-        await store.register_provider_billing_scope(scope)
-    else:
-        with pytest.raises(store.ProviderRateCardConflictError):
-            await store.register_provider_billing_scope(scope)
-    statements = [str(call.args[0]) for call in connection.execute.await_args_list]
-    assert "ON CONFLICT" in statements[0] and "DO NOTHING" in statements[0]
-    assert "pricing_authorization" not in statements[1]
-    assert all("UPDATE" not in statement for statement in statements)
-
-
 @pytest.mark.parametrize("model", ["openrouter/openai/gpt-5.4", "xai/grok-4"])
 async def test_receipt_authority_is_not_replaced_by_catalog_rates(monkeypatch, model):
     from framework.llm import litellm_service as service
 
-    monkeypatch.setattr(service.config_settings, "AGENTFLOW_INSTALLATION_ID", "installation")
     monkeypatch.setattr(service, "_code_catalog_rate_card", lambda **_kwargs: pytest.fail("Receipt replaced by rates"))
     plan = await service.capture_provider_charge_plan(
         model=model,

@@ -137,7 +137,6 @@ async def test_bedrock_predispatch_requires_complete_route_and_eligible_cache_tt
     )
     get_rate_card = MagicMock(return_value=complete_card)
     monkeypatch.setattr(litellm_service, "_code_catalog_rate_card", get_rate_card)
-    monkeypatch.setattr(litellm_service, "_agentflow_execution_installation_id", lambda: "installation-test")
     credentials = SimpleNamespace(
         billing_scope_id="billing-scope-test",
         credential_version_id="credential-version-test",

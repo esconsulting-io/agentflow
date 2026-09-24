@@ -53,3 +53,8 @@ async def test_strict_response_format_constrains_tenant_model_fallback(method_na
         require_tools=False,
         require_json_schema=True,
     )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_accounting_admission_for_provider_protocol(monkeypatch):
+    monkeypatch.setattr("framework.llm.litellm_service.require_provider_execution_accounting", lambda **_kwargs: None)

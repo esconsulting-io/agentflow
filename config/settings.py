@@ -7,7 +7,6 @@ from dataclasses import dataclass
 import math
 import os
 from typing import Annotated, Any
-from uuid import UUID
 
 from dotenv import load_dotenv
 from pydantic import Field, field_validator
@@ -59,22 +58,6 @@ def _unit_fraction_env(name: str, default: str) -> float:
     if not 0.0 <= value <= 1.0:
         raise ValueError(f"{name} must be a float in [0.0, 1.0]")
     return value
-
-
-def _installation_id_env(control_database_url: str) -> str:
-    """Require one canonical, non-nil UUID for a configured installation store."""
-    installation_id = os.getenv("AGENTFLOW_INSTALLATION_ID", "").strip()
-    if not control_database_url:
-        return installation_id
-    if not installation_id:
-        raise RuntimeError("AGENTFLOW_INSTALLATION_ID is required when AGENTFLOW_CONTROL_DATABASE_URL is configured")
-    try:
-        parsed = UUID(installation_id)
-    except ValueError as exc:
-        raise ValueError("AGENTFLOW_INSTALLATION_ID must be a canonical UUID") from exc
-    if parsed.int == 0 or str(parsed) != installation_id:
-        raise ValueError("AGENTFLOW_INSTALLATION_ID must be a canonical non-nil UUID")
-    return installation_id
 
 
 _PLATFORM_CATALOG_CREDENTIAL_PROVIDER_IDS = frozenset({"anthropic", "google", "openai", "openrouter", "xai"})
@@ -384,10 +367,8 @@ MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION = _model_catalog_snapshot_write_sche
 MODEL_CATALOG_LITELLM_PROJECTION_ENABLED = os.getenv(
     "MODEL_CATALOG_LITELLM_PROJECTION_ENABLED", "true"
 ).strip().lower() in {"1", "true", "yes", "on"}
-# Tenant-agnostic installation state. The database is shared by replicas of one
-# AgentFlow installation and must never be used as a tenant database.
+# The retired URL is accepted only to exclude its database from tenant discovery.
 AGENTFLOW_CONTROL_DATABASE_URL = os.getenv("AGENTFLOW_CONTROL_DATABASE_URL", "").strip()
-AGENTFLOW_INSTALLATION_ID = _installation_id_env(AGENTFLOW_CONTROL_DATABASE_URL)
 AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS = _platform_catalog_credential_providers()
 AGENTFLOW_RUNTIME_DIR = os.getenv("AGENTFLOW_RUNTIME_DIR", "/tmp/agentflow").strip() or "/tmp/agentflow"
 MODEL_CATALOG_SNAPSHOT_PATH = os.getenv(
@@ -979,7 +960,6 @@ __all__ = [
     "AGENTFLOW_EXTENSION_MODULES",
     "AGENTFLOW_RUNTIME_DIR",
     "AGENTFLOW_CONTROL_DATABASE_URL",
-    "AGENTFLOW_INSTALLATION_ID",
     "AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS",
     "MODEL_CATALOG_SNAPSHOT_PATH",
     "MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION",

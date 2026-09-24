@@ -760,7 +760,7 @@ async def test_first_byo_credential_uses_code_prices_without_scope_import(monkey
     service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
     service._register_byo_billing_scope = AsyncMock()  # type: ignore[method-assign]
     pricing_lookup = AsyncMock(side_effect=AssertionError("credential-only setup must not require a rate card"))
-    monkeypatch.setattr("framework.billing.provider_rate_cards.control_database_engine", pricing_lookup)
+    monkeypatch.setattr("sqlalchemy.ext.asyncio.create_async_engine", pricing_lookup)
 
     saved = await service.save_tenant_key(
         "tenant-a",

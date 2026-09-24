@@ -45,7 +45,6 @@ async def test_memory_preflight_uses_materialized_embedding_card_without_paid_di
     monkeypatch.setattr(embedding, "resolve_tenant_litellm_credentials", resolve)
     monkeypatch.setattr(litellm_service, "_code_catalog_rate_card", lookup)
     monkeypatch.setattr(litellm_service.config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql://test")
-    monkeypatch.setattr(litellm_service.config_settings, "AGENTFLOW_INSTALLATION_ID", "memory-installation")
     monkeypatch.setattr(litellm_service, "arm_provider_dispatch_accounting", dispatch)
     monkeypatch.setattr(litellm_service, "check_and_reserve_tenant_capacity", reserve)
 

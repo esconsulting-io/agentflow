@@ -143,7 +143,10 @@ async def test_dispatch_arm_delegates_live_reservation_without_releasing_it(
     monkeypatch.setattr("framework.budget.funder_admission.admit_prepared_attempt", admit)
     monkeypatch.setattr(litellm_service._litellm_any, "token_counter", lambda **_kwargs: 100)
 
+    from tests.component.llm.test_litellm_service_core import _local_charge_plan
+
     result = await litellm_service.arm_provider_dispatch_accounting(
+        charge_plan=_local_charge_plan("openai/gpt-5.4-mini"),
         tenant_id="tenant-a",
         model="openai/gpt-5.4-mini",
         requested_model_name="openai/chat-latest",
@@ -188,7 +191,7 @@ async def test_dispatch_arm_delegates_live_reservation_without_releasing_it(
     retained_price = AttemptPriceSnapshot.from_payload(evidence["price_snapshot"])
     assert retained_price.rates == _price_snapshot().rates
     assert retained_price.ceiling_usd == Decimal("0.000225")
-    assert evidence["installation_id"]
+    assert evidence["installation_id"] is None
     assert evidence["principal_type"] in {"human", "service", "system"}
     assert len(evidence["request_digest"]) == 64
     assert "sk-provider-secret" not in repr(arm.await_args)

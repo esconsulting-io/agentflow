@@ -543,11 +543,6 @@ async def test_production_rerank_rejects_tenantless_dispatch_before_provider(mon
     from framework.knowledge.base.document import Document
     from framework.llm import litellm_service
 
-    monkeypatch.setattr(
-        litellm_service.config_settings,
-        "AGENTFLOW_CONTROL_DATABASE_URL",
-        "postgresql+asyncpg://control/agentflow",
-    )
     monkeypatch.setattr(reranker_module, "get_tenant_id", lambda: None)
     provider_call = AsyncMock()
     monkeypatch.setattr(reranker_module.litellm, "arerank", provider_call)

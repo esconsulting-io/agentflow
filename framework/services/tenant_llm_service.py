@@ -27,23 +27,18 @@ from framework.billing.code_pricing import code_catalog_rate_card
 from framework.billing.provider_billing_identity import (
     ProviderBillingIdentity,
     byo_billing_identity,
-    byo_billing_scope_id,
     platform_billing_identity,
 )
 from framework.billing.provider_rate_cards import (
-    ProviderBillingScope,
-    ProviderCredentialVersion,
     ProviderPricingAuthorization,
     ProviderRateCard,
     ProviderRateCardPricingError,
     ProviderRateEntry,
     canonical_provider_rate_card_model_id,
-    register_provider_billing_scope,
-    register_provider_credential_version,
 )
 from framework.billing.provider_receipts import requires_exact_provider_cost_receipt
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
-from framework.database.connection import get_database, tenant_context
+from framework.database.connection import get_current_tenant, get_database, tenant_context
 from framework.database.migration_models import LLMConfigurationModel, TenantConfigModel
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import (
@@ -109,7 +104,6 @@ logger = get_logger()
 
 _KEY_CACHE_TTL = 30  # seconds — short TTL for decrypted API keys (security-sensitive)
 _KEY_CACHE_MAX = 1000
-_LOCAL_DEVELOPMENT_INSTALLATION_ID = "local-development"
 _LOCAL_DEVELOPMENT_BEDROCK_REGION = "us-west-2"
 _BEDROCK_REGION_ENV_NAMES = ("AWS_REGION_NAME", "AWS_REGION", "AWS_DEFAULT_REGION")
 _TENANT_CONFIG_SINGLETON_ID = "00000000-0000-0000-0000-000000000001"
@@ -349,70 +343,6 @@ def resolve_model_access_availability(
     )
 
 
-async def register_resolved_litellm_credentials(
-    params: dict[str, Any],
-    identity: ProviderBillingIdentity,
-    *,
-    provider: str,
-    scope_kind: Literal["platform", "byo"],
-    pricing_authorization: ProviderPricingAuthorization,
-) -> ResolvedLiteLLMCredentials:
-    """Materialize non-secret provider billing identity before credentials are used."""
-    credentials = await prepare_resolved_litellm_credentials(
-        params,
-        identity,
-        provider=provider,
-        scope_kind=scope_kind,
-        pricing_authorization=pricing_authorization,
-    )
-    await register_resolved_litellm_credential_version(credentials)
-    return credentials
-
-
-async def prepare_resolved_litellm_credentials(
-    params: dict[str, Any],
-    identity: ProviderBillingIdentity,
-    *,
-    provider: str,
-    scope_kind: Literal["platform", "byo"],
-    pricing_authorization: ProviderPricingAuthorization,
-) -> ResolvedLiteLLMCredentials:
-    """Register the billing owner while deferring a candidate credential version."""
-    credentials = ResolvedLiteLLMCredentials(
-        params=params,
-        billing_scope_id=identity.billing_scope_id,
-        credential_version_id=identity.credential_version_id,
-        billing_scope_kind=scope_kind,
-        pricing_authorization=pricing_authorization,
-    )
-    if not config_settings.AGENTFLOW_CONTROL_DATABASE_URL:
-        return credentials
-
-    await register_provider_billing_scope(
-        ProviderBillingScope(
-            billing_scope_id=identity.billing_scope_id,
-            provider=provider,
-            scope_kind=scope_kind,
-            pricing_authorization=pricing_authorization,
-        )
-    )
-    return credentials
-
-
-async def register_resolved_litellm_credential_version(credentials: ResolvedLiteLLMCredentials) -> None:
-    """Persist a prepared credential version once it is known to have produced spend."""
-    if not config_settings.AGENTFLOW_CONTROL_DATABASE_URL:
-        return
-    if credentials.billing_scope_id is None or credentials.credential_version_id is None:
-        raise ValueError("Resolved provider credentials require billing scope and credential version identifiers")
-    await register_provider_credential_version(
-        ProviderCredentialVersion(
-            credential_version_id=credentials.credential_version_id,
-            billing_scope_id=credentials.billing_scope_id,
-        )
-    )
-
-
 def resolve_effective_platform_bedrock_region() -> str:
     """Resolve one explicit AWS source region before Bedrock dispatch."""
     configured = {
@@ -425,7 +355,7 @@ def resolve_effective_platform_bedrock_region() -> str:
         )
     if distinct_regions:
         return distinct_regions.pop()
-    if not config_settings.AGENTFLOW_CONTROL_DATABASE_URL and config_settings.local_development_features_enabled():
+    if config_settings.local_development_features_enabled():
         return _LOCAL_DEVELOPMENT_BEDROCK_REGION
     raise RuntimeError(
         "An explicit Bedrock source region is required outside local development; set AWS_REGION_NAME, "
@@ -676,6 +606,8 @@ class TenantLLMService:
     @contextlib.asynccontextmanager
     async def _database_for_tenant(self, tenant_id: str):
         """Resolve the tenant DB under the explicit tenant argument."""
+        if get_current_tenant() not in (None, tenant_id):
+            raise ValueError("Provider configuration tenant differs from the active tenant context")
         async with tenant_context(tenant_id):
             yield await get_database()
 
@@ -1054,29 +986,6 @@ class TenantLLMService:
         # Legacy scope_bound/unconfigured values are retained as historical data,
         # but no longer authorize a different pricing source for future attempts.
         return "standard_list"
-
-    @staticmethod
-    async def _register_byo_billing_scope(
-        *,
-        tenant_id: str,
-        configuration_id: str,
-        provider: str,
-        pricing_authorization: ProviderPricingAuthorization,
-    ) -> None:
-        if not config_settings.AGENTFLOW_CONTROL_DATABASE_URL:
-            return
-        await register_provider_billing_scope(
-            ProviderBillingScope(
-                billing_scope_id=byo_billing_scope_id(
-                    tenant_id=tenant_id,
-                    configuration_id=configuration_id,
-                    provider=provider,
-                ),
-                provider=provider,
-                scope_kind="byo",
-                pricing_authorization=pricing_authorization,
-            )
-        )
 
     @staticmethod
     def _credential_components_fingerprint(components: dict[str, str]) -> str:
@@ -2074,9 +1983,9 @@ class TenantLLMService:
         """Discover exact Bedrock targets for the credential scope that pays.
 
         The resolved billing scope is also the discovery-cache owner, so
-        platform credentials share one inventory while BYO configurations stay
-        isolated. A bounded caller may time out, but the shielded discovery
-        keeps warming the cache for the next catalog request.
+        each tenant provider configuration keeps an isolated inventory. A bounded
+        caller may time out, but shielded discovery keeps warming the cache for
+        the next catalog request.
         """
         try:
             return await asyncio.wait_for(
@@ -2221,7 +2130,7 @@ class TenantLLMService:
             else:
                 api_key = await self._get_platform_api_key(provider)
                 identity = platform_billing_identity(
-                    installation_id=self._platform_billing_installation_id(),
+                    tenant_id=tenant_id,
                     provider=provider,
                     credential_components={
                         "auth_mode": "api_key",
@@ -2238,7 +2147,6 @@ class TenantLLMService:
             return await self._resolved_credentials(
                 params,
                 identity,
-                provider=provider,
                 scope_kind="byo" if uses_custom_keys else "platform",
                 pricing_authorization=pricing_authorization,
             )
@@ -2267,7 +2175,6 @@ class TenantLLMService:
             return await self._resolved_credentials(
                 params,
                 identity,
-                provider=provider,
                 scope_kind="byo",
                 pricing_authorization=self.pricing_authorization_for_configuration(config),
             )
@@ -2279,7 +2186,7 @@ class TenantLLMService:
         region = resolve_effective_platform_bedrock_region()
         params["aws_region_name"] = region
         identity = platform_billing_identity(
-            installation_id=self._platform_billing_installation_id(),
+            tenant_id=tenant_id,
             provider=provider,
             credential_components=await self._platform_bedrock_credential_components(
                 api_key=default_key,
@@ -2289,7 +2196,6 @@ class TenantLLMService:
         return await self._resolved_credentials(
             params,
             identity,
-            provider=provider,
             scope_kind="platform",
             pricing_authorization="standard_list",
         )
@@ -2299,27 +2205,15 @@ class TenantLLMService:
         params: dict[str, Any],
         identity: ProviderBillingIdentity,
         *,
-        provider: str,
         scope_kind: Literal["platform", "byo"],
         pricing_authorization: ProviderPricingAuthorization,
     ) -> ResolvedLiteLLMCredentials:
-        return await register_resolved_litellm_credentials(
+        return ResolvedLiteLLMCredentials(
             params=params,
-            identity=identity,
-            provider=provider,
-            scope_kind=scope_kind,
+            billing_scope_id=identity.billing_scope_id,
+            credential_version_id=identity.credential_version_id,
+            billing_scope_kind=scope_kind,
             pricing_authorization=pricing_authorization,
-        )
-
-    @staticmethod
-    def _platform_billing_installation_id() -> str:
-        """Return the explicit installation owner, or one stable local-only marker."""
-        if config_settings.AGENTFLOW_INSTALLATION_ID:
-            return config_settings.AGENTFLOW_INSTALLATION_ID
-        if not config_settings.AGENTFLOW_CONTROL_DATABASE_URL and config_settings.local_development_features_enabled():
-            return _LOCAL_DEVELOPMENT_INSTALLATION_ID
-        raise RuntimeError(
-            "AGENTFLOW_INSTALLATION_ID is required to identify platform provider spend outside local development."
         )
 
     @staticmethod
@@ -2405,12 +2299,6 @@ class TenantLLMService:
                     retained_model_ids=retained_model_ids,
                 )
             )
-            await self._register_byo_billing_scope(
-                tenant_id=tenant_id,
-                configuration_id=configuration_id,
-                provider=provider,
-                pricing_authorization=effective_pricing_authorization,
-            )
             if any(model_id not in retained_model_ids for model_id in normalized_allowed):
                 billing_identity = byo_billing_identity(
                     tenant_id=tenant_id,
@@ -2482,12 +2370,6 @@ class TenantLLMService:
                 )
                 existing = result.scalar_one()
                 retry_pricing_authorization = "standard_list"
-                await self._register_byo_billing_scope(
-                    tenant_id=tenant_id,
-                    configuration_id=str(cast(Any, existing).uuid),
-                    provider=provider,
-                    pricing_authorization=retry_pricing_authorization,
-                )
                 retry_retained_model_ids = set(cast(Any, existing).allowed_models or [])
                 normalized_allowed = (
                     list(cast(Any, existing).allowed_models or [])
@@ -2618,12 +2500,6 @@ class TenantLLMService:
                     additional_supported_model_ids=discovered_model_ids,
                     retained_model_ids=retained_model_ids,
                 )
-            )
-            await self._register_byo_billing_scope(
-                tenant_id=tenant_id,
-                configuration_id=configuration_id,
-                provider=BEDROCK_PROVIDER_ID,
-                pricing_authorization=effective_pricing_authorization,
             )
             if any(model_id not in retained_model_ids for model_id in normalized_allowed):
                 billing_identity = byo_billing_identity(
@@ -2828,12 +2704,6 @@ class TenantLLMService:
 
             if normalized_allowed is not None:
                 assert billing_components is not None
-                await self._register_byo_billing_scope(
-                    tenant_id=tenant_id,
-                    configuration_id=str(cast(Any, config).uuid),
-                    provider=normalized_provider,
-                    pricing_authorization=self.pricing_authorization_for_configuration(config),
-                )
                 billing_identity = byo_billing_identity(
                     tenant_id=tenant_id,
                     configuration_id=str(cast(Any, config).uuid),

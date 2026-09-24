@@ -1688,7 +1688,7 @@ class _BudgetReservationBundle:
 class ProviderChargePlan:
     """Immutable billing identity and optional captured provider rate card."""
 
-    installation_id: str
+    installation_id: str | None
     billing_scope_id: str
     credential_version_id: str
     provider: str
@@ -1716,29 +1716,16 @@ class ProviderChargePlan:
         return self.rate_card.rate_card_id if self.rate_card is not None else None
 
 
-def _agentflow_execution_installation_id() -> str:
-    if config_settings.AGENTFLOW_INSTALLATION_ID:
-        return config_settings.AGENTFLOW_INSTALLATION_ID
-    if not config_settings.AGENTFLOW_CONTROL_DATABASE_URL and config_settings.local_development_features_enabled():
-        return "local-development"
-    raise RuntimeError(
-        "AGENTFLOW_INSTALLATION_ID is required to attribute provider execution spend outside local development."
-    )
-
-
 def require_provider_execution_accounting(*, enabled: bool, tenant_id: str | None) -> None:
     """Reject paid production dispatches that cannot own durable execution spend."""
-    local_compatibility = (
-        not config_settings.AGENTFLOW_CONTROL_DATABASE_URL and config_settings.local_development_features_enabled()
-    )
-    if local_compatibility:
-        return
     if not enabled:
-        raise LLMUsageAccountingError(
-            "Provider execution spend accounting cannot be disabled outside local development"
-        )
+        raise LLMUsageAccountingError("Provider execution spend accounting cannot be disabled")
     if not isinstance(tenant_id, str) or not tenant_id:
-        raise LLMUsageAccountingError("Paid provider execution requires a tenant_id outside local development")
+        raise LLMUsageAccountingError("Paid provider execution requires a tenant_id")
+    from framework.database.connection import get_current_tenant, validate_tenant_name
+
+    if validate_tenant_name(tenant_id) != tenant_id or get_current_tenant() not in (None, tenant_id):
+        raise LLMUsageAccountingError("Provider accounting tenant differs from the active tenant context")
 
 
 def _preflight_provider_rate_card(
@@ -1873,14 +1860,8 @@ async def capture_provider_charge_plan(
     tenant_id: str | None = None,
 ) -> ProviderChargePlan:
     """Capture the immutable rate schedule in effect before provider dispatch."""
-    local_compatibility = (
-        not config_settings.AGENTFLOW_CONTROL_DATABASE_URL and config_settings.local_development_features_enabled()
-    )
     billing_scope_id = getattr(credentials, "billing_scope_id", None)
     credential_version_id = getattr(credentials, "credential_version_id", None)
-    if local_compatibility and billing_scope_id is None and credential_version_id is None:
-        billing_scope_id = "local-development"
-        credential_version_id = "local-development"
     if not isinstance(billing_scope_id, str) or not billing_scope_id:
         raise LLMUsageAccountingError("Resolved provider credentials omitted billing_scope_id")
     if not isinstance(credential_version_id, str) or not credential_version_id:
@@ -1984,7 +1965,7 @@ async def capture_provider_charge_plan(
             raise ModelPricingMissingError(model) from exc
 
     charge_plan = ProviderChargePlan(
-        installation_id=_agentflow_execution_installation_id(),
+        installation_id=None,
         billing_scope_id=billing_scope_id,
         credential_version_id=credential_version_id,
         provider=provider,
@@ -2181,6 +2162,8 @@ async def _recorded_monthly_usage_spends(tenant_id: str | None, user_id: str | N
 
     from framework.database.connection import get_current_tenant, tenant_context
 
+    if get_current_tenant() not in (None, tenant_id):
+        raise LLMUsageAccountingError("Usage tenant differs from the active tenant context")
     try:
         async with _accounting_db_semaphore(tenant_id):
             if get_current_tenant() == tenant_id:
@@ -2866,9 +2849,8 @@ async def _scoped_budget_cap(
     ``current_tenant_id`` ContextVar), while the DB read goes through
     :func:`framework.database.connection.get_database`, which keys on the
     sibling ``_current_tenant`` ContextVar. Auth middleware sets both together;
-    some background workers and ingestion flows only set one. When they diverge
-    we temporarily scope the read to ``tenant_id`` so configured caps are still
-    enforced instead of being read from the wrong tenant database.
+    background callers may supply their explicit tenant without request context.
+    A conflicting bound tenant is rejected before any database access.
     """
     # Import locally to avoid a module-load cycle: the config services import
     # from framework.database.connection, which (indirectly, via lifespan
@@ -2876,6 +2858,8 @@ async def _scoped_budget_cap(
     from framework.database.connection import get_current_tenant, tenant_context
 
     db_tenant = get_current_tenant()
+    if db_tenant is not None and db_tenant != tenant_id:
+        raise LLMUsageAccountingError("Budget tenant differs from the active tenant context")
     if db_tenant == tenant_id:
         return Decimal(str(await read_cap()))
     logger.warning(
@@ -3174,12 +3158,7 @@ def _require_rate_card_provider_usage(
     charge_plan: ProviderChargePlan | None,
     receipt: ProviderCostReceipt | None,
 ) -> None:
-    if (
-        receipt is not None
-        or charge_plan is None
-        or charge_plan.rate_card is None
-        or not config_settings.AGENTFLOW_CONTROL_DATABASE_URL
-    ):
+    if receipt is not None or charge_plan is None or charge_plan.rate_card is None:
         return
     input_count = usage_field(usage, "prompt_tokens")
     if input_count is None:
@@ -4103,7 +4082,6 @@ async def record_llm_usage_event(
         if not isinstance(execution_charge, ExecutionCharge):
             raise LLMUsageAccountingError("Billable LLM usage requires a complete ExecutionCharge")
         identities = {
-            "installation_id": installation_id,
             "billing_scope_id": billing_scope_id,
             "credential_version_id": credential_version_id,
         }
@@ -4340,6 +4318,7 @@ async def arm_provider_dispatch_accounting(
 ) -> ProviderDispatchAttempt | None:
     if tenant_id is None:
         raise BudgetEnforcementUnavailable("Redis admission requires a tenant before provider dispatch")
+    require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
     principal = get_auth_principal()
     if principal is not None and principal.tenant_name != tenant_id:
         raise LLMUsageAccountingError("Provider dispatch tenant does not match the authenticated principal")
@@ -4372,15 +4351,16 @@ async def arm_provider_dispatch_accounting(
     from framework.budget.funder_authority import AuthorityUnavailable
     from framework.budget.funder_first_use import ensure_runtime_fence
     from framework.budget.funder_runtime import recover_runtime_authority, runtime_authority
-    from framework.database.connection import get_async_session
+    from framework.database.connection import get_async_session, tenant_context
 
     try:
         admission_authority = runtime_authority() if enforce_budget else await recover_runtime_authority()
         if funding.context is None:
             raise AuthorityUnavailable("Redis admission requires a trusted funding context")
-        admission_fence = await ensure_runtime_fence(
-            get_async_session, admission_authority, context=funding.context, instant=funding.captured_at
-        )
+        async with tenant_context(tenant_id):
+            admission_fence = await ensure_runtime_fence(
+                get_async_session, admission_authority, context=funding.context, instant=funding.captured_at
+            )
     except AuthorityUnavailable as exc:
         if enforce_budget:
             logger.warning(
@@ -4391,7 +4371,7 @@ async def arm_provider_dispatch_accounting(
             raise BudgetEnforcementUnavailable(str(exc)) from exc
         log_unenforced_budget(tenant_id=tenant_id, reason=str(exc))
     reservations = _budget_reservation_identities(budget_reservations)
-    if config_settings.AGENTFLOW_CONTROL_DATABASE_URL and charge_plan is None:
+    if charge_plan is None:
         raise LLMUsageAccountingError("Provider dispatch evidence requires a captured charge plan")
     canonical_model = get_canonical_model_id(model) or model
     canonical_requested_model = (
@@ -4401,8 +4381,8 @@ async def arm_provider_dispatch_accounting(
     )
     canonical_resolved_model = get_canonical_model_id(resolved_model_name or model) or resolved_model_name or model
     provider = charge_plan.provider if charge_plan is not None else get_model_provider(canonical_model)
-    billing_scope_id = charge_plan.billing_scope_id if charge_plan is not None else "local-development"
-    credential_version_id = charge_plan.credential_version_id if charge_plan is not None else "local-development"
+    billing_scope_id = charge_plan.billing_scope_id
+    credential_version_id = charge_plan.credential_version_id
     reservation_ceiling = _budget_reservation_ceiling(budget_reservations)
     if charge_plan is not None and charge_plan.requires_price_snapshot:
         if charge_plan.rate_card is None:
@@ -4534,9 +4514,7 @@ async def arm_provider_dispatch_accounting(
             "resolved_model_name": canonical_resolved_model,
             "operation": operation,
             "pricing_operation": charge_plan.operation if charge_plan is not None else operation,
-            "installation_id": (
-                charge_plan.installation_id if charge_plan is not None else _agentflow_execution_installation_id()
-            ),
+            "installation_id": charge_plan.installation_id,
             "billing_scope_id": billing_scope_id,
             "credential_version_id": credential_version_id,
             "principal_type": get_usage_principal_type(),
@@ -4553,19 +4531,19 @@ async def arm_provider_dispatch_accounting(
     if admission_fence is not None:
         from framework.budget.funder_admission import admit_prepared_attempt
         from framework.budget.funder_authority import AuthorityUnavailable, ReservationDenied
-        from framework.database.connection import get_async_session
 
         if attempt is None or admission_authority is None:
             raise BudgetEnforcementUnavailable("Provider attempt was not durably prepared for admission")
         try:
-            if enforce_budget:
-                redis_reservation_recorded = await admit_prepared_attempt(
-                    get_async_session, admission_authority, attempt, admission_fence
-                )
-            else:
-                redis_reservation_recorded = await admit_prepared_attempt(
-                    get_async_session, admission_authority, attempt, admission_fence, enforce=False
-                )
+            async with tenant_context(tenant_id):
+                if enforce_budget:
+                    redis_reservation_recorded = await admit_prepared_attempt(
+                        get_async_session, admission_authority, attempt, admission_fence
+                    )
+                else:
+                    redis_reservation_recorded = await admit_prepared_attempt(
+                        get_async_session, admission_authority, attempt, admission_fence, enforce=False
+                    )
         except ReservationDenied as exc:
             logger.warning(
                 "Provider budget admission blocked",
@@ -4585,7 +4563,8 @@ async def arm_provider_dispatch_accounting(
 
         if attempt is None:
             raise LLMUsageAccountingError("Provider attempt was not durably prepared")
-        await claim_unenforced_attempt(get_async_session, attempt)
+        async with tenant_context(tenant_id):
+            await claim_unenforced_attempt(get_async_session, attempt)
     logger.info(
         "Provider budget admission permitted dispatch; provider completion is not yet confirmed",
         event="chat_budget_dispatch_permitted",
@@ -4610,8 +4589,10 @@ async def _enqueue_llm_usage_event_payload(
     provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
 ) -> bool:
     try:
-        from framework.database.connection import get_database, tenant_context
+        from framework.database.connection import get_current_tenant, get_database, tenant_context
 
+        if get_current_tenant() not in (None, tenant_id):
+            raise ValueError("Usage tenant differs from the active tenant context")
         if provider_dispatch_attempt is not None and provider_dispatch_attempt.tenant_id != tenant_id:
             raise ValueError("Provider dispatch attempt tenant does not match the usage event tenant")
         async with _accounting_db_semaphore(tenant_id), tenant_context(tenant_id):
@@ -6465,12 +6446,7 @@ class LiteLLMService:
                     "cache_write_ttl_breakdown_present": tokens.cache_write_ttl_breakdown_present,
                 }
             if self.enable_cost_tracking and model and billable_final:
-                if (
-                    config_settings.AGENTFLOW_CONTROL_DATABASE_URL
-                    and charge_plan is not None
-                    and charge_plan.rate_card is not None
-                    and not tokens.provider_reported
-                ):
+                if charge_plan is not None and charge_plan.rate_card is not None and not tokens.provider_reported:
                     raise ProviderBillableUsageMissingError(model)
                 try:
                     accounting_model = _rate_card_accounting_model_name(observed_model, charge_plan=charge_plan)

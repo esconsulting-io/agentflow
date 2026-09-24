@@ -142,7 +142,6 @@ async def test_xai_tts_capture_rejects_unreadable_rate_card_before_provider_requ
         ),
     )
     monkeypatch.setattr(xai_tts_service, "code_catalog_rate_card", get_rate_card)
-    monkeypatch.setattr(xai_tts_service, "configured_installation_id", lambda: "installation-test")
 
     with pytest.raises(ToolError, match="pricing is unavailable"):
         await xai_tts_service.resolve_xai_tts_execution_plan("tenant-a")

@@ -822,12 +822,8 @@ async def readiness_check():
     if not migrations_ok:
         return _unready({"ready": False, "reason": "pending migrations"})
 
-    from framework.control_database import control_database_configured, health_check_control_database
     from framework.llm.model_registry import is_model_catalog_ready
 
-    # Accounting identity remains shared until its separate tenant-local migration.
-    if control_database_configured() and not await health_check_control_database():
-        return _unready({"ready": False, "reason": "control database unavailable"})
     if not is_model_catalog_ready():
         return _unready({"ready": False, "reason": "model catalog unavailable"})
 

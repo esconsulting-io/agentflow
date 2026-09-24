@@ -23,7 +23,6 @@ from framework.billing.provider_dispatch_attempt import (
     mark_provider_dispatch_attempt_dispatchable,
 )
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
-from framework.control_database import close_control_database
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.llm import litellm_service as litellm_service_module
@@ -120,7 +119,6 @@ def _rate_card_charge_plan(*, provider: str, model: str) -> ProviderChargePlan:
 async def _close_runtime_redis_after_test():
     yield
     await close_llm_counter_redis()
-    await close_control_database()
 
 
 def _runtime_service() -> LiteLLMService:
@@ -270,7 +268,7 @@ async def _assert_runtime_cost_persisted(
     assert outbox_payload["pricing_basis"]["provider_reported_cost_source"] == "usage.cost"
     assert outbox_payload["charge_source"] == "provider_receipt"
     assert outbox_payload["charge_source_reference"] == expected_source_reference
-    assert outbox_payload["installation_id"]
+    assert outbox_payload.get("installation_id") is None
     assert outbox_payload["billing_scope_id"]
     assert outbox_payload["credential_version_id"]
     assert "rate_card_id" not in outbox_payload

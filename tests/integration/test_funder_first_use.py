@@ -186,12 +186,21 @@ async def test_interrupted_initialization_is_recovered_by_worker(monkeypatch):
 
 
 async def dispatch(context):
+    from dataclasses import replace
+
+    from tests.component.llm.test_litellm_service_core import _local_charge_plan
+
     return await llm.arm_provider_dispatch_accounting(
         tenant_id="es268-disposable",
         model="openai/gpt-5.4-mini",
         usage_event_key=uuid.uuid4().hex,
         budget_reservations=None,
         price_snapshot=_price_snapshot(),
+        charge_plan=replace(
+            _local_charge_plan("openai/gpt-5.4-mini"),
+            billing_scope_id="local-development",
+            credential_version_id="local-development",
+        ),
         request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": 100},
         context=LLMUsageContext(budget_context=context),
     )
@@ -337,3 +346,31 @@ async def test_existing_unbound_usage_is_not_zero_initialized(monkeypatch, enfor
                 == 0
             )
             assert await session.scalar(sa.text("SELECT sum(total_cost_usd) FROM llm_usage_events")) == Decimal("0.25")
+
+
+async def test_explicit_worker_tenant_scopes_admission_and_rejects_conflicting_context(monkeypatch):
+    from framework.database import connection
+
+    monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
+    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
+    async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
+        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        previous = connection.get_current_tenant()
+        try:
+            connection.set_current_tenant("another-tenant")
+            with pytest.raises(llm.LLMUsageAccountingError, match="tenant differs"):
+                await dispatch(context)
+            async with sessions() as session:
+                assert await session.scalar(sa.text("SELECT count(*) FROM provider_attempt_evidence")) == 0
+            connection.set_current_tenant(None)
+            attempt = await dispatch(context)
+            assert attempt.tenant_id == "es268-disposable"
+            assert connection.get_current_tenant() is None
+            async with sessions() as session:
+                assert (
+                    await session.execute(sa.text("SELECT tenant_name, phase FROM provider_attempt_evidence"))
+                ).all() == [("es268-disposable", "dispatchable")]
+            assert (await authority.read(fence)).reserved_usd > 0
+        finally:
+            connection.set_current_tenant(previous)

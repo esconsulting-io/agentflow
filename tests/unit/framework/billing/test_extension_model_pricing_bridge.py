@@ -73,17 +73,15 @@ async def test_extension_pricing_is_primary_and_requires_exact_positive_access(m
 
     _register_priced_model()
     monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
-    monkeypatch.setattr(litellm_service, "_agentflow_execution_installation_id", lambda: "installation-xplor")
     discovery = AsyncMock(return_value=frozenset({_MODEL}))
     monkeypatch.setattr(
         litellm_service,
         "get_tenant_llm_service",
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=discovery),
     )
-    from framework.billing import provider_rate_cards
 
     card_lookup = AsyncMock(side_effect=AssertionError("Pricing database read"))
-    monkeypatch.setattr(provider_rate_cards, "control_database_engine", card_lookup)
+    monkeypatch.setattr("sqlalchemy.ext.asyncio.create_async_engine", card_lookup)
 
     plan = await litellm_service.capture_provider_charge_plan(
         tenant_id="tenant-xplor",
@@ -113,7 +111,6 @@ async def test_extension_pricing_fails_closed_when_exact_access_is_unknown(monke
 
     _register_priced_model()
     monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
-    monkeypatch.setattr(litellm_service, "_agentflow_execution_installation_id", lambda: "installation-xplor")
     monkeypatch.setattr(
         litellm_service,
         "get_tenant_llm_service",
@@ -135,7 +132,6 @@ async def test_extension_pricing_accepts_legacy_scope_bound_credentials(monkeypa
     from framework.llm import litellm_service
 
     _register_priced_model()
-    monkeypatch.setattr(litellm_service, "_agentflow_execution_installation_id", lambda: "installation-xplor")
     monkeypatch.setattr(
         litellm_service,
         "get_tenant_llm_service",
@@ -227,7 +223,6 @@ async def test_extension_priced_dispatch_builds_matching_snapshot_before_dispatc
 
     _register_priced_model()
     monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
-    monkeypatch.setattr(litellm_service, "_agentflow_execution_installation_id", lambda: "installation-xplor")
     monkeypatch.setattr(
         litellm_service,
         "get_tenant_llm_service",
@@ -284,7 +279,6 @@ async def test_success_pricing_uses_captured_schedule_after_registry_becomes_una
 
     _register_priced_model()
     monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
-    monkeypatch.setattr(litellm_service, "_agentflow_execution_installation_id", lambda: "installation-xplor")
     monkeypatch.setattr(
         litellm_service,
         "get_tenant_llm_service",

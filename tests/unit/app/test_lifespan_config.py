@@ -47,40 +47,6 @@ def test_worker_mode_rejects_unknown_value(monkeypatch):
         lifespan_module.resolve_worker_mode()
 
 
-@pytest.mark.parametrize("environment", ["dev", "development", "test", "testing", "local"])
-def test_control_database_is_optional_only_in_local_development(monkeypatch, environment):
-    monkeypatch.setattr(lifespan_module.settings, "ENVIRONMENT", environment)
-    monkeypatch.setattr(lifespan_module.settings, "LOCAL_DEVELOPMENT", False)
-    monkeypatch.setattr(lifespan_module.config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "")
-
-    lifespan_module._validate_control_database_configured()
-
-
-@pytest.mark.parametrize(
-    ("environment", "local_development"),
-    [("dev-next", True), ("qa", True), ("stage", True), ("production", True), ("production", False)],
-)
-def test_control_database_is_required_for_every_deployed_agentflow(monkeypatch, environment, local_development):
-    monkeypatch.setattr(lifespan_module.settings, "ENVIRONMENT", environment)
-    monkeypatch.setattr(lifespan_module.settings, "LOCAL_DEVELOPMENT", local_development)
-    monkeypatch.setattr(lifespan_module.config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "")
-
-    with pytest.raises(RuntimeError, match="AGENTFLOW_CONTROL_DATABASE_URL is required"):
-        lifespan_module._validate_control_database_configured()
-
-
-def test_control_database_allows_deployed_agentflow(monkeypatch):
-    monkeypatch.setattr(lifespan_module.settings, "ENVIRONMENT", "production")
-    monkeypatch.setattr(lifespan_module.settings, "LOCAL_DEVELOPMENT", False)
-    monkeypatch.setattr(
-        lifespan_module.config_settings,
-        "AGENTFLOW_CONTROL_DATABASE_URL",
-        "postgresql+asyncpg://control/agentflow_control",
-    )
-
-    lifespan_module._validate_control_database_configured()
-
-
 def test_llmobs_disabled_is_noop(monkeypatch):
     monkeypatch.setenv("DD_LLMOBS_ENABLED", "false")
     enable = MagicMock()
@@ -213,7 +179,11 @@ async def test_worker_lifespan_initializes_tenant_discovery_before_serving(monke
 
 
 @pytest.mark.asyncio
-async def test_web_lifespan_skips_background_workers(monkeypatch):
+@pytest.mark.parametrize("control_url", ["", "postgresql://unreachable.invalid/retired"])
+async def test_web_lifespan_skips_background_workers(monkeypatch, control_url):
+    monkeypatch.delenv("AGENTFLOW_INSTALLATION_ID", raising=False)
+    monkeypatch.setattr("config.settings.AGENTFLOW_CONTROL_DATABASE_URL", control_url)
+    monkeypatch.setattr(lifespan_module.settings, "ENVIRONMENT", "production")
     app, initialize_worker_tenants, worker_loops = _configure_lifespan_test(monkeypatch, worker_mode="web")
 
     async with lifespan_module.lifespan(app):

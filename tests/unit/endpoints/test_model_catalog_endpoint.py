@@ -31,17 +31,6 @@ _OPENROUTER_MODELS = {
 _CATALOG_MANAGE_SCOPE = "agentflow:model-catalog:manage"
 
 
-@pytest.fixture(autouse=True)
-def _stub_rate_card_store(monkeypatch):
-    """Never reach the control-database rate-card store from a catalog refresh."""
-    from framework.billing import provider_rate_cards
-
-    async def persist_rate_card(_card):
-        return None
-
-    monkeypatch.setattr(provider_rate_cards, "insert_provider_rate_card", persist_rate_card)
-
-
 def _principal(
     *,
     subject: str = "auth0|catalog-user",

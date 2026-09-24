@@ -158,7 +158,7 @@ def _real_kb(
 
 
 @pytest.fixture()
-def _mock_embedding_io():
+def _mock_embedding_io(admitted_budget_context):
     """Stub only the provider + budget boundaries of LiteLLMEmbedder.
 
     Returns the ``aembedding`` call list so a test can assert the query hit

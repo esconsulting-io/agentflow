@@ -14,6 +14,7 @@ from config import settings as config
 from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
 from framework.llm import litellm_service as llm
 from framework.observability.usage_context import LLMUsageContext
+from tests.component.llm.test_litellm_service_core import _local_charge_plan
 from tests.integration.test_funder_recovery import recovery_stack
 from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
 
@@ -65,7 +66,7 @@ async def test_chat_service_checks_real_admission_before_provider_sdk(
 ):
     """Only model/credential setup and provider I/O are replaced, not admission."""
     from framework.budget import funder_runtime
-    from tests.component.llm.test_litellm_service_core import _local_charge_plan, _resolved_credentials
+    from tests.component.llm.test_litellm_service_core import _resolved_credentials
 
     class ProviderBoundaryReached(Exception):
         pass
@@ -267,6 +268,7 @@ async def test_failed_input_estimate_never_creates_attempt_or_hold(monkeypatch, 
                 usage_event_key=uuid.uuid4().hex,
                 budget_reservations=None,
                 price_snapshot=_price_snapshot(),
+                charge_plan=_local_charge_plan("openai/gpt-5.4-mini"),
                 context=LLMUsageContext(budget_context=context),
                 request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": 100},
             )
@@ -297,6 +299,7 @@ async def test_dispatch_gate_denies_then_allows_after_cap_increase_without_reset
                 usage_event_key=uuid.uuid4().hex,
                 budget_reservations=None,
                 price_snapshot=_price_snapshot(),
+                charge_plan=_local_charge_plan("openai/gpt-5.4-mini"),
                 request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": 125000},
                 context=LLMUsageContext(budget_context=context),
             )
@@ -337,6 +340,7 @@ async def test_enabled_dispatch_does_not_fall_back_when_runtime_authority_is_mis
                 usage_event_key=uuid.uuid4().hex,
                 budget_reservations=None,
                 price_snapshot=_price_snapshot(),
+                charge_plan=_local_charge_plan("openai/gpt-5.4-mini"),
                 context=LLMUsageContext(budget_context=context),
             )
         async with sessions() as session:
@@ -383,6 +387,7 @@ async def test_concurrent_pooled_chats_share_one_cap_without_blocking_independen
                         usage_event_key=uuid.uuid4().hex,
                         budget_reservations=None,
                         price_snapshot=_price_snapshot(),
+                        charge_plan=_local_charge_plan("openai/gpt-5.4-mini"),
                         request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": 125000},
                         context=LLMUsageContext(budget_context=context),
                     )

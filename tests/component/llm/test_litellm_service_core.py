@@ -86,7 +86,7 @@ def _local_charge_plan(model: str):
     effective_at = datetime(2026, 8, 22, tzinfo=timezone.utc)
     provider = provider_for_model(model) or model.split("/", 1)[0]
     return ProviderChargePlan(
-        installation_id="local-development",
+        installation_id=None,
         billing_scope_id="billing-scope-test",
         credential_version_id="credential-version-test",
         provider=provider,
@@ -564,6 +564,8 @@ async def test_lazy_provider_stream_is_primed_before_open_returns():
 
 @pytest.mark.asyncio
 async def test_streaming_tool_call_deltas_join_once_for_llmobs(service):
+    service.enable_cost_tracking = False
+
     async def _fake_stream():
         yield SimpleNamespace(
             choices=[
@@ -890,11 +892,6 @@ async def test_production_rate_card_stream_rejects_locally_counted_tokens(servic
     """Direct-provider spend requires provider usage, never locally inferred token counts."""
     from framework.llm.litellm_service import ProviderBillableUsageMissingError
 
-    monkeypatch.setattr(
-        "framework.llm.litellm_service.config_settings.AGENTFLOW_CONTROL_DATABASE_URL",
-        "postgresql://control-db-required",
-    )
-
     async def _stream_without_usage():
         yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="answer"))])
 
@@ -916,47 +913,6 @@ async def test_production_rate_card_stream_rejects_locally_counted_tokens(servic
         _ = [chunk async for chunk in wrapped]
 
     usage_event.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_streaming_fallback_counts_output_tokens_when_no_provider_usage(service):
-    """When a stream reports no provider usage object, the tiktoken fallback
-    must count both prompt and completion tokens so output cost is recorded —
-    counting input alone silently zeroes the entire turn's output spend.
-    """
-
-    async def _fake_stream():
-        # No `usage` attribute anywhere → forces the tiktoken fallback path.
-        yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="hello world answer"))])
-
-    def _token_counter(*, model, messages=None, text=None):
-        if messages is not None:
-            return 11
-        return 7  # completion text token count
-
-    wrapped = service._wrap_stream_with_metrics(
-        stream_generator=_fake_stream(),
-        messages=[{"role": "user", "content": "hi"}],
-        model="openai/gpt-5.4",
-        context=None,
-        stream=True,
-        tenant_id="tenant-123",
-        charge_plan=_local_charge_plan("openai/gpt-5.4"),
-    )
-
-    with (
-        patch("framework.llm.litellm_service._litellm_token_counter", side_effect=_token_counter),
-        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
-        patch("framework.llm.litellm_service._emit_llm_histograms_async"),
-    ):
-        async for _ in wrapped:
-            pass
-
-    usage_payload = usage_event.await_args.kwargs
-    assert usage_payload["input_tokens"] == 11
-    assert usage_payload["output_tokens"] == 7
-    assert usage_payload["output_cost_usd"] > Decimal(0)
-    assert usage_payload["total_cost_usd"] == usage_payload["execution_charge"].total
 
 
 @pytest.mark.asyncio
@@ -3000,35 +2956,6 @@ async def test_record_llm_usage_event_rejects_a_dispatch_attempt_for_another_eve
 
 
 @pytest.mark.asyncio
-async def test_record_llm_usage_event_rejects_tenantless_production_success(monkeypatch):
-    from framework.llm import litellm_service
-    from framework.llm.litellm_service import LLMUsageAccountingError, record_llm_usage_event
-
-    monkeypatch.setattr(
-        litellm_service.config_settings,
-        "AGENTFLOW_CONTROL_DATABASE_URL",
-        "postgresql+asyncpg://control/agentflow",
-    )
-    with (
-        patch("framework.llm.litellm_service.enqueue_outbox", new=AsyncMock()) as enqueue,
-        pytest.raises(LLMUsageAccountingError, match="requires a tenant_id"),
-    ):
-        await record_llm_usage_event(
-            tenant_id=None,
-            context=None,
-            model="openai/gpt-5.4",
-            input_tokens=10,
-            output_tokens=5,
-            cached_tokens=0,
-            cache_write_tokens=0,
-            success=True,
-            **_successful_usage_accounting("0.01"),
-        )
-
-    enqueue.assert_not_awaited()
-
-
-@pytest.mark.asyncio
 async def test_record_llm_usage_event_emits_exact_charge_and_provider_billing_identity():
     from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
     from framework.llm.litellm_service import record_llm_usage_event
@@ -3428,7 +3355,7 @@ def test_primary_cost_metrics_serialize_small_decimals_without_exponents():
 
 
 @pytest.mark.asyncio
-async def test_tenant_budget_cap_uses_explicit_tenant_scope_on_context_mismatch():
+async def test_tenant_budget_cap_rejects_context_mismatch():
     from framework.llm.litellm_service import _tenant_budget_cap
 
     scoped_tenants: list[str] = []
@@ -3448,15 +3375,15 @@ async def test_tenant_budget_cap_uses_explicit_tenant_scope_on_context_mismatch(
             "framework.services.tenant_config_service.get_tenant_monthly_cap",
             fake_get_tenant_monthly_cap,
         ),
+        pytest.raises(RuntimeError, match="tenant differs"),
     ):
-        cap = await _tenant_budget_cap("tenant-a")
+        await _tenant_budget_cap("tenant-a")
 
-    assert cap == pytest.approx(7.0)
-    assert scoped_tenants == ["tenant-a"]
+    assert scoped_tenants == []
 
 
 @pytest.mark.asyncio
-async def test_user_budget_cap_uses_explicit_tenant_scope_on_context_mismatch():
+async def test_user_budget_cap_rejects_context_mismatch():
     from framework.llm.litellm_service import _user_budget_cap
 
     scoped_tenants: list[str] = []
@@ -3477,11 +3404,11 @@ async def test_user_budget_cap_uses_explicit_tenant_scope_on_context_mismatch():
             "framework.services.user_budget_service.get_user_monthly_cap",
             fake_get_user_monthly_cap,
         ),
+        pytest.raises(RuntimeError, match="tenant differs"),
     ):
-        cap = await _user_budget_cap("tenant-a", "auth0|alice")
+        await _user_budget_cap("tenant-a", "auth0|alice")
 
-    assert cap == pytest.approx(3.0)
-    assert scoped_tenants == ["tenant-a"]
+    assert scoped_tenants == []
 
 
 @pytest.mark.asyncio
@@ -3761,6 +3688,7 @@ async def test_idle_stall_releases_slot_through_managed_stream(service):
 
 @pytest.mark.asyncio
 async def test_pre_first_chunk_gap_longer_than_idle_timeout_does_not_abort(service):
+    service.enable_cost_tracking = False
     """ADV-2 P1: server-side reasoning before the first chunk (o-series high
     effort, large Anthropic thinking) emits nothing on the wire. The pre-first
     -chunk wait is bounded by the larger LLM_STREAM_FIRST_CHUNK_TIMEOUT, not
@@ -3861,6 +3789,7 @@ def _counter_calls(emit_mock, counter_name):
 
 @pytest.mark.asyncio
 async def test_adapter_silent_tool_call_stream_is_rescued_by_responses_event_heartbeat(service):
+    service.enable_cost_tracking = False
     """A model streaming a large tool call emits only function-call argument
     deltas, which the adapter accumulates without yielding until stream end.
     Raw Responses events are flowing the whole time, so the idle bound must keep
@@ -3937,6 +3866,7 @@ async def test_adapter_silent_tool_call_stream_is_rescued_by_responses_event_hea
 
 @pytest.mark.asyncio
 async def test_reasoning_only_raw_events_rescue_first_chunk_budget(service):
+    service.enable_cost_tracking = False
     """A reasoning episode without summary text produces raw events the
     adapter consumes without yielding (here: ignored lifecycle events). Even
     past the first-chunk budget, those raw events prove the provider is alive

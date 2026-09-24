@@ -3847,9 +3847,9 @@ class LLMUsageEvent(Base):
                         AND charge_source_reference IS NOT NULL
                         AND charge_source_reference <> ''
                         AND charge_source_reference = btrim(charge_source_reference)
-                        AND installation_id IS NOT NULL
-                        AND installation_id <> ''
-                        AND installation_id = btrim(installation_id)
+                        AND (installation_id IS NULL OR (
+                            installation_id <> '' AND installation_id = btrim(installation_id)
+                        ))
                         AND billing_scope_id IS NOT NULL
                         AND billing_scope_id <> ''
                         AND billing_scope_id = btrim(billing_scope_id)
