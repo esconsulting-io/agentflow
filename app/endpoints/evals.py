@@ -24,7 +24,6 @@ from app.endpoints.execution import _chat_with_agent_impl
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import require_user_principal
 from app.endpoints.shared import (
-    MESSAGE_MAX_CHARS,
     BaseAgentRequest,
     _existing_chat_response_payload,
     get_agent_registry,
@@ -32,6 +31,7 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
 from config.settings import EVALUATION_CANDIDATE_CONCURRENCY_LIMIT
+from framework.agent_request_options import AGENT_REQUEST_MESSAGE_MAX_CHARS
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.llm.model_registry import SupportedModelId, supports_json_schema_response_format
 from framework.security.redaction import redact_text
@@ -69,8 +69,8 @@ class EvaluationQuestionCreateRequest(BaseModel):
     def validate_text(cls, value: str) -> str:
         if not value or value != value.strip():
             raise ValueError("question and expected_answer must be non-empty strings without surrounding whitespace")
-        if len(value) > MESSAGE_MAX_CHARS:
-            raise ValueError(f"question and expected_answer cannot exceed {MESSAGE_MAX_CHARS} characters")
+        if len(value) > AGENT_REQUEST_MESSAGE_MAX_CHARS:
+            raise ValueError(f"question and expected_answer cannot exceed {AGENT_REQUEST_MESSAGE_MAX_CHARS} characters")
         return value
 
 

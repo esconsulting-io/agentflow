@@ -105,7 +105,7 @@ def _candidate_attempt(
     )
 
 
-def _candidate_trace(conversation_id: str) -> dict[str, object]:
+def _candidate_trace(conversation_id: str, *, tool_output: str = "The release added evaluations.") -> dict[str, object]:
     return {
         "conversation_id": conversation_id,
         "source": "test-trace",
@@ -126,7 +126,7 @@ def _candidate_trace(conversation_id: str) -> dict[str, object]:
                     },
                     {
                         "part_type": "tool_response",
-                        "output_data": {"answer": "The release added evaluations."},
+                        "output_data": {"answer": tool_output},
                     },
                 ],
             }
@@ -340,7 +340,10 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
 
     chat_mock = AsyncMock(side_effect=fake_chat)
 
-    trace_mock = AsyncMock(side_effect=_candidate_trace)
+    large_tool_output = "The release added evaluations. " + "x" * 40_000
+    trace_mock = AsyncMock(
+        side_effect=lambda conversation_id: _candidate_trace(conversation_id, tool_output=large_tool_output)
+    )
     monkeypatch.setattr(evals, "get_agent_registry", lambda: registry)
     monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
     monkeypatch.setattr(evals, "get_conversation_trace", trace_mock)
@@ -425,6 +428,7 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
         for attempt in question.candidate_attempts
     }
     judge_messages = [call.kwargs["request"].message for call in judge_calls]
+    assert all(len(message) > 32_000 and large_tool_output in message for message in judge_messages)
     for question in pending_questions:
         for attempt in question.candidate_attempts:
             candidate_conversation_id = f"conv-{question.question}-{attempt.model_id}"
@@ -437,7 +441,7 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
                 and '"part_type": "tool_request"' in message
                 and '"tool_name": "search"' in message
                 and '"part_type": "tool_response"' in message
-                and '"answer": "The release added evaluations."' in message
+                and '"answer": ' + json.dumps(large_tool_output, ensure_ascii=False) in message
                 and "candidate system prompt" not in message
                 and "pricing_version" not in message
                 for message in judge_messages
