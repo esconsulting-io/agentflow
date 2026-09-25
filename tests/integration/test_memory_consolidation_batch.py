@@ -20,6 +20,7 @@ from framework.database.connection import parse_database_url
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.memory import memory_service
 from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation
+from framework.utils.datetime_utils import utc_now_naive
 
 pytestmark = [
     pytest.mark.integration,
@@ -95,13 +96,116 @@ async def test_expired_archival_is_excluded_from_active_list_and_count(
                 action="add",
                 kind="archival",
                 content="This archival fact expired before the live test started.",
-                valid_until=datetime.now() - timedelta(minutes=1),
+                valid_until=utc_now_naive() - timedelta(minutes=1),
             )
         ],
     )
 
     assert await database.list_memories(user_id, kind="archival") == []
     assert await database.count_memories(user_id, kind="archival") == 0
+
+
+async def test_memory_lookup_requires_owner_agent_and_runtime_partition(memory_case: MemoryTestCase) -> None:
+    """Memory reads and mutations are bound to owner, agent scope, and runtime partition."""
+    database, user_id = memory_case.database, memory_case.user_id
+    foreign_user = f"{user_id}-foreign"
+    partition_a = "external:account:athens"
+    partition_b = "external:account:sparta"
+    agent_a = "agent-alpha"
+    agent_b = "agent-beta"
+
+    owner_row = await database.create_memory(
+        user_id,
+        "agent",
+        agent_a,
+        "core",
+        "owner / agent-alpha / athens",
+        scope_partition_key=partition_a,
+    )
+    wrong_partition = await database.create_memory(
+        user_id,
+        "agent",
+        agent_a,
+        "core",
+        "owner / agent-alpha / sparta",
+        scope_partition_key=partition_b,
+    )
+    await database.create_memory(
+        user_id,
+        "agent",
+        agent_b,
+        "core",
+        "owner / agent-beta / athens",
+        scope_partition_key=partition_a,
+    )
+    await database.create_memory(
+        foreign_user,
+        "agent",
+        agent_a,
+        "core",
+        "foreign owner / agent-alpha / athens",
+        scope_partition_key=partition_a,
+    )
+
+    try:
+        visible = await database.list_memories(
+            user_id,
+            scope="agent",
+            agent_id=agent_a,
+            scope_partition_key=partition_a,
+        )
+        assert [row.id for row in visible] == [owner_row.id]
+        assert (
+            await database.get_memory(
+                user_id,
+                wrong_partition.id,
+                scope_partition_key=partition_a,
+            )
+            is None
+        )
+        assert (
+            await database.get_memory(
+                foreign_user,
+                owner_row.id,
+                scope_partition_key=partition_a,
+            )
+            is None
+        )
+        assert await database.get_memory(user_id, owner_row.id, scope_partition_key=None) is None
+        assert (
+            await database.update_memory(
+                user_id,
+                owner_row.id,
+                content="wrong-partition update",
+                scope_partition_key=partition_b,
+            )
+            is None
+        )
+        assert (
+            await database.delete_memory(
+                user_id,
+                owner_row.id,
+                scope_partition_key=partition_b,
+            )
+            is False
+        )
+        assert (
+            await database.delete_memory(
+                user_id,
+                owner_row.id,
+                requesting_agent_id=agent_b,
+                enforce_agent_scope=True,
+                scope_partition_key=partition_a,
+            )
+            is False
+        )
+        preserved = await database.get_memory(user_id, owner_row.id, scope_partition_key=partition_a)
+        assert preserved is not None
+        assert preserved.content == "owner / agent-alpha / athens"
+    finally:
+        async with database.async_session_factory() as session:
+            await session.execute(text("DELETE FROM memories WHERE owner_user_id = :user"), {"user": foreign_user})
+            await session.commit()
 
 
 async def test_mixed_batch_preserves_behavior_and_uses_constant_persistence_queries(

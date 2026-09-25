@@ -246,11 +246,23 @@ async def update_memory(
     return result
 
 
-async def delete_memory(user_id: str, memory_id: str) -> bool:
+async def delete_memory(
+    user_id: str,
+    memory_id: str,
+    *,
+    requesting_agent_id: str | None = None,
+    enforce_agent_scope: bool = False,
+) -> bool:
     """Soft-delete one active memory row."""
     checked_memory_id = _validate_memory_id(memory_id)
     db = await get_database()
-    deleted = await db.delete_memory(user_id, checked_memory_id, **_runtime_partition_kwargs())
+    deleted = await db.delete_memory(
+        user_id,
+        checked_memory_id,
+        requesting_agent_id=requesting_agent_id,
+        enforce_agent_scope=enforce_agent_scope,
+        **_runtime_partition_kwargs(),
+    )
     if deleted:
         _invalidate_memory_prompt_cache(user_id)
     return deleted

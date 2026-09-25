@@ -79,10 +79,11 @@ async def test_create_memory_inserts_one_row_and_invalidates_cache():
     mock_inv.assert_called_once_with(user_id="u1")
 
 
-async def test_scoped_runtime_memory_writes_and_direct_reads_use_canonical_partition():
+async def test_scoped_runtime_memory_writes_direct_reads_and_agent_deletes_use_canonical_partition():
     mock_db = AsyncMock()
     mock_db.create_memory = AsyncMock(return_value=_make_memory(content="scoped"))
     mock_db.get_memory = AsyncMock(return_value=None)
+    mock_db.delete_memory = AsyncMock(return_value=False)
 
     with (
         patch.object(memory_service, "get_database", return_value=mock_db),
@@ -91,6 +92,12 @@ async def test_scoped_runtime_memory_writes_and_direct_reads_use_canonical_parti
     ):
         await memory_service.create_memory("u1", "scoped", "core")
         result = await memory_service.get_memory("u1", TEST_MEMORY_ID)
+        deleted = await memory_service.delete_memory(
+            "u1",
+            TEST_MEMORY_ID,
+            requesting_agent_id="agent-a",
+            enforce_agent_scope=True,
+        )
 
     mock_db.create_memory.assert_awaited_once_with(
         "u1",
@@ -109,7 +116,15 @@ async def test_scoped_runtime_memory_writes_and_direct_reads_use_canonical_parti
         TEST_MEMORY_ID,
         scope_partition_key="external:account:athens",
     )
+    mock_db.delete_memory.assert_awaited_once_with(
+        "u1",
+        TEST_MEMORY_ID,
+        requesting_agent_id="agent-a",
+        enforce_agent_scope=True,
+        scope_partition_key="external:account:athens",
+    )
     assert result is None
+    assert deleted is False
 
 
 async def test_create_archival_memory_stamps_source_and_stores_valid_until_as_utc():

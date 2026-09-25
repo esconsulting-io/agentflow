@@ -546,6 +546,145 @@ def _runtime(monkeypatch, captured):
     return wiki_call
 
 
+async def test_worker_model_input_is_bound_to_the_claimed_conversation_owner(
+    conversation, processing_tenant, monkeypatch
+):
+    """A same-tenant conversation is still a foreign confidentiality domain.
+
+    Exercise the production scheduler through claim, part load and the final
+    provider request.  The negative marker proves this is not an empty-result
+    test and catches broad part loads before they can become model input.
+    """
+    import json
+
+    db, identity, user = conversation
+    foreign_identity = uuid4().hex
+    foreign_user = canonical_test_user_id(f"maintenance-foreign-{foreign_identity}")
+    owner_marker = f"OWNER_PROMPT_{uuid4().hex}"
+    foreign_marker = f"FOREIGN_PROMPT_{uuid4().hex}"
+    captured = []
+    _runtime(monkeypatch, captured)
+    monkeypatch.setattr(sleep_time, "_select_archival_candidates", AsyncMock(return_value=([], [])))
+
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text("UPDATE conversation_parts SET content = :marker WHERE conversation_id = :id"),
+            {"id": identity, "marker": owner_marker},
+        )
+        await session.execute(
+            sa.text("""
+            INSERT INTO conversations (id, owner_user_id, title, next_conversation_part_seq)
+            VALUES (:id, :user, 'foreign maintenance fixture', 2)
+            """),
+            {"id": foreign_identity, "user": foreign_user},
+        )
+        await session.execute(
+            sa.text("""
+            INSERT INTO conversation_parts (id, conversation_id, part_type, seq, content)
+            VALUES (:id || '-user', :id, 'user', 0, :marker),
+                   (:id || '-agent', :id, 'agent_text', 1, :marker)
+            """),
+            {"id": foreign_identity, "marker": foreign_marker},
+        )
+        await session.commit()
+
+    await db.create_memory(foreign_user, "user", None, "core", foreign_marker)
+
+    llm = SimpleNamespace(
+        create_chat_completion=AsyncMock(
+            return_value=SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"operations": []})))]
+            )
+        )
+    )
+    monkeypatch.setattr("framework.services.service_registry.ServiceRegistry.get", lambda *_args: llm)
+
+    try:
+        sleep_time.schedule_memory_creation(identity, foreign_user, processing_tenant)
+        await captured.pop()
+        llm.create_chat_completion.assert_not_awaited()
+        assert await _rows(db, identity) == []
+
+        sleep_time._schedule_counter.clear()
+        sleep_time.schedule_memory_creation(identity, user, processing_tenant)
+        await captured.pop()
+
+        messages = llm.create_chat_completion.await_args.kwargs["messages"]
+        provider_input = json.dumps(messages)
+        assert owner_marker in provider_input
+        assert foreign_marker not in provider_input
+
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(sa.text("DELETE FROM memories WHERE owner_user_id = :user"), {"user": foreign_user})
+            await session.execute(sa.text("DELETE FROM conversations WHERE id = :id"), {"id": foreign_identity})
+            await session.commit()
+
+
+async def test_wiki_curator_model_input_cannot_load_another_users_same_path(conversation, monkeypatch):
+    """Composite Wiki ownership must survive all the way into model input."""
+    import json
+
+    from framework.wiki.sleep_time_curator import run_sleep_time_wiki_curation
+    from framework.wiki.wiki_service import upsert_wiki_page
+
+    _db, identity, user = conversation
+    foreign_user = canonical_test_user_id(f"wiki-foreign-{uuid4().hex}")
+    path = f"projects/isolation-{uuid4().hex}.md"
+    foreign_only_path = f"projects/discuss-{uuid4().hex}.md"
+    owner_marker = f"OWNER_WIKI_PROMPT_{uuid4().hex}"
+    foreign_marker = f"FOREIGN_WIKI_PROMPT_{uuid4().hex}"
+    await upsert_wiki_page(user, path, owner_marker, expected_updated_at=None)
+    await upsert_wiki_page(foreign_user, path, foreign_marker, expected_updated_at=None)
+    await upsert_wiki_page(foreign_user, foreign_only_path, foreign_marker, expected_updated_at=None)
+
+    llm = SimpleNamespace(
+        create_chat_completion=AsyncMock(
+            side_effect=[
+                SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            message=SimpleNamespace(
+                                content=json.dumps({"action": "update", "path": path, "confidence": "high"})
+                            )
+                        )
+                    ]
+                ),
+                SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            message=SimpleNamespace(content=json.dumps({"unchanged": True, "content": None}))
+                        )
+                    ]
+                ),
+            ]
+        )
+    )
+    monkeypatch.setattr("framework.services.service_registry.ServiceRegistry.get", lambda *_args: llm)
+    monkeypatch.setattr("framework.wiki.sleep_time_curator.get_tenant_id", lambda: "isolation-test")
+
+    try:
+        await run_sleep_time_wiki_curation(
+            conversation_id=identity,
+            user_id=user,
+            conversation_text=f"Discuss {path}",
+            outcome=lambda *_args, **_kwargs: None,
+        )
+
+        provider_input = json.dumps([call.kwargs["messages"] for call in llm.create_chat_completion.await_args_list])
+        assert owner_marker in provider_input
+        assert foreign_marker not in provider_input
+        assert foreign_only_path not in provider_input
+    finally:
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.text("DELETE FROM wiki_pages WHERE owner_user_id = ANY(:users)"),
+                {"users": [user, foreign_user]},
+            )
+            await session.commit()
+
+
 async def test_recovery_does_not_repay_wiki_when_memory_failed(conversation, processing_tenant, monkeypatch):
     db, identity, user = conversation
     captured = []

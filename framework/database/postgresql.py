@@ -5208,34 +5208,38 @@ class PostgreSQLDatabase(
             raise
 
     async def delete_memory(
-        self, owner_user_id: str, memory_id: str, *, scope_partition_key: str | None = None
+        self,
+        owner_user_id: str,
+        memory_id: str,
+        *,
+        requesting_agent_id: str | None = None,
+        enforce_agent_scope: bool = False,
+        scope_partition_key: str | None = None,
     ) -> bool:
         """Soft-delete an active memory."""
         try:
             async with self.async_session_factory() as session:
                 memory_uuid = uuid.UUID(memory_id)
-                probe = (
-                    await session.execute(
-                        select(Memory.scope, Memory.agent_id).where(
-                            Memory.owner_user_id == owner_user_id,
-                            Memory.id == memory_uuid,
-                            Memory.deleted_at.is_(None),
+                access_filters = [
+                    Memory.owner_user_id == owner_user_id,
+                    Memory.id == memory_uuid,
+                    Memory.scope_partition_key.is_not_distinct_from(scope_partition_key),
+                    Memory.deleted_at.is_(None),
+                ]
+                if enforce_agent_scope:
+                    access_filters.append(
+                        or_(
+                            Memory.scope == "user",
+                            and_(Memory.scope == "agent", Memory.agent_id == requesting_agent_id),
                         )
                     )
+                probe = (
+                    await session.execute(select(Memory.scope, Memory.agent_id).where(*access_filters))
                 ).one_or_none()
                 if probe is None:
                     return False
                 await self._lock_archival_scopes(session, owner_user_id, [probe], scope_partition_key)
-                stmt = (
-                    select(Memory)
-                    .where(
-                        Memory.owner_user_id == owner_user_id,
-                        Memory.id == memory_uuid,
-                        Memory.scope_partition_key.is_not_distinct_from(scope_partition_key),
-                        Memory.deleted_at.is_(None),
-                    )
-                    .with_for_update()
-                )
+                stmt = select(Memory).where(*access_filters).with_for_update()
                 result = await session.execute(stmt)
                 row = result.scalar_one_or_none()
                 if not row:
