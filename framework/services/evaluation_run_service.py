@@ -142,6 +142,27 @@ class _ExecutionMetricAggregate:
     successful_root_duration_rows: int
 
 
+def _report_metric(
+    *,
+    value: float | None,
+    unit: EvaluationReportMetricUnit,
+    status: EvaluationReportMetricStatus,
+    numerator: float | None,
+    denominator: int | None,
+    provenance: EvaluationReportMetricProvenance,
+    reason: str | None = None,
+) -> EvaluationReportMetric:
+    return EvaluationReportMetric(
+        value=value,
+        unit=unit,
+        status=status,
+        numerator=numerator,
+        denominator=denominator,
+        provenance=provenance,
+        reason=reason,
+    )
+
+
 def build_evaluation_run_report(
     run: EvaluationRun,
     execution_metrics: dict[str, _ExecutionMetricAggregate],
@@ -185,7 +206,7 @@ def build_evaluation_run_report(
             for _, attempt in slots
         )
         quality_complete = scored_count == planned_count and not has_active_attempts
-        planned_success = EvaluationReportMetric(
+        planned_success = _report_metric(
             value=passed_count / planned_count if quality_complete else None,
             unit="ratio",
             status="available" if quality_complete else "incomplete",
@@ -196,7 +217,7 @@ def build_evaluation_run_report(
             if quality_complete
             else "One or more planned question/model slots has no completed judge verdict.",
         )
-        conditional_accuracy = EvaluationReportMetric(
+        conditional_accuracy = _report_metric(
             value=passed_count / scored_count if scored_count else None,
             unit="ratio",
             status="available" if scored_count else "incomplete" if has_active_attempts else "unavailable",
@@ -205,7 +226,7 @@ def build_evaluation_run_report(
             provenance="judge_verdicts",
             reason=None if scored_count else "No completed judge verdicts.",
         )
-        scoring_coverage = EvaluationReportMetric(
+        scoring_coverage = _report_metric(
             value=scored_count / planned_count if not has_active_attempts else None,
             unit="ratio",
             status="available" if not has_active_attempts else "incomplete",
@@ -241,7 +262,7 @@ def build_evaluation_run_report(
             if not call_count
             else None
         )
-        cost = EvaluationReportMetric(
+        cost = _report_metric(
             value=cost_numerator / call_count if call_count and not metrics_incomplete else None,
             unit="usd_per_eligible_attempt",
             status=metric_status,
@@ -250,7 +271,7 @@ def build_evaluation_run_report(
             provenance="execution_metrics",
             reason=metrics_reason,
         )
-        tokens = EvaluationReportMetric(
+        tokens = _report_metric(
             value=token_numerator / call_count if call_count and not metrics_incomplete else None,
             unit="tokens_per_eligible_attempt",
             status=metric_status,
@@ -262,7 +283,7 @@ def build_evaluation_run_report(
         latency_status: EvaluationReportMetricStatus = (
             "incomplete" if metrics_incomplete else "available" if successful_root_duration_rows else "unavailable"
         )
-        latency = EvaluationReportMetric(
+        latency = _report_metric(
             value=duration_numerator_ms / successful_root_duration_rows / 1000
             if latency_status == "available"
             else None,
