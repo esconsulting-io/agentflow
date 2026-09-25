@@ -1,5 +1,17 @@
 """Public AgentFlow extension composition contract."""
 
+from typing import TYPE_CHECKING, Any
+
+from framework.execution.runtime_session_tokens import RuntimeSessionError
+from framework.identity.principal import PrincipalRef
+
+if TYPE_CHECKING:
+    from framework.services.runtime_session_service import (
+        MachineRuntimeSessionRequest,
+        RuntimeSessionResult,
+        issue_machine_runtime_session,
+    )
+
 from framework.extensions.budget_context import (
     BudgetGuardrailIdentityContributor,
     BudgetPrimaryContextProvider,
@@ -149,6 +161,11 @@ from framework.integrations.shared_provider import (
 )
 
 __all__ = [
+    "MachineRuntimeSessionRequest",
+    "PrincipalRef",
+    "RuntimeSessionResult",
+    "RuntimeSessionError",
+    "issue_machine_runtime_session",
     "EXTENSION_API_VERSION",
     "AgentFlowExtension",
     "BudgetGuardrailIdentityContributor",
@@ -274,3 +291,18 @@ __all__ = [
     "register_workflow_event_provider",
     "run_migration_plan",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    # Runtime issuance depends on services which themselves use extension registries.
+    # Load this facade only when requested to avoid initializing runtime infrastructure
+    # while the extension contribution contracts are being imported.
+    if name in {
+        "MachineRuntimeSessionRequest",
+        "RuntimeSessionResult",
+        "issue_machine_runtime_session",
+    }:
+        from framework.services import runtime_session_service
+
+        return getattr(runtime_session_service, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

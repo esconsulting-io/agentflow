@@ -24,6 +24,13 @@ from config.settings import AUTH0_CLAIM_KEY, AUTH0_CLAIM_NAMESPACE, local_develo
 from framework.budget import BudgetContext, tenant_budget_context
 from framework.context.tool_context import set_auth_principal, set_tenant_context
 from framework.database.connection import set_current_tenant, validate_tenant_name
+from framework.execution.runtime_session_tokens import (
+    RUNTIME_SESSION_TOKEN_USE,
+    RuntimeSessionError,
+    runtime_session_audiences as _runtime_session_audiences,
+    runtime_session_issuers as _runtime_session_issuers,
+    runtime_session_secret,
+)
 from framework.execution.scoped_runtime import validate_runtime_effective_config
 from framework.identity.principal import (
     AuthenticatedPrincipal,
@@ -41,9 +48,7 @@ _jwks_clients: dict[str, jwt.PyJWKClient] = {}
 _jwks_clients_lock = threading.Lock()
 MACHINE_TOKEN_CLASSIFICATION_DETAIL = "Bearer token is not a client-credentials machine token."
 MACHINE_TOKEN_ON_USER_PATH_DETAIL = "Bearer token is a client-credentials machine token."
-RUNTIME_SESSION_TOKEN_USE = "runtime_session"
 AUTH_SERVICE_USER_EXCHANGE_TOKEN_USE = "user_exchange"
-RUNTIME_LOCAL_SESSION_SECRET = "agentflow-local-runtime-session-secret"
 
 
 security = HTTPBearer(auto_error=False)
@@ -162,40 +167,11 @@ def _matches_configured_auth_service_issuer(claims: dict | None) -> bool:
     return bool(token_issuer and _issuer_cache_key(token_issuer) == _issuer_cache_key(configured_issuer))
 
 
-def _runtime_session_issuers() -> tuple[str, ...]:
-    issuers: list[str] = []
-    for issuer in (
-        settings.AGENTFLOW_RUNTIME_SESSION_ISSUER,
-        "agentflow-runtime",
-    ):
-        normalized = str(issuer or "").strip()
-        if normalized and normalized not in issuers:
-            issuers.append(normalized)
-    return tuple(issuers)
-
-
-def _runtime_session_audiences() -> tuple[str, ...]:
-    audiences: list[str] = []
-    for audience in (
-        settings.AGENTFLOW_RUNTIME_SESSION_AUDIENCE,
-        "agentflow-api",
-    ):
-        normalized = str(audience or "").strip()
-        if normalized and normalized not in audiences:
-            audiences.append(normalized)
-    return tuple(audiences)
-
-
 def _runtime_session_secret() -> str:
-    secret = (settings.AGENTFLOW_RUNTIME_SESSION_SECRET or "").strip()
-    if secret:
-        return secret
-    if local_development_features_enabled():
-        return RUNTIME_LOCAL_SESSION_SECRET
-    raise HTTPException(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail="Runtime session token verification is not configured.",
-    )
+    try:
+        return runtime_session_secret()
+    except RuntimeSessionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
 def _matches_configured_runtime_session_issuer(claims: dict | None) -> bool:
@@ -1218,6 +1194,10 @@ async def _build_runtime_session_principal(
     runtime_principal = runtime_context.get("principal")
     runtime_principal = runtime_principal if isinstance(runtime_principal, dict) else {}
 
+    client_id = snapshot_document.get("clientId", claims.get("client_id"))
+    if client_id is not None and (not isinstance(client_id, str) or not client_id or client_id != client_id.strip()):
+        raise HTTPException(status_code=401, detail="Runtime session contains an invalid client identity.")
+
     email = str(snapshot_document.get("email") or runtime_principal.get("email") or "").strip() or None
     # A missing name stays missing: never silently fall back to the email.
     name = str(snapshot_document.get("name") or runtime_principal.get("displayName") or "").strip() or None
@@ -1274,7 +1254,7 @@ async def _build_runtime_session_principal(
             email=email,
             tenant_name=tenant_name,
             name=name,
-            auth0_client_id=str(claims.get("client_id") or "").strip() or None,
+            auth0_client_id=client_id,
             token_scopes=tuple(_extract_token_scopes(claims)),
             token_use=str(claims.get("token_use") or "").strip() or RUNTIME_SESSION_TOKEN_USE,
             account_id=str(claims.get("account_id") or runtime_context.get("accountId") or "").strip() or None,
