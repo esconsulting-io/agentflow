@@ -11,12 +11,13 @@ from framework.memory import embedding
 pytestmark = pytest.mark.unit
 
 
-def test_memory_embedder_stays_on_the_pinned_default_model(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_memory_embedder_stays_on_the_pinned_openai_model(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(embedding, "_embedder", None)
 
     embedder = embedding.get_memory_embedder()
 
-    assert embedder.model == embedding.DEFAULT_EMBEDDING_MODEL
+    assert embedder.model == "openai/text-embedding-3-small"
+    assert embedding.MEMORY_EMBEDDING_MODEL == "openai/text-embedding-3-small"
     assert embedder.resolve_tenant_model_policy is False
 
 

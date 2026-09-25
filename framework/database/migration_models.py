@@ -2097,6 +2097,7 @@ class Memory(Base):
         )
     )
     content_embedding = deferred(Column(VECTOR(1536), nullable=True))
+    content_embedding_model = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
     deleted_at = Column(DateTime, nullable=True)

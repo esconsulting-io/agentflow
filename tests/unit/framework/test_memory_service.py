@@ -5,6 +5,7 @@ import pytest
 
 from framework.database.base import MemoryData
 from framework.memory import memory_service
+from framework.memory.embedding import MEMORY_EMBEDDING_MODEL
 from framework.memory.memory_service import MemoryOperation
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -71,6 +72,7 @@ async def test_create_memory_inserts_one_row_and_invalidates_cache():
         "core",
         "new",
         content_embedding=None,
+        content_embedding_model=None,
         source_conversation_id=None,
         valid_until=None,
         archival_dedup_threshold=None,
@@ -106,6 +108,7 @@ async def test_scoped_runtime_memory_writes_direct_reads_and_agent_deletes_use_c
         "core",
         "scoped",
         content_embedding=None,
+        content_embedding_model=None,
         source_conversation_id=None,
         valid_until=None,
         archival_dedup_threshold=None,
@@ -152,6 +155,7 @@ async def test_create_archival_memory_stamps_source_and_stores_valid_until_as_ut
         "archival",
         "launch",
         content_embedding=[0.1, 0.2],
+        content_embedding_model=MEMORY_EMBEDDING_MODEL,
         source_conversation_id="conv-source",
         valid_until=datetime(2026, 8, 1, 16),
         archival_dedup_threshold=0.92,
@@ -188,6 +192,7 @@ async def test_update_memory_uses_existing_kind_for_content_validation():
         content="new",
         kind=None,
         content_embedding=None,
+        content_embedding_model=None,
         valid_until=None,
         set_valid_until=True,
     )
@@ -211,6 +216,7 @@ async def test_update_memory_canonicalizes_uuid_before_db_calls():
         content="new",
         kind=None,
         content_embedding=None,
+        content_embedding_model=None,
         valid_until=None,
         set_valid_until=True,
     )
@@ -292,6 +298,7 @@ async def test_update_archival_memory_can_clear_valid_until():
         content=None,
         kind=None,
         content_embedding=None,
+        content_embedding_model=None,
         valid_until=None,
         set_valid_until=True,
     )
@@ -421,6 +428,7 @@ async def test_apply_memory_operations_stamps_conversation_source_and_expiry():
     mutation = mock_db.apply_memory_operations.await_args.args[1][0]
     assert mutation.source_conversation_id == "conv-source"
     assert mutation.valid_until == datetime(2026, 8, 1)
+    assert mutation.content_embedding_model == MEMORY_EMBEDDING_MODEL
 
 
 async def test_apply_memory_operations_rejects_batches_above_safe_cap_before_database_access():
@@ -530,6 +538,22 @@ async def test_apply_memory_operations_rejects_scope_mismatch_before_write():
     mock_db.apply_memory_operations.assert_not_called()
 
 
+async def test_select_archival_candidates_threads_the_pinned_embedding_model():
+    mock_db = AsyncMock()
+    mock_db.select_archival_candidates = AsyncMock(return_value=[])
+    with patch.object(memory_service, "get_database", return_value=mock_db):
+        await memory_service.select_archival_candidates("u1", [0.1, 0.2], scope="user", limit=5)
+
+    mock_db.select_archival_candidates.assert_awaited_once_with(
+        "u1",
+        scope="user",
+        agent_id=None,
+        query_embedding=[0.1, 0.2],
+        query_embedding_model=MEMORY_EMBEDDING_MODEL,
+        limit=5,
+    )
+
+
 async def test_recall_archival_threads_embedding_and_min_score_to_db_layer():
     mock_db = AsyncMock()
     mock_db.recall_archival_memories = AsyncMock(return_value=[])
@@ -547,6 +571,7 @@ async def test_recall_archival_threads_embedding_and_min_score_to_db_layer():
         limit=5,
         min_score=0.1,
         query_embedding=[0.1, 0.2],
+        query_embedding_model=MEMORY_EMBEDDING_MODEL,
     )
 
 

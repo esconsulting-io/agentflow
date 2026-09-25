@@ -15,11 +15,13 @@ import pytest
 from sqlalchemy import event, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.database.base import MemoryData, MemoryMutationData
+from framework.database.base import MemoryData, MemoryDedupProbeData, MemoryMutationData
 from framework.database.connection import parse_database_url
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.memory import memory_service
+from framework.memory.embedding import MEMORY_EMBEDDING_MODEL
 from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation
+from framework.memory.recall import vector_literal
 from framework.utils.datetime_utils import utc_now_naive
 
 pytestmark = [
@@ -84,6 +86,69 @@ async def _seed(
     return await database.apply_memory_operations(user_id, operations)
 
 
+async def _insert_unlabelled_archival(
+    database: PostgreSQLDatabase,
+    user_id: str,
+    content: str,
+    vector: list[float],
+) -> str:
+    async with database.async_session_factory() as session:
+        memory_id = (
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO memories (
+                        owner_user_id, scope, kind, content, content_embedding,
+                        content_embedding_model, created_at, updated_at
+                    ) VALUES (
+                        :owner_user_id, 'user', 'archival', :content,
+                        CAST(:embedding AS vector), NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+                    )
+                    RETURNING id::text
+                    """
+                ),
+                {"owner_user_id": user_id, "content": content, "embedding": vector_literal(vector)},
+            )
+        ).scalar_one()
+        await session.commit()
+    return str(memory_id)
+
+
+async def _insert_archival_with_model(
+    database: PostgreSQLDatabase,
+    user_id: str,
+    content: str,
+    vector: list[float],
+    embedding_model: str,
+) -> str:
+    async with database.async_session_factory() as session:
+        memory_id = (
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO memories (
+                        owner_user_id, scope, kind, content, content_embedding,
+                        content_embedding_model, created_at, updated_at
+                    ) VALUES (
+                        :owner_user_id, 'user', 'archival', :content,
+                        CAST(:embedding AS vector), :embedding_model,
+                        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+                    )
+                    RETURNING id::text
+                    """
+                ),
+                {
+                    "owner_user_id": user_id,
+                    "content": content,
+                    "embedding": vector_literal(vector),
+                    "embedding_model": embedding_model,
+                },
+            )
+        ).scalar_one()
+        await session.commit()
+    return str(memory_id)
+
+
 async def test_expired_archival_is_excluded_from_active_list_and_count(
     memory_case: MemoryTestCase,
 ) -> None:
@@ -96,6 +161,8 @@ async def test_expired_archival_is_excluded_from_active_list_and_count(
                 action="add",
                 kind="archival",
                 content="This archival fact expired before the live test started.",
+                content_embedding=_vector(0),
+                content_embedding_model=MEMORY_EMBEDDING_MODEL,
                 valid_until=utc_now_naive() - timedelta(minutes=1),
             )
         ],
@@ -103,6 +170,44 @@ async def test_expired_archival_is_excluded_from_active_list_and_count(
 
     assert await database.list_memories(user_id, kind="archival") == []
     assert await database.count_memories(user_id, kind="archival") == 0
+
+
+async def test_memory_mutations_return_committed_embedding_provenance(
+    memory_case: MemoryTestCase,
+) -> None:
+    database, user_id = memory_case.database, memory_case.user_id
+    created = await database.create_memory(
+        user_id,
+        "user",
+        None,
+        "archival",
+        "created with provenance",
+        content_embedding=_vector(0),
+        content_embedding_model=MEMORY_EMBEDDING_MODEL,
+    )
+    assert created.content_embedding_model == MEMORY_EMBEDDING_MODEL
+
+    updated = await database.update_memory(
+        user_id,
+        created.id,
+        kind="core",
+    )
+    assert updated is not None
+    assert updated.content_embedding_model is None
+
+    [batched] = await database.apply_memory_operations(
+        user_id,
+        [
+            MemoryMutationData(
+                action="add",
+                kind="archival",
+                content="batched with provenance",
+                content_embedding=_vector(1),
+                content_embedding_model=MEMORY_EMBEDDING_MODEL,
+            )
+        ],
+    )
+    assert batched.content_embedding_model == MEMORY_EMBEDDING_MODEL
 
 
 async def test_memory_lookup_requires_owner_agent_and_runtime_partition(memory_case: MemoryTestCase) -> None:
@@ -218,10 +323,20 @@ async def test_mixed_batch_preserves_behavior_and_uses_constant_persistence_quer
         user_id,
         [
             MemoryMutationData(action="add", kind="core", content="update me"),
-            MemoryMutationData(action="add", kind="archival", content="clear my vector", content_embedding=_vector(1)),
+            MemoryMutationData(
+                action="add",
+                kind="archival",
+                content="clear my vector",
+                content_embedding=_vector(1),
+                content_embedding_model=MEMORY_EMBEDDING_MODEL,
+            ),
             MemoryMutationData(action="add", kind="core", content="delete me"),
             MemoryMutationData(
-                action="add", kind="archival", content="existing duplicate", content_embedding=matching_vector
+                action="add",
+                kind="archival",
+                content="existing duplicate",
+                content_embedding=matching_vector,
+                content_embedding_model=MEMORY_EMBEDDING_MODEL,
             ),
         ],
     )
@@ -265,6 +380,12 @@ async def test_mixed_batch_preserves_behavior_and_uses_constant_persistence_quer
     assert sum("SET LOCAL hnsw.ef_search" in statement for statement in statements) == 1
     assert sum("memory_target_lock" in statement for statement in statements) == 1
     assert sum("memory_embedding_batch" in statement for statement in statements) == 1
+    assert not any(
+        "UPDATE memories SET" in statement
+        and "content_embedding_model" in statement
+        and "memory_embedding_batch" not in statement
+        for statement in statements
+    )
 
     rows = await database.list_memories(user_id)
     by_id = {row.id: row for row in rows}
@@ -279,7 +400,10 @@ async def test_mixed_batch_preserves_behavior_and_uses_constant_persistence_quer
             await session.execute(
                 text(
                     """
-                    SELECT id::text, content_embedding IS NULL AS embedding_is_null
+                    SELECT
+                        id::text,
+                        content_embedding IS NULL AS embedding_is_null,
+                        content_embedding_model
                     FROM memories
                     WHERE owner_user_id = :owner_user_id
                     """
@@ -287,10 +411,10 @@ async def test_mixed_batch_preserves_behavior_and_uses_constant_persistence_quer
                 {"owner_user_id": user_id},
             )
         ).all()
-    embedding_is_null = dict(embedding_rows)
-    assert embedding_is_null[clear_id] is True
-    assert embedding_is_null[redirect_id] is False
-    assert embedding_is_null[results[4].id] is False
+    embedding_state = {row[0]: (row[1], row[2]) for row in embedding_rows}
+    assert embedding_state[clear_id] == (True, None)
+    assert embedding_state[redirect_id] == (False, MEMORY_EMBEDDING_MODEL)
+    assert embedding_state[results[4].id] == (False, MEMORY_EMBEDDING_MODEL)
 
 
 async def test_concurrent_archival_creates_coalesce_in_one_row(
@@ -335,6 +459,7 @@ async def test_archival_mutation_waits_for_inflight_dedup_probe(
         "archival",
         "original fact",
         content_embedding=vector,
+        content_embedding_model=MEMORY_EMBEDDING_MODEL,
         archival_dedup_threshold=0.92,
     )
 
@@ -357,6 +482,7 @@ async def test_archival_mutation_waits_for_inflight_dedup_probe(
             "archival",
             "replacement fact",
             content_embedding=vector,
+            content_embedding_model=MEMORY_EMBEDDING_MODEL,
             archival_dedup_threshold=0.92,
         )
     )
@@ -369,6 +495,7 @@ async def test_archival_mutation_waits_for_inflight_dedup_probe(
                 existing.id,
                 content="explicit update",
                 content_embedding=vector,
+                content_embedding_model=MEMORY_EMBEDDING_MODEL,
             )
         if mutation == "batch_update":
             [result] = await database.apply_memory_operations(
@@ -380,6 +507,7 @@ async def test_archival_mutation_waits_for_inflight_dedup_probe(
                         scope="user",
                         content="explicit update",
                         content_embedding=vector,
+                        content_embedding_model=MEMORY_EMBEDDING_MODEL,
                     )
                 ],
                 archival_dedup_threshold=0.92,
@@ -447,6 +575,7 @@ async def test_archival_batch_redirect_clears_existing_expiry(
                 kind="archival",
                 content="Acme renewal closes September 30.",
                 content_embedding=_vector(0),
+                content_embedding_model=MEMORY_EMBEDDING_MODEL,
                 valid_until=datetime(2020, 1, 1),
             )
         ],
@@ -714,7 +843,15 @@ async def test_vanished_dedup_redirect_falls_back_to_insert(
     [stale] = await _seed(
         database,
         user_id,
-        [MemoryMutationData(action="add", kind="archival", content="stale", content_embedding=_vector(0))],
+        [
+            MemoryMutationData(
+                action="add",
+                kind="archival",
+                content="stale",
+                content_embedding=_vector(0),
+                content_embedding_model=MEMORY_EMBEDDING_MODEL,
+            )
+        ],
     )
     assert await database.delete_memory(user_id, stale.id) is True
 
@@ -774,7 +911,13 @@ async def test_embedding_payload_failure_rolls_back_every_mutation(memory_case: 
                 MemoryMutationData(action="update", id=seeded[0].id, content="must roll back"),
                 MemoryMutationData(action="delete", id=seeded[1].id),
                 # A one-dimensional vector cannot be assigned to vector(1536).
-                MemoryMutationData(action="add", kind="archival", content="must not insert", content_embedding=[1.0]),
+                MemoryMutationData(
+                    action="add",
+                    kind="archival",
+                    content="must not insert",
+                    content_embedding=[1.0],
+                    content_embedding_model=MEMORY_EMBEDDING_MODEL,
+                ),
             ],
         )
 
@@ -795,7 +938,13 @@ async def test_archival_recall_persists_user_and_agent_scope_isolation(memory_ca
         database,
         user_id,
         [
-            MemoryMutationData(action="add", kind="archival", content="user fact", content_embedding=vector),
+            MemoryMutationData(
+                action="add",
+                kind="archival",
+                content="user fact",
+                content_embedding=vector,
+                content_embedding_model=MEMORY_EMBEDDING_MODEL,
+            ),
             MemoryMutationData(
                 action="add",
                 kind="archival",
@@ -803,6 +952,7 @@ async def test_archival_recall_persists_user_and_agent_scope_isolation(memory_ca
                 agent_id=agent_a,
                 content="agent A fact",
                 content_embedding=vector,
+                content_embedding_model=MEMORY_EMBEDDING_MODEL,
             ),
         ],
     )
@@ -848,12 +998,14 @@ async def test_archival_vector_recall_applies_semantic_floor_in_real_postgres(me
                 kind="archival",
                 content="matching vector",
                 content_embedding=_vector(0),
+                content_embedding_model=MEMORY_EMBEDDING_MODEL,
             ),
             MemoryMutationData(
                 action="add",
                 kind="archival",
                 content="orthogonal vector",
                 content_embedding=_vector(1),
+                content_embedding_model=MEMORY_EMBEDDING_MODEL,
             ),
         ],
     )
@@ -864,6 +1016,99 @@ async def test_archival_vector_recall_applies_semantic_floor_in_real_postgres(me
         limit=10,
         min_score=0.99,
         query_embedding=_vector(0),
+        query_embedding_model=MEMORY_EMBEDDING_MODEL,
     )
 
     assert [match.content for match in matches] == ["matching vector"]
+
+
+async def test_same_width_different_model_isolated_from_semantic_candidates_and_dedup(
+    memory_case: MemoryTestCase,
+) -> None:
+    database, user_id = memory_case.database, memory_case.user_id
+    vector = _vector(0)
+    [current] = await _seed(
+        database,
+        user_id,
+        [
+            MemoryMutationData(
+                action="add",
+                kind="archival",
+                content="current model fact",
+                content_embedding=vector,
+                content_embedding_model=MEMORY_EMBEDDING_MODEL,
+            ),
+        ],
+    )
+    foreign_id = await _insert_archival_with_model(
+        database,
+        user_id,
+        "foreign model fact",
+        vector,
+        "cohere/embed-english-v3.0",
+    )
+    unlabelled_id = await _insert_unlabelled_archival(database, user_id, "unlabelled model fact", vector)
+
+    matches = await database.recall_archival_memories(
+        user_id,
+        "no lexical overlap",
+        limit=10,
+        min_score=0.99,
+        query_embedding=vector,
+        query_embedding_model=MEMORY_EMBEDDING_MODEL,
+    )
+    candidates = await database.select_archival_candidates(
+        user_id,
+        scope="user",
+        agent_id=None,
+        query_embedding=vector,
+        query_embedding_model=MEMORY_EMBEDDING_MODEL,
+        limit=10,
+    )
+    assert [match.id for match in matches] == [current.id]
+    assert [candidate.id for candidate in candidates] == [current.id]
+    async with database.async_session_factory() as session:
+        nearest = await database._find_nearest_archival_batch_in_session(
+            session,
+            user_id,
+            [
+                MemoryDedupProbeData(
+                    operation_index=0,
+                    scope="user",
+                    agent_id=None,
+                    query_embedding=vector,
+                    query_embedding_model=MEMORY_EMBEDDING_MODEL,
+                )
+            ],
+            None,
+        )
+    assert nearest[0][0] == current.id
+
+    assert {row.id for row in await database.list_memories(user_id)} == {current.id, foreign_id, unlabelled_id}
+
+
+async def test_keyword_recall_retains_rows_from_a_different_embedding_model(memory_case: MemoryTestCase) -> None:
+    database, user_id = memory_case.database, memory_case.user_id
+    foreign_id = await _insert_archival_with_model(
+        database,
+        user_id,
+        "quasarledger renewal detail",
+        _vector(0),
+        "cohere/embed-english-v3.0",
+    )
+    unlabelled_id = await _insert_unlabelled_archival(
+        database,
+        user_id,
+        "quasarledger unlabelled renewal detail",
+        _vector(0),
+    )
+
+    matches = await database.recall_archival_memories(
+        user_id,
+        "quasarledger",
+        limit=10,
+        query_embedding=_vector(1),
+        query_embedding_model=MEMORY_EMBEDDING_MODEL,
+    )
+
+    assert {match.id for match in matches} == {foreign_id, unlabelled_id}

@@ -188,6 +188,12 @@ async def test_select_archival_candidates_bounds_embedding_query(monkeypatch):
     assert len(embedding_query) <= 100
     assert sleep_time._TRANSCRIPT_OMISSION_MARKER.strip() in embedding_query
     assert dispatches == []  # A cache hit returns without invoking the service's provider boundary.
+    select_mock.assert_awaited_once_with(
+        "u1",
+        [0.1, 0.2],
+        scope="user",
+        limit=sleep_time.ARCHIVAL_CANDIDATE_LIMIT,
+    )
 
 
 def test_count_transcript_tokens_surfaces_unavailable_counter(monkeypatch):

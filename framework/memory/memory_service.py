@@ -14,7 +14,7 @@ from framework.database.base import (
 from framework.database.connection import get_database
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.logging.enhanced_logger import get_logger
-from framework.memory.embedding import embed_memory_contents, embed_memory_query
+from framework.memory.embedding import MEMORY_EMBEDDING_MODEL, embed_memory_contents, embed_memory_query
 from framework.memory.recall import ArchivalRecallMatch
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
 from framework.utils.datetime_utils import as_utc_naive
@@ -170,8 +170,8 @@ async def create_memory(
     stored_valid_until = as_utc_naive(valid_until) if valid_until is not None else None
     if checked_kind == "core" and stored_valid_until is not None:
         raise ValueError("valid_until is only supported for archival memory")
-    content_embedding = await _embed_archival_content(content, checked_kind)
     db = await get_database()
+    content_embedding = await _embed_archival_content(content, checked_kind)
     result = await db.create_memory(
         user_id,
         checked_scope,
@@ -179,6 +179,7 @@ async def create_memory(
         checked_kind,
         content,
         content_embedding=content_embedding,
+        content_embedding_model=MEMORY_EMBEDDING_MODEL if content_embedding is not None else None,
         source_conversation_id=source_conversation_id,
         valid_until=stored_valid_until,
         archival_dedup_threshold=(ARCHIVAL_DEDUP_COSINE_THRESHOLD if checked_kind == "archival" else None),
@@ -237,6 +238,7 @@ async def update_memory(
         content=content,
         kind=checked_kind,
         content_embedding=content_embedding,
+        content_embedding_model=MEMORY_EMBEDDING_MODEL if content_embedding is not None else None,
         valid_until=stored_valid_until,
         set_valid_until=set_valid_until,
         **_runtime_partition_kwargs(),
@@ -362,6 +364,7 @@ async def select_archival_candidates(
         scope=checked_scope,
         agent_id=agent_id,
         query_embedding=query_embedding,
+        query_embedding_model=MEMORY_EMBEDDING_MODEL,
         limit=limit,
         **_runtime_partition_kwargs(),
     )
@@ -496,6 +499,7 @@ async def apply_memory_operations(
                 valid_until=operation.valid_until,
                 set_valid_until=operation.set_valid_until,
                 content_embedding=embeddings_by_index.get(index),
+                content_embedding_model=(MEMORY_EMBEDDING_MODEL if index in embeddings_by_index else None),
             )
         )
     operation_results = await db.apply_memory_operations(
@@ -578,5 +582,6 @@ async def recall_archival_matches(
         limit=limit,
         min_score=min_score,
         query_embedding=query_embedding,
+        query_embedding_model=MEMORY_EMBEDDING_MODEL if query_embedding is not None else None,
         **_runtime_partition_kwargs(),
     )
