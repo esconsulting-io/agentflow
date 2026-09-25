@@ -34,6 +34,7 @@ from app.schemas.knowledge_bases import RetrievalOptions
 
 # Import framework components
 from framework.agent_request_options import (
+    AGENT_REQUEST_MESSAGE_MAX_CHARS,
     AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
     SELECTED_TOOLS_FIELD_DESCRIPTION,
     ToolApprovalPoliciesRequest,
@@ -147,6 +148,7 @@ ERROR_CODE_SEQ_RESERVATION_EXHAUSTED = "conversation_seq_reservation_exhausted"
 ERROR_CODE_DUPLICATE_IN_FLIGHT = "duplicate_in_flight"
 ERROR_CODE_ALREADY_PROCESSED = "already_processed"
 ERROR_CODE_CONVERSATION_AGENT_MISMATCH = "conversation_agent_mismatch"
+ERROR_CODE_READ_ONLY_CONVERSATION = "read_only_conversation"
 ERROR_CODE_TURN_IN_FLIGHT = "turn_in_flight"
 
 
@@ -188,7 +190,6 @@ SESSION_CONTEXT_MAX_DEPTH = 6
 SESSION_CONTEXT_MAX_ITEMS = 100
 SESSION_CONTEXT_MAX_STRING_CHARS = 4_000
 SESSION_CONTEXT_MAX_KEY_CHARS = 128
-MESSAGE_MAX_CHARS = 32_000
 PROMPT_BLOCK_MAX_ITEMS = 25
 PROMPT_BLOCK_BODY_MAX_CHARS = 64_000
 PROMPT_BLOCK_TOTAL_MAX_BYTES = 320_000
@@ -1121,7 +1122,7 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     # Hard-breaking: reject unknown fields at the API boundary.
     model_config = ConfigDict(protected_namespaces=(), extra="forbid")
 
-    message: str = Field(..., max_length=MESSAGE_MAX_CHARS)
+    message: str = Field(..., max_length=AGENT_REQUEST_MESSAGE_MAX_CHARS)
     title: str | None = Field(default=None, max_length=255)
     # Continuation token: when present the server looks up the existing row
     # (404 if missing) and never treats this as a create. Omit for new threads;
@@ -2113,7 +2114,7 @@ class SystemPromptPreviewRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    message: str | None = Field(default="", max_length=MESSAGE_MAX_CHARS)
+    message: str | None = Field(default="", max_length=AGENT_REQUEST_MESSAGE_MAX_CHARS)
     attachment_ids: list[str] | None = None
     knowledge_bases: list[str] | None = None
     skills: list[str] | None = None
@@ -2167,7 +2168,7 @@ class ProspectiveSystemPromptPreviewRequest(BaseModel):
     artifact_ids: list[str] = Field(default_factory=list)
     invocation_mode: AgentInvocationMode
     prompt_config: PromptConfigurationDraft
-    message: str | None = Field(default="", max_length=MESSAGE_MAX_CHARS)
+    message: str | None = Field(default="", max_length=AGENT_REQUEST_MESSAGE_MAX_CHARS)
     client_timezone: str | None = None
 
     @field_validator("voice")

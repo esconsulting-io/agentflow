@@ -196,14 +196,14 @@ def test_report_ignores_failed_call_duration_but_counts_its_spend() -> None:
             "conversation-1": _ExecutionMetricAggregate(
                 total_cost=0.2,
                 total_tokens=100,
-                duration_ms=2_000,
-                successful_duration_rows=1,
+                root_duration_ms=2_000,
+                successful_root_duration_rows=1,
             ),
             "conversation-2": _ExecutionMetricAggregate(
                 total_cost=0.1,
                 total_tokens=20,
-                duration_ms=0,
-                successful_duration_rows=0,
+                root_duration_ms=0,
+                successful_root_duration_rows=0,
             ),
         },
     ).candidates[0]

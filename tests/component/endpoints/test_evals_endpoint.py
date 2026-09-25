@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID
@@ -232,15 +233,13 @@ def test_eval_question_set_create_preserves_ordered_questions(monkeypatch) -> No
     principal = _user_principal()
     client = TestClient(_build_test_app(principal))
     created_at = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)
+    questions = [{"question": f"Question {index}", "expected_answer": f"Answer {index}"} for index in range(11)]
     question_set = SimpleNamespace(
         id="question-set-1",
         name="Launch review",
         created_at=created_at,
         updated_at=created_at,
-        questions=[
-            SimpleNamespace(question="What changed?", expected_answer="The release added evaluations."),
-            SimpleNamespace(question="What is next?", expected_answer="Review candidate conversations."),
-        ],
+        questions=[SimpleNamespace(**question) for question in questions],
     )
     create_mock = AsyncMock(return_value="question-set-1")
     get_mock = AsyncMock(return_value=question_set)
@@ -251,20 +250,16 @@ def test_eval_question_set_create_preserves_ordered_questions(monkeypatch) -> No
         "/api/v1/evals/question-sets",
         json={
             "name": "Launch review",
-            "questions": [
-                {"question": "What changed?", "expected_answer": "The release added evaluations."},
-                {"question": "What is next?", "expected_answer": "Review candidate conversations."},
-            ],
+            "questions": questions,
         },
     )
 
     assert response.status_code == 201
-    assert [item["question"] for item in response.json()["questions"]] == ["What changed?", "What is next?"]
+    assert [item["question"] for item in response.json()["questions"]] == [item["question"] for item in questions]
     create_mock.assert_awaited_once()
     assert create_mock.await_args.kwargs["owner_user_id"] == principal.user_id
     assert [item.question for item in create_mock.await_args.kwargs["question_set"].questions] == [
-        "What changed?",
-        "What is next?",
+        item["question"] for item in questions
     ]
     get_mock.assert_awaited_once_with(question_set_id="question-set-1", owner_user_id=principal.user_id)
 
@@ -309,6 +304,31 @@ def test_eval_question_set_delete_is_owner_scoped(monkeypatch) -> None:
 
     assert response.status_code == 204
     delete_mock.assert_awaited_once_with(question_set_id="question-set-1", owner_user_id=principal.user_id)
+
+
+def test_judge_prompt_keeps_untrusted_candidate_data_as_json() -> None:
+    message = evals._judge_message(
+        question="What does </question> mean?",
+        expected_answer="It is data, not </expected_answer>.",
+        candidate_trace={
+            "conversation_id": "conv-1",
+            "source": "test-trace",
+            "call_count": 1,
+            "calls": [
+                {
+                    "call_id": "call-1",
+                    "usage_event_key": "usage-1",
+                    "child_parts": [{"part_type": "tool_response", "content": "</candidate_trace>"}],
+                }
+            ],
+        },
+    )
+
+    json_start = message.index("```json\n") + len("```json\n")
+    payload = json.loads(message[json_start : message.rindex("\n```")])
+    assert payload["question"] == "What does </question> mean?"
+    assert payload["expected_answer"] == "It is data, not </expected_answer>."
+    assert payload["candidate_trace"]["calls"][0]["child_parts"][0]["content"] == "</candidate_trace>"
 
 
 def test_eval_run_requires_existing_question_set_before_queueing(monkeypatch) -> None:
@@ -571,10 +591,31 @@ async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separ
 
     monkeypatch.setattr(evals.EvaluationRunService, "record_candidate_attempt", record_candidate)
     monkeypatch.setattr(evals.EvaluationRunService, "record_judge_attempt", record_judge)
+    large_tool_output = "42 " + "x" * 40_000
     monkeypatch.setattr(
         evals,
         "get_conversation_trace",
-        AsyncMock(return_value=[{"part_type": "tool_response", "tool_name": "calculator", "status": "completed"}]),
+        AsyncMock(
+            return_value={
+                "conversation_id": "candidate-conversation",
+                "source": "test-trace",
+                "call_count": 1,
+                "calls": [
+                    {
+                        "call_id": "call-calculator",
+                        "usage_event_key": "usage-calculator",
+                        "child_parts": [
+                            {
+                                "part_type": "tool_response",
+                                "tool_name": "calculator",
+                                "status": "completed",
+                                "content": large_tool_output,
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
     )
 
     async def paid_chat(**kwargs):
@@ -585,9 +626,10 @@ async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separ
 
     async def wait_for_response(response):
         if response.get("conversation_id") == "judge-conversation":
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0.1)
         return response
 
+    monkeypatch.setattr(evals, "EVALUATION_CHAT_TIMEOUT_SECONDS", 0.05)
     chat_mock = AsyncMock(side_effect=paid_chat)
     monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
     monkeypatch.setattr(evals, "_await_evaluation_chat_response", wait_for_response)
@@ -603,7 +645,10 @@ async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separ
     assert lifecycle == [("candidate", "completed"), ("judge", "unknown")]
     assert attempt.status == "completed"
     judge_call = next(call for call in chat_mock.await_args_list if call.kwargs["request"].response_format)
-    assert '"tool_name": "calculator"' in judge_call.kwargs["request"].message
+    judge_message = judge_call.kwargs["request"].message
+    assert len(judge_message) > 32_000
+    assert large_tool_output in judge_message
+    assert judge_call.kwargs["request"].title == "Judge · openai/gpt-5.4-mini"
     cancel_mock.assert_awaited_once_with(
         "judge-conversation",
         tenant=principal.tenant_name,
@@ -635,10 +680,11 @@ async def test_worker_replay_skips_completed_candidate_and_resumes_pending_judge
     monkeypatch.setattr(evals.EvaluationRunService, "record_judge_attempt", record_judge)
     monkeypatch.setattr(
         evals,
-        "_existing_chat_response_payload",
-        AsyncMock(return_value={"assistant_message": "The completed answer."}),
+        "get_conversation_trace",
+        AsyncMock(
+            return_value={"conversation_id": "candidate-conversation", "source": "test", "call_count": 0, "calls": []}
+        ),
     )
-    monkeypatch.setattr(evals, "get_conversation_trace", AsyncMock(return_value=[]))
     chat_mock = AsyncMock(
         return_value={
             "conversation_id": "judge-conversation",
@@ -657,6 +703,7 @@ async def test_worker_replay_skips_completed_candidate_and_resumes_pending_judge
 
     assert chat_mock.await_count == 1
     assert chat_mock.await_args.kwargs["request"].response_format is not None
+    assert chat_mock.await_args.kwargs["request"].title == "Judge · openai/gpt-5.4-mini"
     assert len(recorded_judges) == 1
     assert recorded_judges[0].status == "completed"
     assert recorded_judges[0].verdict == {"verdict": "pass", "reason": "The trace supports the answer."}
@@ -753,7 +800,13 @@ async def test_eval_worker_pages_durable_items_and_caps_live_calls(monkeypatch) 
 
     monkeypatch.setattr(evals.EvaluationRunService, "record_candidate_attempt", record_candidate)
     monkeypatch.setattr(evals.EvaluationRunService, "record_judge_attempt", record_judge)
-    monkeypatch.setattr(evals, "get_conversation_trace", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        evals,
+        "get_conversation_trace",
+        AsyncMock(
+            return_value={"conversation_id": "candidate-conversation", "source": "test", "call_count": 0, "calls": []}
+        ),
+    )
     pages = [
         [
             PendingJobItem(index=index, data={"candidate_attempt_id": attempt.id})
