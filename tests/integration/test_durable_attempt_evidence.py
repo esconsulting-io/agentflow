@@ -103,6 +103,12 @@ async def isolated_attempts(monkeypatch, *, link=True, pool_size=3, legacy_cutof
 
         await conn.run_sync(upgrade_first_use)
 
+        def upgrade_zero_priced_bindings(sync):
+            with Operations.context(MigrationContext.configure(sync)):
+                importlib.import_module("migrations.versions.0241_zero_priced_funder_bindings").upgrade()
+
+        await conn.run_sync(upgrade_zero_priced_bindings)
+
         if legacy_cutoff:
             cutoff_migration = importlib.import_module("migrations.versions.0231_legacy_attempt_cutoff")
 

@@ -35,6 +35,33 @@ def test_chat_estimate_uses_request_input_tier_and_explicit_wire_output_limit(in
     assert certified.digest != snapshot.digest
 
 
+@pytest.mark.parametrize("model,provider", [("gemini/gemini-3.5-flash", "google"), ("xai/grok-4", "xai")])
+def test_chat_estimate_covers_every_catalog_priced_provider(model, provider):
+    """An unestimated chat dispatches unbound and forces the funder authority into rebuild."""
+    from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
+    from framework.billing.code_pricing import code_catalog_rate_card
+    from framework.billing.request_price_ceiling import estimate_chat_reservation
+
+    snapshot = snapshot_provider_rate_card(
+        rate_card=code_catalog_rate_card(model=model, provider=provider),
+        model_name=model,
+        operation="chat_completion",
+        request_dimensions={"service_tier": "default"},
+        ceiling_usd=Decimal(0),
+        conservative=False,
+    )
+    prices = {
+        rate.meter: rate.unit_price / rate.unit_size
+        for rate in snapshot.rates
+        if rate.dimensions.get("long_context_tier") == "standard"
+    }
+
+    estimate = estimate_chat_reservation(snapshot, input_tokens=1000, request_params={"max_tokens": 100})
+
+    assert estimate.ceiling_usd == 1000 * prices["input_tokens"] + 100 * prices["output_tokens"]
+    assert estimate.conservative is False
+
+
 @pytest.mark.parametrize(
     "params",
     [

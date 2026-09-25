@@ -158,6 +158,7 @@ if action == 'reserve' then
   end
   if redis.call('EXISTS', KEYS[2]) == 1 then return {'unavailable', 'attempt_corrupt'} end
   local over_cap = settled > cap or reserved > cap - settled or amount > cap - settled - reserved
+    or (amount == 0 and cap - settled - reserved <= 0)
   if over_cap and ARGV[9] ~= 'observe' then
     return {'denied', 'capacity'}
   end
@@ -366,8 +367,6 @@ class FunderRedisAuthority:
         enforce: bool = True,
     ) -> str:
         require_sha256_digest(evidence_digest, field_name="evidence_digest")
-        if usd_units(ceiling_usd) == 0:
-            raise ValueError("A paid attempt requires a positive ceiling")
         return (
             await self._execute(
                 fence, "reserve", attempt_id=attempt_id, evidence=evidence_digest, amount=ceiling_usd, enforce=enforce

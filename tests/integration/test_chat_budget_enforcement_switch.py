@@ -286,3 +286,107 @@ async def test_chat_dispatch_boundary_honors_switch_for_missing_authority(monkey
             assert "chat_budget_admission_blocked" not in events
             assert events[result_event]["redis_reservation_recorded"] is False
             assert events[result_event]["accounting_recovery_required"] is True
+
+
+async def test_zero_priced_chat_binds_without_forcing_authority_rebuild(monkeypatch):
+    from config import settings as config
+    from framework.budget import funder_runtime
+    from framework.llm import litellm_service as llm
+    from framework.observability.usage_context import LLMUsageContext
+    from tests.component.llm.test_litellm_service_core import _local_charge_plan
+    from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
+
+    monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
+    async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
+        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
+        monkeypatch.setattr(llm.config_settings, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", False)
+        free = _price_snapshot()
+        free = replace(free, rates=tuple(replace(rate, unit_price=Decimal(0)) for rate in free.rates))
+        async with sessions() as session:
+            baseline = (
+                await session.execute(sa.text("SELECT generation, status, legacy_dirty FROM funder_authorities"))
+            ).one()
+
+        attempt = await llm.arm_provider_dispatch_accounting(
+            tenant_id="es268-disposable",
+            model="openai/gpt-5.4-mini",
+            usage_event_key=uuid.uuid4().hex,
+            budget_reservations=None,
+            operation="chat_completion",
+            charge_plan=replace(
+                _local_charge_plan("openai/gpt-5.4-mini"),
+                billing_scope_id="local-development",
+                credential_version_id="local-development",
+            ),
+            price_snapshot=free,
+            request_params={"messages": [{"role": "user", "content": "hello"}], "max_output_tokens": 500},
+            context=LLMUsageContext(budget_context=context),
+        )
+
+        state = await authority.read(fence)
+        assert (state.reserved_usd, state.active_attempts) == (0, 1)
+        async with sessions() as session:
+            assert (
+                await session.execute(sa.text("SELECT generation, status, legacy_dirty FROM funder_authorities"))
+            ).one() == baseline
+            assert await session.scalar(
+                sa.text("SELECT ceiling_usd FROM funder_attempt_bindings WHERE attempt_id=:id"),
+                {"id": uuid.UUID(attempt.attempt_id)},
+            ) == Decimal(0)
+        await record(attempt)
+        assert await deliver_funder_events(sessions, authority, tenant_id=attempt.tenant_id) == 1
+        state = await authority.read(fence)
+        assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (Decimal("0.25"), 0, 0)
+
+
+async def test_xai_responses_turn_binds_a_catalog_estimate_without_forcing_authority_rebuild(monkeypatch):
+    from config import settings as config
+    from framework.budget import funder_runtime
+    from framework.llm import litellm_service as llm
+    from framework.observability.usage_context import LLMUsageContext
+    from tests.component.llm.test_litellm_service_core import _local_charge_plan
+
+    model = "xai/grok-4-1-fast-non-reasoning"
+    monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
+    async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
+        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
+        monkeypatch.setattr(llm.config_settings, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", False)
+        async with sessions() as session:
+            baseline = (
+                await session.execute(sa.text("SELECT generation, status, legacy_dirty FROM funder_authorities"))
+            ).one()
+
+        # MainAgent dispatches xAI through the Responses API; the receipt-priced
+        # plan has no rate card, so the hold comes from the catalog estimate.
+        attempt = await llm.arm_provider_dispatch_accounting(
+            tenant_id="es268-disposable",
+            model=model,
+            usage_event_key=uuid.uuid4().hex,
+            budget_reservations=None,
+            operation="responses_api",
+            charge_plan=replace(
+                _local_charge_plan(model),
+                billing_scope_id="local-development",
+                credential_version_id="local-development",
+                request_dimensions={"service_tier": "default"},
+            ),
+            price_snapshot=None,
+            request_params={"messages": [{"role": "user", "content": "hello"}], "max_output_tokens": 500},
+            context=LLMUsageContext(budget_context=context),
+        )
+
+        state = await authority.read(fence)
+        assert state.active_attempts == 1 and state.reserved_usd > 0
+        async with sessions() as session:
+            assert (
+                await session.execute(sa.text("SELECT generation, status, legacy_dirty FROM funder_authorities"))
+            ).one() == baseline
+            assert (
+                await session.scalar(
+                    sa.text("SELECT ceiling_usd FROM funder_attempt_bindings WHERE attempt_id=:id"),
+                    {"id": uuid.UUID(attempt.attempt_id)},
+                )
+                == state.reserved_usd
+            )

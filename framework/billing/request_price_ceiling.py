@@ -64,12 +64,7 @@ def request_output_limit(request_params: Mapping[str, Any]) -> int:
 def estimate_chat_reservation(
     snapshot: AttemptPriceSnapshot, *, input_tokens: int | None, request_params: Mapping[str, Any]
 ) -> AttemptPriceSnapshot:
-    if snapshot.operation != "chat_completion" or snapshot.provider not in {
-        "openai",
-        "anthropic",
-        "bedrock",
-        "openrouter",
-    }:
+    if snapshot.operation != "chat_completion":
         raise AuthorityUnavailable("This provider operation has no supported admission estimate")
     if type(input_tokens) is not int or input_tokens <= 0:
         raise AuthorityUnavailable("Admission requires a positive input token estimate")
@@ -120,7 +115,5 @@ def estimate_chat_reservation(
     ceiling = (input_tokens * rates["input_tokens"][1] + output_tokens * rates["output_tokens"][1]).quantize(
         Decimal("0.00000001"), rounding=ROUND_CEILING
     )
-    if ceiling <= 0:
-        raise AuthorityUnavailable("Admission requires a positive captured request ceiling")
     usd_units(ceiling)
     return replace(snapshot, conservative=False, ceiling_usd=ceiling)

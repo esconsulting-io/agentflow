@@ -4410,14 +4410,17 @@ async def arm_provider_dispatch_accounting(
             or price_snapshot.source_reference != f"extension-model-spec:{charge_plan.extension_pricing_digest}"
         ):
             raise LLMUsageAccountingError("Attempt price snapshot does not match extension pricing provenance")
-    if price_snapshot is None and operation == "chat_completion" and requires_exact_provider_cost_receipt(model):
+    # A Responses API turn is priced as a chat completion (as for OpenAI's
+    # captured plan), so key off the charge plan's operation, not the transport.
+    priced_operation = charge_plan.operation if charge_plan is not None else operation
+    if price_snapshot is None and priced_operation == "chat_completion" and requires_exact_provider_cost_receipt(model):
         # Published catalog prices estimate the hold only. Keep the charge plan
         # receipt-authoritative: actual settlement still requires the provider's
         # receipt, including when it exceeds this request-sized estimate.
         price_snapshot = snapshot_provider_rate_card(
             rate_card=_code_catalog_rate_card(model=model, provider=provider),
             model_name=canonical_model,
-            operation=operation,
+            operation=priced_operation,
             request_dimensions=charge_plan.request_dimensions if charge_plan is not None else {},
             ceiling_usd=Decimal(0),
             conservative=False,
