@@ -1411,6 +1411,15 @@ class Agent(PromptMixin, Executable):
 
         fixture_set = request_context.eval_fixture_set if request_context is not None else None
         goal_mode_active = request_context is not None and request_context.goal_mode_active
+        # A delegated child that runs in the background, or for a caller that
+        # cannot answer prompts, has no user to ask. A blocking in-process child
+        # streams its prompts to the same client as its parent and keeps them.
+        non_interactive_child = (
+            request_context is not None
+            and request_context.agent_invocation_mode is AgentInvocationMode.DELEGATED
+            and not request_context.interactive_client
+        )
+        has_sub_agents = bool(self.list_sub_agents())
         from framework.execution.scoped_runtime import (
             executable_is_enabled_by_runtime_decisions,
             runtime_resource_decisions,
@@ -1447,6 +1456,12 @@ class Agent(PromptMixin, Executable):
                 not goal_mode_active
                 and getattr(tool, "runtime_visibility", "always") == TOOL_RUNTIME_VISIBILITY_GOAL_MODE
             ):
+                continue
+            # Background sub-agent controls only act on tasks this agent's own
+            # sub-agents run, so an agent without sub-agents can never use them.
+            if getattr(tool, "requires_sub_agents", False) and not has_sub_agents:
+                continue
+            if non_interactive_child and getattr(tool, "show_prompt_to_user", False):
                 continue
             filtered.append(definition)
         if len(filtered) == len(tools):
@@ -3769,10 +3784,10 @@ class Agent(PromptMixin, Executable):
         ):
             # Resolve the catalog once. ``_prepare_request_context`` returns a
             # copy of this runtime context and only rewrites prompt-block state;
-            # the two fields the runtime tool filter reads --
-            # ``eval_fixture_set`` and ``goal_mode_active`` -- round-trip through
-            # ``RuntimeContext.copy()`` unchanged, so re-resolving afterwards
-            # reproduced this exact list over the full catalog every turn.
+            # the fields the runtime tool filter reads -- ``eval_fixture_set``,
+            # ``goal_mode_active``, ``agent_invocation_mode`` and ``interactive_client`` -- round-trip
+            # through ``RuntimeContext.copy()`` unchanged, so re-resolving
+            # afterwards reproduced this exact list over the full catalog every turn.
             cached_tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
             visible_mcp_tool_names = await self._resolve_user_visible_mcp_tool_names(
                 cached_tools,

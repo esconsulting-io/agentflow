@@ -720,7 +720,7 @@ async def test_non_blocking_tool_returns_queued_handle_for_worker_processing(bac
     assert metadata.config["tool_supports_async"] is True
     assert metadata.config["agent_id"] == "agent_db_1"
     assert metadata.config["tool_call_id"] == "tool_call_2"
-    assert metadata.config["raw_args"] == '{"query":"test","blocking":false}'
+    assert metadata.config["raw_args"] == '{"blocking": false, "query": "test"}'
     assert "verbosity" not in metadata.config
 
     start_kwargs = start_part.await_args.kwargs

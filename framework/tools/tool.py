@@ -425,6 +425,8 @@ class Tool(Executable):
         auth: ToolAuth | None = None,
         supports_async: bool = False,
         runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
+        # Whether the tool only acts on sub-agents the calling agent delegates to.
+        requires_sub_agents: bool = False,
         # Declarative inline progress copy — auto-rotated on a background timer.
         progress_updates: "tuple[Any, ...] | list[Any]" = (),
         progress_update_interval_seconds: float = 4.0,
@@ -528,6 +530,7 @@ class Tool(Executable):
         self.supports_async = False
         self.configure_execution_policy(auth=auth, supports_async=supports_async)
         self.configure_runtime_visibility(runtime_visibility)
+        self.requires_sub_agents = requires_sub_agents
         self.credentials = copy.deepcopy(credentials) if credentials is not None else None
         self.llm_usage = copy.deepcopy(llm_usage) if llm_usage is not None else None
         self.client_dependencies: tuple[str, ...] = ()
