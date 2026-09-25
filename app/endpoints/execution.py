@@ -59,6 +59,7 @@ from app.endpoints.shared import (
     CONVERSATION_ACCESS_VISIBILITY_GRANT_SOURCE,
     ERROR_CODE_ALREADY_PROCESSED,
     ERROR_CODE_DUPLICATE_IN_FLIGHT,
+    ERROR_CODE_READ_ONLY_CONVERSATION,
     ERROR_CODE_TURN_IN_FLIGHT,
     BaseAgentRequest,
     ChatResponseVariant,
@@ -825,6 +826,12 @@ async def _resolve_or_create_conversation(
             allow_root_agent_switch=allow_root_agent_switch,
         ):
             require_conversation_agent_scope(existing, agent_id)
+        if getattr(existing, "origin_type", None) == EXPERIMENT_ORIGIN_TYPE:
+            raise conflict_error(
+                error_code=ERROR_CODE_READ_ONLY_CONVERSATION,
+                message=f"Conversation {requested_conversation_id} is read-only.",
+                extra={"conversation_id": requested_conversation_id},
+            )
         requested_agent_lab_origin = origin_type == AGENT_LAB_ORIGIN_TYPE
         existing_agent_lab_origin = getattr(existing, "origin_type", None) == AGENT_LAB_ORIGIN_TYPE
         if (requested_agent_lab_origin or existing_agent_lab_origin) and not is_agent_lab_candidate_conversation(
