@@ -17,7 +17,7 @@ from framework.batch.job_store import (
     save_results,
 )
 from framework.database.connection import parse_database_url
-from framework.database.migration_models import Conversation
+from framework.database.migration_models import Conversation, ConversationRun, ExecutionMetric
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.services import evaluation_run_service
 from framework.services.evaluation_run_service import (
@@ -52,6 +52,7 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
     question_set_id: str | None = None
     job_ids: set[str] = set()
     conversation_ids: list[str] = []
+    metric_ids: list[str] = []
 
     try:
         question_set_id = await EvaluationRunService.create_question_set(
@@ -128,6 +129,9 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
         candidate_conversation_id = f"conv_{uuid4().hex[:12]}"
         judge_conversation_id = f"conv_{uuid4().hex[:12]}"
         conversation_ids.extend((candidate_conversation_id, judge_conversation_id))
+        root_call_id = f"root-{uuid4().hex}"
+        failed_root_call_id = f"failed-root-{uuid4().hex}"
+        metric_ids.extend((f"metric-{uuid4().hex}", f"metric-{uuid4().hex}", f"metric-{uuid4().hex}"))
         async with database.async_session_factory() as session, session.begin():
             session.add_all(
                 [
@@ -146,6 +150,51 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
                         extra_metadata={},
                         origin_type="experiment",
                         origin_id=successful_candidate.judge_attempts[0].id,
+                    ),
+                    ConversationRun(
+                        id=f"run-{uuid4().hex}",
+                        conversation_id=candidate_conversation_id,
+                        root_call_id=root_call_id,
+                        status="completed",
+                    ),
+                    ConversationRun(
+                        id=f"failed-run-{uuid4().hex}",
+                        conversation_id=candidate_conversation_id,
+                        root_call_id=failed_root_call_id,
+                        status="failed",
+                    ),
+                    ExecutionMetric(
+                        id=metric_ids[0],
+                        call_id=root_call_id,
+                        conversation_id=candidate_conversation_id,
+                        execution_type="agent",
+                        total_cost=0.2,
+                        total_tokens=100,
+                        llm_calls=1,
+                        duration_ms=1_000,
+                        success=True,
+                    ),
+                    ExecutionMetric(
+                        id=metric_ids[1],
+                        call_id=f"child-{uuid4().hex}",
+                        conversation_id=candidate_conversation_id,
+                        execution_type="agent",
+                        total_cost=0.1,
+                        total_tokens=20,
+                        llm_calls=1,
+                        duration_ms=9_000,
+                        success=True,
+                    ),
+                    ExecutionMetric(
+                        id=metric_ids[2],
+                        call_id=failed_root_call_id,
+                        conversation_id=candidate_conversation_id,
+                        execution_type="agent",
+                        total_cost=0.1,
+                        total_tokens=20,
+                        llm_calls=1,
+                        duration_ms=9_000,
+                        success=True,
                     ),
                 ]
             )
@@ -254,6 +303,10 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
             [{"index": index, "success": True, "result": None, "error": None} for index in range(4)],
         )
         assert await mark_completed(ownership)
+        report = await EvaluationRunService.get_report(run_id=run_id, owner_user_id=owner_user_id)
+        assert report is not None
+        assert report.candidates[0].latency.value == 1.0
+        assert report.candidates[0].latency.denominator == 1
 
         candidate_rerun_args = {
             "run_id": run_id,
@@ -449,6 +502,7 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
                     text("DELETE FROM evaluation_runs WHERE id = :run_id"), {"run_id": cancellation_run_id}
                 )
             if conversation_ids:
+                await session.execute(delete(ExecutionMetric).where(ExecutionMetric.id.in_(metric_ids)))
                 await session.execute(delete(Conversation).where(Conversation.id.in_(conversation_ids)))
             if question_set_id is not None:
                 await session.execute(

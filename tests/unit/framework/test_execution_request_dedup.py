@@ -2956,8 +2956,8 @@ async def test_workflow_chat_origin_titles_but_skips_memory_by_default(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_internal_eval_chat_skips_title_and_memory_side_effects(monkeypatch):
-    """Eval conversations stay headless and never seed ordinary user memory."""
+async def test_internal_eval_chat_skips_title_generation_and_memory_side_effects(monkeypatch):
+    """Eval conversations keep explicit labels and never seed ordinary user memory."""
     from app.endpoints import execution as exec_mod
 
     _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
