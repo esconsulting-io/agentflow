@@ -106,7 +106,12 @@ from framework.llm.litellm_service import (
     fold_thinking_delta,
     split_gemini_thought_signature,
 )
-from framework.llm.model_registry import ReasoningConfig, ReasoningEffortValue, normalize_supported_model_id
+from framework.llm.model_registry import (
+    ReasoningConfig,
+    ReasoningEffortValue,
+    configured_llm_reasoning,
+    normalize_supported_model_id,
+)
 from framework.llm.response_formats import (
     ResponseFormatValidationError,
     validate_response,
@@ -1671,19 +1676,16 @@ class Agent(PromptMixin, Executable):
             llm_config["temperature"] = params.temperature
         if params.max_tokens is not None:
             llm_config["max_tokens"] = params.max_tokens
-        configured_reasoning = llm_config.get("reasoning")
-        configured_legacy_effort = llm_config.get("reasoning_effort")
-        if configured_reasoning is not None and configured_legacy_effort is not None:
-            raise ValueError("llm_config.reasoning and legacy reasoning_effort cannot both be supplied")
+        # AgentConfig still accepts the legacy ``reasoning_effort`` key at its
+        # authoring/read boundary. Convert it once before the run state is built
+        # so the execution pipeline has one semantic reasoning contract. The
+        # prompt-cache pre-warm resolves the same helper so it warms the prefix
+        # this turn reads.
+        configured_reasoning = configured_llm_reasoning(llm_config)
         if params.reasoning is not None:
             llm_config["reasoning"] = params.reasoning
-        elif llm_config.get("reasoning") is not None and not isinstance(llm_config["reasoning"], ReasoningConfig):
-            llm_config["reasoning"] = ReasoningConfig.model_validate(llm_config["reasoning"])
-        elif configured_legacy_effort is not None:
-            # AgentConfig still accepts the legacy key at its authoring/read
-            # boundary. Convert it once before the run state is built so the
-            # execution pipeline has one semantic reasoning contract.
-            llm_config["reasoning"] = ReasoningConfig.from_legacy(configured_legacy_effort)
+        elif configured_reasoning is not None:
+            llm_config["reasoning"] = configured_reasoning
         llm_config.pop("reasoning_effort", None)
         self._validate_llm_config(llm_config)
         target_model = llm_config.get("model")

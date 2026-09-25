@@ -425,6 +425,23 @@ class ReasoningConfig(BaseModel):
         return cls(mode="effort", effort=reasoning_effort)
 
 
+def configured_llm_reasoning(llm_config: Mapping[str, Any]) -> ReasoningConfig | None:
+    """The reasoning intent an agent's ``llm_config`` selects, or ``None`` for the model default.
+
+    ``llm_config`` may carry ``reasoning`` (a :class:`ReasoningConfig` or its
+    payload) or the legacy ``reasoning_effort`` key, never both.
+    """
+    configured = llm_config.get("reasoning")
+    legacy_effort = llm_config.get("reasoning_effort")
+    if configured is not None and legacy_effort is not None:
+        raise ValueError("llm_config.reasoning and legacy reasoning_effort cannot both be supplied")
+    if configured is not None:
+        return configured if isinstance(configured, ReasoningConfig) else ReasoningConfig.model_validate(configured)
+    if legacy_effort is not None:
+        return ReasoningConfig.from_legacy(legacy_effort)
+    return None
+
+
 @dataclass(frozen=True)
 class ReasoningDecision:
     """Runtime-only semantic result; provider IDs and wire evidence stay elsewhere."""

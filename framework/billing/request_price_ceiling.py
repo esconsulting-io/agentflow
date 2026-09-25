@@ -56,8 +56,9 @@ def request_output_limit(request_params: Mapping[str, Any]) -> int:
         for key in ("max_tokens", "max_completion_tokens", "max_output_tokens")
         if key in request_params
     ]
-    if not limits or any(type(value) is not int or value <= 0 for value in limits) or len(set(limits)) != 1:
-        raise AuthorityUnavailable("Admission requires one unambiguous positive provider output limit")
+    # Zero is an exact bound: Anthropic's ``max_tokens=0`` prefill-only cache warm generates no output.
+    if not limits or any(type(value) is not int or value < 0 for value in limits) or len(set(limits)) != 1:
+        raise AuthorityUnavailable("Admission requires one unambiguous non-negative provider output limit")
     return limits[0]
 
 
