@@ -92,20 +92,20 @@ def test_report_preserves_quality_denominators_and_marks_missing_metrics() -> No
             "conversation-a-1": _ExecutionMetricAggregate(
                 total_cost=0.4,
                 total_tokens=100,
-                duration_ms=2_000,
-                successful_duration_rows=1,
+                root_duration_ms=2_000,
+                successful_root_duration_rows=1,
             ),
             "conversation-b-1": _ExecutionMetricAggregate(
                 total_cost=0.2,
                 total_tokens=50,
-                duration_ms=1_000,
-                successful_duration_rows=1,
+                root_duration_ms=1_000,
+                successful_root_duration_rows=1,
             ),
             "conversation-b-2": _ExecutionMetricAggregate(
                 total_cost=0.6,
                 total_tokens=150,
-                duration_ms=3_000,
-                successful_duration_rows=1,
+                root_duration_ms=3_000,
+                successful_root_duration_rows=1,
             ),
         },
     )
@@ -162,8 +162,8 @@ def test_report_does_not_score_pending_attempts_as_successful() -> None:
             "conversation-1": _ExecutionMetricAggregate(
                 total_cost=0.1,
                 total_tokens=20,
-                duration_ms=1_000,
-                successful_duration_rows=1,
+                root_duration_ms=1_000,
+                successful_root_duration_rows=1,
             )
         },
     )

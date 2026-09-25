@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import delete, text
 
 from framework.database.connection import parse_database_url
-from framework.database.migration_models import Conversation, ExecutionMetric
+from framework.database.migration_models import Conversation, ConversationRun, ExecutionMetric
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.services import evaluation_run_service
 from framework.services.evaluation_run_service import (
@@ -114,12 +114,22 @@ async def test_evaluation_run_persists_question_model_matrix_and_outcomes(monkey
                             updated_at=now,
                         )
                     )
+                    call_id = f"call_{uuid4().hex[:12]}"
+                    session.add(
+                        ConversationRun(
+                            id=f"run_{uuid4().hex[:12]}",
+                            conversation_id=conversation_id,
+                            root_call_id=call_id,
+                            user_id=owner_user_id,
+                            status="completed",
+                        )
+                    )
                     metric_id = f"metric_{uuid4().hex[:12]}"
                     metric_ids.append(metric_id)
                     session.add(
                         ExecutionMetric(
                             id=metric_id,
-                            call_id=f"call_{uuid4().hex[:12]}",
+                            call_id=call_id,
                             conversation_id=conversation_id,
                             execution_type="agent",
                             total_tokens=100,
@@ -133,6 +143,46 @@ async def test_evaluation_run_persists_question_model_matrix_and_outcomes(monkey
                             timestamp=now,
                         )
                     )
+                    if question.position == 0 and attempt.candidate_position == 0:
+                        failed_root_call_id = f"failed_root_{uuid4().hex[:12]}"
+                        failed_root_metric_id = f"metric_{uuid4().hex[:12]}"
+                        child_metric_id = f"metric_{uuid4().hex[:12]}"
+                        metric_ids.extend((failed_root_metric_id, child_metric_id))
+                        session.add_all(
+                            [
+                                ConversationRun(
+                                    id=f"run_{uuid4().hex[:12]}",
+                                    conversation_id=conversation_id,
+                                    root_call_id=failed_root_call_id,
+                                    user_id=owner_user_id,
+                                    status="failed",
+                                ),
+                                ExecutionMetric(
+                                    id=failed_root_metric_id,
+                                    call_id=failed_root_call_id,
+                                    conversation_id=conversation_id,
+                                    execution_type="agent",
+                                    total_tokens=0,
+                                    total_cost=0,
+                                    llm_calls=0,
+                                    duration_ms=9_000,
+                                    success=True,
+                                    timestamp=now,
+                                ),
+                                ExecutionMetric(
+                                    id=child_metric_id,
+                                    call_id=f"child_{uuid4().hex[:12]}",
+                                    conversation_id=conversation_id,
+                                    execution_type="agent",
+                                    total_tokens=0,
+                                    total_cost=0,
+                                    llm_calls=0,
+                                    duration_ms=9_000,
+                                    success=True,
+                                    timestamp=now,
+                                ),
+                            ]
+                        )
                     judge_conversation_id = f"conv_{uuid4().hex[:12]}"
                     conversation_ids.append(judge_conversation_id)
                     session.add(
