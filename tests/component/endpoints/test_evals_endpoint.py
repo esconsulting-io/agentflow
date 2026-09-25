@@ -14,6 +14,7 @@ from app.endpoints import evals
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.identity.principal import PrincipalRef
+from framework.llm.model_registry import get_supported_model_ids
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -181,20 +182,18 @@ def test_eval_list_uses_experiment_filter_and_pagination(monkeypatch) -> None:
     )
 
 
-def test_eval_question_set_create_preserves_ordered_questions(monkeypatch) -> None:
+def test_eval_question_set_create_accepts_more_than_ten_questions_in_order(monkeypatch) -> None:
     principal = _user_principal()
     app = _build_test_app(principal)
     client = TestClient(app)
     created_at = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)
+    questions = [{"question": f"Question {index}", "expected_answer": f"Answer {index}"} for index in range(11)]
     question_set = SimpleNamespace(
         id="question-set-1",
         name="Launch review",
         created_at=created_at,
         updated_at=created_at,
-        questions=[
-            SimpleNamespace(question="What changed?", expected_answer="The release added evaluations."),
-            SimpleNamespace(question="What is next?", expected_answer="Review the candidate conversations."),
-        ],
+        questions=[SimpleNamespace(**question) for question in questions],
     )
     create_mock = AsyncMock(return_value="question-set-1")
     get_mock = AsyncMock(return_value=question_set)
@@ -205,20 +204,16 @@ def test_eval_question_set_create_preserves_ordered_questions(monkeypatch) -> No
         "/api/v1/evals/question-sets",
         json={
             "name": "Launch review",
-            "questions": [
-                {"question": "What changed?", "expected_answer": "The release added evaluations."},
-                {"question": "What is next?", "expected_answer": "Review the candidate conversations."},
-            ],
+            "questions": questions,
         },
     )
 
     assert response.status_code == 201
-    assert [item["question"] for item in response.json()["questions"]] == ["What changed?", "What is next?"]
+    assert response.json()["questions"] == questions
     create_mock.assert_awaited_once()
     assert create_mock.await_args.kwargs["owner_user_id"] == principal.user_id
     assert [item.question for item in create_mock.await_args.kwargs["question_set"].questions] == [
-        "What changed?",
-        "What is next?",
+        question["question"] for question in questions
     ]
     get_mock.assert_awaited_once_with(question_set_id="question-set-1", owner_user_id=principal.user_id)
 
@@ -302,6 +297,7 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
     monkeypatch.setattr(evals, "get_execution_principal", AsyncMock(return_value=principal))
 
     now = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)
+    candidate_models = get_supported_model_ids()[:11]
     pending_questions = [
         SimpleNamespace(
             id="question-1",
@@ -310,7 +306,7 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
             expected_answer="The release added evaluations.",
             candidate_attempts=[
                 _candidate_attempt("question-1", model_id, candidate_position)
-                for candidate_position, model_id in enumerate(("openai/gpt-5.4-mini", "openai/gpt-5.4"))
+                for candidate_position, model_id in enumerate(candidate_models)
             ],
         ),
         SimpleNamespace(
@@ -320,7 +316,7 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
             expected_answer="Review the new evaluation flows.",
             candidate_attempts=[
                 _candidate_attempt("question-2", model_id, candidate_position)
-                for candidate_position, model_id in enumerate(("openai/gpt-5.4-mini", "openai/gpt-5.4"))
+                for candidate_position, model_id in enumerate(candidate_models)
             ],
         ),
     ]
@@ -420,7 +416,7 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
         json={
             "question_set_id": "question-set-1",
             "agent_id": "agent-a",
-            "model_ids": ["openai/gpt-5.4-mini", "openai/gpt-5.4"],
+            "model_ids": candidate_models,
         },
     )
 

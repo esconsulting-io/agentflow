@@ -81,7 +81,7 @@ class EvaluationRunCreateRequest(BaseModel):
 
     question_set_id: StrictStr
     agent_id: StrictStr
-    model_ids: list[SupportedModelId] = Field(..., min_length=1, max_length=10)
+    model_ids: list[SupportedModelId] = Field(..., min_length=1)
 
     @field_validator("question_set_id")
     @classmethod
@@ -240,7 +240,7 @@ class EvaluationQuestionSetRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: StrictStr
-    questions: list[EvaluationQuestionCreateRequest] = Field(..., min_length=1, max_length=10)
+    questions: list[EvaluationQuestionCreateRequest] = Field(..., min_length=1)
 
     @field_validator("name")
     @classmethod
@@ -642,8 +642,6 @@ async def create_evaluation_run(
             status_code=404,
             detail=f"Evaluation question set '{request.question_set_id}' was not found",
         )
-    if len(question_set.questions) * len(request.model_ids) > 20:
-        raise HTTPException(status_code=422, detail="An evaluation run cannot contain more than 20 candidate attempts")
     await _validate_run_agent(request.agent_id)
     judge_agent_id, judge_model_id = await _evaluation_judge_config()
     try:
