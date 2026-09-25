@@ -39,21 +39,19 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(mo
     run_id: str | None = None
 
     try:
+        questions = [
+            EvaluationQuestionInput(
+                question=f"Question {index}",
+                expected_answer=f"Expected answer {index}.",
+            )
+            for index in range(11)
+        ]
         question_set_id = await EvaluationRunService.create_question_set(
             owner_user_id=owner_user_id,
             question_set=EvaluationQuestionSetInput(
                 name="Launch review",
                 eval_environment="demo",
-                questions=[
-                    EvaluationQuestionInput(
-                        question="What changed?",
-                        expected_answer="The release added evaluations.",
-                    ),
-                    EvaluationQuestionInput(
-                        question="What is next?",
-                        expected_answer="Review the candidate conversations.",
-                    ),
-                ],
+                questions=questions,
             ),
         )
         question_set_ids.append(question_set_id)
@@ -80,7 +78,7 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(mo
             owner_user_id=owner_user_id,
         )
         assert question_set is not None
-        assert [item.question for item in question_set.questions] == ["What changed?", "What is next?"]
+        assert [item.question for item in question_set.questions] == [item.question for item in questions]
         assert (
             await EvaluationRunService.get_question_set(
                 question_set_id=other_question_set_id,
@@ -101,7 +99,7 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(mo
             owner_user_id=owner_user_id,
             question_set_ids=[question_set_id, second_question_set_id],
             agent_id="agent-a",
-            model_ids=["openai/gpt-5.4-mini"],
+            model_ids=["openai/gpt-5.4-mini", "openai/gpt-5.4"],
             judge_agent_id="judge-agent",
             judge_model_id="openai/gpt-5.4-mini",
         )
@@ -132,13 +130,16 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(mo
         run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
         assert run is not None
         assert run.question_set_ids == [question_set_id, second_question_set_id]
-        assert [item.question for item in run.questions] == ["What changed?", "What is next?", "Safe?"]
-        assert [item.eval_environment for item in run.questions] == ["demo", "demo", "core"]
-        assert [item.expected_answer for item in run.questions] == [
-            "The release added evaluations.",
-            "Review the candidate conversations.",
-            "Yes.",
+        assert [item.question for item in run.questions] == [item.question for item in questions] + ["Safe?"]
+        assert [item.eval_environment for item in run.questions] == ["demo"] * len(questions) + ["core"]
+        assert [item.expected_answer for item in run.questions] == [item.expected_answer for item in questions] + [
+            "Yes."
         ]
+        assert sum(len(question.candidate_attempts) for question in run.questions) == 24
+        assert all(
+            [attempt.model_id for attempt in question.candidate_attempts] == ["openai/gpt-5.4-mini", "openai/gpt-5.4"]
+            for question in run.questions
+        )
 
         assert (
             await EvaluationRunService.delete_question_set(

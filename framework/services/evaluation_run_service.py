@@ -7,11 +7,12 @@ from dataclasses import dataclass
 from typing import Literal, cast
 import uuid
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import and_, case, func, select, update
 from sqlalchemy.orm import selectinload
 
 from framework.database.connection import get_database
 from framework.database.migration_models import (
+    ConversationRun,
     EvaluationCandidateAttempt,
     EvaluationJudgeAttempt,
     EvaluationQuestion,
@@ -124,8 +125,8 @@ class _ExecutionMetricAggregate:
 
     total_cost: float
     total_tokens: int
-    duration_ms: int
-    successful_duration_rows: int
+    root_duration_ms: int
+    successful_root_duration_rows: int
 
 
 def _report_metric(
@@ -224,8 +225,8 @@ def build_evaluation_run_report(
         metrics_complete = len(metric_values) == len(eligible)
         cost_numerator = sum(metric.total_cost for metric in metric_values)
         token_numerator = sum(metric.total_tokens for metric in metric_values)
-        successful_duration_rows = sum(metric.successful_duration_rows for metric in metric_values)
-        duration_numerator_ms = sum(metric.duration_ms for metric in metric_values)
+        successful_root_duration_rows = sum(metric.successful_root_duration_rows for metric in metric_values)
+        duration_numerator_ms = sum(metric.root_duration_ms for metric in metric_values)
 
         quality_denominator = planned_count
         scored_count = len(scored)
@@ -284,16 +285,18 @@ def build_evaluation_run_report(
             latency_status = "unavailable"
         elif not attempts_complete or not metrics_complete:
             latency_status = "incomplete"
-        elif successful_duration_rows == 0:
+        elif successful_root_duration_rows == 0:
             latency_status = "unavailable"
         else:
             latency_status = "available"
         latency = _report_metric(
-            value=(duration_numerator_ms / successful_duration_rows / 1000) if latency_status == "available" else None,
+            value=(duration_numerator_ms / successful_root_duration_rows / 1000)
+            if latency_status == "available"
+            else None,
             unit="seconds_per_completed_attempt",
             status=latency_status,
             numerator=(duration_numerator_ms / 1000) if latency_status == "available" else None,
-            denominator=successful_duration_rows or None,
+            denominator=successful_root_duration_rows or None,
             provenance="execution_metrics",
             reason=(
                 "No eligible candidate attempts."
@@ -303,7 +306,7 @@ def build_evaluation_run_report(
                 else "Execution metrics are missing for one or more eligible attempts."
                 if not metrics_complete
                 else "No completed execution metrics."
-                if successful_duration_rows == 0
+                if successful_root_duration_rows == 0
                 else None
             ),
         )
@@ -734,24 +737,42 @@ class EvaluationRunService:
         if conversation_ids:
             database = await get_database()
             async with database.async_session_factory() as session:
+                successful_root_duration = and_(
+                    ConversationRun.id.is_not(None),
+                    ConversationRun.status == "completed",
+                    ExecutionMetric.success.is_(True),
+                    ExecutionMetric.duration_ms.is_not(None),
+                )
                 result = await session.execute(
                     select(
                         ExecutionMetric.conversation_id,
                         func.coalesce(func.sum(ExecutionMetric.total_cost), 0).label("total_cost"),
                         func.coalesce(func.sum(ExecutionMetric.total_tokens), 0).label("total_tokens"),
-                        func.coalesce(func.sum(ExecutionMetric.duration_ms), 0).label("duration_ms"),
                         func.coalesce(
                             func.sum(
                                 case(
-                                    (
-                                        ExecutionMetric.success.is_(True) & ExecutionMetric.duration_ms.is_not(None),
-                                        1,
-                                    ),
+                                    (successful_root_duration, ExecutionMetric.duration_ms),
                                     else_=0,
                                 )
                             ),
                             0,
-                        ).label("successful_duration_rows"),
+                        ).label("root_duration_ms"),
+                        func.coalesce(
+                            func.sum(
+                                case(
+                                    (successful_root_duration, 1),
+                                    else_=0,
+                                )
+                            ),
+                            0,
+                        ).label("successful_root_duration_rows"),
+                    )
+                    .outerjoin(
+                        ConversationRun,
+                        and_(
+                            ConversationRun.conversation_id == ExecutionMetric.conversation_id,
+                            ConversationRun.root_call_id == ExecutionMetric.call_id,
+                        ),
                     )
                     .where(
                         ExecutionMetric.conversation_id.in_(conversation_ids),
@@ -763,8 +784,8 @@ class EvaluationRunService:
                     execution_metrics[row.conversation_id] = _ExecutionMetricAggregate(
                         total_cost=float(row.total_cost),
                         total_tokens=int(row.total_tokens),
-                        duration_ms=int(row.duration_ms),
-                        successful_duration_rows=int(row.successful_duration_rows),
+                        root_duration_ms=int(row.root_duration_ms),
+                        successful_root_duration_rows=int(row.successful_root_duration_rows),
                     )
 
         return build_evaluation_run_report(run, execution_metrics)

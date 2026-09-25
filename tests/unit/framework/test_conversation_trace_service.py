@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 
@@ -17,7 +18,7 @@ async def test_conversation_trace_joins_usage_snapshot_phases_and_child_parts(mo
     async def _usage_events(_conversation_id):
         return [
             {
-                "id": 1,
+                "id": UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
                 "created_at": created_at.isoformat(),
                 "usage_event_key": "usage_1",
                 "conversation_id": "conv_1",
@@ -96,6 +97,7 @@ async def test_conversation_trace_joins_usage_snapshot_phases_and_child_parts(mo
     call = trace["calls"][0]
     assert call["request_snapshot"]["system"] == [{"role": "system", "content": "Be useful"}]
     assert call["request_snapshot"]["tools"][0]["function"]["name"] == "search"
+    assert call["usage"]["id"] == "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     assert call["usage"]["usage_event_key"] == "usage_1"
     assert call["phase_timings"][0]["tool_name"] == "open_provider_stream"
     assert call["phase_timings"][0]["output_data"] == {"result": {"input_tokens": 10}}
@@ -251,6 +253,40 @@ async def test_conversation_trace_joins_each_snapshot_by_usage_event_key(monkeyp
         "first delta",
         "second delta",
     ]
+
+
+async def test_conversation_trace_emits_execution_parts_once_per_call(monkeypatch):
+    async def _usage_events(_conversation_id):
+        return [
+            {"id": 1, "usage_event_key": "usage_1", "conversation_id": "conv_1", "call_id": "call_1"},
+            {"id": 2, "usage_event_key": "usage_2", "conversation_id": "conv_1", "call_id": "call_1"},
+        ]
+
+    async def _parts(_conversation_id, part_types=None):
+        return [
+            ConversationPartData(
+                id="text_1",
+                conversation_id="conv_1",
+                part_type="agent_text",
+                seq=1,
+                call_id="call_1",
+                root_call_id="call_1",
+                content="The final answer.",
+            )
+        ]
+
+    async def _snapshots(_usage_event_keys):
+        return {}
+
+    monkeypatch.setattr(conversation_trace_service, "_load_usage_events", _usage_events)
+    monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
+    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
+
+    trace = await conversation_trace_service.get_conversation_trace("conv_1")
+
+    assert [call["usage_event_key"] for call in trace["calls"]] == ["usage_1", "usage_2"]
+    assert [part["id"] for part in trace["calls"][0]["child_parts"]] == ["text_1"]
+    assert trace["calls"][1]["child_parts"] == []
 
 
 async def test_conversation_trace_uses_call_id_for_legacy_usage_event(monkeypatch):

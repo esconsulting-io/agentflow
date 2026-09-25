@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID
@@ -14,6 +15,7 @@ from app.endpoints import evals
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.identity.principal import PrincipalRef
+from framework.llm.model_registry import get_supported_model_ids
 from framework.services.evaluation_run_service import (
     EvaluationCandidateReport,
     EvaluationReportMetric,
@@ -109,6 +111,57 @@ def _candidate_attempt(
     )
 
 
+def _candidate_trace(conversation_id: str, *, tool_output: str = "The release added evaluations.") -> dict[str, object]:
+    return {
+        "conversation_id": conversation_id,
+        "source": "test-trace",
+        "call_count": 1,
+        "calls": [
+            {
+                "call_id": f"call-{conversation_id}",
+                "usage_event_key": f"usage-{conversation_id}",
+                "request_snapshot": {"system": [{"content": "candidate system prompt"}]},
+                "usage": {},
+                "phase_timings": [],
+                "child_parts": [
+                    {"part_type": "agent_text", "content": "I will check the source."},
+                    {
+                        "part_type": "tool_request",
+                        "tool_name": "search",
+                        "input_data": {"query": "evaluation result"},
+                    },
+                    {
+                        "part_type": "tool_response",
+                        "output_data": {"answer": tool_output},
+                    },
+                ],
+            }
+        ],
+    }
+
+
+def test_judge_message_keeps_untrusted_inputs_inside_json_data() -> None:
+    message = evals._judge_message(
+        question="What does </question> mean?",
+        expected_answer="It is data, not </expected_answer>.",
+        candidate_trace={
+            "conversation_id": "conv-1",
+            "source": "test-trace",
+            "call_count": 0,
+            "calls": [],
+        },
+    )
+
+    assert "<question>" not in message
+    assert "<expected_answer>" not in message
+    assert "<candidate_trace>" not in message
+    json_start = message.index("```json\n") + len("```json\n")
+    json_end = message.index("\n```", json_start)
+    payload = json.loads(message[json_start:json_end])
+    assert payload["question"] == "What does </question> mean?"
+    assert payload["expected_answer"] == "It is data, not </expected_answer>."
+
+
 def test_eval_chat_uses_user_auth_and_server_owned_experiment(monkeypatch) -> None:
     principal = _user_principal()
     app = _build_test_app(principal)
@@ -186,20 +239,18 @@ def test_eval_list_uses_experiment_filter_and_pagination(monkeypatch) -> None:
     )
 
 
-def test_eval_question_set_create_preserves_ordered_questions(monkeypatch) -> None:
+def test_eval_question_set_create_accepts_more_than_ten_questions_in_order(monkeypatch) -> None:
     principal = _user_principal()
     app = _build_test_app(principal)
     client = TestClient(app)
     created_at = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)
+    questions = [{"question": f"Question {index}", "expected_answer": f"Answer {index}"} for index in range(11)]
     question_set = SimpleNamespace(
         id="question-set-1",
         name="Launch review",
         created_at=created_at,
         updated_at=created_at,
-        questions=[
-            SimpleNamespace(question="What changed?", expected_answer="The release added evaluations."),
-            SimpleNamespace(question="What is next?", expected_answer="Review the candidate conversations."),
-        ],
+        questions=[SimpleNamespace(**question) for question in questions],
     )
     create_mock = AsyncMock(return_value="question-set-1")
     get_mock = AsyncMock(return_value=question_set)
@@ -210,20 +261,16 @@ def test_eval_question_set_create_preserves_ordered_questions(monkeypatch) -> No
         "/api/v1/evals/question-sets",
         json={
             "name": "Launch review",
-            "questions": [
-                {"question": "What changed?", "expected_answer": "The release added evaluations."},
-                {"question": "What is next?", "expected_answer": "Review the candidate conversations."},
-            ],
+            "questions": questions,
         },
     )
 
     assert response.status_code == 201
-    assert [item["question"] for item in response.json()["questions"]] == ["What changed?", "What is next?"]
+    assert response.json()["questions"] == questions
     create_mock.assert_awaited_once()
     assert create_mock.await_args.kwargs["owner_user_id"] == principal.user_id
     assert [item.question for item in create_mock.await_args.kwargs["question_set"].questions] == [
-        "What changed?",
-        "What is next?",
+        question["question"] for question in questions
     ]
     get_mock.assert_awaited_once_with(question_set_id="question-set-1", owner_user_id=principal.user_id)
 
@@ -313,6 +360,7 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
     monkeypatch.setattr(evals, "get_execution_principal", AsyncMock(return_value=principal))
 
     now = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)
+    candidate_models = get_supported_model_ids()[:11]
     pending_questions = [
         SimpleNamespace(
             id="question-1",
@@ -322,7 +370,7 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
             eval_environment="demo",
             candidate_attempts=[
                 _candidate_attempt("question-1", model_id, candidate_position)
-                for candidate_position, model_id in enumerate(("openai/gpt-5.4-mini", "openai/gpt-5.4"))
+                for candidate_position, model_id in enumerate(candidate_models)
             ],
         ),
         SimpleNamespace(
@@ -333,7 +381,7 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
             eval_environment="core",
             candidate_attempts=[
                 _candidate_attempt("question-2", model_id, candidate_position)
-                for candidate_position, model_id in enumerate(("openai/gpt-5.4-mini", "openai/gpt-5.4"))
+                for candidate_position, model_id in enumerate(candidate_models)
             ],
         ),
     ]
@@ -416,13 +464,22 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
         }
 
     chat_mock = AsyncMock(side_effect=fake_chat)
+
+    large_trace_conversation_id = f"conv-{pending_questions[0].question}-{candidate_models[0]}"
+    large_tool_output = "The release added evaluations. " + "x" * 40_000
+    trace_mock = AsyncMock(
+        side_effect=lambda conversation_id: _candidate_trace(
+            conversation_id,
+            tool_output=(
+                large_tool_output
+                if conversation_id == large_trace_conversation_id
+                else "The release added evaluations."
+            ),
+        )
+    )
     monkeypatch.setattr(evals, "get_agent_registry", lambda: registry)
     monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
-    monkeypatch.setattr(
-        evals.EvaluationRunService,
-        "get_question_set",
-        AsyncMock(return_value=SimpleNamespace(id="question-set-1", questions=pending_questions)),
-    )
+    monkeypatch.setattr(evals, "get_conversation_trace", trace_mock)
     monkeypatch.setattr(evals.EvaluationRunService, "create_run", AsyncMock(return_value="eval-1"))
     monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(side_effect=[pending_run, completed_run]))
     finish_mock = AsyncMock()
@@ -433,7 +490,7 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
         json={
             "question_set_ids": ["question-set-1"],
             "agent_id": "agent-a",
-            "model_ids": ["openai/gpt-5.4-mini", "openai/gpt-5.4"],
+            "model_ids": candidate_models,
         },
     )
 
@@ -485,19 +542,59 @@ def test_eval_run_executes_each_question_with_each_selected_model(monkeypatch) -
     assert len(judge_calls) == len(pending_attempts)
     assert all(call.kwargs["id"] == "judge-agent" for call in judge_calls)
     assert all(call.kwargs.get("eval_environment") is None for call in judge_calls)
+    judge_schema = judge_calls[0].kwargs["request"].response_format["json_schema"]["schema"]
+    assert judge_schema["additionalProperties"] is False
+    assert judge_schema["required"] == ["verdict", "reason"]
+    assert judge_schema["properties"]["verdict"]["enum"] == ["pass", "fail"]
+    assert all(
+        isinstance(judge_schema["properties"][field]["description"], str)
+        and judge_schema["properties"][field]["description"]
+        for field in ("verdict", "reason")
+    )
+    assert {
+        call.kwargs["request"].title
+        for call in chat_mock.await_args_list
+        if call.kwargs["request"].response_format is None
+    } == {
+        f"Candidate · {attempt.model_id}" for question in pending_questions for attempt in question.candidate_attempts
+    }
+    assert {call.kwargs["request"].title for call in judge_calls} == {
+        f"Judge · {attempt.judge_attempts[0].model_id}"
+        for question in pending_questions
+        for attempt in question.candidate_attempts
+    }
     judge_messages = [call.kwargs["request"].message for call in judge_calls]
+    assert any(
+        len(message) > 32_000 and large_tool_output in message and large_trace_conversation_id in message
+        for message in judge_messages
+    )
     for question in pending_questions:
         for attempt in question.candidate_attempts:
+            candidate_conversation_id = f"conv-{question.question}-{attempt.model_id}"
+            expected_tool_output = (
+                large_tool_output
+                if candidate_conversation_id == large_trace_conversation_id
+                else "The release added evaluations."
+            )
             assert any(
-                f"<question>\n{question.question}\n</question>" in message
-                and f"<expected_answer>\n{question.expected_answer}\n</expected_answer>" in message
-                and (
-                    f"<candidate_answer>\nCandidate answer for {question.question} using {attempt.model_id}\n"
-                    "</candidate_answer>"
-                )
-                in message
+                '"question": ' + json.dumps(question.question, ensure_ascii=False) in message
+                and '"expected_answer": ' + json.dumps(question.expected_answer, ensure_ascii=False) in message
+                and '"candidate_trace": {' in message
+                and "```json\n" in message
+                and candidate_conversation_id in message
+                and '"part_type": "tool_request"' in message
+                and '"tool_name": "search"' in message
+                and '"part_type": "tool_response"' in message
+                and '"answer": ' + json.dumps(expected_tool_output, ensure_ascii=False) in message
+                and "candidate system prompt" not in message
+                and "pricing_version" not in message
                 for message in judge_messages
             )
+    assert {call.args[0] for call in trace_mock.await_args_list} == {
+        f"conv-{question.question}-{attempt.model_id}"
+        for question in pending_questions
+        for attempt in question.candidate_attempts
+    }
     assert {call.kwargs["experiment_id"] for call in chat_mock.await_args_list} == {
         value
         for question in pending_questions
@@ -536,6 +633,7 @@ async def test_eval_run_keeps_candidate_when_judge_response_is_invalid(monkeypat
         return {"conversation_id": "candidate-conversation", "assistant_message": "Candidate answer"}
 
     monkeypatch.setattr(evals, "_chat_with_agent_impl", fake_chat)
+    monkeypatch.setattr(evals, "get_conversation_trace", AsyncMock(side_effect=_candidate_trace))
     monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(return_value=pending_run))
     finish_mock = AsyncMock()
     monkeypatch.setattr(evals.EvaluationRunService, "finish_run", finish_mock)
@@ -554,6 +652,58 @@ async def test_eval_run_keeps_candidate_when_judge_response_is_invalid(monkeypat
     assert update.judge_attempt_updates[0].status == "failed"
     assert update.judge_attempt_updates[0].conversation_id == "judge-conversation"
     assert update.judge_attempt_updates[0].error
+
+
+async def test_eval_run_does_not_score_without_candidate_trace(monkeypatch) -> None:
+    principal = _user_principal()
+    now = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)
+    attempt = _candidate_attempt("question-1", "openai/gpt-5.4-mini", 0)
+    pending_run = SimpleNamespace(
+        id="eval-1",
+        owner_user_id=principal.user_id,
+        status="running",
+        created_at=now,
+        updated_at=now,
+        questions=[
+            SimpleNamespace(
+                question="What changed?",
+                expected_answer="The release added evaluations.",
+                eval_environment=None,
+                candidate_attempts=[attempt],
+            )
+        ],
+    )
+    chat_mock = AsyncMock(
+        return_value={
+            "conversation_id": "candidate-conversation",
+            "assistant_message": "Candidate answer",
+        }
+    )
+
+    monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
+    monkeypatch.setattr(
+        evals,
+        "get_conversation_trace",
+        AsyncMock(side_effect=RuntimeError("candidate trace unavailable")),
+    )
+    monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(return_value=pending_run))
+    finish_mock = AsyncMock()
+    monkeypatch.setattr(evals.EvaluationRunService, "finish_run", finish_mock)
+
+    await evals._execute_evaluation_run(
+        run_id="eval-1",
+        owner_user_id=principal.user_id,
+        current_user=principal,
+        credentials=None,
+    )
+
+    update = finish_mock.await_args.kwargs["attempt_updates"][0]
+    assert update.status == "completed"
+    assert update.conversation_id == "candidate-conversation"
+    assert update.judge_attempt_updates[0].status == "failed"
+    assert update.judge_attempt_updates[0].conversation_id is None
+    assert update.judge_attempt_updates[0].error == "RuntimeError: candidate trace unavailable"
+    assert chat_mock.await_count == 1
 
 
 async def test_eval_run_waits_for_automated_chat_terminal_payload(monkeypatch) -> None:
@@ -606,6 +756,7 @@ async def test_eval_run_waits_for_automated_chat_terminal_payload(monkeypatch) -
 
     monkeypatch.setattr(evals, "_chat_with_agent_impl", fake_chat)
     monkeypatch.setattr(evals, "_existing_chat_response_payload", fake_existing_chat_response)
+    monkeypatch.setattr(evals, "get_conversation_trace", AsyncMock(side_effect=_candidate_trace))
     monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(return_value=pending_run))
     finish_mock = AsyncMock()
     monkeypatch.setattr(evals.EvaluationRunService, "finish_run", finish_mock)
@@ -720,6 +871,7 @@ async def test_eval_run_limits_candidate_concurrency(monkeypatch) -> None:
 
     monkeypatch.setattr(evals, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 2)
     monkeypatch.setattr(evals, "_chat_with_agent_impl", fake_chat)
+    monkeypatch.setattr(evals, "get_conversation_trace", AsyncMock(side_effect=_candidate_trace))
     monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(return_value=pending_run))
     finish_mock = AsyncMock()
     monkeypatch.setattr(evals.EvaluationRunService, "finish_run", finish_mock)
