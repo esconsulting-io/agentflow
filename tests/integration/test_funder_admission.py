@@ -371,6 +371,7 @@ async def test_run_and_monthly_caps_each_deny_when_tighter_with_distinct_errors(
     from framework.llm import litellm_service as llm
     from framework.observability.usage_context import LLMUsageContext
     from framework.services.agent_chat_error_classifier import classify_agent_chat_error
+    from tests.component.llm.test_litellm_service_core import _local_charge_plan
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
     from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
 
@@ -403,6 +404,7 @@ async def test_run_and_monthly_caps_each_deny_when_tighter_with_distinct_errors(
                     usage_event_key=uuid.uuid4().hex,
                     budget_reservations=None,
                     price_snapshot=_price_snapshot(),
+                    charge_plan=_local_charge_plan("openai/gpt-5.4-mini"),
                     request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": 125000},
                     context=LLMUsageContext(budget_context=context),
                 )

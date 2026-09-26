@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from dataclasses import replace
 from decimal import Decimal
 import os
 from unittest.mock import AsyncMock
@@ -43,6 +44,7 @@ from framework.services.evaluation_run_service import (
     EvaluationQuestionSetInput,
     EvaluationRunService,
 )
+from tests.component.llm.test_litellm_service_core import _local_charge_plan
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_durable_attempt_evidence import record
 from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
@@ -1512,6 +1514,12 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
                 usage_event_key=uuid4().hex,
                 budget_reservations=None,
                 price_snapshot=_price_snapshot(),
+                # Settled below by `record`, which reports the local-development billing scope.
+                charge_plan=replace(
+                    _local_charge_plan("openai/gpt-5.4-mini"),
+                    billing_scope_id="local-development",
+                    credential_version_id="local-development",
+                ),
                 request_params={"messages": [{"role": "user", "content": request.message}], "max_tokens": 125000},
                 context=LLMUsageContext(budget_context=current_user.runtime_budget_context),
             )
