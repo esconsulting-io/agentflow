@@ -6,9 +6,11 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 import uuid
 
 from httpx import ASGITransport, AsyncClient
+from mcp.types import Tool as SdkTool
 import pytest
 from sqlalchemy.exc import IntegrityError
 
@@ -17,6 +19,7 @@ from app.endpoints import mcp as mcp_endpoint_module
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
+from framework.mcp import client as mcp_client_module
 from framework.mcp.client import DiscoveredMcpTool, McpClientError, McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, McpCredentialSummaryRecord
 from framework.mcp.models import McpServerRecord
@@ -1005,18 +1008,49 @@ async def test_user_mcp_credential_requires_user_principal() -> None:
     assert response.json()["detail"] == "User MCP credentials require a user principal."
 
 
-async def test_discover_mcp_server_returns_catalog_contract(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("title", "annotation_title", "expected_title"),
+    [
+        (None, "Insights: Sales", "Insights: Sales"),
+        ("Sales report", "Insights: Sales", "Sales report"),
+        ("Sales report", None, "Sales report"),
+        (None, None, None),
+    ],
+)
+async def test_discover_mcp_server_returns_catalog_contract(
+    monkeypatch: pytest.MonkeyPatch, title: str | None, annotation_title: str | None, expected_title: str | None
+) -> None:
     server = _server()
+    remote_tool = SdkTool(
+        name="insights_sales",
+        title=title,
+        annotations={"title": annotation_title} if annotation_title is not None else None,
+        inputSchema={"type": "object"},
+    )
+    sdk_session = AsyncMock()
+    sdk_session.__aenter__.return_value = sdk_session
+    sdk_session.initialize.return_value = SimpleNamespace(
+        serverInfo=SimpleNamespace(name="mcp-retail-server", version="1.0.0"), protocolVersion="2025-11-25"
+    )
+    sdk_session.list_tools.return_value = SimpleNamespace(tools=[remote_tool])
 
-    async def _get_server(_server_id: str) -> McpServerRecord:
+    @asynccontextmanager
+    async def _transport(*_args: Any, **_kwargs: Any):
+        yield None, None, None
+
+    monkeypatch.setattr(mcp_client_module, "streamable_http_client", _transport)
+    monkeypatch.setattr(mcp_client_module, "ClientSession", lambda *_args: sdk_session)
+    monkeypatch.setattr(mcp_client_module, "assert_url_fetch_allowed", AsyncMock(return_value=server.endpoint_url))
+    saved_catalogs: list[dict[str, Any]] = []
+
+    async def _get_server(_server_id: str, *, session=None) -> McpServerRecord:
         return server
 
     async def _get_runtime_credential(**_kwargs: Any) -> McpCredentialRecord:
         return _none_credential(server.id)
 
-    async def _discover_server(_server_id: str, *, headers: dict[str, str]) -> McpDiscoveryResult:
-        assert headers == {}
-        return _discovery()
+    async def _update_catalog(_server_id: str, *, discovery: McpDiscoveryResult, session=None) -> None:
+        saved_catalogs.append(discovery.catalog_payload())
 
     async def _list_imported_tools(_server_id: str) -> list[Any]:
         return []
@@ -1026,7 +1060,7 @@ async def test_discover_mcp_server_returns_catalog_contract(monkeypatch: pytest.
 
     monkeypatch.setattr(McpService, "get_server", _get_server)
     monkeypatch.setattr(McpService, "get_runtime_credential", _get_runtime_credential)
-    monkeypatch.setattr(McpService, "discover_server", _discover_server)
+    monkeypatch.setattr(McpService, "update_server_catalog", _update_catalog)
     monkeypatch.setattr(McpService, "list_imported_tools", _list_imported_tools)
     monkeypatch.setattr(McpService, "provision_catalog_tools_to_agent", staticmethod(_provision))
 
@@ -1036,8 +1070,16 @@ async def test_discover_mcp_server_returns_catalog_contract(monkeypatch: pytest.
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["server_name"] == "mcp-retail-server"
-    assert body["tools"][0]["remote_tool_name"] == "return_policy"
+    assert body["tools"][0]["remote_tool_name"] == "insights_sales"
+    assert body["tools"][0]["title"] == expected_title
     assert body["tools"][0]["imported_enabled"] is False
+    assert saved_catalogs[0]["tools"][0]["title"] == expected_title
+    remote_tool.title = "Refreshed upstream title"
+    async with _client(_principal()) as client:
+        refreshed = await client.post(f"/api/v1/mcp/servers/{server.id}/discover", json={})
+    assert refreshed.status_code == 200, refreshed.text
+    assert refreshed.json()["tools"][0]["title"] == "Refreshed upstream title"
+    assert refreshed.json()["tools"][0]["tool_digest"] == body["tools"][0]["tool_digest"]
 
 
 async def test_get_mcp_server_catalog_returns_persisted_discovery(

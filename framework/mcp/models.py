@@ -631,7 +631,9 @@ class ImportedMcpTool:
     configuration: dict[str, Any]
     mcp: McpToolConfiguration
 
-    def configuration_with_catalog_status(self, catalog_status: CatalogStatus) -> dict[str, Any]:
+    def configuration_with_catalog_metadata(
+        self, catalog_status: CatalogStatus, *, title: str | None = None
+    ) -> dict[str, Any]:
         next_status = cast(
             CatalogStatus,
             _require_literal(catalog_status, field_name="mcp.catalog_status", allowed=CATALOG_STATUSES),
@@ -640,6 +642,8 @@ class ImportedMcpTool:
         updated_mcp_configuration["catalog_status"] = next_status
         updated_configuration = dict(self.configuration)
         updated_configuration[MCP_CONFIG_KEY] = updated_mcp_configuration
+        if title and updated_configuration.get("display_name") in (None, ""):
+            updated_configuration["display_name"] = title
         return updated_configuration
 
 

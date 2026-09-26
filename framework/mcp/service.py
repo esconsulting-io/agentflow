@@ -1053,7 +1053,7 @@ class McpService:
             updates = [
                 {
                     "tool_id": str(imported_tool.tool.id),
-                    "configuration": imported_tool.configuration_with_catalog_status(catalog_status),
+                    "configuration": imported_tool.configuration_with_catalog_metadata(catalog_status),
                 }
                 for imported_tool in indexed_tools.values()
                 if imported_tool.mcp.catalog_status != catalog_status
@@ -1799,6 +1799,7 @@ class McpService:
         server_uuid = _require_uuid(server_id, field_name="server_id")
         payload = discovery.catalog_payload()
         latest_tool_digests = {tool.remote_tool_name: tool.digest for tool in discovery.tools}
+        latest_titles = {tool.remote_tool_name: tool.title for tool in discovery.tools}
 
         async def update(write_session: AsyncSession) -> None:
             await write_session.execute(
@@ -1821,7 +1822,7 @@ class McpService:
             )
             rows = await write_session.execute(
                 sa.text("""
-                    SELECT id, name, configuration
+                    SELECT id, name
                     FROM tools
                     WHERE source = 'mcp_server'
                       AND configuration->'mcp'->>'server_id' = :server_id
@@ -1833,7 +1834,18 @@ class McpService:
                 write_session,
                 [tool_lock_key(str(row.name)) for row in catalog_rows],
             )
-            indexed_tools = _index_imported_tools(catalog_rows)
+            # Configuration read before the locks may predate a committed user edit.
+            rows = await write_session.execute(
+                sa.text("""
+                    SELECT id, name, configuration
+                    FROM tools
+                    WHERE id = ANY(CAST(:tool_ids AS uuid[]))
+                      AND source = 'mcp_server'
+                      AND configuration->'mcp'->>'server_id' = :server_id
+                """),
+                {"tool_ids": [str(row.id) for row in catalog_rows], "server_id": server_uuid},
+            )
+            indexed_tools = _index_imported_tools(rows.fetchall())
             updates: list[dict[str, Any]] = []
             for remote_tool_name, imported_tool in indexed_tools.items():
                 next_status = _catalog_status_for_imported_tool(
@@ -1841,12 +1853,15 @@ class McpService:
                     remote_tool_name=remote_tool_name,
                     imported_tool_digest=imported_tool.mcp.tool_digest,
                 )
-                if imported_tool.mcp.catalog_status == next_status:
+                configuration = imported_tool.configuration_with_catalog_metadata(
+                    next_status, title=latest_titles.get(remote_tool_name)
+                )
+                if imported_tool.configuration == configuration:
                     continue
                 updates.append(
                     {
                         "tool_id": str(imported_tool.tool.id),
-                        "configuration": imported_tool.configuration_with_catalog_status(next_status),
+                        "configuration": configuration,
                     }
                 )
             await _bulk_update_imported_tool_configurations(write_session, updates)
@@ -1869,6 +1884,7 @@ class McpService:
         """Merge one user's observations without treating absence as tenant-wide removal."""
         server_uuid = _require_uuid(server_id, field_name="server_id")
         observed_digests = {tool.remote_tool_name: tool.digest for tool in discovery.tools}
+        observed_titles = {tool.remote_tool_name: tool.title for tool in discovery.tools}
 
         async def merge(write_session: AsyncSession) -> None:
             current_result = await write_session.execute(
@@ -1920,7 +1936,7 @@ class McpService:
             )
             rows = await write_session.execute(
                 sa.text("""
-                    SELECT id, name, configuration
+                    SELECT id, name
                     FROM tools
                     WHERE source = 'mcp_server'
                       AND configuration->'mcp'->>'server_id' = :server_id
@@ -1932,7 +1948,18 @@ class McpService:
                 write_session,
                 [tool_lock_key(str(row.name)) for row in catalog_rows],
             )
-            indexed_tools = _index_imported_tools(catalog_rows)
+            # Configuration read before the locks may predate a committed user edit.
+            rows = await write_session.execute(
+                sa.text("""
+                    SELECT id, name, configuration
+                    FROM tools
+                    WHERE id = ANY(CAST(:tool_ids AS uuid[]))
+                      AND source = 'mcp_server'
+                      AND configuration->'mcp'->>'server_id' = :server_id
+                """),
+                {"tool_ids": [str(row.id) for row in catalog_rows], "server_id": server_uuid},
+            )
+            indexed_tools = _index_imported_tools(rows.fetchall())
             updates: list[dict[str, Any]] = []
             for remote_tool_name, imported_tool in indexed_tools.items():
                 observed_digest = observed_digests.get(remote_tool_name)
@@ -1941,12 +1968,15 @@ class McpService:
                 next_status: CatalogStatus = (
                     "active" if observed_digest == imported_tool.mcp.tool_digest else "needs_review"
                 )
-                if imported_tool.mcp.catalog_status == next_status:
+                configuration = imported_tool.configuration_with_catalog_metadata(
+                    next_status, title=observed_titles.get(remote_tool_name)
+                )
+                if imported_tool.configuration == configuration:
                     continue
                 updates.append(
                     {
                         "tool_id": str(imported_tool.tool.id),
-                        "configuration": imported_tool.configuration_with_catalog_status(next_status),
+                        "configuration": configuration,
                     }
                 )
             await _bulk_update_imported_tool_configurations(write_session, updates)
