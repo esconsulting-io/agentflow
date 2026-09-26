@@ -66,6 +66,7 @@ def _decode_payload(
         "resolved_model_name",
         "served_model_name",
         "provider_request_id",
+        "conversation_id",
         "rate_card_id",
         "pricing_operation",
         "reservation_ceiling_usd",

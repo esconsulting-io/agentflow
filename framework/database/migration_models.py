@@ -97,6 +97,11 @@ provider_attempt_evidence = sa.Table(
         sa.text("(evidence #>> '{dispatch_evidence,funding,user_id}')"),
         postgresql_where=sa.text("evidence #>> '{dispatch_evidence,funding,principal_type}'='human'"),
     ),
+    Index(
+        "provider_attempt_conversation_idx",
+        sa.text("(evidence #>> '{dispatch_evidence,conversation_id}')"),
+        postgresql_where=sa.text("evidence #>> '{dispatch_evidence,conversation_id}' IS NOT NULL"),
+    ),
 )
 provider_attempt_transitions = sa.Table(
     "provider_attempt_transitions",

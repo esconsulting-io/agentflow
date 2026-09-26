@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 from decimal import Decimal
 import os
 from unittest.mock import AsyncMock
@@ -25,6 +26,9 @@ from framework.batch.job_store import (
     recover_stale_async_jobs,
     save_results,
 )
+from framework.billing.attempt_funding import AttemptFundingEvidence
+from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
+from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.budget import funder_runtime
 from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
 from framework.database.connection import get_database, parse_database_url
@@ -33,7 +37,7 @@ from framework.database.postgresql import PostgreSQLDatabase
 from framework.llm import litellm_service as llm
 from framework.llm.model_registry import ReasoningConfig
 from framework.observability.usage_context import LLMUsageContext
-from framework.services import evaluation_run_service
+from framework.services import evaluation_run_service, outbox_service
 from framework.services.evaluation_run_service import (
     EvaluationCandidateAttemptUpdate,
     EvaluationCandidateConfig,
@@ -42,6 +46,7 @@ from framework.services.evaluation_run_service import (
     EvaluationQuestionSetInput,
     EvaluationRunService,
 )
+from framework.services.outbox_service import drain_outbox
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
 
@@ -513,7 +518,6 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
         report = await EvaluationRunService.get_report(run_id=run_id, owner_user_id=owner_user_id)
         assert report is not None
         candidate_report = next(candidate for candidate in report.candidates if candidate.candidate_position == 0)
-        assert candidate_report.cost.value == pytest.approx(0.7)
         assert candidate_report.tokens.value == 700
         assert candidate_report.latency.value == pytest.approx(2)
         assert report.total_cost.status == "incomplete"
@@ -647,188 +651,247 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
         await database.close()
 
 
-async def test_evaluation_report_totals_include_candidate_and_judge_spend(monkeypatch) -> None:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
-    await database.initialize()
+async def _admitted_attempt(tenant: str, conversation_id: str, budget_context) -> ProviderDispatchAttempt:
+    """Real funder admission; the attempt records the conversation production passes in its context."""
+    attempt = await llm.arm_provider_dispatch_accounting(
+        tenant_id=tenant,
+        model="openai/gpt-5.4-mini",
+        usage_event_key=uuid4().hex,
+        budget_reservations=None,
+        price_snapshot=_price_snapshot(),
+        request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": 100},
+        context=LLMUsageContext(conversation_id=conversation_id, budget_context=budget_context),
+    )
+    assert attempt is not None
+    return attempt
 
-    async def get_test_database() -> PostgreSQLDatabase:
-        return database
 
-    monkeypatch.setattr(evaluation_run_service, "get_database", get_test_database)
-    monkeypatch.setattr(job_store, "get_database", get_test_database)
-    owner_user_id = canonical_test_user_id(f"eval-report-{uuid4().hex}")
-    principal = authenticated_principal_fixture(user_id=owner_user_id, tenant_name=f"eval-report-{uuid4().hex}")
-    run_id: str | None = None
-    question_set_id: str | None = None
-    job_id: str | None = None
-    conversation_ids = [f"conv_{uuid4().hex[:12]}", f"conv_{uuid4().hex[:12]}"]
+async def _unadmitted_attempt(tenant: str, conversation_id: str) -> ProviderDispatchAttempt:
+    """Settlement below admission, for runs whose funder cap is deliberately zero."""
+    funding = AttemptFundingEvidence(
+        tenant_id=tenant,
+        captured_at=datetime.now(timezone.utc),
+        context=None,
+        user_id=None,
+        principal_type="system",
+    )
+    attempt = await llm.arm_provider_dispatch_attempt(
+        tenant_id=tenant,
+        usage_event_key=uuid4().hex,
+        budget_reservation_release=None,
+        dispatchable=True,
+        dispatch_evidence={
+            "funding": funding.model_dump(mode="json", by_alias=True),
+            "provider": "openai",
+            "model_name": "openai/gpt-5.4-mini",
+            "operation": "chat_completion",
+            "installation_id": llm._agentflow_execution_installation_id(),
+            "billing_scope_id": "local-development",
+            "credential_version_id": "local-development",
+            "principal_type": "system",
+            "conversation_id": conversation_id,
+            "request_digest": "a" * 64,
+        },
+    )
+    assert attempt is not None
+    return attempt
 
-    try:
-        question_set_id = await EvaluationRunService.create_question_set(
-            owner_user_id=owner_user_id,
-            question_set=EvaluationQuestionSetInput(
-                name="Report totals",
-                questions=[EvaluationQuestionInput(question="Add two numbers", expected_answer="4")],
+
+async def _settle(attempt: ProviderDispatchAttempt, conversation_id: str, amount: str) -> None:
+    """Record the provider's exact receipt; the usage row lands when the outbox is drained."""
+    total = Decimal(amount)
+    assert await llm.record_llm_usage_event(
+        tenant_id=attempt.tenant_id,
+        context=LLMUsageContext(conversation_id=conversation_id),
+        model="openai/gpt-5.4-mini",
+        input_tokens=40,
+        output_tokens=8,
+        cached_tokens=0,
+        cache_write_tokens=0,
+        success=True,
+        total_cost_usd=total,
+        execution_charge=ExecutionCharge(
+            source="provider_receipt",
+            source_reference=f"receipt:{attempt.usage_event_key}",
+            lines=(
+                BillableLineItem(
+                    meter="request_total",
+                    quantity=Decimal(1),
+                    unit="request",
+                    unit_size=Decimal(1),
+                    unit_price=total,
+                    amount=total,
+                ),
             ),
-        )
-        run_id = await EvaluationRunService.create_run(
-            owner_user_id=owner_user_id,
-            question_set_ids=[question_set_id],
-            agent_id="agent-a",
-            candidates=[EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
-            judge_agent_id="judge-agent",
-            judge_model_id="openai/gpt-5.4-mini",
-            execution_principal=principal,
-            idempotency_key="report-total-once",
-        )
-        run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
-        assert run is not None and run.active_job_id
-        job_id = run.active_job_id
-        ownership = await mark_processing(job_id)
-        assert ownership is not None
-        candidate = run.questions[0].candidate_attempts[0]
-        judge = candidate.judge_attempts[0]
+            total=total,
+        ),
+        installation_id=llm._agentflow_execution_installation_id(),
+        billing_scope_id="local-development",
+        credential_version_id="local-development",
+        provider_dispatch_attempt=attempt,
+        usage_event_key=attempt.usage_event_key,
+    )
 
-        async with database.async_session_factory() as session, session.begin():
+
+async def _deliver_usage() -> None:
+    while await drain_outbox(limit=50):
+        pass
+
+
+async def test_evaluation_report_cost_is_the_settled_usage_ledger(
+    processing_tenant: str,
+    funded_processing_tenant,
+    monkeypatch,
+) -> None:
+    """Report cost comes from settled ``llm_usage_events`` rows, never from execution metrics.
+
+    Catches the report summing in-memory ``execution_metrics.total_cost`` (audit C4): a
+    provider call whose stream broke keeps its hold as an ``unknown`` attempt while the
+    candidate still answers, and a charge that settles later has not reached the ledger
+    yet. Either way candidate, question and run cost must all be incomplete together
+    (audit C1), and once the ledger holds every charge they must sum it to the cent.
+    Every attempt passes real funder admission, and its conversation link is the one
+    production dispatch evidence records.
+    """
+    budget_context, _fence, _authority = funded_processing_tenant
+    monkeypatch.setattr(outbox_service, "schedule_outbox_apply", lambda *_args: None)
+    monkeypatch.setattr(llm, "schedule_outbox_apply", lambda *_args: None)
+    database = await get_database()
+    owner_user_id = canonical_test_user_id(f"eval-report-{uuid4().hex}")
+    principal = authenticated_principal_fixture(user_id=owner_user_id, tenant_name=processing_tenant)
+    candidate_conversation, judge_conversation = f"conv_{uuid4().hex[:12]}", f"conv_{uuid4().hex[:12]}"
+
+    question_set_id = await EvaluationRunService.create_question_set(
+        owner_user_id=owner_user_id,
+        question_set=EvaluationQuestionSetInput(
+            name="Report totals",
+            questions=[EvaluationQuestionInput(question="Add two numbers", expected_answer="4")],
+        ),
+    )
+    run_id = await EvaluationRunService.create_run(
+        owner_user_id=owner_user_id,
+        question_set_ids=[question_set_id],
+        agent_id="agent-a",
+        candidates=[EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
+        judge_agent_id="judge-agent",
+        judge_model_id="openai/gpt-5.4-mini",
+        execution_principal=principal,
+        idempotency_key="report-total-once",
+    )
+    run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
+    assert run is not None and run.active_job_id
+    ownership = await mark_processing(run.active_job_id)
+    assert ownership is not None
+    candidate = run.questions[0].candidate_attempts[0]
+    judge = candidate.judge_attempts[0]
+    async with database.async_session_factory() as session, session.begin():
+        for conversation_id, origin_id in ((candidate_conversation, candidate.id), (judge_conversation, judge.id)):
+            session.add(
+                Conversation(
+                    id=conversation_id,
+                    owner_user_id=owner_user_id,
+                    title="Evaluation",
+                    extra_metadata={},
+                    origin_type="experiment",
+                    origin_id=origin_id,
+                )
+            )
+
+    assert await EvaluationRunService.start_candidate_attempt(
+        run_id=run_id, owner_user_id=owner_user_id, ownership=ownership, attempt_id=candidate.id
+    )
+    answered = await _admitted_attempt(processing_tenant, candidate_conversation, budget_context)
+    await _settle(answered, candidate_conversation, "0.1234")
+    broken_stream = await _admitted_attempt(processing_tenant, candidate_conversation, budget_context)
+    await llm.record_provider_dispatch_unknown(broken_stream, reason="stream_interrupted")
+    await EvaluationRunService.record_candidate_attempt(
+        run_id=run_id,
+        owner_user_id=owner_user_id,
+        ownership=ownership,
+        outcome=EvaluationCandidateAttemptUpdate(
+            attempt_id=candidate.id, status="completed", conversation_id=candidate_conversation, candidate_answer="4"
+        ),
+    )
+    assert await EvaluationRunService.start_judge_attempt(
+        run_id=run_id, owner_user_id=owner_user_id, ownership=ownership, judge_attempt_id=judge.id
+    )
+    await _settle(
+        await _admitted_attempt(processing_tenant, judge_conversation, budget_context), judge_conversation, "0.0305"
+    )
+    await EvaluationRunService.record_judge_attempt(
+        run_id=run_id,
+        owner_user_id=owner_user_id,
+        ownership=ownership,
+        outcome=EvaluationJudgeAttemptUpdate(
+            judge_attempt_id=judge.id,
+            status="completed",
+            conversation_id=judge_conversation,
+            verdict={"verdict": "pass", "reason": "The expected response was produced."},
+        ),
+    )
+    async with database.async_session_factory() as session, session.begin():
+        for conversation_id, tokens, duration_ms in [
+            (candidate_conversation, 120, 1_250),
+            (judge_conversation, 30, 400),
+        ]:
+            call_id = f"eval_root_{uuid4().hex}"
             session.add_all(
                 [
-                    Conversation(
-                        id=conversation_ids[0],
-                        owner_user_id=owner_user_id,
-                        title="Candidate",
-                        extra_metadata={},
-                        origin_type="experiment",
-                        origin_id=candidate.id,
+                    ConversationRun(
+                        id=f"run_{uuid4().hex}",
+                        conversation_id=conversation_id,
+                        root_call_id=call_id,
+                        user_id=owner_user_id,
+                        status="completed",
                     ),
-                    Conversation(
-                        id=conversation_ids[1],
-                        owner_user_id=owner_user_id,
-                        title="Judge",
-                        extra_metadata={},
-                        origin_type="experiment",
-                        origin_id=judge.id,
+                    # The in-memory metric only ever saw the calls that completed.
+                    ExecutionMetric(
+                        id=f"metric_{uuid4().hex}",
+                        call_id=call_id,
+                        conversation_id=conversation_id,
+                        execution_type="agent",
+                        total_cost=0.1234 if conversation_id == candidate_conversation else 0.0305,
+                        total_tokens=tokens,
+                        duration_ms=duration_ms,
+                        success=True,
                     ),
                 ]
             )
+    await save_results(ownership, [{"index": 0, "success": True, "result": None, "error": None}])
+    assert await mark_completed(ownership)
 
-        assert await EvaluationRunService.start_candidate_attempt(
-            run_id=run_id,
-            owner_user_id=owner_user_id,
-            ownership=ownership,
-            attempt_id=candidate.id,
-        )
-        await EvaluationRunService.record_attempt_conversation_id(
-            run_id=run_id,
-            owner_user_id=owner_user_id,
-            ownership=ownership,
-            attempt_id=candidate.id,
-            attempt_type="candidate",
-            conversation_id=conversation_ids[0],
-        )
-        await EvaluationRunService.record_candidate_attempt(
-            run_id=run_id,
-            owner_user_id=owner_user_id,
-            ownership=ownership,
-            outcome=EvaluationCandidateAttemptUpdate(
-                attempt_id=candidate.id,
-                status="completed",
-                conversation_id=conversation_ids[0],
-                candidate_answer="4",
-            ),
-        )
-        assert await EvaluationRunService.start_judge_attempt(
-            run_id=run_id,
-            owner_user_id=owner_user_id,
-            ownership=ownership,
-            judge_attempt_id=judge.id,
-        )
-        await EvaluationRunService.record_attempt_conversation_id(
-            run_id=run_id,
-            owner_user_id=owner_user_id,
-            ownership=ownership,
-            attempt_id=judge.id,
-            attempt_type="judge",
-            conversation_id=conversation_ids[1],
-        )
-        await EvaluationRunService.record_judge_attempt(
-            run_id=run_id,
-            owner_user_id=owner_user_id,
-            ownership=ownership,
-            outcome=EvaluationJudgeAttemptUpdate(
-                judge_attempt_id=judge.id,
-                status="completed",
-                conversation_id=conversation_ids[1],
-                verdict={"verdict": "pass", "reason": "The expected response was produced."},
-            ),
-        )
-
-        async with database.async_session_factory() as session, session.begin():
-            for conversation_id, cost, tokens, duration_ms in [
-                (conversation_ids[0], 0.12, 120, 1_250),
-                (conversation_ids[1], 0.03, 30, 400),
-            ]:
-                call_id = f"eval_root_{uuid4().hex}"
-                session.add_all(
-                    [
-                        ConversationRun(
-                            id=f"run_{uuid4().hex}",
-                            conversation_id=conversation_id,
-                            root_call_id=call_id,
-                            user_id=owner_user_id,
-                            status="completed",
-                        ),
-                        ExecutionMetric(
-                            id=f"metric_{uuid4().hex}",
-                            call_id=call_id,
-                            conversation_id=conversation_id,
-                            execution_type="agent",
-                            total_cost=cost,
-                            total_tokens=tokens,
-                            duration_ms=duration_ms,
-                            success=True,
-                        ),
-                    ]
-                )
-
-        await save_results(ownership, [{"index": 0, "success": True, "result": None, "error": None}])
-        assert await mark_completed(ownership)
+    async def costs() -> tuple:
         report = await EvaluationRunService.get_report(run_id=run_id, owner_user_id=owner_user_id)
         assert report is not None
-        assert report.total_cost.value == pytest.approx(0.15)
-        assert report.total_execution_time.value == pytest.approx(1.65)
-        assert report.questions[0].total_cost.value == pytest.approx(0.15)
-        assert report.questions[0].total_execution_time.value == pytest.approx(1.65)
-
-        listed_runs, total_runs = await EvaluationRunService.list_runs(
-            owner_user_id=owner_user_id,
-            limit=50,
-            offset=0,
+        (listed,), _total = await EvaluationRunService.list_runs(owner_user_id=owner_user_id, limit=50, offset=0)
+        return tuple(
+            (metric.status, metric.value, metric.denominator, metric.provenance)
+            for metric in (
+                report.candidates[0].cost,
+                report.questions[0].total_cost,
+                report.total_cost,
+                listed.total_cost,
+            )
         )
-        assert total_runs == 1
-        listed_run = listed_runs[0]
-        assert listed_run.first_question == "Add two numbers"
-        assert listed_run.question_count == 1
-        assert listed_run.candidate_attempt_count == 1
-        assert listed_run.total_cost.value == pytest.approx(report.total_cost.value)
-        assert listed_run.total_execution_time.value == pytest.approx(report.total_execution_time.value)
-        assert not hasattr(listed_run, "questions")
-    finally:
-        async with database.async_session_factory() as session, session.begin():
-            if job_id is not None:
-                await session.execute(text("DELETE FROM batch_jobs WHERE id = :job_id"), {"job_id": job_id})
-            if run_id is not None:
-                await session.execute(text("DELETE FROM evaluation_runs WHERE id = :run_id"), {"run_id": run_id})
-            if conversation_ids:
-                await session.execute(
-                    delete(ExecutionMetric).where(ExecutionMetric.conversation_id.in_(conversation_ids))
-                )
-                await session.execute(delete(Conversation).where(Conversation.id.in_(conversation_ids)))
-            if question_set_id is not None:
-                await session.execute(
-                    text("DELETE FROM evaluation_question_sets WHERE id = :question_set_id"),
-                    {"question_set_id": question_set_id},
-                )
-        await database.close()
+
+    unsettled = ("incomplete", None, 1, "usage_ledger"), *[("incomplete", None, 2, "usage_ledger")] * 3
+    await _deliver_usage()
+    assert await costs() == unsettled
+
+    # Recovery later reads the interrupted call's usage from the provider; until
+    # that settlement is delivered to the ledger the spend is still not known.
+    await _settle(broken_stream, candidate_conversation, "0.0101")
+    assert await costs() == unsettled
+
+    await _deliver_usage()
+    assert await costs() == (
+        ("available", 0.1335, 1, "usage_ledger"),
+        *[("available", 0.164, 2, "usage_ledger")] * 3,
+    )
+    report = await EvaluationRunService.get_report(run_id=run_id, owner_user_id=owner_user_id)
+    assert report is not None
+    assert (report.total_execution_time.value, report.total_execution_time.provenance) == (1.65, "execution_metrics")
+    assert (report.candidates[0].tokens.value, report.candidates[0].tokens.provenance) == (120, "execution_metrics")
 
 
 async def test_evaluation_runs_list_query_count_is_constant_as_attempts_grow(monkeypatch) -> None:
@@ -1194,7 +1257,9 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
     wrong answer; and a rerun rewriting earlier attempts instead of appending one.
     Only the ordinary chat call is scripted. Its terminal state is persisted with
     the production ``_error_info`` shape, and both budget failures come from the
-    real funder admission call: a zero cap, then an absent budget authority.
+    real funder admission call: a zero cap, then an absent budget authority. Each
+    answer settles an exact provider charge through the usage outbox; the report
+    must sum those charges and count the refused dispatch as a known zero.
     """
     budget_context, fence, authority = funded_processing_tenant
     database = await get_database()
@@ -1204,6 +1269,8 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
         )
         await session.commit()
     await deliver_funder_policy_change(database.async_session_factory, authority, change_id=change)
+    monkeypatch.setattr(outbox_service, "schedule_outbox_apply", lambda *_args: None)
+    monkeypatch.setattr(llm, "schedule_outbox_apply", lambda *_args: None)
     monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(config_settings, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     principal = authenticated_principal_fixture(
@@ -1223,7 +1290,7 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
     outcomes: dict[str, tuple] = {}
     budget_admission = asyncio.Lock()
 
-    async def budget_denial(*, authority_available: bool) -> Exception:
+    async def budget_denial(conversation_id: str, *, authority_available: bool) -> Exception:
         async with budget_admission:
             if not authority_available:
                 monkeypatch.setattr(funder_runtime, "_authority", None)
@@ -1235,7 +1302,7 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
                     budget_reservations=None,
                     price_snapshot=_price_snapshot(),
                     request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": 100},
-                    context=LLMUsageContext(budget_context=budget_context),
+                    context=LLMUsageContext(conversation_id=conversation_id, budget_context=budget_context),
                 )
             except (llm.BudgetLimitReached, llm.BudgetEnforcementUnavailable) as exc:
                 return exc
@@ -1244,14 +1311,14 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
         raise AssertionError("budget admission unexpectedly allowed the dispatch")
 
     async def scripted_chat(*, request, current_user, experiment_id, **_kwargs):
-        kind, value, cost = outcomes[experiment_id]
+        kind, value, charge = outcomes[experiment_id]
         if kind == "raise":
             raise value
-        if kind == "budget_limit":
-            value = await budget_denial(authority_available=True)
-        elif kind == "budget_unavailable":
-            value = await budget_denial(authority_available=False)
         conversation_id = f"conv_{uuid4().hex[:12]}"
+        if kind == "budget_limit":
+            value = await budget_denial(conversation_id, authority_available=True)
+        elif kind == "budget_unavailable":
+            value = await budget_denial(conversation_id, authority_available=False)
         root_call_id = f"call_{uuid4().hex[:12]}"
         answered = kind == "answer"
         async with database.async_session_factory() as session, session.begin():
@@ -1283,7 +1350,6 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
                         call_id=root_call_id,
                         conversation_id=conversation_id,
                         execution_type="agent",
-                        total_cost=cost,
                         total_tokens=100,
                         duration_ms=1_000,
                         success=answered,
@@ -1302,6 +1368,8 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
                         root_call_id=root_call_id,
                     )
                 )
+        if answered:
+            await _settle(await _unadmitted_attempt(processing_tenant, conversation_id), conversation_id, charge)
         return {"conversation_id": conversation_id, "message_id": request.message_id, "in_progress": True}
 
     monkeypatch.setattr(evals_endpoint, "_chat_with_agent_impl", scripted_chat)
@@ -1327,6 +1395,7 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
             tenant_id=processing_tenant,
             user_id=job.created_by_user_id,
         )
+        await _deliver_usage()
         response = await client.get(f"/api/v1/evals/runs/{run['id']}")
         assert response.status_code == 200
         return response.json()
@@ -1375,25 +1444,25 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
         run = created.json()
         planned = slots(run)
         scripts = {
-            (0, 0): ("answer", "The release changed.", 0.10),
-            (0, 1): ("raise", HTTPException(status_code=404, detail="Agent with ID 'agent-a' not found"), 0),
-            (0, 2): ("budget_limit", None, 0.0),
-            (0, 3): ("answer", "The release changed.", 0.30),
-            (1, 0): ("answer", "Nothing is next.", 0.20),
+            (0, 0): ("answer", "The release changed.", "0.1037"),
+            (0, 1): ("raise", HTTPException(status_code=404, detail="Agent with ID 'agent-a' not found"), None),
+            (0, 2): ("budget_limit", None, None),
+            (0, 3): ("answer", "The release changed.", "0.3001"),
+            (1, 0): ("answer", "Nothing is next.", "0.2016"),
             (1, 1): (
                 "failed",
                 litellm.ServiceUnavailableError(
                     message="overloaded", llm_provider="anthropic", model="anthropic/claude-sonnet-4-6"
                 ),
-                0.0,
+                None,
             ),
-            (1, 2): ("budget_unavailable", None, 0.0),
-            (1, 3): ("raise", ConnectionResetError("connection reset after request handoff"), 0),
+            (1, 2): ("budget_unavailable", None, None),
+            (1, 3): ("raise", ConnectionResetError("connection reset after request handoff"), None),
         }
         judge_scripts = {
-            (0, 0): ("answer", pass_verdict, 0.01),
-            (0, 3): ("answer", "The candidate looks right to me.", 0.03),
-            (1, 0): ("answer", fail_verdict, 0.02),
+            (0, 0): ("answer", pass_verdict, "0.0112"),
+            (0, 3): ("answer", "The candidate looks right to me.", "0.0305"),
+            (1, 0): ("answer", fail_verdict, "0.0207"),
         }
         for (question, position), script in scripts.items():
             attempt = planned[(question, position, 1)]
@@ -1433,17 +1502,16 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
             for candidate in report["candidates"]
         }
         assert quality == {
-            0: (2, "available", 0.5, 1.0, "available", pytest.approx(0.15)),
+            0: (2, "available", 0.5, 1.0, "available", 0.15265),
             1: (0, "incomplete", None, 0.0, "incomplete", None),
             2: (0, "incomplete", None, 0.0, "incomplete", None),
             3: (0, "incomplete", None, 0.0, "incomplete", None),
         }
+        # Question 0 holds the budget refusal (a conversation, no dispatch): a known zero.
         assert [
-            (question["total_cost"]["status"], question["total_cost"]["value"]) for question in report["questions"]
-        ] == [
-            ("available", pytest.approx(0.44)),
-            ("incomplete", None),
-        ]
+            (question["total_cost"]["status"], question["total_cost"]["value"], question["total_cost"]["denominator"])
+            for question in report["questions"]
+        ] == [("available", 0.4455, 5), ("incomplete", None, 4)]
         assert (report["total_cost"]["status"], report["total_cost"]["value"]) == ("incomplete", None)
 
         candidate_source = first_pass[(0, 1, 1)]
@@ -1454,8 +1522,8 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
             )
             assert rerun.status_code == 202, rerun.text
         candidate_rerun = slots(rerun.json())[(0, 1, 2)]
-        outcomes[candidate_rerun["id"]] = ("answer", "The release changed.", 0.05)
-        outcomes[candidate_rerun["judge_attempts"][0]["id"]] = ("answer", pass_verdict, 0.01)
+        outcomes[candidate_rerun["id"]] = ("answer", "The release changed.", "0.05")
+        outcomes[candidate_rerun["judge_attempts"][0]["id"]] = ("answer", pass_verdict, "0.01")
         run = await run_queued_job(rerun.json())
 
         judge_source = first_pass[(0, 3, 1)]["judge_attempts"][0]
@@ -1467,7 +1535,7 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
         judge_rerun = next(
             judge for judge in slots(rerun.json())[(0, 3, 1)]["judge_attempts"] if judge["attempt_number"] == 2
         )
-        outcomes[judge_rerun["id"]] = ("answer", fail_verdict, 0.03)
+        outcomes[judge_rerun["id"]] = ("answer", fail_verdict, "0.03")
         run = await run_queued_job(rerun.json())
 
         question_rerun = await client.post(
@@ -1481,18 +1549,18 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
                 litellm.ServiceUnavailableError(
                     message="overloaded", llm_provider="openai", model="openai/gpt-5.4-mini"
                 ),
-                0,
+                None,
             ),
-            1: ("answer", "Review the new flow.", 0.20),
-            2: ("answer", "Review the new flow.", 0.20),
-            3: ("answer", "Review the new flow.", 0.20),
+            1: ("answer", "Review the new flow.", "0.20"),
+            2: ("answer", "Review the new flow.", "0.20"),
+            3: ("answer", "Review the new flow.", "0.20"),
         }
         question_judges = {1: pass_verdict, 2: "not a verdict", 3: pass_verdict}
         for position, script in question_scripts.items():
             attempt = slots(question_rerun.json())[(1, position, 2)]
             outcomes[attempt["id"]] = script
             if position in question_judges:
-                outcomes[attempt["judge_attempts"][0]["id"]] = ("answer", question_judges[position], 0.01)
+                outcomes[attempt["judge_attempts"][0]["id"]] = ("answer", question_judges[position], "0.01")
         run = await run_queued_job(question_rerun.json())
 
         final = slots(run)

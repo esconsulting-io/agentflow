@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 import hashlib
 import json
-from typing import Any, Literal, cast
+from typing import Any, Literal, NamedTuple, cast
 import uuid
 
-from sqlalchemy import and_, case, func, or_, select, text, union, update
+from sqlalchemy import Select, and_, case, func, literal, or_, select, text, union, union_all, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
@@ -24,6 +25,7 @@ from framework.batch.job_store import (
     mark_cancelled_in_session,
     mark_failed_in_session,
 )
+from framework.billing.conversation_spend import conversation_spend_select
 from framework.database.connection import get_database
 from framework.database.migration_models import (
     ConversationRun,
@@ -93,7 +95,7 @@ class EvaluationCandidateConfig:
 
 EvaluationRunStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 EvaluationReportMetricStatus = Literal["available", "incomplete", "unavailable"]
-EvaluationReportMetricProvenance = Literal["judge_verdicts", "execution_metrics"]
+EvaluationReportMetricProvenance = Literal["judge_verdicts", "execution_metrics", "usage_ledger"]
 EvaluationReportMetricUnit = Literal[
     "ratio",
     "usd_total",
@@ -180,9 +182,8 @@ class EvaluationRunListItem:
 
 @dataclass(frozen=True)
 class _ExecutionMetricAggregate:
-    """Per-conversation aggregates from the bounded execution-metrics query."""
+    """Per-conversation token and duration aggregates from the bounded execution-metrics query."""
 
-    total_cost: float
     total_tokens: int
     root_duration_ms: int
     successful_root_duration_rows: int
@@ -190,12 +191,112 @@ class _ExecutionMetricAggregate:
     execution_duration_rows: int
 
 
-def _total_execution_metric(
+class _AttemptSpend(NamedTuple):
+    """Ledger classification of one candidate or judge attempt; see ``_attempt_spend_select``."""
+
+    conversation_id: str | None
+    known: bool
+    settled_usd: Decimal
+
+
+_UNSETTLED_SPEND_REASON = (
+    "Spend is not settled for every attempt: one is still running, has an uncertain outcome, "
+    "or holds a provider charge that has not settled in the usage ledger."
+)
+
+
+def _attempt_spend_select(run_ids: Sequence[str]) -> Select[Any]:
+    """The one spend rule for every candidate and judge attempt of the given runs.
+
+    Candidate, question, and run costs all aggregate these rows, so they cannot
+    disagree about the same attempt. Spend is known only when the attempt is
+    terminal and every provider attempt armed for its conversation is settled in
+    the ledger or provably rejected. An answered attempt with no ledger evidence
+    at all is not known zero: something was dispatched that the ledger cannot see.
+    """
+    attempts = union_all(
+        select(
+            EvaluationQuestion.run_id,
+            EvaluationCandidateAttempt.id.label("attempt_id"),
+            EvaluationCandidateAttempt.status,
+            EvaluationCandidateAttempt.conversation_id,
+        )
+        .join(EvaluationQuestion, EvaluationQuestion.id == EvaluationCandidateAttempt.question_id)
+        .where(EvaluationQuestion.run_id.in_(run_ids)),
+        select(
+            EvaluationQuestion.run_id,
+            EvaluationJudgeAttempt.id.label("attempt_id"),
+            EvaluationJudgeAttempt.status,
+            EvaluationJudgeAttempt.conversation_id,
+        )
+        .join(EvaluationCandidateAttempt, EvaluationCandidateAttempt.id == EvaluationJudgeAttempt.candidate_attempt_id)
+        .join(EvaluationQuestion, EvaluationQuestion.id == EvaluationCandidateAttempt.question_id)
+        .where(EvaluationQuestion.run_id.in_(run_ids)),
+    ).cte("evaluation_attempts")
+    ledger = conversation_spend_select(
+        select(attempts.c.conversation_id).where(attempts.c.conversation_id.is_not(None))
+    ).cte("evaluation_attempt_ledger")
+    known = case(
+        (attempts.c.status.in_(("pending", "running", "unknown")), literal(False)),
+        (attempts.c.conversation_id.is_(None), attempts.c.status != "completed"),
+        (ledger.c.unresolved_attempts > 0, literal(False)),
+        (attempts.c.status == "completed", ledger.c.attempts.is_not(None)),
+        else_=literal(True),
+    )
+    return select(
+        attempts.c.run_id,
+        attempts.c.attempt_id,
+        attempts.c.conversation_id,
+        known.label("spend_known"),
+        func.coalesce(ledger.c.settled_usd, 0).label("settled_usd"),
+    ).outerjoin(ledger, ledger.c.conversation_id == attempts.c.conversation_id)
+
+
+def _ledger_cost_metric(
+    *,
+    known: bool,
+    settled_usd: Decimal,
+    executions: int,
+    unit: Literal["usd_total", "usd_per_candidate_execution"],
+) -> EvaluationReportMetric:
+    per_execution = unit == "usd_per_candidate_execution"
+    denominator = (executions or None) if per_execution else executions
+    if not known:
+        status: EvaluationReportMetricStatus = "incomplete"
+        reason: str | None = _UNSETTLED_SPEND_REASON
+    elif denominator is None:
+        status, reason = "unavailable", "No candidate executions were recorded."
+    else:
+        return EvaluationReportMetric(
+            value=float(settled_usd / denominator if per_execution else settled_usd),
+            unit=unit,
+            status="available",
+            provenance="usage_ledger",
+            numerator=float(settled_usd),
+            denominator=denominator,
+        )
+    return EvaluationReportMetric(
+        value=None, unit=unit, status=status, provenance="usage_ledger", denominator=denominator, reason=reason
+    )
+
+
+def _attempts_cost_metric(
+    spends: Sequence[_AttemptSpend],
+    unit: Literal["usd_total", "usd_per_candidate_execution"],
+) -> EvaluationReportMetric:
+    return _ledger_cost_metric(
+        known=all(spend.known for spend in spends),
+        settled_usd=sum((spend.settled_usd for spend in spends), Decimal(0)),
+        executions=sum(spend.conversation_id is not None for spend in spends),
+        unit=unit,
+    )
+
+
+def _total_execution_time(
     conversation_ids: Sequence[str],
     execution_metrics: dict[str, _ExecutionMetricAggregate],
     *,
     incomplete: bool,
-    unit: Literal["usd_total", "seconds_total"],
 ) -> EvaluationReportMetric:
     metrics = [
         execution_metrics[conversation_id]
@@ -203,12 +304,8 @@ def _total_execution_metric(
         if conversation_id in execution_metrics
     ]
     missing_metrics = len(metrics) != len(conversation_ids)
-    if unit == "usd_total":
-        numerator = sum(metric.total_cost for metric in metrics)
-        missing_measurement = False
-    else:
-        numerator = sum(metric.execution_duration_ms for metric in metrics) / 1000
-        missing_measurement = any(metric.execution_duration_rows == 0 for metric in metrics)
+    numerator = sum(metric.execution_duration_ms for metric in metrics) / 1000
+    missing_measurement = any(metric.execution_duration_rows == 0 for metric in metrics)
 
     metric_incomplete = incomplete or missing_metrics or missing_measurement
     reason = (
@@ -223,7 +320,7 @@ def _total_execution_metric(
     status: EvaluationReportMetricStatus = "incomplete" if metric_incomplete else "available"
     return EvaluationReportMetric(
         value=None if metric_incomplete else numerator,
-        unit=unit,
+        unit="seconds_total",
         status=status,
         provenance="execution_metrics",
         numerator=None if metric_incomplete else numerator,
@@ -235,17 +332,22 @@ def _total_execution_metric(
 def build_evaluation_run_report(
     run: EvaluationRun,
     execution_metrics: dict[str, _ExecutionMetricAggregate],
+    attempt_spend: Mapping[str, _AttemptSpend],
 ) -> EvaluationRunReport:
-    """Report quality per original question/model slot and spend per actual call."""
+    """Report quality per original question/model slot, ledger spend per attempt, and metrics per call."""
     attempts_by_slot: dict[tuple[int, str], list[EvaluationCandidateAttempt]] = {}
     attempts_by_position: dict[int, list[EvaluationCandidateAttempt]] = {}
     question_reports: list[EvaluationQuestionReport] = []
     run_conversation_ids: list[str] = []
+    run_spends: list[_AttemptSpend] = []
     run_metrics_incomplete = run.status in {"queued", "running"}
     for question in run.questions:
         question_conversation_ids: list[str] = []
+        question_spends: list[_AttemptSpend] = []
         question_metrics_incomplete = run.status in {"queued", "running"}
         for attempt in question.candidate_attempts:
+            question_spends.append(attempt_spend[attempt.id])
+            question_spends.extend(attempt_spend[judge.id] for judge in attempt.judge_attempts)
             attempts_by_slot.setdefault((attempt.candidate_position, question.id), []).append(attempt)
             attempts_by_position.setdefault(attempt.candidate_position, []).append(attempt)
             if attempt.conversation_id is not None:
@@ -263,22 +365,17 @@ def build_evaluation_run_report(
                     question_metrics_incomplete = True
         question_conversation_ids = list(dict.fromkeys(question_conversation_ids))
         run_conversation_ids.extend(question_conversation_ids)
+        run_spends.extend(question_spends)
         run_metrics_incomplete |= question_metrics_incomplete
         question_reports.append(
             EvaluationQuestionReport(
                 question_id=question.id,
                 position=question.position,
-                total_cost=_total_execution_metric(
+                total_cost=_attempts_cost_metric(question_spends, "usd_total"),
+                total_execution_time=_total_execution_time(
                     question_conversation_ids,
                     execution_metrics,
                     incomplete=question_metrics_incomplete,
-                    unit="usd_total",
-                ),
-                total_execution_time=_total_execution_metric(
-                    question_conversation_ids,
-                    execution_metrics,
-                    incomplete=question_metrics_incomplete,
-                    unit="seconds_total",
                 ),
             )
         )
@@ -365,10 +462,9 @@ def build_evaluation_run_report(
             attempt.conversation_id is not None and attempt.conversation_id not in execution_metrics
             for attempt in all_attempts
         )
-        # An unknown outcome can hold a provider charge its conversation metrics never recorded.
-        has_unknown_spend = any(attempt.status == "unknown" for attempt in all_attempts)
-        metrics_incomplete = run.status in {"queued", "running"} or has_unreported_conversation or has_unknown_spend
-        cost_numerator = sum(metric.total_cost for metric in metric_values)
+        # An unknown outcome can have used tokens its conversation metrics never recorded.
+        has_unknown_outcome = any(attempt.status == "unknown" for attempt in all_attempts)
+        metrics_incomplete = run.status in {"queued", "running"} or has_unreported_conversation or has_unknown_outcome
         token_numerator = sum(metric.total_tokens for metric in metric_values)
         successful_root_duration_rows = sum(metric.successful_root_duration_rows for metric in metric_values)
         duration_numerator_ms = sum(metric.root_duration_ms for metric in metric_values)
@@ -377,20 +473,11 @@ def build_evaluation_run_report(
             "incomplete" if metrics_incomplete else "available" if call_count else "unavailable"
         )
         metrics_reason = (
-            "Unknown candidate spend or missing execution metrics."
+            "Unknown candidate outcome or missing execution metrics."
             if metrics_incomplete
             else "No candidate execution metrics are available."
             if not call_count
             else None
-        )
-        cost = EvaluationReportMetric(
-            value=cost_numerator / call_count if call_count and not metrics_incomplete else None,
-            unit="usd_per_candidate_execution",
-            status=metric_status,
-            numerator=cost_numerator if call_count and not metrics_incomplete else None,
-            denominator=call_count or None,
-            provenance="execution_metrics",
-            reason=metrics_reason,
         )
         tokens = EvaluationReportMetric(
             value=token_numerator / call_count if call_count and not metrics_incomplete else None,
@@ -433,7 +520,9 @@ def build_evaluation_run_report(
                 planned_task_success=planned_success,
                 conditional_accuracy=conditional_accuracy,
                 scoring_coverage=scoring_coverage,
-                cost=cost,
+                cost=_attempts_cost_metric(
+                    [attempt_spend[attempt.id] for attempt in all_attempts], "usd_per_candidate_execution"
+                ),
                 latency=latency,
                 tokens=tokens,
             )
@@ -446,17 +535,11 @@ def build_evaluation_run_report(
         status=run.status,
         planned_attempts=planned_attempts,
         eligible_attempts=eligible_attempts,
-        total_cost=_total_execution_metric(
+        total_cost=_attempts_cost_metric(run_spends, "usd_total"),
+        total_execution_time=_total_execution_time(
             run_conversation_ids,
             execution_metrics,
             incomplete=run_metrics_incomplete,
-            unit="usd_total",
-        ),
-        total_execution_time=_total_execution_metric(
-            run_conversation_ids,
-            execution_metrics,
-            incomplete=run_metrics_incomplete,
-            unit="seconds_total",
         ),
         questions=question_reports,
         candidates=candidates,
@@ -1775,7 +1858,9 @@ class EvaluationRunService:
 
     @staticmethod
     async def get_reports(runs: Sequence[EvaluationRun]) -> dict[str, EvaluationRunReport]:
-        """Build reports for loaded runs with one aggregate query for the whole page."""
+        """Build reports for loaded runs with two aggregate queries for the whole page."""
+        if not runs:
+            return {}
         conversation_ids = list(
             dict.fromkeys(
                 conversation_id
@@ -1790,9 +1875,13 @@ class EvaluationRunService:
             )
         )
         execution_metrics: dict[str, _ExecutionMetricAggregate] = {}
-        if conversation_ids:
-            database = await get_database()
-            async with database.async_session_factory() as session:
+        database = await get_database()
+        async with database.async_session_factory() as session:
+            attempt_spend = {
+                row.attempt_id: _AttemptSpend(row.conversation_id, row.spend_known, Decimal(row.settled_usd))
+                for row in await session.execute(_attempt_spend_select([cast(str, run.id) for run in runs]))
+            }
+            if conversation_ids:
                 successful_root_duration = and_(
                     ConversationRun.id.is_not(None),
                     ConversationRun.status == "completed",
@@ -1806,7 +1895,6 @@ class EvaluationRunService:
                 result = await session.execute(
                     select(
                         ExecutionMetric.conversation_id,
-                        func.coalesce(func.sum(ExecutionMetric.total_cost), 0).label("total_cost"),
                         func.coalesce(func.sum(ExecutionMetric.total_tokens), 0).label("total_tokens"),
                         func.coalesce(
                             func.sum(
@@ -1861,7 +1949,6 @@ class EvaluationRunService:
                 )
                 for row in result:
                     execution_metrics[row.conversation_id] = _ExecutionMetricAggregate(
-                        total_cost=float(row.total_cost),
                         total_tokens=int(row.total_tokens),
                         root_duration_ms=int(row.root_duration_ms),
                         successful_root_duration_rows=int(row.successful_root_duration_rows),
@@ -1869,7 +1956,7 @@ class EvaluationRunService:
                         execution_duration_rows=int(row.execution_duration_rows),
                     )
 
-        return {cast(str, run.id): build_evaluation_run_report(run, execution_metrics) for run in runs}
+        return {cast(str, run.id): build_evaluation_run_report(run, execution_metrics, attempt_spend) for run in runs}
 
     @staticmethod
     async def _run_list_totals(
@@ -1917,8 +2004,6 @@ class EvaluationRunService:
                 select(
                     run_conversations.c.run_id,
                     run_conversations.c.conversation_id,
-                    func.count(ExecutionMetric.id).label("metric_rows"),
-                    func.coalesce(func.sum(ExecutionMetric.total_cost), 0).label("total_cost"),
                     func.coalesce(
                         func.sum(case((root_execution_duration, ExecutionMetric.duration_ms), else_=0)),
                         0,
@@ -1948,11 +2033,9 @@ class EvaluationRunService:
                 select(
                     conversation_metrics.c.run_id,
                     func.count(conversation_metrics.c.conversation_id).label("conversation_count"),
-                    func.sum(case((conversation_metrics.c.metric_rows > 0, 1), else_=0)).label("metric_count"),
                     func.sum(case((conversation_metrics.c.execution_duration_rows > 0, 1), else_=0)).label(
                         "duration_count"
                     ),
-                    func.coalesce(func.sum(conversation_metrics.c.total_cost), 0).label("total_cost"),
                     func.coalesce(func.sum(conversation_metrics.c.execution_duration_ms), 0).label("total_duration_ms"),
                 )
                 .group_by(conversation_metrics.c.run_id)
@@ -1986,17 +2069,30 @@ class EvaluationRunService:
                 .group_by(run_scope.c.id)
                 .cte("evaluation_run_incomplete")
             )
+            attempt_spend = _attempt_spend_select(run_ids).cte("evaluation_attempt_spend")
+            run_spend = (
+                select(
+                    attempt_spend.c.run_id,
+                    func.bool_and(attempt_spend.c.spend_known).label("spend_known"),
+                    func.sum(attempt_spend.c.settled_usd).label("settled_usd"),
+                    func.count(attempt_spend.c.conversation_id).label("executions"),
+                )
+                .group_by(attempt_spend.c.run_id)
+                .cte("evaluation_run_spend")
+            )
             result = await session.execute(
                 select(
                     run_scope.c.id,
                     func.coalesce(run_metrics.c.conversation_count, 0).label("conversation_count"),
-                    func.coalesce(run_metrics.c.metric_count, 0).label("metric_count"),
                     func.coalesce(run_metrics.c.duration_count, 0).label("duration_count"),
-                    func.coalesce(run_metrics.c.total_cost, 0).label("total_cost"),
                     func.coalesce(run_metrics.c.total_duration_ms, 0).label("total_duration_ms"),
                     incomplete_runs.c.incomplete,
+                    func.coalesce(run_spend.c.spend_known, True).label("spend_known"),
+                    func.coalesce(run_spend.c.settled_usd, 0).label("settled_usd"),
+                    func.coalesce(run_spend.c.executions, 0).label("executions"),
                 )
                 .outerjoin(run_metrics, run_metrics.c.run_id == run_scope.c.id)
+                .outerjoin(run_spend, run_spend.c.run_id == run_scope.c.id)
                 .join(incomplete_runs, incomplete_runs.c.run_id == run_scope.c.id)
             )
 
@@ -2004,15 +2100,7 @@ class EvaluationRunService:
         for row in result:
             conversation_count = int(row.conversation_count)
             outcomes_incomplete = bool(row.incomplete)
-            cost_incomplete = outcomes_incomplete or int(row.metric_count) != conversation_count
             duration_incomplete = outcomes_incomplete or int(row.duration_count) != conversation_count
-            cost_reason = (
-                "Execution metrics are not available for every recorded conversation."
-                if int(row.metric_count) != conversation_count
-                else "Some evaluation attempts are still running or have an uncertain outcome."
-                if outcomes_incomplete
-                else None
-            )
             duration_reason = (
                 "Execution time is not available for every recorded conversation."
                 if int(row.duration_count) != conversation_count
@@ -2021,14 +2109,11 @@ class EvaluationRunService:
                 else None
             )
             totals[row.id] = (
-                EvaluationReportMetric(
-                    value=None if cost_incomplete else float(row.total_cost),
+                _ledger_cost_metric(
+                    known=bool(row.spend_known),
+                    settled_usd=Decimal(row.settled_usd),
+                    executions=int(row.executions),
                     unit="usd_total",
-                    status="incomplete" if cost_incomplete else "available",
-                    provenance="execution_metrics",
-                    numerator=None if cost_incomplete else float(row.total_cost),
-                    denominator=conversation_count,
-                    reason=cost_reason,
                 ),
                 EvaluationReportMetric(
                     value=None if duration_incomplete else int(row.total_duration_ms) / 1000,
