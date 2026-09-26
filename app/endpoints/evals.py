@@ -407,7 +407,7 @@ class EvaluationReportMetricResponse(BaseModel):
     status: Literal["available", "incomplete", "unavailable"]
     numerator: float | None
     denominator: int | None
-    provenance: Literal["judge_verdicts", "execution_metrics"]
+    provenance: Literal["judge_verdicts", "execution_metrics", "usage_ledger"]
     reason: str | None
 
 
