@@ -49,14 +49,29 @@ def _cost(usage: dict[str, Any]) -> str:
 def curated_judge_trace(trace: dict[str, Any]) -> dict[str, Any]:
     """Project ``get_conversation_trace`` output onto the fields the judge evaluates.
 
-    Events are the candidate's text, tool requests and tool responses in
-    persisted ``seq`` order; ``llm_calls`` lists each model call's settled cost
-    and duration in usage order. Total latency spans the first model call's
-    start to the last model call's end and is null when any duration is missing.
+    Events follow execution: text and tool requests in ``seq`` order, each
+    tool response directly after its request (matched on ``call_id``; response
+    ``seq`` values are allocated from a separate high range), an unmatched
+    response at its own ``seq``, and the final response last. ``llm_calls``
+    lists each model call's settled cost and duration in usage order. Total
+    latency spans the first model call's start to the last model call's end
+    and is null when any duration is missing.
     """
     parts = sorted((part for call in trace["calls"] for part in call["child_parts"]), key=lambda part: part["seq"])
-    events: list[dict[str, Any]] = []
+    requested_call_ids = {part["call_id"] for part in parts if part["part_type"] in EXECUTION_REQUEST_PART_TYPES}
+    responses_by_call_id: dict[str, list[dict[str, Any]]] = {}
+    ordered_parts: list[dict[str, Any]] = []
     for part in parts:
+        if part["part_type"] in EXECUTION_RESPONSE_PART_TYPES and part["call_id"] in requested_call_ids:
+            responses_by_call_id.setdefault(part["call_id"], []).append(part)
+    for part in parts:
+        if part["part_type"] in EXECUTION_RESPONSE_PART_TYPES and part["call_id"] in requested_call_ids:
+            continue
+        ordered_parts.append(part)
+        if part["part_type"] in EXECUTION_REQUEST_PART_TYPES:
+            ordered_parts.extend(responses_by_call_id.pop(part["call_id"], []))
+    events: list[dict[str, Any]] = []
+    for part in ordered_parts:
         part_type = part["part_type"]
         if part_type == "agent_text":
             kind = "final_response" if part["extra_metadata"].get("final_response") is True else "assistant_message"
@@ -74,7 +89,7 @@ def curated_judge_trace(trace: dict[str, Any]) -> dict[str, Any]:
                     "duration_ms": part["duration_ms"],
                 }
             )
-
+    events.sort(key=lambda event: event["kind"] == "final_response")
     usages = [call["usage"] for call in trace["calls"]]
     llm_calls = [
         {"model": usage["model_name"], "cost_usd": _cost(usage), "duration_ms": usage["duration_ms"]}
