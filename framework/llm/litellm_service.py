@@ -2101,55 +2101,6 @@ def _require_budget_redis() -> Any:
     return redis_client
 
 
-async def get_live_budget_reservation_balances(
-    tenant_id: str,
-    user_ids: list[str] | None = None,
-) -> tuple[Decimal, dict[str, Decimal]]:
-    """Return outstanding reservation balances for admin diagnostics.
-
-    These values are enforcement internals only. They are additive to recorded
-    spend at request-gating time and must not be shown as customer-facing spend.
-    """
-    tenant_key = _budget_key(tenant_id)
-    requested_user_ids = set(user_ids or [])
-    month = datetime.now(timezone.utc).strftime("%Y-%m")
-    user_prefix = f"budget_reservation:user:{tenant_id}:"
-    r = _require_budget_redis()
-    user_keys: dict[str, str] = {}
-    if hasattr(r, "scan_iter"):
-        # Redis defaults SCAN to about ten keys per round trip. Retain orphan
-        # discovery, but avoid thousands of network trips on shared instances.
-        async for raw_key in r.scan_iter(match=f"{user_prefix}*:{month}", count=1000):
-            key = raw_key.decode() if isinstance(raw_key, bytes) else str(raw_key)
-            if not key.startswith(user_prefix) or not key.endswith(f":{month}"):
-                continue
-            user_id = key[len(user_prefix) : -(len(month) + 1)]
-            if user_id and user_id == user_id.strip():
-                user_keys[user_id] = key
-    for user_id in requested_user_ids:
-        user_keys.setdefault(user_id, _user_budget_key(tenant_id, user_id))
-    keys = [tenant_key, *user_keys.values()]
-    values = []
-    for start in range(0, len(keys), 1000):
-        batch = keys[start : start + 1000]
-        batch_values = await r.mget(batch)
-        if len(batch_values) != len(batch):
-            raise RuntimeError("Budget reservation Redis response shape is invalid")
-        values.extend(batch_values)
-    try:
-        tenant_value = Decimal(str(values[0] or 0))
-        user_values = {user_id: Decimal(str(values[index] or 0)) for index, user_id in enumerate(user_keys, start=1)}
-    except (TypeError, ValueError, ArithmeticError) as exc:
-        raise RuntimeError("Budget reservation Redis response contains malformed values") from exc
-    if (
-        not tenant_value.is_finite()
-        or tenant_value < 0
-        or any(not value.is_finite() or value < 0 for value in user_values.values())
-    ):
-        raise RuntimeError("Budget reservation Redis response contains non-finite or negative values")
-    return tenant_value, user_values
-
-
 async def _recorded_monthly_usage_spends(tenant_id: str | None, user_id: str | None) -> tuple[Decimal, Decimal]:
     """Return tenant and user month-to-date spend."""
     if not tenant_id:
@@ -4535,8 +4486,13 @@ async def arm_provider_dispatch_accounting(
                     data={**budget_log_data, "reason": str(exc)},
                 )
                 raise BudgetEnforcementUnavailable(str(exc)) from exc
-            log_unenforced_budget(tenant_id=tenant_id, reason=str(exc))
-            admission_fence = None
+            log_unenforced_budget(tenant_id=tenant_id, reason=str(exc), accounting_available=price_snapshot is not None)
+            # An unestimated chat still binds to the healthy authority, holding
+            # only its captured ceiling, so settlement reaches the funder without
+            # the unbound claim that closes the authority for enforced dispatch.
+            reservation_estimate = None
+            if price_snapshot is None:
+                admission_fence = None
     release_payload = (
         {
             "usage_event_key": usage_event_key,

@@ -115,3 +115,49 @@ async def test_unprovisioned_policy_reports_unavailable_without_silent_initializ
         assert response.headers["retry-after"] == "30"
         async with database.connect() as conn:
             assert await conn.scalar(sa.text("SELECT count(*) FROM budget_policy_active")) == 0
+
+
+async def test_enforcement_reconciliation_reports_the_counters_admission_reserves_against(monkeypatch):
+    """Audit C5: the admin explanation read the ledger, legacy ``budget_reservation:*`` keys and the legacy
+    caps, none of which admission reads, so it disagreed with the funder and user counters that deny chats."""
+    from app.endpoints import usage
+    from app.middleware.auth0_middleware import get_current_user
+    from framework.budget.funder_admission import admit_prepared_attempt
+    from framework.budget.funder_delivery import deliver_funder_events
+    from framework.budget.user_redis import UserCounter, UserRedisCounter
+    from tests.integration.test_durable_attempt_evidence import record
+    from tests.integration.test_funder_admission import prepared
+
+    async with recovery_stack(monkeypatch, user_cap=Decimal("7")) as (sessions, _, context, fence, authority):
+        monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
+        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        settled, held = await prepared(context), await prepared(context)
+        for attempt in (settled, held):
+            await admit_prepared_attempt(sessions, authority, attempt, fence)
+        await record(settled)
+        assert await deliver_funder_events(sessions, authority, tenant_id=settled.tenant_id) == 1
+        principal = authenticated_principal_fixture(
+            user_id="qa-admin",
+            tenant_name="es268-disposable",
+            token_scopes=["agentflow:admin"],
+            runtime_budget_context=context,
+        )
+        app = FastAPI()
+        app.include_router(usage.router)
+        app.dependency_overrides[get_current_user] = lambda: principal
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://qa") as client:
+            response = await client.get("/admin/usage/enforcement-reconciliation")
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        funder = await authority.read(fence)
+        _, user_settled, user_reserved = await UserRedisCounter(authority.redis).read(
+            UserCounter(fence.shard, fence.period_start, "qa")
+        )
+        assert (funder.settled_usd, funder.reserved_usd) == (Decimal("0.25"), Decimal("1"))
+        assert (user_settled, user_reserved) == (Decimal("0.25"), Decimal("1"))
+        row = ("recorded_spend_usd_exact", "reserved_spend_usd_exact", "enforcement_spend_usd_exact", "cap_usd_exact")
+        assert [body["tenant"][key] for key in row] == ["0.25", "1", "1.25", "1000"]
+        assert [(p["principal_id"], *(p[key] for key in row)) for p in body["principals"]] == [
+            ("qa", "0.25", "1", "1.25", "7")
+        ]

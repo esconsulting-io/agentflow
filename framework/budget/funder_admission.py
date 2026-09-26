@@ -242,10 +242,12 @@ async def _admit_prepared_attempt(
         snapshot = AttemptPriceSnapshot.from_payload(raw_snapshot) if raw_snapshot is not None else None
         if snapshot is None or (snapshot.conservative and snapshot.ceiling_usd <= 0):
             raise AuthorityConflict("Admission requires a captured request reservation")
-        if not snapshot.conservative:
+        estimate = row["evidence"]["dispatch_evidence"].get("reservation_estimate")
+        # With enforcement off, an unestimated chat holds only its captured
+        # ceiling; it is bound so settlement still reaches this funder.
+        if not snapshot.conservative and (enforce or estimate is not None):
             from framework.billing.request_price_ceiling import estimate_chat_reservation
 
-            estimate = row["evidence"]["dispatch_evidence"].get("reservation_estimate")
             if not isinstance(estimate, dict) or set(estimate) != {"input_tokens", "output_tokens"}:
                 raise AuthorityConflict("Admission requires captured request estimate inputs")
             expected = estimate_chat_reservation(
