@@ -38,18 +38,36 @@ return 1
 
 
 async def ensure_runtime_fence(
-    sessions: SessionFactory, authority: FunderRedisAuthority, *, context: BudgetContext, instant: datetime
+    sessions: SessionFactory,
+    authority: FunderRedisAuthority,
+    *,
+    context: BudgetContext,
+    instant: datetime,
+    explicit_enrollment: bool = False,
 ) -> FunderFence:
-    """Warm calls keep the existing point lookup; only absent pools initialize."""
-    from framework.budget.funder_runtime import AuthorityInitializing, AuthorityNotEnrolled, load_runtime_fence
+    """Warm calls keep the existing point lookup; only absent pools initialize.
 
+    ``explicit_enrollment`` is an administrator's decision that ``context`` now
+    funds the tenant, including core funding after an extension was withdrawn.
+    """
+    from framework.budget.funder_runtime import (
+        AuthorityInitializing,
+        AuthorityNotEnrolled,
+        claim_funding_provider,
+        load_runtime_fence,
+    )
+
+    tenant = get_current_tenant()
+    require_tenant(tenant)
+    assert tenant is not None
+    if explicit_enrollment:
+        async with bounded_session(sessions) as session:
+            await claim_funding_provider(session, tenant=tenant, context=context, explicit=True)
+            await session.commit()
     try:
         return await load_runtime_fence(sessions, context=context, instant=instant)
     except (AuthorityNotEnrolled, AuthorityInitializing):
         pass
-    tenant = get_current_tenant()
-    require_tenant(tenant)
-    assert tenant is not None
     identity = FunderFence(
         TenantShardIdentity.from_tenant_database(environment=config.settings.ENVIRONMENT, tenant_database=tenant),
         canonical_budget_subject_key(context),
@@ -146,6 +164,8 @@ async def ensure_runtime_fence(
 async def _create_empty_pool(
     sessions: SessionFactory, identity: FunderFence, *, context: BudgetContext, tenant: str
 ) -> FunderFence:
+    from framework.budget.funder_runtime import claim_funding_provider
+
     include_unscoped = context.funder_subject.subject_type == "tenant"
     owner = context.allowance_override_scope or (
         context.override_path[-1] if context.override_path and not include_unscoped else None
@@ -229,6 +249,7 @@ async def _create_empty_pool(
         )
         if prior:
             raise AuthorityUnavailable("Existing accounting requires recovery; zero initialization refused")
+        await claim_funding_provider(session, tenant=tenant, context=context, explicit=False)
         await session.execute(
             sa.text("""
             INSERT INTO funder_authorities(subject_key,period_start,tenant_name,environment,shard_key,

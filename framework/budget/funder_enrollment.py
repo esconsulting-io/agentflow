@@ -7,6 +7,7 @@ from framework.budget.funder_cutover import cutover_funder
 from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
 from framework.budget.funder_rebuild import RebuildPending
 from framework.budget.funder_reconciliation import RECONCILIATION_ACTOR
+from framework.budget.funder_runtime import claim_funding_provider
 from framework.budget.policy_store import (
     BudgetPolicyNotProvisionedError,
     ensure_budget_policy_in_session,
@@ -59,6 +60,9 @@ async def reconcile_missing_tenant_budget(sessions: SessionFactory, authority: F
     )
     if inventory["status"] != "not_enrolled":
         return "existing"
+    async with bounded_session(sessions) as session:
+        await claim_funding_provider(session, tenant=tenant, context=context, explicit=False)
+        await session.commit()
     try:
         await cutover_funder(
             sessions,
