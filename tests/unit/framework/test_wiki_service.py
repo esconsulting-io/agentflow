@@ -483,7 +483,7 @@ async def test_personal_wiki_runtime_stays_unpartitioned_until_consumer_cutover(
     with patch.object(wiki_service, "get_database", return_value=fake_db):
         saved = await wiki_service.upsert_wiki_page(owner_user_id, "parking.md", "legacy marker")
 
-    assert wiki_service._active_runtime_scope_partition() is None
+    assert wiki_service.active_wiki_scope_partition() is None
     assert saved.scope_partition_key is None
     assert await fake_db.get_wiki_page(owner_user_id, "parking.md") == saved
 
@@ -553,12 +553,12 @@ async def test_same_owner_wiki_paths_are_exactly_partitioned_without_legacy_fall
     )
 
     with patch.object(wiki_service, "get_database", return_value=fake_db):
-        with patch.object(wiki_service, "_active_runtime_scope_partition", return_value=None):
+        with patch.object(wiki_service, "active_wiki_scope_partition", return_value=None):
             legacy = await wiki_service.upsert_wiki_page(owner_user_id, "legacy.md", "legacy-only marker")
-        with patch.object(wiki_service, "_active_runtime_scope_partition", return_value=downtown_partition):
+        with patch.object(wiki_service, "active_wiki_scope_partition", return_value=downtown_partition):
             downtown = await wiki_service.upsert_wiki_page(owner_user_id, "parking.md", "downtown marker")
             assert await wiki_service.get_wiki_page(owner_user_id, "legacy.md") is None
-        with patch.object(wiki_service, "_active_runtime_scope_partition", return_value=airport_partition):
+        with patch.object(wiki_service, "active_wiki_scope_partition", return_value=airport_partition):
             airport = await wiki_service.upsert_wiki_page(owner_user_id, "parking.md", "airport marker")
             assert await wiki_service.get_wiki_page(owner_user_id, "legacy.md") is None
 
@@ -570,10 +570,10 @@ async def test_same_owner_wiki_paths_are_exactly_partitioned_without_legacy_fall
                     expected_updated_at=legacy.updated_at,
                 )
 
-        with patch.object(wiki_service, "_active_runtime_scope_partition", return_value=downtown_partition):
+        with patch.object(wiki_service, "active_wiki_scope_partition", return_value=downtown_partition):
             downtown_search = await wiki_service.search_wiki(owner_user_id, "marker")
             loaded_downtown = await wiki_service.get_wiki_page(owner_user_id, "parking.md")
-        with patch.object(wiki_service, "_active_runtime_scope_partition", return_value=airport_partition):
+        with patch.object(wiki_service, "active_wiki_scope_partition", return_value=airport_partition):
             loaded_airport = await wiki_service.get_wiki_page(owner_user_id, "parking.md")
 
     assert downtown.scope_partition_key == downtown_partition
@@ -582,6 +582,73 @@ async def test_same_owner_wiki_paths_are_exactly_partitioned_without_legacy_fall
     assert loaded_airport is not None and loaded_airport.content == "airport marker"
     assert [match.snippet for match in downtown_search.matches] == ["downtown marker"]
     assert [match.snippet for match in airport_search.matches] == ["airport marker"]
+
+
+async def test_explicit_partition_keeps_background_curation_out_of_runtime_ambient_scope(fake_db: FakeWikiDB) -> None:
+    owner_user_id = RealTestDataFactory.create_unique_id("wiki-curator-owner")
+    partition = "scope:v1:sha256:" + "c" * 64
+    explicit_partition = wiki_service.WikiScopePartition(partition)
+
+    with (
+        patch.object(wiki_service, "get_database", return_value=fake_db),
+        patch.object(wiki_service, "active_wiki_scope_partition", return_value=None),
+    ):
+        created = await wiki_service.upsert_wiki_page(
+            owner_user_id,
+            "parking.md",
+            "downtown parking marker",
+            partition=explicit_partition,
+        )
+        loaded = await wiki_service.get_wiki_page(
+            owner_user_id,
+            "parking.md",
+            partition=explicit_partition,
+        )
+        relevant = await wiki_service.list_relevant_wiki_page_summaries(
+            owner_user_id,
+            "downtown parking",
+            limit=5,
+            partition=explicit_partition,
+        )
+        edited = await wiki_service.edit_wiki_page(
+            owner_user_id,
+            "parking.md",
+            "downtown",
+            "airport",
+            expected_updated_at=created.updated_at,
+            partition=explicit_partition,
+        )
+        assert await wiki_service.get_wiki_page(owner_user_id, "parking.md") is None
+
+    assert loaded == created
+    assert [page.path for page in relevant] == ["parking.md"]
+    assert edited.scope_partition_key == partition
+    assert edited.content == "airport parking marker"
+
+
+async def test_explicit_legacy_partition_does_not_follow_active_runtime_scope(fake_db: FakeWikiDB) -> None:
+    owner_user_id = RealTestDataFactory.create_unique_id("wiki-legacy-curator-owner")
+    runtime_partition = "scope:v1:sha256:" + "d" * 64
+
+    with (
+        patch.object(wiki_service, "get_database", return_value=fake_db),
+        patch.object(wiki_service, "active_wiki_scope_partition", return_value=runtime_partition),
+    ):
+        legacy = await wiki_service.upsert_wiki_page(
+            owner_user_id,
+            "legacy.md",
+            "legacy quarantine marker",
+            partition=wiki_service.WikiScopePartition(None),
+        )
+        assert await wiki_service.get_wiki_page(owner_user_id, "legacy.md") is None
+        assert (
+            await wiki_service.get_wiki_page(
+                owner_user_id,
+                "legacy.md",
+                partition=wiki_service.WikiScopePartition(None),
+            )
+            == legacy
+        )
 
 
 async def test_upsert_creates_then_requires_cas_for_overwrite(fake_db: FakeWikiDB) -> None:
@@ -916,7 +983,7 @@ async def test_wiki_cursors_are_bound_to_the_exact_runtime_partition(fake_db: Fa
         ],
     )
     with patch.object(wiki_service, "get_database", return_value=fake_db):
-        with patch.object(wiki_service, "_active_runtime_scope_partition", return_value=downtown_partition):
+        with patch.object(wiki_service, "active_wiki_scope_partition", return_value=downtown_partition):
             await wiki_service.upsert_wiki_page(owner_user_id, "a.md", "needle one")
             await wiki_service.upsert_wiki_page(owner_user_id, "b.md", "needle two")
             await wiki_service.upsert_wiki_page(owner_user_id, "projects/a.md", "tree one")
@@ -932,7 +999,7 @@ async def test_wiki_cursors_are_bound_to_the_exact_runtime_partition(fake_db: Fa
 
         assert tree_continuation.entries
 
-        with patch.object(wiki_service, "_active_runtime_scope_partition", return_value=airport_partition):
+        with patch.object(wiki_service, "active_wiki_scope_partition", return_value=airport_partition):
             with pytest.raises(ValueError, match="current wiki partition"):
                 await wiki_service.list_wiki_page_summary_page(
                     owner_user_id,

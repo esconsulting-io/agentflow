@@ -610,6 +610,10 @@ def schedule_memory_creation(
                         conversation_id=conversation_id,
                         user_id=user_id,
                         conversation_text=conversation_text,
+                        # Maintenance enrollment is deliberately limited to
+                        # unpartitioned conversations until its durable claim
+                        # and recovery contract carries an exact partition.
+                        scope_partition_key=None,
                         outcome=record,
                         on_provider_dispatch=mark_provider_dispatch_started,
                         maintenance_claim=claim,
@@ -848,6 +852,7 @@ async def _run_wiki_curation(
     conversation_id: str,
     user_id: str,
     conversation_text: str,
+    scope_partition_key: str | None,
     outcome: Any,
     on_provider_dispatch: Callable[[], None] | None = None,
     maintenance_claim: MaintenanceClaim | None = None,
@@ -858,6 +863,7 @@ async def _run_wiki_curation(
         conversation_id=conversation_id,
         user_id=user_id,
         conversation_text=conversation_text,
+        scope_partition_key=scope_partition_key,
         outcome=outcome,
         on_provider_dispatch=on_provider_dispatch,
         maintenance_claim=maintenance_claim,

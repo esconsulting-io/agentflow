@@ -13,7 +13,7 @@ from framework.evals.dispatcher import get_fixture_initial_state_value
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache, prompt_block
 from framework.prompts.catalog_block import make_tool_scope_key, tools_enabled
-from framework.wiki import list_wiki_directory_summaries, list_wiki_page_summaries
+from framework.wiki import WikiScopePartition, list_wiki_directory_summaries, list_wiki_page_summaries, wiki_service
 
 MAX_ROOT_PAGES = 12
 MAX_ROOT_PAGE_QUERY_ROWS = MAX_ROOT_PAGES + 1
@@ -25,7 +25,11 @@ logger = get_logger()
 
 def _wiki_scope_key() -> str:
     fixture_set = active_prompt_fixture_set() or "live"
-    return f"{make_tool_scope_key('load_wiki')()}|fixture:{fixture_set}"
+    base_key = f"{make_tool_scope_key('load_wiki')()}|fixture:{fixture_set}"
+    scope_partition_key = wiki_service.active_wiki_scope_partition()
+    if scope_partition_key is None:
+        return base_key
+    return f"{base_key}|partition:{scope_partition_key}"
 
 
 def _attr(value: str) -> str:
@@ -117,9 +121,10 @@ async def render() -> str:
         ]
         return _render_xml(pages, directories)
     try:
+        partition = WikiScopePartition(wiki_service.active_wiki_scope_partition())
         summaries, directories = await asyncio.gather(
-            list_wiki_page_summaries(user_id, limit=MAX_ROOT_PAGE_QUERY_ROWS),
-            list_wiki_directory_summaries(user_id, limit=MAX_TOP_LEVEL_DIRECTORY_QUERY_ROWS),
+            list_wiki_page_summaries(user_id, limit=MAX_ROOT_PAGE_QUERY_ROWS, partition=partition),
+            list_wiki_directory_summaries(user_id, limit=MAX_TOP_LEVEL_DIRECTORY_QUERY_ROWS, partition=partition),
         )
         if not summaries and not directories:
             raise PromptBlockEmpty()

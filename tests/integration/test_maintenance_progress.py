@@ -668,6 +668,7 @@ async def test_wiki_curator_model_input_cannot_load_another_users_same_path(conv
             conversation_id=identity,
             user_id=user,
             conversation_text=f"Discuss {path}",
+            scope_partition_key=None,
             outcome=lambda *_args, **_kwargs: None,
         )
 

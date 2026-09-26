@@ -501,6 +501,7 @@ async def test_containment_stops_event_and_queued_work_without_consuming_progres
     assert fake_db.get_conversation_parts.call_args_list[0].kwargs["min_seq"] == 3
     memory.assert_awaited_once()
     sleep_time._run_wiki_curation.assert_awaited_once()
+    assert sleep_time._run_wiki_curation.await_args.kwargs["scope_partition_key"] is None
 
 
 @pytest.mark.asyncio
@@ -952,6 +953,7 @@ async def test_explicit_memory_suppression_still_invokes_wiki_curation(monkeypat
         await captured[0]
 
     wiki_mock.assert_awaited_once()
+    assert wiki_mock.await_args.kwargs["scope_partition_key"] is None
     assert _last_creation_seq["conv-suppressed-wiki"] == 5
     assert "conv-suppressed-wiki" not in _suppressed_conversations
 

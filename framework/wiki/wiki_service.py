@@ -82,17 +82,40 @@ logger = get_logger()
 
 
 def _runtime_partition_kwargs() -> dict[str, str]:
-    partition = _active_runtime_scope_partition()
+    partition = active_wiki_scope_partition()
     return _scope_partition_kwargs(partition)
 
 
-def _active_runtime_scope_partition() -> str | None:
+def active_wiki_scope_partition() -> str | None:
     """Keep Personal Wiki unpartitioned until every consumer is scope-aware."""
     return None
 
 
 def _scope_partition_kwargs(scope_partition_key: str | None) -> dict[str, str]:
     return {"scope_partition_key": scope_partition_key} if scope_partition_key is not None else {}
+
+
+@dataclass(frozen=True, slots=True)
+class WikiScopePartition:
+    """An explicit Wiki partition for work that outlives request context.
+
+    ``None`` deliberately addresses the legacy quarantine. Passing this wrapper
+    is distinct from omitting ``partition`` on a service call, which resolves
+    the active signed runtime-session partition.
+    """
+
+    scope_partition_key: str | None
+
+    def __post_init__(self) -> None:
+        value = self.scope_partition_key
+        if value is not None and (not isinstance(value, str) or not value or value != value.strip()):
+            raise ValueError("scope_partition_key must be a non-empty exact string or null")
+
+
+def _resolved_partition_kwargs(partition: WikiScopePartition | None) -> dict[str, str]:
+    if partition is None:
+        return _runtime_partition_kwargs()
+    return _scope_partition_kwargs(partition.scope_partition_key)
 
 
 class WikiPageConflict(RuntimeError):
@@ -510,10 +533,15 @@ def _invalidate_prompt_cache(user_id: str) -> None:
     invalidate_user_prompt_block_cache(user_id=user_id)
 
 
-async def get_wiki_page(user_id: str, path: str) -> WikiPageData | None:
+async def get_wiki_page(
+    user_id: str,
+    path: str,
+    *,
+    partition: WikiScopePartition | None = None,
+) -> WikiPageData | None:
     validated_path = validate_wiki_page_path(path)
     db = await get_database()
-    return await db.get_wiki_page(user_id, validated_path, **_runtime_partition_kwargs())
+    return await db.get_wiki_page(user_id, validated_path, **_resolved_partition_kwargs(partition))
 
 
 async def list_wiki_page_summaries(
@@ -521,6 +549,7 @@ async def list_wiki_page_summaries(
     *,
     directory: str | None = None,
     limit: int,
+    partition: WikiScopePartition | None = None,
 ) -> list[WikiPageSummaryData]:
     if type(limit) is not int:
         raise ValueError("limit must be an integer")
@@ -528,7 +557,12 @@ async def list_wiki_page_summaries(
         raise ValueError("limit must be at least 1")
     prefix = validate_wiki_directory_prefix(directory)
     db = await get_database()
-    return await db.list_wiki_page_summaries(user_id, prefix=prefix, limit=limit, **_runtime_partition_kwargs())
+    return await db.list_wiki_page_summaries(
+        user_id,
+        prefix=prefix,
+        limit=limit,
+        **_resolved_partition_kwargs(partition),
+    )
 
 
 async def list_wiki_page_summary_page(
@@ -543,7 +577,7 @@ async def list_wiki_page_summary_page(
     if limit < 1:
         raise ValueError("limit must be at least 1")
     prefix = validate_wiki_directory_prefix(directory)
-    scope_partition_key = _active_runtime_scope_partition()
+    scope_partition_key = active_wiki_scope_partition()
     after_path = _validate_page_cursor(
         cursor,
         prefix=prefix,
@@ -602,6 +636,7 @@ async def list_relevant_wiki_page_summaries(
     conversation_text: str,
     *,
     limit: int,
+    partition: WikiScopePartition | None = None,
 ) -> list[WikiPageSummaryData]:
     """List only pages lexically related to the settled conversation."""
     if type(limit) is not int:
@@ -616,17 +651,26 @@ async def list_relevant_wiki_page_summaries(
         user_id,
         terms=terms,
         limit=limit,
-        **_runtime_partition_kwargs(),
+        **_resolved_partition_kwargs(partition),
     )
 
 
-async def list_wiki_directory_summaries(user_id: str, *, limit: int) -> list[WikiDirectorySummaryData]:
+async def list_wiki_directory_summaries(
+    user_id: str,
+    *,
+    limit: int,
+    partition: WikiScopePartition | None = None,
+) -> list[WikiDirectorySummaryData]:
     if type(limit) is not int:
         raise ValueError("limit must be an integer")
     if limit < 1:
         raise ValueError("limit must be at least 1")
     db = await get_database()
-    return await db.list_wiki_directory_summaries(user_id, limit=limit, **_runtime_partition_kwargs())
+    return await db.list_wiki_directory_summaries(
+        user_id,
+        limit=limit,
+        **_resolved_partition_kwargs(partition),
+    )
 
 
 async def list_wiki_tree_page(
@@ -641,7 +685,7 @@ async def list_wiki_tree_page(
     if limit < 1:
         raise ValueError("limit must be at least 1")
     prefix = validate_wiki_directory_prefix(directory)
-    scope_partition_key = _active_runtime_scope_partition()
+    scope_partition_key = active_wiki_scope_partition()
     after = _validate_tree_cursor(
         cursor,
         prefix=prefix,
@@ -712,7 +756,7 @@ async def search_wiki(
     query_lower = search_query.lower()
     validated_limit = validate_wiki_search_limit(limit)
     prefix = validate_wiki_directory_prefix(directory)
-    scope_partition_key = _active_runtime_scope_partition()
+    scope_partition_key = active_wiki_scope_partition()
     decoded_cursor = (
         _decode_search_cursor(
             cursor,
@@ -784,6 +828,7 @@ async def upsert_wiki_page(
     *,
     expected_updated_at: datetime | None = None,
     maintenance_claim: MaintenanceClaim | None = None,
+    partition: WikiScopePartition | None = None,
 ) -> WikiPageData:
     validated_path = validate_wiki_page_path(path)
     validated_content = validate_wiki_page_content(content)
@@ -792,7 +837,7 @@ async def upsert_wiki_page(
         user_id,
         validated_path,
         validated_content,
-        **_runtime_partition_kwargs(),
+        **_resolved_partition_kwargs(partition),
         expected_updated_at=expected_updated_at,
         check_cas=True,
         maintenance_claim=maintenance_claim,
@@ -810,6 +855,7 @@ async def edit_wiki_page(
     *,
     expected_updated_at: datetime,
     maintenance_claim: MaintenanceClaim | None = None,
+    partition: WikiScopePartition | None = None,
 ) -> WikiPageData:
     if not isinstance(old_text, str) or not old_text:
         raise ValueError("old_text is required")
@@ -820,7 +866,7 @@ async def edit_wiki_page(
 
     validated_path = validate_wiki_page_path(path)
     db = await get_database()
-    scope_partition_kwargs = _runtime_partition_kwargs()
+    scope_partition_kwargs = _resolved_partition_kwargs(partition)
     current = await db.get_wiki_page(user_id, validated_path, **scope_partition_kwargs)
     if current is None:
         raise WikiPageNotFound(f"wiki page {validated_path!r} was not found")
