@@ -883,6 +883,7 @@ class WikiPageData(BaseModel):
     """Full user-owned wiki page content."""
 
     owner_user_id: str
+    scope_partition_key: str | None = None
     path: str
     content: str
     created_at: datetime
@@ -898,6 +899,7 @@ class WikiPageSummaryData(BaseModel):
     """Lightweight wiki page metadata used for prompt maps and listings."""
 
     owner_user_id: str
+    scope_partition_key: str | None = None
     path: str
     size_chars: int
     created_at: datetime

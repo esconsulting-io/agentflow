@@ -1366,6 +1366,7 @@ class WikiPage(Base):
     __mapper_args__ = {"eager_defaults": True}
 
     owner_user_id = Column(String(255), primary_key=True)
+    scope_partition_key = Column(Text, primary_key=True, default="wiki:unpartitioned:v1", nullable=False)
     path = Column(String(500), primary_key=True)
     content = Column(Text, nullable=False)
     created_at = Column(DateTime, default=func.now(), nullable=False)

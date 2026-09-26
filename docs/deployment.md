@@ -649,6 +649,50 @@ provenance column, and the newer image can resume later and continue the same
 idempotent backfill. Schema downgrade drops the column but is not required for
 an ordinary image rollback.
 
+### Personal Wiki partition-schema rollout
+
+Revision `0243_personal_wiki_scope_partition` changes the `wiki_pages`
+primary key from `(owner_user_id, path)` to
+`(owner_user_id, scope_partition_key, path)`. It does not backfill rows or
+recompute content. PostgreSQL supplies the constant quarantine value when the
+column is added, builds the replacement unique index concurrently, and then
+takes a short exclusive lock only to swap the primary-key constraint. Schedule
+the migration away from unusually long Wiki transactions and monitor lock
+waits, but a full Wiki maintenance window is not required.
+
+The migration preserves every existing page under the explicit
+`wiki:unpartitioned:v1` key. That is a quarantine namespace, not an inferred
+account assignment. A scoped runtime never falls back to it, and no operator
+should copy those rows into an account or location without separately proving
+the owner and destination scope. Record this post-migration inventory once per
+tenant:
+
+```sql
+SELECT scope_partition_key, count(*) AS page_count
+FROM wiki_pages
+GROUP BY scope_partition_key
+ORDER BY scope_partition_key;
+```
+
+For this storage-only rollout, every row must still be
+`wiki:unpartitioned:v1`. No runtime configuration can activate Personal Wiki
+partitioning in this revision; the service remains pinned to the quarantine
+namespace even when the broader runtime-session partition flag is enabled for
+completed resources. A later Wiki promotion must supply its own completed
+isolation matrix and legacy-owner disposition before scoped writes begin. Its
+hard prerequisites include partition-aware sleep-time curation, prompt-cache
+keys and invalidation, tools, UI scope switches, workers, maintenance paths,
+and rollback evidence.
+
+The migration retains the quarantine default, so pre-`0243` and `0243` writers
+can overlap during this storage-only rollout: an older writer can create only
+an unpartitioned quarantined row, and the new image is also pinned to that same
+namespace. An image-only rollback is therefore safe before Wiki partition
+activation. The downgrade refuses when any row is outside the explicit legacy
+namespace. After a later release permits scoped Wiki writes, do not resume an
+older image or downgrade this schema: roll forward, or restore the complete
+pre-activation backup if data corruption requires a full database rollback.
+
 ## Auth Modes
 
 Local development can use:
