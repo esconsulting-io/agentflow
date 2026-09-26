@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
 import os
@@ -31,7 +32,7 @@ from framework.billing.execution_charges import BillableLineItem, ExecutionCharg
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.budget import funder_runtime
 from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
-from framework.database.connection import get_database, parse_database_url
+from framework.database.connection import get_database, parse_database_url, tenant_context
 from framework.database.migration_models import Conversation, ConversationPart, ConversationRun, ExecutionMetric
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.llm import litellm_service as llm
@@ -660,6 +661,12 @@ async def _admitted_attempt(tenant: str, conversation_id: str, budget_context) -
         usage_event_key=uuid4().hex,
         budget_reservations=None,
         price_snapshot=_price_snapshot(),
+        # Settled by _settle, which reports the local-development billing scope.
+        charge_plan=replace(
+            _local_charge_plan("openai/gpt-5.4-mini"),
+            billing_scope_id="local-development",
+            credential_version_id="local-development",
+        ),
         request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": 100},
         context=LLMUsageContext(conversation_id=conversation_id, budget_context=budget_context),
     )
@@ -686,7 +693,7 @@ async def _unadmitted_attempt(tenant: str, conversation_id: str) -> ProviderDisp
             "provider": "openai",
             "model_name": "openai/gpt-5.4-mini",
             "operation": "chat_completion",
-            "installation_id": llm._agentflow_execution_installation_id(),
+            "installation_id": None,
             "billing_scope_id": "local-development",
             "credential_version_id": "local-development",
             "principal_type": "system",
@@ -726,7 +733,7 @@ async def _settle(attempt: ProviderDispatchAttempt, conversation_id: str, amount
             ),
             total=total,
         ),
-        installation_id=llm._agentflow_execution_installation_id(),
+        installation_id=None,
         billing_scope_id="local-development",
         credential_version_id="local-development",
         provider_dispatch_attempt=attempt,
@@ -1397,7 +1404,9 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
             tenant_id=processing_tenant,
             user_id=job.created_by_user_id,
         )
-        await _deliver_usage()
+        # The eval job clears its tenant on exit; the outbox worker only applies its own tenant's usage.
+        async with tenant_context(processing_tenant):
+            await _deliver_usage()
         response = await client.get(f"/api/v1/evals/runs/{run['id']}")
         assert response.status_code == 200
         return response.json()
