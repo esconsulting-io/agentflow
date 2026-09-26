@@ -23,11 +23,14 @@ _TRUNCATABLE_EVENT_FIELDS = ("text", "arguments", "result", "error")
 
 JUDGE_INSTRUCTIONS = """Judge one candidate answer from an AgentFlow evaluation run.
 
-Task: decide whether the candidate final answer satisfies the expected answer. Pass an answer that is substantively \
-correct and complete even when it is worded differently. Fail an answer that is incorrect, materially incomplete, \
-contradicted by the tool responses in the trace, or empty. Use the trace to check that the answer is grounded in \
-what the candidate actually did and received. Tools named in the context's mocked_tools returned eval-environment \
-data; every other tool ran live. Cost and latency are reported for context.
+Task: decide whether the candidate final answer satisfies the expected answer. Be reasonable: pass an answer that \
+is substantively correct and complete, however it is worded and whichever reasonable path the candidate took to reach \
+it; a question can often be answered well in more than one way. Treat a specific tool or procedure as required only \
+when the question or the expected answer says so, and then fail an answer whose trace shows it was not done. Use the \
+trace to catch fabrication: fail an answer that the tool responses contradict, or that presents data only a tool \
+could supply when no tool in the trace returned it. Also fail an answer that is incorrect, materially incomplete, or \
+empty. Tools named in the context's mocked_tools returned eval-environment data; every other tool ran live. Cost and \
+latency are reported for context.
 
 Output: return only the structured verdict, "pass" or "fail", with a concise reason that cites the evidence.
 
