@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 import hashlib
 import json
 from typing import Any, Literal, cast
@@ -24,6 +25,7 @@ from framework.batch.job_store import (
     mark_cancelled_in_session,
     mark_failed_in_session,
 )
+from framework.budget.run_budget import RunBudget
 from framework.database.connection import get_database
 from framework.database.migration_models import (
     ConversationRun,
@@ -154,6 +156,7 @@ class EvaluationRunReport:
 
     run_id: str
     status: EvaluationRunStatus
+    max_cost_usd: Decimal | None
     planned_attempts: int
     eligible_attempts: int
     total_cost: EvaluationReportMetric
@@ -171,6 +174,7 @@ class EvaluationRunListItem:
     created_at: datetime
     updated_at: datetime
     question_set_ids: list[str]
+    max_cost_usd: Decimal | None
     first_question: str | None
     question_count: int
     candidate_attempt_count: int
@@ -445,6 +449,7 @@ def build_evaluation_run_report(
     return EvaluationRunReport(
         run_id=run.id,
         status=run.status,
+        max_cost_usd=run.max_cost_usd,
         planned_attempts=planned_attempts,
         eligible_attempts=eligible_attempts,
         total_cost=_total_execution_metric(
@@ -715,8 +720,13 @@ class EvaluationRunService:
         judge_model_id: str,
         execution_principal: AuthenticatedPrincipal,
         idempotency_key: str,
+        max_cost_usd: Decimal | None = None,
     ) -> str:
-        """Create one run and its complete question-model attempt matrix."""
+        """Create one run and its complete question-model attempt matrix.
+
+        ``max_cost_usd`` caps every provider call the run makes, candidate and
+        judge, including reruns; ``None`` leaves only the monthly caps.
+        """
         if (
             not question_set_ids
             or not agent_id
@@ -753,6 +763,7 @@ class EvaluationRunService:
                 ],
                 "judge_agent_id": judge_agent_id,
                 "judge_model_id": judge_model_id,
+                "max_cost_usd": str(max_cost_usd) if max_cost_usd is not None else None,
             }
         )
         existing = await EvaluationRunService._existing_job_config(
@@ -801,6 +812,7 @@ class EvaluationRunService:
                     status="queued",
                     active_job_id=job_id,
                     question_set_ids=list(question_set_ids),
+                    max_cost_usd=max_cost_usd,
                     created_at=now,
                     updated_at=now,
                 )
@@ -1714,6 +1726,20 @@ class EvaluationRunService:
             )
 
     @staticmethod
+    async def get_run_budget(*, run_id: str, owner_user_id: str) -> RunBudget | None:
+        """The cap every provider call of this run is admitted against, if the run has one."""
+        database = await get_database()
+        async with database.async_session_factory() as session:
+            row = (
+                await session.execute(
+                    select(EvaluationRun.max_cost_usd).where(
+                        EvaluationRun.id == run_id, EvaluationRun.owner_user_id == owner_user_id
+                    )
+                )
+            ).one()
+        return RunBudget(run_id=run_id, cap_usd=row.max_cost_usd) if row.max_cost_usd is not None else None
+
+    @staticmethod
     async def get_work_item_contexts(
         *,
         run_id: str,
@@ -2092,6 +2118,7 @@ class EvaluationRunService:
                     EvaluationRun.created_at,
                     EvaluationRun.updated_at,
                     EvaluationRun.question_set_ids,
+                    EvaluationRun.max_cost_usd,
                 )
                 .where(where_clause)
                 .order_by(EvaluationRun.created_at.desc(), EvaluationRun.id.desc())
@@ -2131,6 +2158,7 @@ class EvaluationRunService:
                     run_page.c.created_at,
                     run_page.c.updated_at,
                     run_page.c.question_set_ids,
+                    run_page.c.max_cost_usd,
                     func.coalesce(question_summary.c.question_count, 0).label("question_count"),
                     question_summary.c.first_question,
                     func.coalesce(attempt_summary.c.candidate_attempt_count, 0).label("candidate_attempt_count"),
@@ -2149,6 +2177,7 @@ class EvaluationRunService:
                 created_at=row.created_at,
                 updated_at=row.updated_at,
                 question_set_ids=row.question_set_ids,
+                max_cost_usd=row.max_cost_usd,
                 first_question=row.first_question,
                 question_count=int(row.question_count),
                 candidate_attempt_count=int(row.candidate_attempt_count),

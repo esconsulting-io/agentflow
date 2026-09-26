@@ -128,6 +128,7 @@ def _run(*, status: str = "queued", attempts: list[SimpleNamespace] | None = Non
         owner_user_id=_user_principal().user_id,
         status=status,
         question_set_ids=["question-set-1"],
+        max_cost_usd=None,
         created_at=now,
         updated_at=now,
         questions=[
@@ -399,6 +400,7 @@ def test_eval_runs_list_returns_bounded_summaries_with_batched_cost_and_time(mon
         created_at=datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc),
         updated_at=datetime(2026, 9, 19, 12, 1, tzinfo=timezone.utc),
         question_set_ids=["question-set-1"],
+        max_cost_usd=None,
         first_question="What changed?",
         question_count=2,
         candidate_attempt_count=6,
@@ -468,6 +470,7 @@ def test_eval_run_requires_existing_question_set_before_queueing(monkeypatch) ->
         candidates=[EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
         judge_agent_id="judge-agent",
         judge_model_id="judge-model",
+        max_cost_usd=None,
         execution_principal=principal,
         idempotency_key="create-run-1",
     )
@@ -663,6 +666,7 @@ def test_eval_run_report_returns_metric_denominators_and_provenance(monkeypatch)
     report = EvaluationRunReport(
         run_id="eval-1",
         status="completed",
+        max_cost_usd=None,
         planned_attempts=2,
         eligible_attempts=2,
         total_cost=EvaluationReportMetric(
@@ -1425,6 +1429,7 @@ async def test_eval_worker_surfaces_lost_claim_when_mark_completed_fails(monkeyp
         ),
     )
     monkeypatch.setattr(evals, "_execute_evaluation_run", AsyncMock())
+    monkeypatch.setattr(evals.EvaluationRunService, "get_run_budget", AsyncMock(return_value=None))
     monkeypatch.setattr(evals, "save_results", AsyncMock())
     monkeypatch.setattr(evals, "mark_completed", AsyncMock(return_value=False))
     monkeypatch.setattr(evals, "set_request_tool_context", AsyncMock())

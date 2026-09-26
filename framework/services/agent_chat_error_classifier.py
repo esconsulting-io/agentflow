@@ -258,6 +258,8 @@ def _category_from_error(
     if prefer_status_code and (status_category := _category_from_status(status_code)):
         return status_category
 
+    if error_type == "RunBudgetReached":
+        return "run_budget"
     if error_type in {
         "BudgetLimitReached",
         "TenantBudgetExceeded",

@@ -29,6 +29,7 @@ async def _recover(tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
 
 async def _deliver(tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
     await _users(tenant_id, only_missing=True)
+    await _runs(tenant_id, only_missing=True)
     count = await deliver_funder_events(get_async_session, _authority.get(), tenant_id=tenant_id)
     return {"delivered": count}
 
@@ -99,8 +100,39 @@ async def _users(tenant_id: str, *, only_missing: bool = False) -> bool:
         return False
 
 
+async def _runs(tenant_id: str, *, only_missing: bool = False) -> bool:
+    from config import settings as config
+    from framework.budget.identity import TenantShardIdentity
+    from framework.budget.run_budget import RunCounter, RunRedisCounter
+    from framework.budget.user_reconciliation import reconcile_runs
+
+    shard = TenantShardIdentity.from_tenant_database(
+        environment=config.settings.ENVIRONMENT,
+        tenant_database=tenant_id,
+    )
+    counter = RunCounter(shard, "baseline")
+    try:
+        if only_missing:
+            try:
+                await RunRedisCounter(_authority.get().redis).read(counter)
+                if not await _authority.get().redis.hget(counter.prefix + ":recovery", "requested"):
+                    return True
+            except AuthorityUnavailable:
+                pass
+        return await reconcile_runs(get_async_session, _authority.get(), tenant_id=tenant_id, shard=shard)
+    except Exception:
+        logger.error(
+            "Run Redis recovery unavailable; funder recovery continues",
+            event="run_budget_redis_reconciliation_unavailable",
+            data={"tenant_id": tenant_id},
+            exc_info=True,
+        )
+        return False
+
+
 async def _reconcile(_tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
     users = await _users(_tenant_id)
+    runs = await _runs(_tenant_id)
     try:
         async with asyncio.timeout(10):
             enrollment = await reconcile_missing_tenant_budget(get_async_session, _authority.get())
@@ -114,6 +146,7 @@ async def _reconcile(_tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]
     return {
         "enrollment": enrollment,
         "users": users,
+        "runs": runs,
         "rollover": rollover,
         "reconciliation": await reconcile_due_funders(get_async_session, _authority.get()),
     }

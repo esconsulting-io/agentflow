@@ -50,9 +50,10 @@ from framework.batch.job_store import (
 )
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.budget.context import BudgetContext
-from framework.budget.funder_admission import read_admission_headroom
+from framework.budget.funder_admission import AdmissionLimit, read_admission_headroom, read_run_headroom
 from framework.budget.funder_authority import AuthorityUnavailable
 from framework.budget.funder_runtime import runtime_authority
+from framework.budget.run_budget import RunBudget
 from framework.context.tool_context import clear_context
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.database.connection import get_async_session
@@ -140,6 +141,7 @@ _KNOWN_NO_GENERATION_ERROR_CATEGORIES = frozenset(
         "budget_limit",
         "tenant_budget",
         "user_budget",
+        "run_budget",
     }
 )
 
@@ -236,6 +238,14 @@ class EvaluationRunCreateRequest(BaseModel):
     question_set_ids: list[StrictStr] = Field(..., min_length=1)
     agent_id: StrictStr
     candidates: list[EvaluationCandidateCreateRequest] = Field(..., min_length=1)
+    max_cost_usd: StrictStr | None = Field(
+        default=None,
+        pattern=r"^(0|[1-9][0-9]{0,6})(\.[0-9]{1,8})?$",
+        description=(
+            "Optional exact USD cap on every provider call this run makes, candidate and judge, including reruns. "
+            "A decimal string with at most eight fractional digits. Omit to rely on the monthly caps only."
+        ),
+    )
 
     @field_validator("question_set_ids")
     @classmethod
@@ -251,6 +261,13 @@ class EvaluationRunCreateRequest(BaseModel):
     def validate_agent_id(cls, value: str) -> str:
         if not value or value != value.strip():
             raise ValueError("agent_id must be a non-empty string without surrounding whitespace")
+        return value
+
+    @field_validator("max_cost_usd")
+    @classmethod
+    def validate_max_cost_usd(cls, value: str | None) -> str | None:
+        if value is not None and Decimal(value) <= 0:
+            raise ValueError("max_cost_usd must be greater than zero")
         return value
 
     @field_validator("candidates")
@@ -321,27 +338,49 @@ class EvaluationRunResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     question_set_ids: list[str]
+    max_cost_usd: Decimal | None
     questions: list[EvaluationQuestionResponse]
 
 
 class EvaluationBudgetLimitResponse(BaseModel):
+    """A cap and its admission counter.
+
+    ``settled_usd`` is exact charges only. ``held_usd`` is retained holds on calls
+    that were admitted and have no exact charge yet, so money may have moved; it
+    is never a cost. ``remaining_usd`` is the cap less both.
+    """
+
     model_config = ConfigDict(extra="forbid")
 
     cap_usd: Decimal
+    settled_usd: Decimal
+    held_usd: Decimal
     remaining_usd: Decimal
+
+
+class EvaluationRunBudgetResponse(BaseModel):
+    """The run cap's live counter; ``limit`` is null (unknown, never zero) while it cannot be read."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["available", "unavailable"]
+    unavailable_reason: str | None
+    limit: EvaluationBudgetLimitResponse | None
 
 
 class EvaluationRunPreflightResponse(BaseModel):
     """What a run would dispatch and the enforced limits each provider call is admitted against.
 
-    Slots are agent turns; each can make several provider calls. There is no
-    run-level spend cap: the run draws on these monthly limits until they deny.
+    Slots are agent turns; each can make several provider calls. Without
+    ``max_cost_usd`` the run draws on these monthly limits until they deny;
+    with it, every call is also admitted against that run cap.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     candidate_slots: int
     judge_slots: int
+    max_cost_usd: Decimal | None
     budget_status: Literal["available", "unavailable"]
     budget_unavailable_reason: str | None
     shared_budget: EvaluationBudgetLimitResponse | None
@@ -366,6 +405,7 @@ class EvaluationRunListItemResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     question_set_ids: list[str]
+    max_cost_usd: Decimal | None
     first_question: str | None
     question_count: int
     candidate_attempt_count: int
@@ -418,6 +458,8 @@ class EvaluationRunReportResponse(BaseModel):
     planned_attempts: int
     eligible_attempts: int
     total_cost: EvaluationReportMetricResponse
+    max_cost_usd: Decimal | None
+    run_budget: EvaluationRunBudgetResponse | None
     total_execution_time: EvaluationReportMetricResponse
     questions: list[EvaluationQuestionReportResponse]
     candidates: list[EvaluationCandidateReportResponse]
@@ -430,6 +472,7 @@ def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
         created_at=run.created_at,
         updated_at=run.updated_at,
         question_set_ids=run.question_set_ids,
+        max_cost_usd=run.max_cost_usd,
         questions=[
             EvaluationQuestionResponse(
                 id=question.id,
@@ -487,6 +530,7 @@ def _evaluation_run_list_item_response(
         created_at=run.created_at,
         updated_at=run.updated_at,
         question_set_ids=run.question_set_ids,
+        max_cost_usd=run.max_cost_usd,
         first_question=run.first_question,
         question_count=run.question_count,
         candidate_attempt_count=run.candidate_attempt_count,
@@ -507,13 +551,26 @@ def _evaluation_report_metric_response(metric: EvaluationReportMetric) -> Evalua
     )
 
 
-def _evaluation_run_report_response(report: EvaluationRunReport) -> EvaluationRunReportResponse:
+def _budget_limit_response(limit: AdmissionLimit) -> EvaluationBudgetLimitResponse:
+    return EvaluationBudgetLimitResponse(
+        cap_usd=limit.cap_usd,
+        settled_usd=limit.settled_usd,
+        held_usd=limit.held_usd,
+        remaining_usd=limit.remaining_usd,
+    )
+
+
+def _evaluation_run_report_response(
+    report: EvaluationRunReport, run_budget: EvaluationRunBudgetResponse | None
+) -> EvaluationRunReportResponse:
     return EvaluationRunReportResponse(
         run_id=report.run_id,
         status=report.status,
         planned_attempts=report.planned_attempts,
         eligible_attempts=report.eligible_attempts,
         total_cost=_evaluation_report_metric_response(report.total_cost),
+        max_cost_usd=report.max_cost_usd,
+        run_budget=run_budget,
         total_execution_time=_evaluation_report_metric_response(report.total_execution_time),
         questions=[
             EvaluationQuestionReportResponse(
@@ -1093,7 +1150,11 @@ async def process_evaluation_run_job(
         ):
             raise ValueError("Evaluation job metadata is incomplete")
         principal = AuthenticatedPrincipal.model_validate(
-            {**principal_payload, "runtime_budget_context": BudgetContext.model_validate(budget_context)}
+            {
+                **principal_payload,
+                "runtime_budget_context": BudgetContext.model_validate(budget_context),
+                "runtime_run_budget": await EvaluationRunService.get_run_budget(run_id=run_id, owner_user_id=user_id),
+            }
         )
         if principal.tenant_name != tenant_id or principal.user_id != user_id:
             raise ValueError("Evaluation job principal does not match its tenant and owner")
@@ -1309,6 +1370,7 @@ async def create_evaluation_run(
             ],
             judge_agent_id=judge_agent_id,
             judge_model_id=judge_model_id,
+            max_cost_usd=Decimal(request.max_cost_usd) if request.max_cost_usd is not None else None,
             execution_principal=current_user,
             idempotency_key=idempotency_key,
         )
@@ -1343,6 +1405,7 @@ async def preflight_evaluation_run(
             detail=f"Evaluation question set '{exc.args[0]}' was not found",
         ) from exc
     slots = question_count * len(request.candidates)
+    max_cost_usd = Decimal(request.max_cost_usd) if request.max_cost_usd is not None else None
     try:
         headroom = await read_admission_headroom(
             get_async_session,
@@ -1359,6 +1422,7 @@ async def preflight_evaluation_run(
         return EvaluationRunPreflightResponse(
             candidate_slots=slots,
             judge_slots=slots,
+            max_cost_usd=max_cost_usd,
             budget_status="unavailable",
             budget_unavailable_reason=str(exc),
             shared_budget=None,
@@ -1367,16 +1431,11 @@ async def preflight_evaluation_run(
     return EvaluationRunPreflightResponse(
         candidate_slots=slots,
         judge_slots=slots,
+        max_cost_usd=max_cost_usd,
         budget_status="available",
         budget_unavailable_reason=None,
-        shared_budget=EvaluationBudgetLimitResponse(
-            cap_usd=headroom.funder.cap_usd, remaining_usd=headroom.funder.remaining_usd
-        ),
-        user_budget=(
-            EvaluationBudgetLimitResponse(cap_usd=headroom.user.cap_usd, remaining_usd=headroom.user.remaining_usd)
-            if headroom.user is not None
-            else None
-        ),
+        shared_budget=_budget_limit_response(headroom.funder),
+        user_budget=_budget_limit_response(headroom.user) if headroom.user is not None else None,
     )
 
 
@@ -1513,7 +1572,21 @@ async def get_evaluation_run_report(
     report = await EvaluationRunService.get_report(run_id=run_id, owner_user_id=current_user.user_id)
     if report is None:
         raise HTTPException(status_code=404, detail=f"Evaluation run '{run_id}' was not found")
-    return _evaluation_run_report_response(report)
+    run_budget = None
+    if report.max_cost_usd is not None:
+        try:
+            limit = await read_run_headroom(
+                runtime_authority(),
+                tenant_id=current_user.tenant_name,
+                budget=RunBudget(run_id=report.run_id, cap_usd=report.max_cost_usd),
+            )
+        except AuthorityUnavailable as exc:
+            run_budget = EvaluationRunBudgetResponse(status="unavailable", unavailable_reason=str(exc), limit=None)
+        else:
+            run_budget = EvaluationRunBudgetResponse(
+                status="available", unavailable_reason=None, limit=_budget_limit_response(limit)
+            )
+    return _evaluation_run_report_response(report, run_budget)
 
 
 @router.post("/{id}/chat")
