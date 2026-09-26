@@ -454,13 +454,15 @@ class BedrockModelDiscovery:
         credentials: BedrockCredentialPayload,
         target_model_ids: Collection[str],
     ) -> list[BedrockDiscoveredModel]:
-        """Verify only the exact Bedrock routes the caller may execute.
+        """Discover only the exact Bedrock routes requested by the caller.
 
         Runtime selectors already know their candidate IDs. Scanning the full
         foundation catalog (and checking every model serially) cannot complete
         inside the bounded picker deadline and proves facts about unrelated
-        models. Exact profile and foundation-model APIs provide the relevant,
-        credential-scoped proof directly.
+        models. Exact profile and foundation-model APIs provide bounded,
+        credential-scoped control-plane evidence. They do not prove the
+        separate ``InvokeModel`` permission; the runtime call remains the
+        authoritative authorization check.
         """
         client_kwargs: dict[str, str] = {"region_name": credentials.aws_region}
         if credentials.aws_access_key_id:
@@ -525,8 +527,9 @@ class BedrockModelDiscovery:
 
         Foundation-model visibility is not evidence that a cross-region
         inference profile such as ``us.anthropic.*`` is available. Bedrock's
-        ListInferenceProfiles response is already credential- and
-        region-scoped and explicitly describes profiles the caller can use.
+        ListInferenceProfiles is credential- and region-scoped, so it is
+        useful route-discovery evidence. AWS evaluates ``InvokeModel`` and
+        ``InvokeModelWithResponseStream`` separately at runtime.
         """
         list_profiles = getattr(client, "list_inference_profiles", None)
         if not callable(list_profiles):

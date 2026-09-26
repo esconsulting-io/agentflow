@@ -42,6 +42,10 @@ class AuthorityNotEnrolled(AuthorityUnavailable):
     """No durable authority exists for this subject and current period; dispatch stays blocked."""
 
 
+class AuthorityInitializing(AuthorityUnavailable):
+    """A first-use owner may still be publishing this pool's initial balance."""
+
+
 def runtime_authority() -> FunderRedisAuthority:
     if _authority is None:
         raise AuthorityUnavailable("Redis admission pool is not ready; provider dispatch is disabled")
@@ -101,7 +105,8 @@ async def load_runtime_fence(sessions: SessionFactory, *, context: BudgetContext
                 await session.execute(
                     sa.text("""
             SELECT tenant_name, environment, shard_key, subject_key, period_start,
-                generation, policy_digest, cap_usd, status, policy_template_id, has_cap_override
+                generation, policy_digest, cap_usd, status, epoch, policy_template_id, has_cap_override,
+                (lease_token IS NULL AND NOT legacy_dirty AND lease_until > now()) AS first_use_pending
             FROM funder_authorities WHERE tenant_name=:tenant AND subject_key=:subject AND period_start=:period
         """),
                     {
@@ -119,6 +124,8 @@ async def load_runtime_fence(sessions: SessionFactory, *, context: BudgetContext
             "No budget authority is enrolled for the current month; activation is required before dispatch"
         )
     if row["status"] != "active":
+        if row["status"] == "rebuilding" and row["first_use_pending"]:
+            raise AuthorityInitializing("Budget first-use initialization is pending")
         raise AuthorityUnavailable("Budget authority is awaiting cutover or recovery; retry after it completes")
     if row["policy_template_id"] != context.policy_template_id or row["has_cap_override"] != (
         context.allowance_override_usd is not None

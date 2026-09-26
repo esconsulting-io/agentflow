@@ -26,7 +26,12 @@ StructuredFieldDescription = Annotated[str, Field(min_length=1, max_length=MAX_S
     icon="table",
     name="convert_text_to_structured_data",
     label="Convert Text to Structured Data",
-    description="Analyzes text and converts it to structured JSON data based on specified fields and attributes.",
+    description=(
+        "Converts text into a JSON object with the fields you specify, using a separate model call on the full "
+        "text you pass. Use it only when another tool or the user needs structured JSON output that must follow "
+        "a field schema exactly. For simple extraction from text you already have (lists of names, emails, "
+        "numbers), answer directly instead."
+    ),
     tags=["text", "conversion", "json", "data", "extraction", "structured"],
     group="Data Processing",
 )
@@ -35,9 +40,7 @@ async def convert_text_to_structured_data(
     description_of_fields_and_attributes: StructuredFieldDescription,
 ) -> dict[str, Any]:
     """
-    Analyzes the input text and uses an LLM to convert it to a JSON structure. The attributes of the
-    returned JSON data are determined from the input description. This is a valuable tool to create
-    data objects that may be needed by the user or another tool.
+    Convert text to a JSON object shaped by a field description, with one extraction-model call.
 
     Args:
         input_text: The text from which data will be derived

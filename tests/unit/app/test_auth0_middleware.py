@@ -549,6 +549,7 @@ async def test_get_current_user_uses_legacy_auth0_when_issuer_does_not_match_aut
             "sub": canonical_test_user_id("auth0|legacy-user"),
             "email": "legacy@example.com",
             f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant_id": "account-a",
         }
 
     monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
@@ -562,6 +563,7 @@ async def test_get_current_user_uses_legacy_auth0_when_issuer_does_not_match_aut
     assert principal.principal_type == "user"
     assert principal.identity.subject == canonical_test_user_id("auth0|legacy-user")
     assert principal.email == "legacy@example.com"
+    assert principal.account_id == "account-a"
 
 
 @pytest.mark.asyncio

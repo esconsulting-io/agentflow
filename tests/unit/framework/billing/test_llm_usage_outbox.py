@@ -178,7 +178,7 @@ def test_execution_charge_rejects_partial_envelope() -> None:
 
 @pytest.mark.parametrize(
     "field_name",
-    ["installation_id", "billing_scope_id", "credential_version_id"],
+    ["billing_scope_id", "credential_version_id"],
 )
 def test_execution_charge_requires_complete_billing_identity(field_name: str) -> None:
     charge_fields = _charge_fields()
@@ -577,7 +577,8 @@ class _CapturingSession:
 
 
 @pytest.mark.asyncio
-async def test_enqueue_index_and_handler_use_identical_codec_projections() -> None:
+async def test_enqueue_index_and_handler_use_identical_codec_projections(monkeypatch) -> None:
+    monkeypatch.setattr(outbox_handlers, "get_current_tenant", lambda: "tenant-a")
     payload = _payload(cached_cost_usd=0, cache_write_cost_usd=0, total_cost_usd=0.003, **_charge_fields())
     usage_event = LlmUsageOutboxPayload.decode(payload)
     enqueue_session = _CapturingSession()
@@ -600,6 +601,7 @@ async def test_enqueue_index_and_handler_use_identical_codec_projections() -> No
 
 @pytest.mark.asyncio
 async def test_handler_propagates_the_canonical_writer_conflict(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(outbox_handlers, "get_current_tenant", lambda: "tenant-a")
     conflict = LlmUsageEventConflict("different exact charge")
     writer = AsyncMock(side_effect=conflict)
     monkeypatch.setattr(outbox_handlers, "insert_llm_usage_event_in_session", writer)
@@ -1239,3 +1241,18 @@ def test_card_backed_estimated_ceiling_allows_only_synthetic_lines_without_rate_
                 ),
             )
         )
+
+
+def test_new_charge_needs_no_deployment_identity_and_retains_historical_identity():
+    for identity in (None, "historical-installation"):
+        raw = _payload(
+            input_cost_usd="0.001",
+            output_cost_usd="0.002",
+            cached_cost_usd="0",
+            cache_write_cost_usd="0",
+            total_cost_usd="0.003",
+            **_charge_fields(installation_id=identity),
+        )
+        event = LlmUsageOutboxPayload.decode(raw)
+        assert event.installation_id == identity
+        assert event.to_payload().get("installation_id") == identity

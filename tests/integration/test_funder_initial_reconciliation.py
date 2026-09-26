@@ -106,7 +106,6 @@ async def test_worker_initializes_existing_spend_then_recovers_without_reset(mon
     from tests.integration.test_durable_attempt_evidence import record
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "dev-next")
-    monkeypatch.setattr(config, "AGENTFLOW_INSTALLATION_ID", "local-development")
     async with cutover_stack(monkeypatch, legacy_cutoff=False) as (sessions, database, _, fence, authority):
         fence = replace(
             fence,

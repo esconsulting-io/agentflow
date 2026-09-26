@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -12,6 +13,7 @@ from framework.guardrails.constants import (
     GUARDRAIL_POLICY_NATIVE_TEMPERATURE,
 )
 from framework.guardrails.parsing import build_policy_native_messages
+from framework.llm.litellm_service import ProviderChargePlan
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 
 pytestmark = pytest.mark.unit
@@ -21,7 +23,15 @@ pytestmark = pytest.mark.unit
 def _budgeted_probe_boundary(monkeypatch: pytest.MonkeyPatch):
     attempt = SimpleNamespace()
     reservations = SimpleNamespace()
-    charge_plan = SimpleNamespace()
+    charge_plan = ProviderChargePlan(
+        installation_id="installation-test",
+        billing_scope_id="billing-scope-test",
+        credential_version_id="credential-version-test",
+        provider="openai",
+        operation="chat_completion",
+        effective_at=datetime(2026, 9, 7, tzinfo=timezone.utc),
+        request_dimensions={},
+    )
     calls = {
         "capacity": AsyncMock(return_value=reservations),
         "arm": AsyncMock(return_value=attempt),
@@ -110,6 +120,7 @@ async def test_platform_openai_probe_allows_environment_credentials_without_expl
     capture_order = _budgeted_probe_boundary["capture"].await_args
     assert capture_order.kwargs["model"] == "openai/gpt-5.4-mini"
     assert capture_order.kwargs["operation"] == "chat_completion"
+    assert capture_order.kwargs["tenant_id"] == "syncly"
 
 
 @pytest.mark.asyncio
@@ -218,6 +229,52 @@ async def test_bedrock_probe_uses_canonical_litellm_params(
         "service_tier": "default",
         "source_region": "us-west-2",
     }
+    assert _budgeted_probe_boundary["capture"].await_args.kwargs["requested_cache_write_ttl"] == "5m"
+
+
+@pytest.mark.asyncio
+async def test_extension_priced_probe_passes_captured_prices_to_current_admission(
+    monkeypatch: pytest.MonkeyPatch,
+    _budgeted_probe_boundary,
+) -> None:
+    charge_plan = ProviderChargePlan(
+        installation_id="installation-test",
+        billing_scope_id="billing-scope-test",
+        credential_version_id="credential-version-test",
+        provider="bedrock",
+        operation="chat_completion",
+        effective_at=datetime(2026, 9, 7, tzinfo=timezone.utc),
+        request_dimensions={},
+        pricing_authority="extension_model_spec",
+        requires_price_snapshot=True,
+    )
+    _budgeted_probe_boundary["capture"].return_value = charge_plan
+    monkeypatch.setattr(
+        model_probe,
+        "get_tenant_llm_service",
+        lambda: _TenantService(
+            {
+                "aws_region_name": "us-west-2",
+                "aws_access_key_id": "AKIATEST",
+                "aws_secret_access_key": "secret-test",
+            }
+        ),
+    )
+    monkeypatch.setattr(model_probe, "install_shared_http_client", lambda _litellm: None)
+    monkeypatch.setattr(model_probe.litellm, "acompletion", AsyncMock(return_value=_response()))
+
+    await model_probe.probe_guardrail_model(
+        guardrail_id="pii_detection",
+        model="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+        tenant="syncly",
+        policy="Policy text.",
+    )
+
+    capture_kwargs = _budgeted_probe_boundary["capture"].await_args.kwargs
+    assert capture_kwargs["tenant_id"] == "syncly"
+    assert capture_kwargs["requested_cache_write_ttl"] == "5m"
+    assert "reservation_amount" not in _budgeted_probe_boundary["capacity"].await_args.kwargs
+    assert _budgeted_probe_boundary["arm"].await_args.kwargs["charge_plan"] is charge_plan
 
 
 @pytest.mark.asyncio

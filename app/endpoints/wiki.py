@@ -18,6 +18,7 @@ from app.endpoints.admin_scopes import (
     _scope_ref_from_request,
     get_scoped_resource_binding_service,
 )
+from app.endpoints.personal_scope import PersonalResourceContext, get_personal_resource_context
 from app.endpoints.shared import AGENTFLOW_ERROR_CODE_HEADER, conflict_error
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.base import (
@@ -42,6 +43,7 @@ from framework.wiki import (
     WikiPageConflict,
     WikiPageMoveCollision,
     WikiPageNotFound,
+    WikiScopePartition,
     WikiSearchMatch,
     delete_wiki_page,
     get_wiki_page,
@@ -460,17 +462,18 @@ async def put_managed_wiki_page_endpoint(
 
 @router.get("/pages", response_model=WikiPageSummaryListResponse)
 async def list_wiki_pages_endpoint(
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    context: PersonalResourceContext = Depends(get_personal_resource_context),
     directory: Annotated[str | None, Query(description="Optional directory prefix, such as projects")] = None,
     cursor: Annotated[str | None, Query(max_length=MAX_WIKI_CURSOR_CHARS)] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_WIKI_API_LIST_LIMIT)] = 100,
 ) -> WikiPageSummaryListResponse:
     try:
         page = await list_wiki_page_summary_page(
-            current_user.user_id,
+            context.principal.user_id,
             directory=directory,
             cursor=cursor,
             limit=limit,
+            partition=WikiScopePartition(context.scope_partition_key),
         )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
@@ -483,17 +486,18 @@ async def list_wiki_pages_endpoint(
 
 @router.get("/tree", response_model=WikiTreeListResponse)
 async def list_wiki_tree_endpoint(
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    context: PersonalResourceContext = Depends(get_personal_resource_context),
     directory: Annotated[str | None, Query(description="Optional directory prefix, such as projects/acme")] = None,
     cursor: Annotated[str | None, Query(max_length=MAX_WIKI_CURSOR_CHARS)] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_WIKI_API_LIST_LIMIT)] = 100,
 ) -> WikiTreeListResponse:
     try:
         page = await list_wiki_tree_page(
-            current_user.user_id,
+            context.principal.user_id,
             directory=directory,
             cursor=cursor,
             limit=limit,
+            partition=WikiScopePartition(context.scope_partition_key),
         )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
@@ -506,7 +510,7 @@ async def list_wiki_tree_endpoint(
 
 @router.get("/search", response_model=WikiSearchResponse)
 async def search_wiki_endpoint(
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    context: PersonalResourceContext = Depends(get_personal_resource_context),
     query: str = Query(..., min_length=1, max_length=MAX_WIKI_SEARCH_QUERY_CHARS),
     directory: str | None = Query(None, description="Optional directory prefix, such as projects/acme"),
     cursor: str | None = Query(None, max_length=MAX_WIKI_SEARCH_CURSOR_CHARS),
@@ -514,11 +518,12 @@ async def search_wiki_endpoint(
 ) -> WikiSearchResponse:
     try:
         search_page = await search_wiki(
-            current_user.user_id,
+            context.principal.user_id,
             query,
             directory=directory,
             cursor=cursor,
             limit=limit,
+            partition=WikiScopePartition(context.scope_partition_key),
         )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
@@ -531,11 +536,15 @@ async def search_wiki_endpoint(
 
 @router.get("/page", response_model=WikiPageResponse)
 async def get_wiki_page_endpoint(
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    context: PersonalResourceContext = Depends(get_personal_resource_context),
     path: str = Query(..., min_length=1, max_length=MAX_WIKI_PATH_CHARS),
 ):
     try:
-        page = await get_wiki_page(current_user.user_id, path)
+        page = await get_wiki_page(
+            context.principal.user_id,
+            path,
+            partition=WikiScopePartition(context.scope_partition_key),
+        )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
     if page is None:
@@ -553,17 +562,18 @@ async def get_wiki_page_endpoint(
 )
 async def save_wiki_page_endpoint(
     request: WikiPageWriteRequest,
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    context: PersonalResourceContext = Depends(get_personal_resource_context),
 ):
     expected_updated_at = _parse_expected_updated_at(
         request.expected_updated_at if isinstance(request, WikiPageUpdateRequest) else None
     )
     try:
         page = await upsert_wiki_page(
-            current_user.user_id,
+            context.principal.user_id,
             request.path,
             request.content,
             expected_updated_at=expected_updated_at,
+            partition=WikiScopePartition(context.scope_partition_key),
         )
     except WikiPageConflict as e:
         raise _wiki_page_conflict(path=request.path, operation="save") from e
@@ -590,7 +600,7 @@ def _move_error(status_code: int, code: WikiPageMoveErrorCode, message: str) -> 
 )
 async def move_wiki_page_endpoint(
     request: WikiPageMoveRequest,
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    context: PersonalResourceContext = Depends(get_personal_resource_context),
 ) -> WikiPageResponse | JSONResponse:
     try:
         expected_updated_at = validate_wiki_expected_updated_at(request.expected_updated_at)
@@ -600,10 +610,11 @@ async def move_wiki_page_endpoint(
         return _move_error(status.HTTP_400_BAD_REQUEST, "invalid_move", "expected_updated_at is required")
     try:
         page = await move_wiki_page(
-            current_user.user_id,
+            context.principal.user_id,
             request.source_path,
             request.destination_path,
             expected_updated_at=expected_updated_at,
+            partition=WikiScopePartition(context.scope_partition_key),
         )
     except WikiPageMoveCollision as e:
         return _move_error(status.HTTP_409_CONFLICT, "destination_exists", str(e))
@@ -625,7 +636,7 @@ async def move_wiki_page_endpoint(
     },
 )
 async def delete_wiki_page_endpoint(
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    context: PersonalResourceContext = Depends(get_personal_resource_context),
     path: str = Query(..., min_length=1, max_length=MAX_WIKI_PATH_CHARS),
     expected_updated_at: str = Query(
         ...,
@@ -639,9 +650,10 @@ async def delete_wiki_page_endpoint(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="expected_updated_at is required")
     try:
         await delete_wiki_page(
-            current_user.user_id,
+            context.principal.user_id,
             path,
             expected_updated_at=parsed_expected_updated_at,
+            partition=WikiScopePartition(context.scope_partition_key),
         )
     except WikiPageConflict as e:
         raise _wiki_page_conflict(path=path, operation="delete") from e

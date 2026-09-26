@@ -18,6 +18,7 @@ from framework.services.tenant_llm_service import resolve_tenant_litellm_credent
 
 # Pinned to the migration's ``vector(1536)`` column width.
 MEMORY_EMBEDDING_DIM = DEFAULT_EMBEDDING_DIMENSION
+MEMORY_EMBEDDING_MODEL = DEFAULT_EMBEDDING_MODEL
 
 _embedder: LiteLLMEmbedder | None = None
 
@@ -43,7 +44,7 @@ def get_memory_embedder() -> LiteLLMEmbedder:
     global _embedder
     if _embedder is None:
         embedder = LiteLLMEmbedder(
-            model=DEFAULT_EMBEDDING_MODEL,
+            model=MEMORY_EMBEDDING_MODEL,
             dimensions=MEMORY_EMBEDDING_DIM,
             resolve_tenant_model_policy=False,
         )

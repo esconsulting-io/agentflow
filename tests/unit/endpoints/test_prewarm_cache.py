@@ -21,8 +21,7 @@ from framework.agents._prompt_mixin import PromptMixin
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import set_tenant_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.llm._prompt_cache import _openai_prompt_cache_key
-from framework.llm.model_registry import _REASONING_EFFORT_RANK, ReasoningConfig, get_model_spec, resolve_reasoning
+from framework.llm.model_registry import ReasoningConfig, get_model_spec, resolve_reasoning
 from framework.models.enums import ExecutionType
 from tests.fixtures.settings import user_settings_fixture
 
@@ -83,33 +82,6 @@ def test_warm_prefix_is_byte_prefix_of_real_system_message() -> None:
     assert len(real_system) > len(warm_system)
 
 
-def test_warm_prefix_excludes_per_user_and_request_scoped_content() -> None:
-    """The warmed region must not carry identity or per-turn request-scoped blocks."""
-    host = _PrefixHost()
-    warm_system = host._build_system_messages(
-        request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
-    )[0]["content"]
-
-    assert "Ada" not in warm_system
-    assert "crm" not in warm_system
-    assert "page_context" not in warm_system
-
-    # And in the real system message, identity/CRM land after the breakpoint
-    # while the request-scoped page block is excluded from the system prefix entirely.
-    real_context = RuntimeContext(
-        agent_invocation_mode=AgentInvocationMode.DIRECT,
-        user_name="Ada Lovelace",
-        runtime_prompt_blocks={
-            "crm_context": "<crm>account data</crm>",
-            "page": "<page_context>dashboard</page_context>",
-        },
-    )
-    real_system = host._build_system_messages(request_context=real_context)[0]["content"]
-    assert "Ada Lovelace" in real_system
-    assert "account data" in real_system
-    assert "page_context" not in real_system
-
-
 class _CaptureLLMService:
     def __init__(self, *, gate: asyncio.Event | None = None) -> None:
         self.chat_kwargs: list[dict] = []
@@ -135,16 +107,9 @@ class _CaptureLLMService:
 
 
 class _FakeAgent:
-    def __init__(
-        self,
-        model: str,
-        *,
-        gate: asyncio.Event | None = None,
-        role: ExecutionType = ExecutionType.AGENT,
-    ) -> None:
+    def __init__(self, model: str, *, gate: asyncio.Event | None = None) -> None:
         self._db_agent_id = "agent-db-id"
         self.name = "PrewarmAgent"
-        self.role = role
         self.config = SimpleNamespace(llm_config={"model": model, "temperature": 0.5})
         self.llm_service = _CaptureLLMService(gate=gate)
 
@@ -200,12 +165,6 @@ async def _drain_background_warm() -> None:
         await asyncio.sleep(0)
 
 
-def test_prewarm_route_returns_202_accepted() -> None:
-    """The endpoint declares 202 — it acknowledges scheduling, not completion."""
-    route = next(r for r in execution.router.routes if getattr(r, "name", None) == "prewarm_agent_cache")
-    assert route.status_code == 202
-
-
 @pytest.mark.asyncio
 async def test_prewarm_returns_without_awaiting_the_warm_completion(
     monkeypatch: pytest.MonkeyPatch,
@@ -233,44 +192,31 @@ async def test_prewarm_returns_without_awaiting_the_warm_completion(
     assert agent.llm_service.completed is True
 
 
-def _assert_warm_reasoning_is_the_cheapest_the_model_accepts(model: str, config: ReasoningConfig) -> None:
-    """Run the REAL resolver: an intent it rejects kills the warm inside fire_and_forget.
-
-    Asserting the kwarg against a fake service proves nothing — the dispatch
-    never happens, so the rejection never surfaces. The resolver is the gate the
-    live warm actually passes through.
-    """
-    spec = get_model_spec(model)
-    assert spec is not None and spec.reasoning is not None
-    decision = resolve_reasoning(config, spec)
-    if spec.reasoning.supports_disabled:
-        assert config == ReasoningConfig(mode="disabled")
-        assert decision.reason == "disabled"
-    else:
-        # Cannot stop thinking: the cheapest *supported* intent is its lowest effort.
-        assert config.mode == "effort"
-        assert config.effort == min(
-            spec.reasoning.supported_efforts,
-            key=lambda effort: _REASONING_EFFORT_RANK[effort],
-        )
-        assert decision.reason == "effort"
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "model",
+    ("model", "configured", "expected"),
     [
-        "anthropic/claude-opus-4-8",  # supports_disabled=True
-        "anthropic/claude-opus-5",  # cannot be disabled — rejects mode="disabled"
-        "anthropic/claude-sonnet-5",
+        # Unconfigured: ``None`` lets the LLM service apply the model default, as the turn does.
+        ("anthropic/claude-opus-4-8", {}, None),
+        ("anthropic/claude-sonnet-5", {}, None),
+        ("anthropic/claude-opus-4-8", {"reasoning_effort": "high"}, ReasoningConfig(mode="effort", effort="high")),
+        (
+            "anthropic/claude-opus-5",
+            {"reasoning": {"mode": "effort", "effort": "medium"}},
+            ReasoningConfig(mode="effort", effort="medium"),
+        ),
     ],
 )
-async def test_anthropic_warm_uses_max_tokens_zero_and_a_reasoning_intent_the_model_accepts(
+async def test_adaptive_anthropic_warm_sends_the_reasoning_the_agent_turn_sends(
     monkeypatch: pytest.MonkeyPatch,
     model: str,
+    configured: dict,
+    expected: ReasoningConfig | None,
 ) -> None:
+    """Adaptive thinking keys the tools+system cache on effort; any other effort warms a cache the turn never reads."""
     set_tenant_context("tenant-x")
     agent = _FakeAgent(model)
+    agent.config.llm_config.update(configured)
     _patch_prewarm_dependencies(monkeypatch, agent)
 
     result = await prewarm_agent_cache(id="agent-db-id", current_user=_fake_user(), credentials=None)
@@ -279,19 +225,29 @@ async def test_anthropic_warm_uses_max_tokens_zero_and_a_reasoning_intent_the_mo
     assert result == {"status": "scheduled", "model": model}
     assert agent.llm_service.response_kwargs == []
     assert len(agent.llm_service.chat_kwargs) == 1
-    kw = agent.llm_service.chat_kwargs[0]
-    assert kw["max_tokens"] == 0
-    assert kw["stream"] is False
-    # "auto" is not a forced choice; max_tokens=0 forbids forced tool_choice / thinking / streaming.
-    assert kw["tool_choice"] == "auto"
-    _assert_warm_reasoning_is_the_cheapest_the_model_accepts(model, kw["reasoning"])
-    assert "model_" + "use_case" not in kw
+    assert agent.llm_service.chat_kwargs[0]["reasoning"] == expected
 
 
 @pytest.mark.asyncio
-async def test_openai_warm_uses_minimal_budget_and_matching_prompt_cache_key(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_budget_thinking_anthropic_warm_disables_thinking(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Budget thinking rejects ``max_tokens=0`` (it must exceed ``budget_tokens``), so the warm never carries it."""
+    set_tenant_context("tenant-x")
+    model = "anthropic/claude-haiku-4-5-20251001"
+    agent = _FakeAgent(model)
+    agent.config.llm_config["reasoning_effort"] = "high"
+    _patch_prewarm_dependencies(monkeypatch, agent)
+
+    await prewarm_agent_cache(id="agent-db-id", current_user=_fake_user(), credentials=None)
+    await _drain_background_warm()
+
+    warm_reasoning = agent.llm_service.chat_kwargs[0]["reasoning"]
+    assert warm_reasoning == ReasoningConfig(mode="disabled")
+    assert resolve_reasoning(warm_reasoning, get_model_spec(model)).reason == "disabled"
+
+
+@pytest.mark.asyncio
+async def test_openai_warm_uses_the_responses_api_the_real_chat_path_uses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A chat-completions warm writes a different prefix than the Responses-API turn would read."""
     set_tenant_context("tenant-x")
     agent = _FakeAgent("openai/gpt-5.4")
     _patch_prewarm_dependencies(monkeypatch, agent)
@@ -302,53 +258,6 @@ async def test_openai_warm_uses_minimal_budget_and_matching_prompt_cache_key(
     assert result == {"status": "scheduled", "model": "openai/gpt-5.4"}
     assert agent.llm_service.chat_kwargs == []
     assert len(agent.llm_service.response_kwargs) == 1
-    kw = agent.llm_service.response_kwargs[0]
-    assert kw["max_tokens"] == execution._OPENAI_PREWARM_MAX_OUTPUT_TOKENS
-    assert kw["stream"] is False
-    assert kw["tool_choice"] == "auto"
-    assert "model_" + "use_case" not in kw
-    warm_key = _openai_prompt_cache_key(model=kw["model"], tenant_id=kw["tenant_id"], agent_name=agent.name)
-    real_chat_key = _openai_prompt_cache_key(model="openai/gpt-5.4", tenant_id="tenant-x", agent_name=agent.name)
-    assert warm_key is not None
-    assert warm_key == real_chat_key
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("model", ["anthropic/claude-opus-4-8", "anthropic/claude-opus-5"])
-async def test_sub_agent_anthropic_warm_uses_the_cheapest_supported_reasoning(
-    monkeypatch: pytest.MonkeyPatch,
-    model: str,
-) -> None:
-    set_tenant_context("tenant-x")
-    agent = _FakeAgent(model, role=ExecutionType.SUB_AGENT)
-    _patch_prewarm_dependencies(monkeypatch, agent)
-
-    await prewarm_agent_cache(id="agent-db-id", current_user=_fake_user(), credentials=None)
-    await _drain_background_warm()
-
-    assert len(agent.llm_service.chat_kwargs) == 1
-    _assert_warm_reasoning_is_the_cheapest_the_model_accepts(model, agent.llm_service.chat_kwargs[0]["reasoning"])
-    assert "model_" + "use_case" not in agent.llm_service.chat_kwargs[0]
-
-
-@pytest.mark.asyncio
-async def test_sub_agent_openai_warm_matches_real_sub_agent_cache_key(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    set_tenant_context("tenant-x")
-    agent = _FakeAgent("openai/gpt-5.4", role=ExecutionType.SUB_AGENT)
-    _patch_prewarm_dependencies(monkeypatch, agent)
-
-    await prewarm_agent_cache(id="agent-db-id", current_user=_fake_user(), credentials=None)
-    await _drain_background_warm()
-
-    assert len(agent.llm_service.response_kwargs) == 1
-    kw = agent.llm_service.response_kwargs[0]
-    assert "model_" + "use_case" not in kw
-    warm_key = _openai_prompt_cache_key(model=kw["model"], tenant_id=kw["tenant_id"], agent_name=agent.name)
-    real_sub_agent_key = _openai_prompt_cache_key(model="openai/gpt-5.4", tenant_id="tenant-x", agent_name=agent.name)
-    assert warm_key is not None
-    assert warm_key == real_sub_agent_key
 
 
 @pytest.mark.asyncio

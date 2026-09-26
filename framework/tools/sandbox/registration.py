@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from jsonschema import Draft202012Validator, SchemaError
+
 from framework.tools.jsdoc_tool_parser import (
     JSDocToolParserError,
     ParsedSandboxTool,
@@ -109,6 +111,13 @@ def _validate_args_schema_contract(
     inferred_schema: dict[str, Any],
     parameter_names: tuple[str, ...],
 ) -> None:
+    try:
+        Draft202012Validator.check_schema(args_schema)
+    except SchemaError as exc:
+        path = ".".join(str(part) for part in exc.path)
+        raise DenoToolRegistrationError(f"args_schema {path}: {exc.message}") from exc
+    if args_schema.get("type") != "object":
+        raise DenoToolRegistrationError("args_schema.type must be 'object'")
     properties = args_schema.get("properties")
     if not isinstance(properties, dict):
         raise DenoToolRegistrationError("args_schema must describe the exported function parameters")

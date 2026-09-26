@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
-from dataclasses import dataclass
+import copy
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 import inspect
@@ -17,6 +18,12 @@ from croniter import CroniterBadDateError, croniter
 from fastapi import APIRouter
 
 from framework.base_client import BaseClientSingleton, register_client
+from framework.extensions.model_pricing import (
+    ExtensionModelPricingContributionError,
+    ExtensionModelPricingProvenance,
+    ExtensionModelPricingSource,
+    build_extension_model_pricing_provenance,
+)
 from framework.security.redaction import redact_text
 
 if TYPE_CHECKING:
@@ -78,6 +85,9 @@ class ExtensionPlatformModelPolicyContribution:
     policy_id: str
     model_specs: Mapping[str, ModelSpec]
     platform_model_replacements: Mapping[str, str]
+    production_model_pricing: Mapping[str, ExtensionModelPricingProvenance] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,16 +240,26 @@ class ExtensionContributionRegistry:
         *,
         model_specs: Mapping[str, ModelSpec],
         platform_model_replacements: Mapping[str, str],
+        production_model_pricing: Mapping[str, ExtensionModelPricingSource] | None = None,
     ) -> None:
         """Collect one policy; completed-union validation runs after all extension callbacks."""
         if not isinstance(policy_id, str) or not _HOOK_ID_RE.fullmatch(policy_id):
             raise ExtensionContributionError("policy_id must be a lowercase identifier using dots or dashes")
-        if not isinstance(model_specs, Mapping) or not isinstance(platform_model_replacements, Mapping):
-            raise ExtensionContributionError("model_specs and platform_model_replacements must be mappings")
+        if (
+            not isinstance(model_specs, Mapping)
+            or not isinstance(platform_model_replacements, Mapping)
+            or (production_model_pricing is not None and not isinstance(production_model_pricing, Mapping))
+        ):
+            raise ExtensionContributionError(
+                "model_specs, platform_model_replacements, and production_model_pricing must be mappings"
+            )
 
-        specs = dict(model_specs)
+        # ModelSpec remains mutable for historical callers. Keep registry-owned
+        # copies so extension module globals cannot alter a registered schedule.
+        specs = copy.deepcopy(dict(model_specs))
         replacements = dict(platform_model_replacements)
-        if not specs and not replacements:
+        pricing_sources = dict(production_model_pricing or {})
+        if not specs and not replacements and not pricing_sources:
             raise ExtensionContributionError("a platform model policy must contribute specs or replacements")
 
         from framework.llm.model_registry import (
@@ -268,6 +288,34 @@ class ExtensionContributionRegistry:
             )
         validate_model_specs(specs, source=f"Extension platform model policy {policy_id!r}")
 
+        pricing_without_owned_specs = sorted(set(pricing_sources) - set(specs))
+        if pricing_without_owned_specs:
+            raise ExtensionContributionError(
+                f"production_model_pricing ids must be owned by the same policy: {pricing_without_owned_specs}"
+            )
+        invalid_pricing_sources = sorted(
+            model_id
+            for model_id, source in pricing_sources.items()
+            if not isinstance(source, ExtensionModelPricingSource)
+        )
+        if invalid_pricing_sources:
+            raise ExtensionContributionError(
+                "production_model_pricing values must be ExtensionModelPricingSource instances: "
+                f"{invalid_pricing_sources}"
+            )
+        try:
+            pricing_provenance = {
+                model_id: build_extension_model_pricing_provenance(
+                    policy_id=policy_id,
+                    model_id=model_id,
+                    spec=specs[model_id],
+                    source=source,
+                )
+                for model_id, source in pricing_sources.items()
+            }
+        except ExtensionModelPricingContributionError as exc:
+            raise ExtensionContributionError(str(exc)) from exc
+
         invalid_replacements = sorted(
             repr(source_id)
             for source_id, target_id in replacements.items()
@@ -290,6 +338,7 @@ class ExtensionContributionRegistry:
                 policy_id=policy_id,
                 model_specs=MappingProxyType(specs),
                 platform_model_replacements=MappingProxyType(replacements),
+                production_model_pricing=MappingProxyType(pricing_provenance),
             )
             if existing == contribution:
                 return
@@ -632,6 +681,24 @@ class ExtensionContributionRegistry:
                 for model_id, spec in self._platform_model_policies[policy_id].model_specs.items()
             }
 
+    def platform_model_spec(self, model_id: str) -> ModelSpec | None:
+        """Return one exact contributed model spec without rebuilding the full map."""
+        with self._lock:
+            for policy_id in sorted(self._platform_model_policies):
+                spec = self._platform_model_policies[policy_id].model_specs.get(model_id)
+                if spec is not None:
+                    return spec
+        return None
+
+    def production_model_pricing_for_model(self, model_id: str) -> ExtensionModelPricingProvenance | None:
+        """Return pricing provenance for one exact model without rebuilding the full map."""
+        with self._lock:
+            for policy_id in sorted(self._platform_model_policies):
+                provenance = self._platform_model_policies[policy_id].production_model_pricing.get(model_id)
+                if provenance is not None:
+                    return provenance
+        return None
+
     def platform_model_replacements(self) -> dict[str, str]:
         with self._lock:
             return {
@@ -943,12 +1010,14 @@ def register_extension_platform_model_policy(
     *,
     model_specs: Mapping[str, ModelSpec],
     platform_model_replacements: Mapping[str, str],
+    production_model_pricing: Mapping[str, ExtensionModelPricingSource] | None = None,
 ) -> None:
-    """Contribute code-owned specs and platform-only model-id replacements."""
+    """Contribute specs, replacements, and explicit production pricing authorization."""
     extension_contribution_registry.register_platform_model_policy(
         policy_id,
         model_specs=model_specs,
         platform_model_replacements=platform_model_replacements,
+        production_model_pricing=production_model_pricing,
     )
 
 
@@ -964,6 +1033,9 @@ __all__ = [
     "ExtensionScheduledJobHandler",
     "ExtensionShutdownHook",
     "ExtensionPlatformModelPolicyContribution",
+    "ExtensionModelPricingProvenance",
+    "ExtensionModelPricingSource",
+    "build_extension_model_pricing_provenance",
     "ExtensionStreamingTagsContribution",
     "extension_contribution_registry",
     "register_agent_artifact_defaults",

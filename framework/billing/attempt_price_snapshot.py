@@ -299,13 +299,18 @@ def snapshot_provider_rate_card(
     request_dimensions: Mapping[str, str],
     ceiling_usd: Decimal,
     conservative: bool,
+    preserve_exact_bedrock_model: bool = False,
 ) -> AttemptPriceSnapshot:
     """Copy the applicable part of a rate card into tenant-local attempt evidence."""
 
     exact_operation = require_exact_string(operation, field_name="operation")
     # Bedrock cards use foundation-model keys; routing remains a separate
     # price dimension. Preserve the actual dispatch profile in the snapshot.
-    pricing_model = bedrock_pricing_model_id(model_name) if rate_card.provider == "bedrock" else model_name
+    pricing_model = (
+        bedrock_pricing_model_id(model_name)
+        if rate_card.provider == "bedrock" and not preserve_exact_bedrock_model
+        else model_name
+    )
     exact_model = canonical_provider_rate_card_model_id(
         rate_card=rate_card,
         model=pricing_model,

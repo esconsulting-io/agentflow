@@ -121,7 +121,8 @@ async def reconcile_due_funders(sessions: SessionFactory, authority: FunderRedis
 
     The dedicated lane polls every minute; each healthy funder is due hourly.
     Persistent oldest-first timestamps prevent a large tenant from starving
-    later funders. Only this worker's own rebuilds are automatically resumed.
+    later funders. This worker resumes its own rebuilds and expired first-use
+    publications that have no recovery owner.
     Operator-requested recoveries and cap-change intents retain their owner.
     """
     tenant = get_current_tenant()
@@ -136,7 +137,8 @@ async def reconcile_due_funders(sessions: SessionFactory, authority: FunderRedis
                 ON r.run_id=a.lease_token AND r.actor=:actor AND r.completed_at IS NULL
             WHERE a.tenant_name=:tenant AND (
                 (a.status='active' AND (a.reconciled_at IS NULL OR a.reconciled_at<now()-interval '1 hour'))
-                OR (a.status='rebuilding' AND (r.run_id IS NOT NULL OR a.legacy_dirty)))
+                OR (a.status='rebuilding' AND (r.run_id IS NOT NULL OR a.legacy_dirty
+                    OR (a.epoch=0 AND a.lease_token IS NULL AND a.lease_until<=clock_timestamp()))))
             ORDER BY a.reconciled_at NULLS FIRST, a.subject_key, a.period_start LIMIT 10
         """),
                     {"tenant": tenant, "actor": RECONCILIATION_ACTOR},
@@ -154,7 +156,7 @@ async def reconcile_due_funders(sessions: SessionFactory, authority: FunderRedis
         fence = fence_from_row(row)
         try:
             async with asyncio.timeout(remaining):
-                if row["resume_run_id"] is not None or row["legacy_dirty"]:
+                if row["resume_run_id"] is not None or row["legacy_dirty"] or row["status"] == "rebuilding":
                     await rebuild_funder(
                         sessions,
                         authority,

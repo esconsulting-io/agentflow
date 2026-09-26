@@ -88,12 +88,12 @@ _USAGE_COST_COLUMNS = (
 
 
 def _json_value(value: Any) -> Any:
-    if isinstance(value, UUID):
-        return str(value)
     if isinstance(value, datetime):
         return value.isoformat()
     if isinstance(value, Decimal):
         return format(value, "f")
+    if isinstance(value, UUID):
+        return str(value)
     if isinstance(value, dict):
         return {key: _json_value(item) for key, item in value.items()}
     if isinstance(value, list):
@@ -132,23 +132,25 @@ def _phase_payload_without_legacy_cost(value: Any) -> Any:
 def _part_payload(part: ConversationPartData) -> dict[str, Any]:
     is_phase = part.part_type in TRACE_PHASE_PART_TYPES
     return {
-        "id": part.id,
+        "id": _json_value(part.id),
         "part_type": part.part_type,
         "seq": part.seq,
-        "content": _phase_payload_without_legacy_cost(part.content) if is_phase else part.content,
-        "input_data": part.input_data,
-        "output_data": _phase_payload_without_legacy_cost(part.output_data) if is_phase else part.output_data,
-        "error_info": part.error_info,
-        "call_id": part.call_id,
-        "parent_call_id": part.parent_call_id,
-        "root_call_id": part.root_call_id,
-        "tool_name": part.tool_name,
-        "status": part.status,
+        "content": _json_value(_phase_payload_without_legacy_cost(part.content) if is_phase else part.content),
+        "input_data": _json_value(part.input_data),
+        "output_data": _json_value(
+            _phase_payload_without_legacy_cost(part.output_data) if is_phase else part.output_data
+        ),
+        "error_info": _json_value(part.error_info),
+        "call_id": _json_value(part.call_id),
+        "parent_call_id": _json_value(part.parent_call_id),
+        "root_call_id": _json_value(part.root_call_id),
+        "tool_name": _json_value(part.tool_name),
+        "status": _json_value(part.status),
         "started_at": _json_value(part.started_at),
         "completed_at": _json_value(part.completed_at),
         "duration_ms": part.duration_ms,
-        "display_metadata": part.display_metadata,
-        "extra_metadata": part.extra_metadata,
+        "display_metadata": _json_value(part.display_metadata),
+        "extra_metadata": _json_value(part.extra_metadata),
     }
 
 
@@ -287,7 +289,7 @@ async def get_conversation_trace(conversation_id: str) -> dict[str, Any]:
     snapshots_by_legacy_call_id = await get_request_snapshots(legacy_call_ids)
 
     calls: list[dict[str, Any]] = []
-    traced_call_ids: set[str] = set()
+    seen_call_ids: set[str] = set()
     for usage_event in usage_events:
         call_id = usage_event.get("call_id")
         usage_event_key = usage_event.get("usage_event_key")
@@ -298,17 +300,17 @@ async def get_conversation_trace(conversation_id: str) -> dict[str, Any]:
         snapshot_payload = None
         if snapshot is not None and snapshot.conversation_id == conversation_id:
             snapshot_payload = _json_value(asdict(snapshot))
-        include_call_trace = isinstance(call_id, str) and call_id not in traced_call_ids
-        if include_call_trace:
-            traced_call_ids.add(call_id)
+        include_execution_parts = not isinstance(call_id, str) or call_id not in seen_call_ids
+        if isinstance(call_id, str):
+            seen_call_ids.add(call_id)
         calls.append(
             {
                 "call_id": call_id,
                 "usage_event_key": usage_event["usage_event_key"],
                 "request_snapshot": snapshot_payload,
                 "usage": _public_usage_event(usage_event),
-                "phase_timings": phases_by_call_id.get(call_id, []) if include_call_trace else [],
-                "child_parts": child_parts_by_call_id.get(call_id, []) if include_call_trace else [],
+                "phase_timings": phases_by_call_id.get(call_id, []) if include_execution_parts else [],
+                "child_parts": child_parts_by_call_id.get(call_id, []) if include_execution_parts else [],
             }
         )
 

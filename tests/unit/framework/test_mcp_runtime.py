@@ -771,7 +771,7 @@ def test_imported_mcp_tool_index_round_trips_status_without_mutating_outer_confi
     tool = SimpleNamespace(id=str(uuid.uuid4()), name="mcp_retail_demo_return_policy", configuration=original)
 
     indexed = index_imported_mcp_tools([tool])
-    updated = indexed["return_policy"].configuration_with_catalog_status("needs_review")
+    updated = indexed["return_policy"].configuration_with_catalog_metadata("needs_review")
 
     assert parse_mcp_tool_configuration(updated).catalog_status == "needs_review"
     assert original["mcp"]["catalog_status"] == "active"
@@ -1987,7 +1987,7 @@ async def test_mcp_catalog_discovery_reconciles_active_needs_review_and_unavaila
 
     await McpService.update_server_catalog(server_id, discovery=discovery, session=cast(Any, session))
 
-    assert len(session.executions) == 4
+    assert len(session.executions) == 5
     bulk_params = next(params for sql, params in session.executions if "UPDATE tools AS tool" in sql)
     updates = json.loads(bulk_params["updates"])
     status_by_remote_name = {

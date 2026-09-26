@@ -10,7 +10,7 @@ import pytest
 
 from framework.billing.model_spec_pricing import model_spec_rate_card_entries
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry, price_provider_rate_card
-from framework.llm.litellm_service import _local_development_rate_card, _preflight_provider_rate_card
+from framework.llm.litellm_service import _code_catalog_rate_card, _preflight_provider_rate_card
 from framework.llm.model_registry import ModelSpec, get_model_spec
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -111,11 +111,10 @@ def test_local_development_batch_requests_are_priceable(
     expected_input_rate: Decimal,
 ) -> None:
     """Fails when a provider batch cannot capture a local-development charge plan."""
-    card = _local_development_rate_card(
+    card = _code_catalog_rate_card(
         model=model,
         provider=provider,
         operation="chat_completion",
-        effective_at=_EFFECTIVE_AT,
     )
 
     dimensions = _preflight_provider_rate_card(

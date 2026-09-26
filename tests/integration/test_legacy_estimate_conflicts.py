@@ -108,7 +108,6 @@ async def seed_conflict(sessions):
 
 async def test_parked_estimate_no_longer_blocks_enrollment_and_saved_outcome_is_unchanged(monkeypatch):
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test-" + uuid.uuid4().hex)
-    monkeypatch.setattr(config, "AGENTFLOW_INSTALLATION_ID", "local-development")
     async with cutover_stack(monkeypatch) as (sessions, database, _, _, authority):
         await provision_deployment_recovery_role(sessions)
         row_id, _ = await seed_conflict(sessions)
