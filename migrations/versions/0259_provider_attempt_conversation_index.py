@@ -1,14 +1,14 @@
 """Index retained provider attempts by the conversation they were dispatched for.
 
-Revision ID: 0258_provider_attempt_conversation_index
-Revises: 0257_evaluation_run_spend_cap
+Revision ID: 0259_provider_attempt_conversation_index
+Revises: 0258_evaluation_run_spend_cap
 """
 
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0258_provider_attempt_conversation_index"
-down_revision = "0257_evaluation_run_spend_cap"
+revision = "0259_provider_attempt_conversation_index"
+down_revision = "0258_evaluation_run_spend_cap"
 branch_labels = None
 depends_on = None
 
