@@ -291,6 +291,18 @@ possible. A process loss after provider dispatch but before terminal evidence le
 parked with its admission hold and an operator-visible error. This phase does not invent a number, erase the evidence,
 or expose a reconciliation API for that unknowable request-level charge.
 
+One spend contract covers every dispatched request. A charge is either known or `unknown`:
+
+- **Known.** The provider's exact receipt or the captured rate card priced the request, and the ledger settles that
+  amount. A known `$0.00` means nothing was dispatched, or the provider priced the call at zero with a receipt.
+- **Unknown.** The request was dispatched but its exact charge cannot be established: a missing or malformed receipt,
+  omitted billable usage, a price available only as an estimated ceiling, a broken stream, or an accounting error.
+  No estimate is settled into the ledger. The dispatch attempt becomes `unknown` and keeps its budget hold. Chat
+  errors are classified `charge_unknown`, never `model_policy`. Evaluation attempts are `unknown` and their cost is
+  `incomplete`. No report, API field or UI may render an unknown charge as `$0.00` or as available.
+
+BYO-key tenant calls count against the user and funder budget caps exactly like platform-key calls.
+
 Customer spend APIs, budget rollups, seeded balances, enforcement counters,
 conversation totals, and traces include only schema-v1 exact execution charges.
 Legacy usage rows remain available for operational request counts but their
