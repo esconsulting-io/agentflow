@@ -2000,8 +2000,12 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
         hang_experiment = None
         assert (await runs.read(run_counter))[1:] == (0, Decimal("0.25025"))
 
+        job_id = (await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)).active_job_id
         async with database.async_session_factory() as session, session.begin():
-            await session.execute(text("UPDATE batch_jobs SET lease_expires_at = now() - interval '1 second'"))
+            await session.execute(
+                text("UPDATE batch_jobs SET lease_expires_at = now() - interval '1 second' WHERE id = :id"),
+                {"id": job_id},
+            )
         assert await recover_stale_async_jobs(tenant_id=tenant) == 1
         await run_job(run_id)
 
@@ -2019,7 +2023,8 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
         # The interrupted call's exact receipt arrives late and replaces its hold once.
         async with tenant_context(tenant):
             await record(dispatched[first["id"]])
-            assert await deliver_funder_events(database.async_session_factory, authority, tenant_id=tenant) == 2
+            # Settlement applied the late charge itself; the lane delivers only the denied judge's release.
+            assert await deliver_funder_events(database.async_session_factory, authority, tenant_id=tenant) == 1
             assert await deliver_funder_events(database.async_session_factory, authority, tenant_id=tenant) == 0
         assert (await runs.read(run_counter))[1:] == (Decimal("0.25"), Decimal("0.25025"))
 

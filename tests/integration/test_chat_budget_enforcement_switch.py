@@ -453,7 +453,8 @@ async def test_unestimated_chat_keeps_enforced_dispatch_flowing_for_the_tenant(m
         assert state.reserved_usd > 0
         await record(unestimated)
         await record(enforced)
-        assert await deliver_funder_events(sessions, authority, tenant_id=unestimated.tenant_id) == 2
+        # Settlement applied both charges itself; the delivery lane has nothing left.
         state = await authority.read(fence)
         assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (Decimal("0.50"), 0, 0)
+        assert await deliver_funder_events(sessions, authority, tenant_id=unestimated.tenant_id) == 0
         assert await authority_row() == baseline

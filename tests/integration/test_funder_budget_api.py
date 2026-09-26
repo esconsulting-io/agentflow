@@ -162,7 +162,8 @@ async def test_enforcement_reconciliation_reports_the_counters_admission_reserve
         for attempt in (settled, held):
             await admit_prepared_attempt(sessions, authority, attempt, fence)
         await record(settled)
-        assert await deliver_funder_events(sessions, authority, tenant_id=settled.tenant_id) == 1
+        # Settlement applied the charge itself; the delivery lane has nothing left.
+        assert await deliver_funder_events(sessions, authority, tenant_id=settled.tenant_id) == 0
         principal = authenticated_principal_fixture(
             user_id="qa-admin",
             tenant_name="es268-disposable",
