@@ -103,7 +103,7 @@ async def _main() -> None:
     for question_set, question_set_id in zip(question_sets, question_set_ids, strict=True):
         print(f"Imported {question_set.name}: {len(question_set.questions)} questions ({question_set_id})")
     if skipped:
-        print(f"Skipped {skipped} unanswered or multi-turn scenario turn(s).")
+        print(f"Skipped {skipped} unanswered or multi-turn scenario(s).")
 
 
 if __name__ == "__main__":

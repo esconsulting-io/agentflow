@@ -16,6 +16,7 @@ class PackagedEvaluationQuestionSet:
     name: str
     eval_environment: str | None
     questions: tuple[tuple[str, str], ...]
+    excluded_scenario_count: int
 
 
 @dataclass(frozen=True)
@@ -62,7 +63,7 @@ def load_packaged_question_set(
 
     if source.eval_environment is not None:
         eval_environment_registry.require(source.eval_environment)
-    questions, _ = load_standalone_questions(source.scenario_file)
+    questions, excluded_scenario_count = load_standalone_questions(source.scenario_file)
     if not questions:
         raise ValueError(f"Packaged evaluation question set {source.id!r} contains no standalone answered questions")
     return PackagedEvaluationQuestionSet(
@@ -70,6 +71,7 @@ def load_packaged_question_set(
         name=source.name,
         eval_environment=source.eval_environment,
         questions=tuple(questions),
+        excluded_scenario_count=excluded_scenario_count,
     )
 
 
