@@ -420,8 +420,9 @@ class EvaluationCandidateAttempt(Base):
         UniqueConstraint(
             "question_id",
             "model_id",
+            "reasoning",
             "attempt_number",
-            name="uq_evaluation_candidate_attempt_question_model_number",
+            name="uq_evaluation_candidate_attempt_model_reasoning_number",
         ),
         Index("idx_evaluation_candidate_attempts_question", "question_id", "candidate_position", "attempt_number"),
     )

@@ -18,7 +18,7 @@ from framework.batch.job_store import PendingJobItem
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE, ConversationPartData
 from framework.evals.judge_input import JUDGE_SECTION_HEADINGS, build_judge_message
 from framework.identity.principal import PrincipalRef
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.model_registry import ReasoningConfig, get_default_enabled_model_ids
 from framework.services import conversation_trace_service
 from framework.services.evaluation_run_service import (
     EvaluationCandidateConfig,
@@ -28,6 +28,7 @@ from framework.services.evaluation_run_service import (
     EvaluationReportMetric,
     EvaluationRunReport,
 )
+from framework.services.tenant_llm_service import TenantLLMService, TenantModelPolicy
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -53,6 +54,19 @@ def _machine_principal() -> AuthenticatedPrincipal:
         tenant_name="syncly",
         principal_type="machine",
     )
+
+
+def _use_tenant_model_policy(monkeypatch, *, disabled_models: frozenset[str] = frozenset()) -> None:
+    """Resolve models with the real tenant policy rules over an in-memory platform policy."""
+    service = TenantLLMService()
+    policy = TenantModelPolicy(
+        mode="platform",
+        configured_providers=frozenset(),
+        allowed_models=frozenset(),
+        enabled_models=frozenset(get_default_enabled_model_ids()) - disabled_models,
+    )
+    monkeypatch.setattr(service, "get_model_policy", AsyncMock(return_value=policy))
+    monkeypatch.setattr(evals, "get_tenant_llm_service", lambda: service)
 
 
 def _build_test_app(principal: AuthenticatedPrincipal) -> FastAPI:
@@ -476,7 +490,10 @@ def test_eval_run_requires_existing_question_set_before_queueing(monkeypatch) ->
     )
     create_mock = AsyncMock(side_effect=evals.EvaluationQuestionSetNotFoundError("question-set-missing"))
     monkeypatch.setattr(evals.EvaluationRunService, "create_run", create_mock)
-    monkeypatch.setattr(evals, "_evaluation_judge_config", AsyncMock(return_value=("judge-agent", "judge-model")))
+    _use_tenant_model_policy(monkeypatch)
+    monkeypatch.setattr(
+        evals, "_evaluation_judge_config", AsyncMock(return_value=("judge-agent", "openai/gpt-5.4-mini"))
+    )
     monkeypatch.setattr(evals, "get_agent_registry", lambda: registry)
 
     response = client.post(
@@ -496,7 +513,7 @@ def test_eval_run_requires_existing_question_set_before_queueing(monkeypatch) ->
         agent_id="agent-a",
         candidates=[EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
         judge_agent_id="judge-agent",
-        judge_model_id="judge-model",
+        judge_model_id="openai/gpt-5.4-mini",
         execution_principal=principal,
         idempotency_key="create-run-1",
     )
@@ -514,6 +531,7 @@ def test_eval_run_returns_queued_run_without_running_paid_calls(monkeypatch) -> 
     get_run_mock = AsyncMock(return_value=_run())
     chat_mock = AsyncMock()
     monkeypatch.setattr(evals, "get_agent_registry", lambda: registry)
+    _use_tenant_model_policy(monkeypatch)
     monkeypatch.setattr(
         evals, "_evaluation_judge_config", AsyncMock(return_value=("judge-agent", "openai/gpt-5.4-mini"))
     )
@@ -541,6 +559,41 @@ def test_eval_run_returns_queued_run_without_running_paid_calls(monkeypatch) -> 
     assert create_mock.await_args.kwargs["execution_principal"] == principal
     assert create_mock.await_args.kwargs["idempotency_key"] == "run-once"
     chat_mock.assert_not_awaited()
+
+
+def test_eval_run_refuses_a_judge_model_the_tenant_cannot_run_before_planning(monkeypatch) -> None:
+    """Defect: a judge model disabled for the tenant was planned for every slot, and every judge then failed."""
+    principal = _user_principal()
+    client = TestClient(_build_test_app(principal))
+    monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    monkeypatch.setattr(evals, "get_execution_principal", AsyncMock(return_value=principal))
+    judge = SimpleNamespace(
+        _db_agent_id="judge-agent", config=SimpleNamespace(llm_config={"model": "openai/gpt-5.4-nano"})
+    )
+    registry = SimpleNamespace(
+        get_agents_by_id=AsyncMock(return_value=SimpleNamespace(errors_by_id={}, agents_by_id={"agent-a": object()})),
+        get_agent_by_name=AsyncMock(return_value=judge),
+    )
+    create_mock = AsyncMock(return_value="eval-1")
+    monkeypatch.setattr(evals, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(evals.EvaluationRunService, "create_run", create_mock)
+    monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(return_value=_run()))
+    _use_tenant_model_policy(monkeypatch, disabled_models=frozenset({"openai/gpt-5.4-nano"}))
+
+    response = client.post(
+        "/api/v1/evals/runs",
+        headers={"Idempotency-Key": "judge-disabled"},
+        json={
+            "question_set_ids": ["question-set-1"],
+            "agent_id": "agent-a",
+            "candidates": [{"model_id": "openai/gpt-5.4-mini", "reasoning": {"mode": "omitted"}}],
+        },
+    )
+
+    assert response.status_code == 409
+    assert "openai/gpt-5.4-nano" in response.json()["detail"]
+    registry.get_agent_by_name.assert_awaited_once_with(evals.EVALUATION_JUDGE_AGENT_NAME)
+    create_mock.assert_not_awaited()
 
 
 def test_eval_run_fails_closed_when_budget_enforcement_is_disabled(monkeypatch) -> None:
@@ -602,6 +655,7 @@ def test_eval_rerun_queues_work_with_the_idempotency_key(
     client = TestClient(_build_test_app(principal))
     monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(evals, "get_execution_principal", AsyncMock(return_value=principal))
+    _use_tenant_model_policy(monkeypatch)
     rerun_mock = AsyncMock(return_value="new-attempt")
     get_run_mock = AsyncMock(return_value=_run(status="queued"))
     monkeypatch.setattr(evals.EvaluationRunService, method_name, rerun_mock)

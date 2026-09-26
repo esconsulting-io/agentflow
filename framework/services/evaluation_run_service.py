@@ -257,7 +257,7 @@ def build_evaluation_run_report(
     run: EvaluationRun,
     execution_metrics: dict[str, _ExecutionMetricAggregate],
 ) -> EvaluationRunReport:
-    """Report quality per original question/model slot and spend per actual call."""
+    """Report quality per original question/candidate slot and spend per actual call."""
     attempts_by_slot: dict[tuple[int, str], list[EvaluationCandidateAttempt]] = {}
     attempts_by_position: dict[int, list[EvaluationCandidateAttempt]] = {}
     question_reports: list[EvaluationQuestionReport] = []
@@ -355,7 +355,7 @@ def build_evaluation_run_report(
             provenance="judge_verdicts",
             reason=None
             if quality_complete
-            else "One or more planned question/model slots has no completed judge verdict.",
+            else "One or more planned question/candidate slots has no completed judge verdict.",
         )
         conditional_accuracy = _report_metric(
             value=passed_count / scored_count if scored_count else None,
@@ -1407,7 +1407,7 @@ class EvaluationRunService:
                 next_number = await session.scalar(
                     select(func.max(EvaluationCandidateAttempt.attempt_number)).where(
                         EvaluationCandidateAttempt.question_id == source.question_id,
-                        EvaluationCandidateAttempt.model_id == source.model_id,
+                        EvaluationCandidateAttempt.candidate_position == source.candidate_position,
                     )
                 )
                 attempt = EvaluationCandidateAttempt(
@@ -1526,14 +1526,11 @@ class EvaluationRunService:
                     (
                         await session.execute(
                             select(
-                                EvaluationCandidateAttempt.model_id,
+                                EvaluationCandidateAttempt.candidate_position,
                                 func.max(EvaluationCandidateAttempt.attempt_number),
                             )
-                            .where(
-                                EvaluationCandidateAttempt.question_id == question_id,
-                                EvaluationCandidateAttempt.model_id.in_([source.model_id for source in sources]),
-                            )
-                            .group_by(EvaluationCandidateAttempt.model_id)
+                            .where(EvaluationCandidateAttempt.question_id == question_id)
+                            .group_by(EvaluationCandidateAttempt.candidate_position)
                         )
                     ).all()
                 )
@@ -1550,7 +1547,7 @@ class EvaluationRunService:
                         model_id=source.model_id,
                         reasoning=source.reasoning,
                         candidate_position=source.candidate_position,
-                        attempt_number=int(max_attempt_numbers[source.model_id]) + 1,
+                        attempt_number=int(max_attempt_numbers[source.candidate_position]) + 1,
                         status="pending",
                         created_at=now,
                         updated_at=now,

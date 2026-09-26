@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import os
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+from fastapi import FastAPI
+import httpx
 import pytest
 from sqlalchemy import delete, event, text
 
@@ -18,7 +21,7 @@ from framework.batch.job_store import (
     recover_stale_async_jobs,
     save_results,
 )
-from framework.database.connection import parse_database_url
+from framework.database.connection import close_database, get_database, parse_database_url, set_current_tenant
 from framework.database.migration_models import Conversation, ConversationRun, ExecutionMetric
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.llm.model_registry import ReasoningConfig
@@ -31,6 +34,7 @@ from framework.services.evaluation_run_service import (
     EvaluationQuestionSetInput,
     EvaluationRunService,
 )
+from framework.services.tenant_llm_service import get_tenant_llm_service
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [
@@ -1207,3 +1211,236 @@ async def test_recovered_run_marks_interrupted_judge_unknown_without_redispatch(
                     {"question_set_id": question_set_id},
                 )
         await database.close()
+
+
+@pytest.mark.skipif(not os.getenv("TENANT"), reason="TENANT required for the tenant model policy")
+async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_refused_before_planning(
+    monkeypatch,
+) -> None:
+    """Defects: duplicate model_id was rejected, so one run could not compare reasoning shapes of one model;
+    a model the tenant had disabled was accepted and every planned slot then failed pre-dispatch."""
+    tenant = os.environ["TENANT"]
+    set_current_tenant(tenant)
+    await close_database()
+    database = await get_database()
+    tenant_llm = get_tenant_llm_service()
+    original_policy = await tenant_llm.get_model_policy(tenant)
+    candidate_model, judge_model, disabled_model = "openai/gpt-5.4", "openai/gpt-5.4-mini", "openai/gpt-5.4-nano"
+    low, high = {"mode": "effort", "effort": "low"}, {"mode": "effort", "effort": "high"}
+    owner_user_id = canonical_test_user_id(f"eval-reasoning-{uuid4().hex}")
+    principal = authenticated_principal_fixture(user_id=owner_user_id, tenant_name=tenant)
+    question_set_id: str | None = None
+    conversation_ids: list[str] = []
+    dispatched_reasoning: list[tuple[str | None, dict[str, object]]] = []
+
+    async def set_enabled(model_ids: set[str]) -> None:
+        await tenant_llm.set_model_availability(
+            tenant,
+            disabled_providers=sorted(original_policy.disabled_providers),
+            enabled_models=sorted(model_ids),
+            updated_by=owner_user_id,
+        )
+
+    async def provider_chat(*, request, id, experiment_id, **_kwargs):  # noqa: A002
+        conversation_id = f"conv_{uuid4().hex[:12]}"
+        conversation_ids.append(conversation_id)
+        async with database.async_session_factory() as session, session.begin():
+            session.add(
+                Conversation(
+                    id=conversation_id,
+                    owner_user_id=owner_user_id,
+                    title=request.title,
+                    extra_metadata={},
+                    origin_type="experiment",
+                    origin_id=experiment_id,
+                )
+            )
+        if request.response_format is not None:
+            answer = '{"verdict": "pass", "reason": "Matches the expected answer."}'
+        else:
+            dispatched_reasoning.append((request.model, request.reasoning.model_dump(exclude_none=True)))
+            answer = "The release changed."
+        return {"conversation_id": conversation_id, "assistant_message": answer, "run_status": "completed"}
+
+    registry = SimpleNamespace(
+        get_agents_by_id=AsyncMock(return_value=SimpleNamespace(errors_by_id={}, agents_by_id={"agent-a": object()})),
+        get_agent_by_name=AsyncMock(
+            return_value=SimpleNamespace(
+                _db_agent_id="judge-agent", config=SimpleNamespace(llm_config={"model": judge_model})
+            )
+        ),
+    )
+    monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    monkeypatch.setattr(evals_endpoint, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(evals_endpoint, "_chat_with_agent_impl", provider_chat)
+    app = FastAPI()
+    app.include_router(evals_endpoint.router, prefix="/api/v1")
+    app.dependency_overrides[evals_endpoint.get_current_principal] = lambda: principal
+
+    async def owner_row_counts() -> tuple[int, int]:
+        async with database.async_session_factory() as session:
+            runs = await session.scalar(
+                text("SELECT count(*) FROM evaluation_runs WHERE owner_user_id = :owner"), {"owner": owner_user_id}
+            )
+            jobs = await session.scalar(
+                text("SELECT count(*) FROM batch_jobs WHERE created_by_user_id = :owner"), {"owner": owner_user_id}
+            )
+        return runs, jobs
+
+    try:
+        question_set_id = await EvaluationRunService.create_question_set(
+            owner_user_id=owner_user_id,
+            question_set=EvaluationQuestionSetInput(
+                name="Reasoning comparison",
+                questions=[EvaluationQuestionInput(question="What changed?", expected_answer="The release changed.")],
+            ),
+        )
+        await set_enabled(set(original_policy.enabled_models) - {disabled_model})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            refused = await client.post(
+                "/api/v1/evals/runs",
+                headers={"Idempotency-Key": "disabled-model"},
+                json={
+                    "question_set_ids": [question_set_id],
+                    "agent_id": "agent-a",
+                    "candidates": [
+                        {"model_id": candidate_model, "reasoning": low},
+                        {"model_id": disabled_model, "reasoning": low},
+                        {"model_id": disabled_model, "reasoning": high},
+                    ],
+                },
+            )
+            assert refused.status_code == 422
+            assert [item["model_id"] for item in refused.json()["detail"]["models"]] == [disabled_model]
+            assert await owner_row_counts() == (0, 0)
+
+            created = await client.post(
+                "/api/v1/evals/runs",
+                headers={"Idempotency-Key": "reasoning-shapes"},
+                json={
+                    "question_set_ids": [question_set_id],
+                    "agent_id": "agent-a",
+                    "candidates": [
+                        {"model_id": candidate_model, "reasoning": low},
+                        {"model_id": candidate_model, "reasoning": high},
+                    ],
+                },
+            )
+            assert created.status_code == 202
+            run_id = created.json()["id"]
+            run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
+            assert run is not None and run.active_job_id
+            ownership = await mark_processing(run.active_job_id)
+            assert ownership is not None
+            await evals_endpoint._execute_evaluation_run(
+                run_id=run_id,
+                owner_user_id=owner_user_id,
+                current_user=principal,
+                pending_items=await job_store.get_pending_items(run.active_job_id, limit=10),
+                ownership=ownership,
+            )
+            assert await mark_completed(ownership)
+            assert sorted(dispatched_reasoning, key=lambda item: str(item[1])) == [
+                (candidate_model, high),
+                (candidate_model, low),
+            ]
+
+            report = (await client.get(f"/api/v1/evals/runs/{run_id}/report")).json()
+            assert [
+                (
+                    candidate["candidate_position"],
+                    candidate["model_id"],
+                    candidate["reasoning"]["effort"],
+                    candidate["passed_attempts"],
+                )
+                for candidate in report["candidates"]
+            ] == [(0, candidate_model, "low", 1), (1, candidate_model, "high", 1)]
+
+            high_attempt = next(
+                attempt
+                for attempt in (await client.get(f"/api/v1/evals/runs/{run_id}")).json()["questions"][0][
+                    "candidate_attempts"
+                ]
+                if attempt["reasoning"]["effort"] == "high"
+            )
+            rerun = await client.post(
+                f"/api/v1/evals/runs/{run_id}/candidate-attempts/{high_attempt['id']}/rerun",
+                headers={"Idempotency-Key": "rerun-high"},
+            )
+            assert rerun.status_code == 202
+            rerun_attempt = max(
+                rerun.json()["questions"][0]["candidate_attempts"], key=lambda attempt: attempt["attempt_number"]
+            )
+            assert (
+                rerun_attempt["candidate_position"],
+                rerun_attempt["attempt_number"],
+                rerun_attempt["reasoning"]["effort"],
+            ) == (1, 2, "high")
+            rerun_job_id = (
+                await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
+            ).active_job_id
+            rerun_ownership = await mark_processing(rerun_job_id)
+            assert rerun_ownership is not None
+            await evals_endpoint._execute_evaluation_run(
+                run_id=run_id,
+                owner_user_id=owner_user_id,
+                current_user=principal,
+                pending_items=await job_store.get_pending_items(rerun_job_id, limit=10),
+                ownership=rerun_ownership,
+            )
+            assert await mark_completed(rerun_ownership)
+            assert dispatched_reasoning[-1] == (candidate_model, high)
+
+            question_rerun = await client.post(
+                f"/api/v1/evals/runs/{run_id}/questions/{run.questions[0].id}/rerun",
+                headers={"Idempotency-Key": "rerun-question"},
+            )
+            assert question_rerun.status_code == 202
+            assert [
+                (attempt["candidate_position"], attempt["attempt_number"], attempt["reasoning"]["effort"])
+                for attempt in question_rerun.json()["questions"][0]["candidate_attempts"]
+                if attempt["status"] == "pending"
+            ] == [(0, 2, "low"), (1, 3, "high")]
+            question_job_id = (
+                await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
+            ).active_job_id
+            question_ownership = await mark_processing(question_job_id)
+            assert question_ownership is not None
+            await evals_endpoint._execute_evaluation_run(
+                run_id=run_id,
+                owner_user_id=owner_user_id,
+                current_user=principal,
+                pending_items=await job_store.get_pending_items(question_job_id, limit=10),
+                ownership=question_ownership,
+            )
+            assert await mark_completed(question_ownership)
+
+            await set_enabled(set(original_policy.enabled_models) - {disabled_model, candidate_model})
+            refused_rerun = await client.post(
+                f"/api/v1/evals/runs/{run_id}/candidate-attempts/{high_attempt['id']}/rerun",
+                headers={"Idempotency-Key": "rerun-disabled"},
+            )
+            assert refused_rerun.status_code == 422
+            assert [item["model_id"] for item in refused_rerun.json()["detail"]["models"]] == [candidate_model]
+            assert await owner_row_counts() == (1, 3)
+            final = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
+            assert final is not None and final.status == "completed"
+            assert len(final.questions[0].candidate_attempts) == 5
+    finally:
+        await set_enabled(set(original_policy.enabled_models))
+        async with database.async_session_factory() as session, session.begin():
+            await session.execute(
+                text("DELETE FROM batch_jobs WHERE created_by_user_id = :owner"), {"owner": owner_user_id}
+            )
+            await session.execute(
+                text("DELETE FROM evaluation_runs WHERE owner_user_id = :owner"), {"owner": owner_user_id}
+            )
+            if conversation_ids:
+                await session.execute(delete(Conversation).where(Conversation.id.in_(conversation_ids)))
+            if question_set_id is not None:
+                await session.execute(
+                    text("DELETE FROM evaluation_question_sets WHERE id = :question_set_id"),
+                    {"question_set_id": question_set_id},
+                )
+        await close_database()
+        set_current_tenant(None)
