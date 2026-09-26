@@ -478,14 +478,17 @@ async def test_wiki_model_and_migration_shape() -> None:
     assert "idx_wiki_pages_owner_updated" not in {index.name for index in WikiPage.__table__.indexes}
 
 
-async def test_personal_wiki_runtime_stays_unpartitioned_until_consumer_cutover(fake_db: FakeWikiDB) -> None:
+async def test_personal_wiki_runtime_uses_the_signed_session_partition(fake_db: FakeWikiDB) -> None:
     owner_user_id = RealTestDataFactory.create_unique_id("wiki-gate-owner")
-    with patch.object(wiki_service, "get_database", return_value=fake_db):
+    partition = "scope:v1:sha256:" + "a" * 64
+    with (
+        patch.object(wiki_service, "get_database", return_value=fake_db),
+        patch.object(wiki_service, "current_runtime_scope_partition", return_value=partition),
+    ):
         saved = await wiki_service.upsert_wiki_page(owner_user_id, "parking.md", "legacy marker")
 
-    assert wiki_service.active_wiki_scope_partition() is None
-    assert saved.scope_partition_key is None
-    assert await fake_db.get_wiki_page(owner_user_id, "parking.md") == saved
+    assert saved.scope_partition_key == partition
+    assert await fake_db.get_wiki_page(owner_user_id, "parking.md", scope_partition_key=partition) == saved
 
 
 async def test_unpartitioned_runtime_preserves_existing_cursor_contracts(

@@ -12,13 +12,18 @@ from dataclasses import dataclass
 import json
 import os
 import threading
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 import uuid
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer, SecurityScopes
 import jwt
 
+from app.scope_headers import (
+    IncompleteSelectedScopeHeaders,
+    InvalidSelectedScopeHeaders,
+    selected_scope_ref_from_headers,
+)
 from config import settings as config_settings
 from config.settings import AUTH0_CLAIM_KEY, AUTH0_CLAIM_NAMESPACE, local_development_features_enabled, settings
 from framework.budget import BudgetContext, tenant_budget_context
@@ -54,9 +59,6 @@ AUTH_SERVICE_USER_EXCHANGE_TOKEN_USE = "user_exchange"
 security = HTTPBearer(auto_error=False)
 SNC_TENANT_HEADER = "snc-tenant"
 SNC_USERID_HEADER = "snc-userid"
-AGENTFLOW_SCOPE_PROVIDER_HEADER = "x-agentflow-scope-provider"
-AGENTFLOW_SCOPE_TYPE_HEADER = "x-agentflow-scope-type"
-AGENTFLOW_SCOPE_ID_HEADER = "x-agentflow-scope-id"
 
 
 @dataclass(frozen=True)
@@ -698,6 +700,30 @@ def _extract_auth_service_claim(claims: dict, claim_name: str, *, syncly_name: s
     return _extract_namespaced_claim(claims, syncly_name or claim_name)
 
 
+class _AccountContextClaims(TypedDict):
+    account_id: str | None
+    authorized_account_id: str | None
+    parent_account_id: str | None
+    root_account_id: str | None
+    account_type: str | None
+    role: str | None
+    deployment_env: str | None
+
+
+def _extract_account_context_claims(claims: dict) -> _AccountContextClaims:
+    """Normalize signed account context across accepted user-token formats."""
+
+    return {
+        "account_id": _extract_auth_service_claim(claims, "account_id", syncly_name="tenant_id"),
+        "authorized_account_id": _extract_auth_service_claim(claims, "authorized_account_id"),
+        "parent_account_id": _extract_auth_service_claim(claims, "parent_account_id"),
+        "root_account_id": _extract_auth_service_claim(claims, "root_account_id"),
+        "account_type": _extract_auth_service_claim(claims, "account_type"),
+        "role": _extract_auth_service_claim(claims, "role"),
+        "deployment_env": _extract_auth_service_claim(claims, "deployment_env"),
+    }
+
+
 def _auth_service_token_use(claims: dict) -> str:
     return str(claims.get("token_use") or "").strip().lower()
 
@@ -1034,13 +1060,7 @@ async def _build_auth_service_principal(
             auth0_client_id=client_id,
             token_scopes=tuple(_extract_token_scopes(claims)),
             token_use=token_use,
-            account_id=_extract_auth_service_claim(claims, "account_id", syncly_name="tenant_id"),
-            authorized_account_id=_extract_auth_service_claim(claims, "authorized_account_id"),
-            parent_account_id=_extract_auth_service_claim(claims, "parent_account_id"),
-            root_account_id=_extract_auth_service_claim(claims, "root_account_id"),
-            account_type=_extract_auth_service_claim(claims, "account_type"),
-            role=_extract_auth_service_claim(claims, "role"),
-            deployment_env=_extract_auth_service_claim(claims, "deployment_env"),
+            **_extract_account_context_claims(claims),
             runtime_budget_context=tenant_budget_context(tenant_name),
             token_claims=dict(claims),
             raw_token=raw_token if principal_type == "user" else None,
@@ -1285,22 +1305,14 @@ def _optional_header_value(request: Request | None, header_name: str) -> str | N
 
 
 def selected_scope_from_headers(request: Request) -> Any | None:
-    provider = _optional_header_value(request, AGENTFLOW_SCOPE_PROVIDER_HEADER)
-    scope_type = _optional_header_value(request, AGENTFLOW_SCOPE_TYPE_HEADER)
-    scope_id = _optional_header_value(request, AGENTFLOW_SCOPE_ID_HEADER)
-    if provider is None and scope_type is None and scope_id is None:
-        return None
-    if provider is None or scope_type is None or scope_id is None:
+    try:
+        return selected_scope_ref_from_headers(request)
+    except IncompleteSelectedScopeHeaders as exc:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Tenant-scoped requests require complete selected scope headers.",
-        )
-
-    from framework.plugins.contracts import ScopeRef
-
-    try:
-        return ScopeRef(provider=provider, scope_type=scope_type, scope_id=scope_id)
-    except ValueError as exc:
+        ) from exc
+    except InvalidSelectedScopeHeaders as exc:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Selected scope headers are invalid.",
@@ -1536,6 +1548,7 @@ async def _build_user_principal(
             tenant_name=tenant_name,
             name=name,
             token_scopes=verified_principal.scopes if verified_principal else tuple(_extract_token_scopes(user_info)),
+            **_extract_account_context_claims(user_info),
             token_claims=dict(claims),
             raw_token=raw_token,
             admin_tenant_name=admin_tenant_name,

@@ -19,6 +19,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import text
 
+from config import settings
 from framework.database.connection import get_async_session
 from framework.utils.async_tasks import await_cancellation_safe
 
@@ -147,8 +148,8 @@ _CLAIMABLE_WORK = (
 
 
 def scoped_maintenance_enabled() -> bool:
-    """Keep scoped conversations out until every Memory and Wiki consumer is ready."""
-    return False
+    """Admit scoped work only after operators activate session-atomic partitioning."""
+    return settings.RUNTIME_SCOPE_PARTITIONING_ENABLED
 
 
 def _claimable_params() -> dict[str, Any]:

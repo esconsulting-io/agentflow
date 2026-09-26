@@ -21,6 +21,14 @@ from framework.memory.maintenance_progress import PendingMaintenance, select_pen
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
+def test_scoped_maintenance_follows_the_session_atomic_activation(monkeypatch):
+    monkeypatch.setattr(maintenance_progress.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", False)
+    assert maintenance_progress.scoped_maintenance_enabled() is False
+
+    monkeypatch.setattr(maintenance_progress.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
+    assert maintenance_progress.scoped_maintenance_enabled() is True
+
+
 class _Result:
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self._rows = rows

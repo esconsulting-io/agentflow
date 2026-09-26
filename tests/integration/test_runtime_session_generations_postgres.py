@@ -107,6 +107,20 @@ async def test_rotation_atomically_invalidates_the_previous_snapshot() -> None:
                 expected_provider=snapshot_identity["provider"],
             )
         assert loaded.context_document == context
+        async with sessions() as session:
+            with pytest.raises(RuntimeSessionReplayError, match="stale or unavailable"):
+                await load_runtime_snapshot_in_session(
+                    session,
+                    snapshot_id=first.snapshot_id,
+                    principal_key=principal_key,
+                    session_family=family,
+                    generation=first.generation,
+                    context_digest=first.context_digest,
+                    tenant_name=snapshot_identity["tenant_name"],
+                    principal_id=snapshot_identity["principal_id"],
+                    principal_type=snapshot_identity["principal_type"],
+                    expected_provider="different-provider",
+                )
 
         async with sessions() as session, session.begin():
             second = await issue_runtime_snapshot_in_session(

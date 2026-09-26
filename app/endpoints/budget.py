@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
-import json
 from typing import Literal, TypedDict
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -25,9 +24,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.endpoints.decimal_response import DecimalCompatibilityResponse, ExactDecimal, LegacyDecimal
 from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.endpoints.scope_tenant_authorization import require_scope_tenant_mapping
+from app.endpoints.scope_selection import principal_with_verified_scope, resolve_admin_scope_selection
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from config import settings as config_settings
 from config.settings import LLM_BUDGET_PER_USER
 from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.effective_policy import resolve_effective_budget_policy
@@ -56,18 +54,13 @@ from framework.plugins.contracts import (
     ScopeOption,
     ScopePath,
     ScopeRef,
-    ValidatedScopePathResolver,
 )
 from framework.plugins.principal_adapter import to_plugin_auth_principal
-from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
+from framework.plugins.registry import PluginProviderNotFoundError
 from framework.services.user_budget_service import list_user_monthly_budgets, set_user_monthly_budget
 
 router = APIRouter(prefix="/admin/budget", tags=["admin-budget"])
 _BUDGET_CENT = Decimal("0.01")
-_SCOPE_PROVIDER_HEADER = "x-agentflow-scope-provider"
-_SCOPE_TYPE_HEADER = "x-agentflow-scope-type"
-_SCOPE_ID_HEADER = "x-agentflow-scope-id"
-_SCOPE_PATH_HEADER = "x-agentflow-scope-path"
 
 
 class BudgetMutationMetadata(TypedDict):
@@ -85,121 +78,18 @@ def budget_mutation_metadata(
     return {"request_id": request_id if isinstance(request_id, str) and request_id else None, "reason": reason.strip()}
 
 
-def _scope_path_snapshot(scope_path: ScopePath) -> tuple[dict[str, object], ...]:
-    return tuple(
-        {
-            "provider": segment.ref.provider,
-            "scopeType": segment.ref.scope_type,
-            "scopeId": segment.ref.scope_id,
-            "displayName": segment.display_name,
-            "description": segment.description,
-            "parent": (
-                {
-                    "provider": segment.parent_ref.provider,
-                    "scopeType": segment.parent_ref.scope_type,
-                    "scopeId": segment.parent_ref.scope_id,
-                }
-                if segment.parent_ref is not None
-                else None
-            ),
-            "metadata": dict(segment.metadata),
-        }
-        for segment in scope_path.segments
-    )
-
-
-def _asserted_scope_path(request: Request, *, provider_id: str) -> list[ScopeRef]:
-    """Parse the admin-asserted canonical scope path header, if present.
-
-    The header is advisory: it says which ancestry the caller believes it is
-    acting under. It is never trusted directly - the provider directory
-    validates it before any budget state is read or written.
-    """
-
-    raw = request.headers.get(_SCOPE_PATH_HEADER)
-    if not raw or not raw.strip():
-        return []
-    try:
-        decoded = json.loads(raw)
-    except ValueError as exc:
-        raise ValueError("budget scope path header is not valid JSON") from exc
-    if not isinstance(decoded, list) or not decoded:
-        raise ValueError("budget scope path header must be a non-empty array")
-    refs: list[ScopeRef] = []
-    for entry in decoded:
-        if not isinstance(entry, dict):
-            raise ValueError("budget scope path segments must be objects")
-        scope_type = str(entry.get("scopeType") or entry.get("scope_type") or "").strip()
-        scope_id = str(entry.get("scopeId") or entry.get("scope_id") or "").strip()
-        segment_provider = str(entry.get("provider") or entry.get("provider_id") or provider_id).strip()
-        if not scope_type or not scope_id:
-            raise ValueError("budget scope path segments require scopeType and scopeId")
-        if segment_provider != provider_id:
-            raise ValueError("budget scope path segments must use the selected provider")
-        refs.append(ScopeRef(provider=provider_id, scope_type=scope_type, scope_id=scope_id))
-    return refs
-
-
 async def _resolve_scoped_budget_principal(
     request: Request,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> AuthenticatedPrincipal:
     """Bind admin budget reads and writes to the selected canonical scope."""
 
-    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
-    provider_id = request.headers.get(_SCOPE_PROVIDER_HEADER)
-    scope_type = request.headers.get(_SCOPE_TYPE_HEADER)
-    scope_id = request.headers.get(_SCOPE_ID_HEADER)
-    provided = (provider_id, scope_type, scope_id)
-    if all(value is None for value in provided):
+    selection = await resolve_admin_scope_selection(request, current_user)
+    if selection is None:
         return current_user
-    if any(value is None or not value.strip() for value in provided):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Budget scope headers must identify one complete selected scope.",
-        )
-
-    provider_id = provider_id.strip()
-    configured_provider = config_settings.AGENTFLOW_SCOPE_RESOLVER_PROVIDER.strip()
-    if provider_id != configured_provider:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Budget scope provider is not configured for this tenant.",
-        )
-
-    scope = ScopeRef(
-        provider=provider_id,
-        scope_type=scope_type.strip(),
-        scope_id=scope_id.strip(),
-    )
+    provider_id, scope_path = selection
     plugin_principal = to_plugin_auth_principal(current_user)
     try:
-        resolver = plugin_registry.get_scope_resolver(provider_id)
-        asserted_path = _asserted_scope_path(request, provider_id=provider_id)
-        if asserted_path and isinstance(resolver, ValidatedScopePathResolver):
-            # An admin selecting a scope carries no Bridge-asserted ancestry, so
-            # validate the ancestry it asserts against the provider directory
-            # rather than requiring the principal to already know it.
-            if asserted_path[-1] != scope:
-                raise ValueError("asserted budget scope path does not end at the requested leaf")
-            scope_path = await resolver.resolve_validated_scope_path(
-                principal=plugin_principal,
-                path=tuple(asserted_path),
-            )
-        else:
-            scope_path = await resolver.resolve_scope_path(principal=plugin_principal, scope=scope)
-            if scope_path is None:
-                raise ValueError("selected budget scope did not resolve")
-            if isinstance(resolver, ValidatedScopePathResolver):
-                scope_path = await resolver.resolve_validated_scope_path(
-                    principal=plugin_principal,
-                    path=tuple(segment.ref for segment in scope_path.segments),
-                )
-        if scope_path.leaf != scope:
-            raise ValueError("selected budget scope did not resolve to the requested leaf")
-        await require_scope_tenant_mapping(
-            principal=plugin_principal, path=tuple(segment.ref for segment in scope_path.segments)
-        )
         budget_context = await resolve_budget_context(
             principal=plugin_principal,
             tenant_name=current_user.tenant_name,
@@ -216,13 +106,11 @@ async def _resolve_scoped_budget_principal(
             detail="Budget scope is invalid or no longer authorized.",
         ) from exc
 
-    return current_user.model_copy(
-        update={
-            "runtime_budget_context": budget_context,
-            "runtime_provider": provider_id,
-            "runtime_scope_path": _scope_path_snapshot(scope_path),
-        }
-    )
+    return principal_with_verified_scope(
+        current_user,
+        provider_id=provider_id,
+        scope_path=scope_path,
+    ).model_copy(update={"runtime_budget_context": budget_context})
 
 
 class BudgetResponse(DecimalCompatibilityResponse):
