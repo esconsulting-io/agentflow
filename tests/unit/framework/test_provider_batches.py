@@ -1217,11 +1217,6 @@ async def test_production_provider_batch_rejects_tenantless_dispatch_before_clai
 ) -> None:
     from framework.llm import litellm_service
 
-    monkeypatch.setattr(
-        litellm_service.config_settings,
-        "AGENTFLOW_CONTROL_DATABASE_URL",
-        "postgresql+asyncpg://control/agentflow",
-    )
     mark_processing = AsyncMock()
     monkeypatch.setattr(processor, "mark_processing", mark_processing)
     submit = AsyncMock()

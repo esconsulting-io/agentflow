@@ -4,7 +4,7 @@
 Operator/CI tool only. Provider availability never depends on this check: the
 reviewed rate cards are code-owned literals, and this script exists to fail the
 nightly contract job when a vendor changes a published price so an operator can
-re-review the card through ``scripts/import_provider_rate_card.py``.
+submit a reviewed code-catalog update.
 """
 
 from __future__ import annotations

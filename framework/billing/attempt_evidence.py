@@ -149,7 +149,7 @@ async def transition_attempt_in_session(
             # billing identity remains available on the immutable attempt.
             if phase == "rejected" and field != "provider" and getattr(event, field) is None:
                 continue
-            if getattr(event, field) != dispatch[field]:
+            if getattr(event, field) != dispatch.get(field):
                 raise ValueError(f"Attempt outcome differs from captured {field}")
         if phase == "settled" and (
             event.execution_charge is None or event.execution_charge.source == "estimated_ceiling"

@@ -84,6 +84,7 @@ if ARGV[1] == 'reserve' then
     return {'existing'}
   end
   local over=settled > cap or reserved > cap-settled or amount > cap-settled-reserved
+    or (amount == 0 and cap-settled-reserved <= 0)
   if over and ARGV[8] ~= 'observe' then return {'denied','user_capacity'} end
   if amount > MAX-settled-reserved then return {'unavailable','user_overflow'} end
   redis.call('HSET',KEYS[3],ARGV[3],cjson.encode({ARGV[2],ARGV[4],ARGV[5],'0','0'}))

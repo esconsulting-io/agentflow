@@ -3797,6 +3797,7 @@ async def test_chat_kb_search_applies_retrieval_options_to_assigned_kbs(monkeypa
                         "source_file": "allowed.txt",
                         "chunk_index": 0,
                         "content": "Allowed KB context",
+                        "metadata": {"file_name": "allowed.txt"},
                     },
                 }
             ],

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
@@ -89,6 +90,7 @@ def universal_attachments_harness(monkeypatch):
         state["ingest_calls"].append(
             {
                 "file_path": file_path,
+                "file_size": Path(file_path).stat().st_size,
                 "original_filename": original_filename,
                 "agent_id": agent_id,
                 "conversation_id": conversation_id,
@@ -242,10 +244,35 @@ async def test_attachment_policy_publishes_the_shared_limits(api_client: AsyncCl
 
     assert response.status_code == 200
     assert response.json() == {
-        "max_file_size_bytes": 25 * 1024 * 1024,
+        "max_file_size_bytes": 100 * 1024 * 1024,
         "max_file_count": 25,
         "max_context_tokens_per_file": 50_000,
     }
+
+
+@pytest.mark.parametrize("extra_byte", [0, 1])
+async def test_upload_enforces_advertised_limit_through_multipart_middleware(
+    api_client: AsyncClient, universal_attachments_harness, tmp_path, extra_byte: int
+):
+    policy = (await api_client.get("/api/v1/attachments/policy")).json()
+    file_size = policy["max_file_size_bytes"] + extra_byte
+    source = tmp_path / "boundary.txt"
+    with source.open("wb") as handle:
+        handle.truncate(file_size)
+    with source.open("rb") as handle:
+        response = await api_client.post("/api/v1/attachments", files={"file": (source.name, handle, "text/plain")})
+
+    if extra_byte:
+        assert response.status_code == 400
+        assert response.json()["detail"] == "File too large: 100.0MB (max: 100MB)"
+        assert universal_attachments_harness["ingest_calls"] == []
+    else:
+        assert response.status_code == 200
+        assert response.json()["file_id"] == "universal-file-1"
+        calls = universal_attachments_harness["ingest_calls"]
+        assert len(calls) == 1
+        assert calls[0]["file_size"] == 104_857_600
+        assert not Path(calls[0]["file_path"]).exists()
 
 
 async def test_upload_universal_attachment_returns_processing_state(

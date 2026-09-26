@@ -142,6 +142,7 @@ class IntegrationResponse(BaseModel):
 
     id: str
     kind: Literal["first_party", "custom_api"] = "first_party"
+    slug: str | None = None
     display_name: str
     category: str
     description: str
@@ -162,6 +163,9 @@ class IntegrationResponse(BaseModel):
     last_test_error: str | None = None
     base_url: str | None = None
     auth_header_name: str | None = None
+    auth_query_param: str | None = None
+    test_method: Literal["GET", "HEAD"] = "GET"
+    test_path: str | None = None
     operation_count: int = 0
     revision: int | None = None
 
@@ -224,8 +228,11 @@ class CustomApiIntegrationCreateRequest(BaseModel):
     display_name: str
     description: str
     base_url: str
-    auth_type: Literal["api_key", "none"]
+    auth_type: Literal["api_key", "bearer", "api_key_query", "none"]
     auth_header_name: str | None = None
+    auth_query_param: str | None = None
+    test_method: Literal["GET", "HEAD"] = "GET"
+    test_path: str | None = None
     api_key: str | None = None
     operations: list[CustomApiOperationRequest] = Field(default_factory=list, max_length=100)
     agent_ids: list[str] = Field(default_factory=list, max_length=100)
@@ -474,7 +481,7 @@ def _custom_integration_response(record: CustomApiIntegrationRecord) -> Integrat
         placeholder=None,
         help=f"Sent in the {record.auth_header_name} header." if record.auth_header_name else None,
     )
-    fields = [field] if record.auth_type == "api_key" else []
+    fields = [field] if record.auth_type != "none" else []
     field_status = (
         [
             IntegrationFieldStatusResponse(
@@ -511,6 +518,10 @@ def _custom_integration_response(record: CustomApiIntegrationRecord) -> Integrat
         status=record.status,
         last_tested_at=record.last_tested_at,
         last_test_error=record.last_test_error,
+        slug=record.slug,
+        auth_query_param=record.auth_query_param,
+        test_method=record.test_method,
+        test_path=record.test_path,
         base_url=record.base_url,
         auth_header_name=record.auth_header_name,
         operation_count=len(
@@ -721,6 +732,9 @@ async def create_custom_api_integration(
             description=payload.description,
             base_url=payload.base_url,
             auth_type=payload.auth_type,
+            auth_query_param=payload.auth_query_param,
+            test_method=payload.test_method,
+            test_path=payload.test_path,
             auth_header_name=payload.auth_header_name,
             api_key=payload.api_key,
             operations=[operation.to_service_dict() for operation in payload.operations],
@@ -886,7 +900,16 @@ async def test_integration(
         custom = await get_custom_api_integration_service().get_integration(current_user.tenant_name, integration_id)
         if custom is None:
             raise HTTPException(status_code=404, detail=f"Unknown integration id {integration_id!r}.")
-        raise HTTPException(status_code=400, detail="Custom API operations are tested by running an assigned tool.")
+        from framework.integrations.custom_api_connection import test_custom_api_connection
+
+        ok, error = await test_custom_api_connection(current_user.tenant_name, integration_id)
+        await get_tenant_external_api_key_service().set_integration_probe_result(
+            tenant_id=current_user.tenant_name,
+            integration_id=f"custom_api:{custom.id}",
+            status=INTEGRATION_STATUS_CONNECTED if ok else INTEGRATION_STATUS_ERROR,
+            last_test_error=error,
+        )
+        return IntegrationTestResponse(ok=ok, error=error)
     spec = _require_known_integration(integration_id)
     tenant_id = current_user.tenant_name
     if _uses_native_provisioning(spec):

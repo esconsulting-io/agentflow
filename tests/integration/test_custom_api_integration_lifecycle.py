@@ -54,6 +54,8 @@ async def test_custom_api_lifecycle_reconciles_authoritative_agent_assignments(
             display_name="Orders API",
             description="Read order data.",
             base_url="https://api.example.com/v1",
+            test_method="HEAD",
+            test_path="/health",
             auth_type="none",
             auth_header_name=None,
             api_key=None,
@@ -73,6 +75,12 @@ async def test_custom_api_lifecycle_reconciles_authoritative_agent_assignments(
         )
         integration_id = created.id
         tool_name = f"api_{slug}_get_order"
+        assert created.test_method == "HEAD"
+        assert created.test_path == "/health"
+        by_name = await service.get_runtime_definition("custom-api-test", slug)
+        by_id = await service.get_runtime_definition("custom-api-test", integration_id)
+        assert by_name == by_id
+        assert by_name is not None and by_name.id == integration_id
         assert created.revision == 1
         assert created.tool_bindings == ((tool_name, agent_a), (tool_name, agent_b))
 
@@ -273,5 +281,167 @@ async def test_custom_api_visible_replacement_preserves_hidden_operation_and_blo
                     text("DELETE FROM custom_api_integrations WHERE id = :integration_id"),
                     {"integration_id": UUID(integration_id)},
                 )
+            await session.commit()
+        await database.close()
+
+
+@pytest.mark.parametrize(
+    "auth_type,header,query",
+    [("api_key", "X-Key", None), ("bearer", None, None), ("api_key_query", None, "access_key")],
+)
+async def test_custom_api_auth_and_probe_metadata_round_trip(monkeypatch, auth_type, header, query):
+    from framework.services import tenant_external_api_key_service as credentials
+    from framework.utils.encryption import EncryptionService
+
+    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    await database.initialize()
+
+    async def local_database():
+        return database
+
+    monkeypatch.setattr(custom_api_service, "get_database", local_database)
+    monkeypatch.setattr(credentials, "get_database", local_database)
+    monkeypatch.setenv("ENCRYPTION_KEY", "ab" * 32)
+    keys = credentials.TenantExternalApiKeyService()
+    keys._encryption = EncryptionService()
+    monkeypatch.setattr(custom_api_service, "get_tenant_external_api_key_service", lambda: keys)
+    service = custom_api_service.CustomApiIntegrationService()
+    slug = "auth_" + uuid4().hex
+    integration_id = None
+    try:
+        created = await service.create_integration(
+            tenant_id="probe-test",
+            slug=slug,
+            display_name="Probe API",
+            description="Probe API",
+            base_url="https://api.example.com",
+            auth_type=auth_type,
+            auth_header_name=header,
+            auth_query_param=query,
+            api_key="dummy-encrypted-key",
+            test_method="HEAD",
+            test_path="/me",
+            operations=[],
+            agent_ids=[],
+            user_id="test-user",
+        )
+        integration_id = created.id
+        assert created.configured
+        assert created.test_path == "/me" and created.test_method == "HEAD"
+        assert created.auth_query_param == query
+        definition = await service.get_runtime_definition("probe-test", slug)
+        assert definition is not None and definition.id == created.id
+        assert definition.auth_header_name == ("Authorization" if auth_type == "bearer" else header)
+        assert (
+            await keys.resolve_stored_credential(
+                tenant_id="probe-test", integration_id=f"custom_api:{created.id}", field_id="api_key"
+            )
+            == "dummy-encrypted-key"
+        )
+        assert await keys.set_integration_probe_result(
+            tenant_id="probe-test",
+            integration_id=f"custom_api:{created.id}",
+            status="connected",
+            last_test_error=None,
+        )
+        async with database.async_session_factory() as session:
+            probe = (
+                await session.execute(
+                    text(
+                        "SELECT status, last_tested_at, last_test_error FROM tenant_integrations "
+                        "WHERE integration_id = :id"
+                    ),
+                    {"id": f"custom_api:{created.id}"},
+                )
+            ).one()
+            assert probe.status == "connected"
+            assert probe.last_tested_at is not None
+            assert probe.last_test_error is None
+            ciphertext = (
+                await session.execute(
+                    text(
+                        "SELECT encrypted_credentials->>'api_key' FROM tenant_integrations WHERE integration_id = :id"
+                    ),
+                    {"id": f"custom_api:{created.id}"},
+                )
+            ).scalar_one()
+            assert "dummy-encrypted-key" not in ciphertext
+    finally:
+        if integration_id:
+            await service.delete_integration(tenant_id="probe-test", integration_id=integration_id, user_id="test-user")
+        await database.close()
+
+
+async def test_tool_save_rejects_missing_and_unconfigured_integration_references(monkeypatch):
+    """A bad reference cannot create a tool or replace a previously valid one."""
+    from framework.integrations import custom_api_references
+    from framework.services import tool_service
+
+    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    await database.initialize()
+
+    async def local_database():
+        return database
+
+    monkeypatch.setattr(custom_api_service, "get_database", local_database)
+    monkeypatch.setattr(custom_api_references, "get_database", local_database)
+    monkeypatch.setattr(tool_service, "get_database", local_database)
+    suffix = uuid4().hex
+    slug = "reference_" + suffix
+    name = "reference_tool_" + suffix
+    service = custom_api_service.CustomApiIntegrationService()
+    created = await service.create_integration(
+        tenant_id="reference-test",
+        slug=slug,
+        display_name="Reference test",
+        description="Test",
+        base_url="https://api.example.com",
+        auth_type="none",
+        auth_header_name=None,
+        api_key=None,
+        operations=[],
+        agent_ids=[],
+        user_id="test-user",
+    )
+    try:
+        kwargs = {
+            "user_id": "test-user",
+            "name": name,
+            "description": "Test reference",
+            "function_code": f"export function {name}() {{ return {{ok:true}}; }}",
+            "export_name": name,
+        }
+        with pytest.raises(ValueError, match="does not exist in this tenant"):
+            await tool_service.ToolService.create_tool(
+                **kwargs, integration_dependencies=[{"integration_id": "missing_" + suffix, "mode": "required"}]
+            )
+        assert await tool_service.ToolService.get_tool_by_name(name) is None
+        tool = await tool_service.ToolService.create_tool(
+            **kwargs, integration_dependencies=[{"integration_id": slug, "mode": "required"}]
+        )
+        with pytest.raises(ValueError, match="does not exist in this tenant"):
+            await tool_service.ToolService.update_tool(
+                tool.id,
+                configuration_patch={
+                    "integration_dependencies": [{"integration_id": "missing_" + suffix, "mode": "required"}]
+                },
+            )
+        unchanged = await tool_service.ToolService.get_tool(tool.id)
+        assert unchanged.configuration["integration_dependencies"] == [{"integration_id": slug, "mode": "required"}]
+        async with database.async_session_factory() as session:
+            await session.execute(
+                text(
+                    "UPDATE custom_api_integrations SET auth_type='bearer', "
+                    "auth_header_name='Authorization' WHERE id=:id"
+                ),
+                {"id": UUID(created.id)},
+            )
+            await session.commit()
+        with pytest.raises(ValueError, match="not configured"):
+            await tool_service.ToolService.update_tool(tool.id, description="Changed")
+    finally:
+        async with database.async_session_factory() as session:
+            await session.execute(text("DELETE FROM tools WHERE name=:name"), {"name": name})
+            await session.execute(text("DELETE FROM custom_api_integrations WHERE id=:id"), {"id": UUID(created.id)})
             await session.commit()
         await database.close()

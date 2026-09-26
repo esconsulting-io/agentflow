@@ -259,6 +259,16 @@ def get_all_buffered_tags() -> set[str]:
     )
 
 
+def get_all_unbuffered_tags() -> set[str]:
+    """Return core and extension UI tags that stream through unbuffered."""
+    from framework.extensions.contributions import extension_contribution_registry
+
+    unbuffered = set(UNBUFFERED_UI_COMPONENT_TAGS)
+    for contribution in extension_contribution_registry.streaming_tags():
+        unbuffered.update(contribution.unbuffered_tags)
+    return unbuffered
+
+
 def _extract_inner_content_from_artifact_xml(
     artifact_type: str,
     xml_content: str,
