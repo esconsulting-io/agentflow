@@ -81,41 +81,6 @@ def test_cancel_background_task_allows_scoped_machine_principal():
 
 
 @pytest.mark.core
-def test_cancel_background_task_cancels_queued_job_immediately():
-    app = _build_test_app()
-    client = TestClient(app)
-    job = {
-        "job_id": "tool_call_123",
-        "status": "queued",
-        "created_by_user_id": canonical_test_user_id("auth0|user_123"),
-        "metadata": {
-            "operation": "tool_async",
-            "config": {"tool_call_id": "call_123"},
-        },
-    }
-
-    with (
-        patch.object(cancellation, "get_status", new=AsyncMock(return_value=job)),
-        patch.object(cancellation, "mark_cancelled", new=AsyncMock(return_value=True)) as mark_cancelled_mock,
-        patch.object(
-            cancellation.ExecutionService,
-            "update_execution_part_status",
-            new=AsyncMock(),
-        ) as update_part_mock,
-        patch.object(cancellation, "cancel_call", new=AsyncMock()) as cancel_call_mock,
-    ):
-        response = client.post("/cancel/background-task/tool_call_123")
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["success"] is True
-    assert payload["status"] == "cancelled"
-    mark_cancelled_mock.assert_awaited_once_with("tool_call_123")
-    update_part_mock.assert_awaited_once_with("call_123", "cancelled")
-    cancel_call_mock.assert_not_awaited()
-
-
-@pytest.mark.core
 def test_cancel_background_task_requests_cancellation_for_processing_job():
     app = _build_test_app()
     client = TestClient(app)

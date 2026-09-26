@@ -94,6 +94,7 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
     TERMINAL_OUTCOME_INCOMPLETE,
     TERMINAL_OUTCOME_USER_STOPPED,
+    build_execution_part_id,
     execution_status_for_terminal_outcome,
     request_part_type_for_kind,
     response_part_type_for_kind,
@@ -137,6 +138,15 @@ _DELEGATED_MEMORY_RECALL_TIMEOUT_SEC = 5.0
 
 MAX_SUB_AGENT_DEPTH = 4
 MAX_FAILED_TOOL_CALL_RESULTS = 1000
+
+
+class ToolExecutionPersistenceError(RuntimeError):
+    """Raised when a tool call's execution rows could not be recorded, so the turn fails instead of losing them."""
+
+    def __init__(self, tool_call_id: str, operation: str) -> None:
+        self.tool_call_id = tool_call_id
+        self.operation = operation
+        super().__init__(f"Tool call {tool_call_id!r} was not durably recorded ({operation}).")
 
 
 class SubAgentSetupPersistenceError(RuntimeError):
@@ -492,6 +502,8 @@ class _ToolCallBatch:
     turn_reasoning_provenance: dict[str, str] | None = None
     assistant_tool_turn_index: int = 0
     trace_parent_call_id: str | None = None
+    # The first execution-row write that failed in this batch. The batch raises it once every task has settled.
+    persistence_error: ToolExecutionPersistenceError | None = None
 
 
 async def _cache_tool_result(
@@ -2123,6 +2135,10 @@ class ToolExecutor:
         # so keep that serial seam out of the untraced runtime bucket.
         if dispatch_finalize_end is not None:
             yield dispatch_finalize_end
+        # A tool call whose rows were not recorded would vanish from the timeline, the trace, and every later
+        # history rebuild while its result still reached the model, so the turn fails instead of answering.
+        if batch.persistence_error is not None:
+            raise batch.persistence_error
 
         # Rebuild the tool-result history before the memory manager compacts it.
         # This is serial work after the concurrent tools complete, so it must not
@@ -3104,6 +3120,13 @@ class ToolExecutor:
             terminal_error_emitted = True
             await batch.event_queue.put(event)
 
+        def _record_batch_persistence_error(operation: str, exc: BaseException) -> ToolExecutionPersistenceError:
+            error = ToolExecutionPersistenceError(tool_call_id or context.call_id, operation)
+            error.__cause__ = exc
+            if batch.persistence_error is None:
+                batch.persistence_error = error
+            return error
+
         async def _await_sub_agent_setup(*, raise_on_error: bool = False) -> None:
             nonlocal execution_part_started, _start_part_coro, sub_agent_setup_task
             if sub_agent_setup_task is None:
@@ -3120,6 +3143,8 @@ class ToolExecutor:
             finally:
                 sub_agent_setup_task = None
                 _start_part_coro = None
+            if setup_errors:
+                _record_batch_persistence_error(setup_errors[0][0], setup_errors[0][1])
             if setup_errors and raise_on_error:
                 raise SubAgentSetupPersistenceError([operation for operation, _error in setup_errors]) from (
                     setup_errors[0][1]
@@ -3162,15 +3187,18 @@ class ToolExecutor:
                     return terminal_event
             return None
 
-        async def _await_tool_start() -> None:
+        async def _await_tool_start(*, raise_on_error: bool = False) -> None:
             nonlocal execution_part_started, _start_part_coro
             if _start_part_coro is None:
                 return
             try:
                 await _start_part_coro
                 execution_part_started = True
-            except Exception as e:  # noqa: BLE001 — surfaced through the caller's error path when requested
+            except Exception as e:  # noqa: BLE001 — raised here or by the batch once every task settles
                 _record_context_error(context, "ExecutionService.start_execution_part", e)
+                error = _record_batch_persistence_error("ExecutionService.start_execution_part", e)
+                if raise_on_error:
+                    raise error from e
             finally:
                 _start_part_coro = None
 
@@ -3382,9 +3410,9 @@ class ToolExecutor:
                         label="Start execution part",
                         input_data={"tool_name": tool_name, "tool_call_id": tool_call_id},
                     ):
-                        await _await_tool_start()
+                        await _await_tool_start(raise_on_error=True)
                 else:
-                    await _await_tool_start()
+                    await _await_tool_start(raise_on_error=True)
 
             sub_agent_approval_terminal_event = None
             if tool_blocking and is_sub_agent:
@@ -3730,7 +3758,7 @@ class ToolExecutor:
                                 await enqueue_outbox(
                                     HANDLER_COMPLETE_EXECUTION_PART,
                                     {
-                                        "part_id": tool_call_id,
+                                        "part_id": build_execution_part_id(context.conversation_id, tool_call_id),
                                         "output_data": dispatch_outcome.persistence_output_data,
                                         "error_info": dispatch_outcome.persistence_error_info,
                                         "status": dispatch_outcome.persistence_status,
@@ -3748,10 +3776,11 @@ class ToolExecutor:
                         # enqueue_outbox does a synchronous INSERT; letting a
                         # SQLAlchemy/asyncpg error escape would skip tool-task
                         # completion and wedge execute() until its outer timeout.
-                        # Record and continue, but do not let the LLM consume a
-                        # result that cannot be replayed.
+                        # Settle this task, then the batch raises the failure once
+                        # every sibling has settled.
                         finalize_error = e
                         _record_context_error(context, "ExecutionService.complete_execution_part", e)
+                        _record_batch_persistence_error("ExecutionService.complete_execution_part", e)
                         if tool_call_id:
                             original_tool_result_data = dispatch_outcome.to_batch_tool_result(
                                 tool_name=tool_name,

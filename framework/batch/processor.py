@@ -141,6 +141,7 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_BLOCKED,
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
     TERMINAL_OUTCOME_USER_STOPPED,
+    build_execution_part_id,
     terminal_outcome_from_metadata,
 )
 from framework.services.execution_guard import execution_guard, execution_start_guard
@@ -3583,6 +3584,7 @@ async def _finalize_background_job(
                 )
         return
 
+    request_part_id = build_execution_part_id(conversation_id, tool_call_id)
     display_label = None
     try:
         db = await get_database()
@@ -3598,8 +3600,7 @@ async def _finalize_background_job(
         )
         return
     try:
-        parts = await db.get_parts_by_call_id(tool_call_id)
-        request_part = next((p for p in parts if p.id == tool_call_id), None)
+        request_part = await db.get_conversation_part(request_part_id)
         if request_part:
             display_metadata = request_part.display_metadata or {}
             display_label = display_metadata.get("label") or display_metadata.get("display_name")
@@ -3637,7 +3638,7 @@ async def _finalize_background_job(
                     await session.rollback()
                 else:
                     completed_part = await ExecutionService.complete_execution_part(
-                        part_id=tool_call_id,
+                        part_id=request_part_id,
                         output_data=output_data,
                         error_info=output_data if terminal_status == "failed" else None,
                         status=terminal_status,
@@ -3756,7 +3757,10 @@ async def _execute_background_job(
         # runner, so this is when the work begins. The request row's
         # ``started_at`` is still queue-entry time from dispatch; leaving it
         # there makes ``duration_ms`` the queue wait plus the work.
-        await ExecutionService.begin_queued_execution_part(tool_call_id, started_at=utc_now_naive())
+        if conversation_id:
+            await ExecutionService.begin_queued_execution_part(
+                build_execution_part_id(conversation_id, tool_call_id), started_at=utc_now_naive()
+            )
     except (ValueError, TypeError, RuntimeError) as e:
         logger.warning(f"Failed to mark {role} job as running (tool_call_id={tool_call_id}): {e}")
     heartbeat_task = _start_processing_lease_heartbeat(ownership=ownership, role=role, stop_event=heartbeat_stop)

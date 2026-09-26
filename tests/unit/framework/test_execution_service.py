@@ -21,6 +21,7 @@ from framework.database.base import (
 )
 from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionMetrics
+from framework.services.execution_contract import build_execution_part_id
 from framework.services.execution_service import ExecutionService
 
 pytestmark = pytest.mark.unit
@@ -243,7 +244,8 @@ async def test_start_execution_part_persists_request_row(mock_db):
 
     mock_db.create_conversation_part.assert_awaited_once()
     part: ConversationPartData = mock_db.create_conversation_part.call_args.args[0]
-    assert part.id == "call_1"
+    assert part.id == build_execution_part_id("conv_1", "call_1")
+    assert part.call_id == "call_1"
     assert part.part_type == "tool_request"
     assert part.input_data == {"to": "a@b.com"}
     assert part.tool_name == "send_email"
@@ -776,13 +778,13 @@ async def test_record_trace_phase_persists_strict_request_and_response_rows(mock
     assert response_part.duration_ms == 1250
     payloads = mock_db.upsert_trace_phase_payloads.await_args.args[0]
     assert len(payloads) == 2
-    assert payloads[0].part_id == "call_1:phase:10:build_prompt"
+    assert payloads[0].part_id == build_execution_part_id("conv_1", "call_1:phase:10:build_prompt")
     assert payloads[0].payload == {"input_data": {"scope": "root"}}
     # ``agent_lab_trace_phase_payloads.created_at`` is timestamptz — the payload
     # carries an aware UTC instant so asyncpg stores the right moment.
     assert payloads[0].created_at == started_at
     assert payloads[0].created_at.tzinfo is not None
-    assert payloads[1].part_id == "call_1:phase:10:build_prompt__response"
+    assert payloads[1].part_id == f"{build_execution_part_id('conv_1', 'call_1:phase:10:build_prompt')}__response"
     assert payloads[1].payload == {"output_data": {"message_count": 4}, "error_info": None}
     assert payloads[1].created_at == completed_at
     assert payloads[1].created_at.tzinfo is not None
