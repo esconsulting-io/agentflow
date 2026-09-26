@@ -17,6 +17,7 @@ from app.endpoints.knowledge_bases.idempotency import require_idempotency_key
 from app.endpoints.knowledge_bases.processors import (
     parse_field_alphas,
     parse_json_field,
+    parse_kb_metadata_field,
     parse_multi_vector_fields,
     parse_url_patterns,
     resolve_overlap_percentage,
@@ -289,7 +290,7 @@ async def create_kb_from_url(
     validate_kb_icon_request(icon)
     validate_kb_animation_type_request(animation_type)
     tags_list = [tag.strip() for tag in tags.split(",") if tag.strip()] if tags else []
-    kb_meta = parse_json_field(kb_metadata, "kb_metadata")
+    kb_meta = parse_kb_metadata_field(kb_metadata)
     parsed_enrichment_schema = (
         parse_json_field(enrichment_schema, "enrichment_schema") if enable_llm_enrichment else None
     )

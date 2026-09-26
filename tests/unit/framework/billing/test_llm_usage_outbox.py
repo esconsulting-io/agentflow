@@ -1,3 +1,9 @@
+"""Usage-envelope validation, exact charges, and durable projections.
+
+Shared-validator matrices cover every field and every invalid-value category,
+without repeating each category for every field.
+"""
+
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
@@ -172,7 +178,7 @@ def test_execution_charge_rejects_partial_envelope() -> None:
 
 @pytest.mark.parametrize(
     "field_name",
-    ["installation_id", "billing_scope_id", "credential_version_id"],
+    ["billing_scope_id", "credential_version_id"],
 )
 def test_execution_charge_requires_complete_billing_identity(field_name: str) -> None:
     charge_fields = _charge_fields()
@@ -358,16 +364,17 @@ def test_provider_receipt_charge_rejects_rate_card_identity() -> None:
 
 
 @pytest.mark.parametrize(
-    "field_name",
+    ("field_name", "value"),
     [
-        "input_cost_usd",
-        "output_cost_usd",
-        "cached_cost_usd",
-        "cache_write_cost_usd",
-        "total_cost_usd",
+        ("input_cost_usd", float("nan")),
+        ("output_cost_usd", float("nan")),
+        ("cached_cost_usd", float("nan")),
+        ("cache_write_cost_usd", float("nan")),
+        ("total_cost_usd", float("nan")),
+        ("input_cost_usd", float("inf")),
+        ("input_cost_usd", float("-inf")),
     ],
 )
-@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
 def test_every_cost_rejects_non_finite_values(field_name: str, value: float) -> None:
     with pytest.raises(ValueError, match=field_name):
         LlmUsageOutboxPayload.decode(_payload(**{field_name: value}))
@@ -402,10 +409,18 @@ def test_every_numeric_field_rejects_bool_as_int(field_name: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "field_name",
-    ["usage_event_key", "tenant_name", "provider", "model_name", "pricing_version"],
+    ("field_name", "value"),
+    [
+        ("usage_event_key", ""),
+        ("tenant_name", ""),
+        ("provider", ""),
+        ("model_name", ""),
+        ("pricing_version", ""),
+        ("usage_event_key", "   "),
+        ("usage_event_key", " padded"),
+        ("usage_event_key", "padded "),
+    ],
 )
-@pytest.mark.parametrize("value", ["", "   ", " padded", "padded "])
 def test_required_strings_reject_blank_and_padding(field_name: str, value: str) -> None:
     with pytest.raises(ValueError, match=field_name):
         LlmUsageOutboxPayload.decode(_payload(**{field_name: value}))
@@ -562,8 +577,9 @@ class _CapturingSession:
 
 
 @pytest.mark.asyncio
-async def test_enqueue_index_and_handler_use_identical_codec_projections() -> None:
-    payload = _payload()
+async def test_enqueue_index_and_handler_use_identical_codec_projections(monkeypatch) -> None:
+    monkeypatch.setattr(outbox_handlers, "get_current_tenant", lambda: "tenant-a")
+    payload = _payload(cached_cost_usd=0, cache_write_cost_usd=0, total_cost_usd=0.003, **_charge_fields())
     usage_event = LlmUsageOutboxPayload.decode(payload)
     enqueue_session = _CapturingSession()
     handler_session = _CapturingSession()
@@ -585,6 +601,7 @@ async def test_enqueue_index_and_handler_use_identical_codec_projections() -> No
 
 @pytest.mark.asyncio
 async def test_handler_propagates_the_canonical_writer_conflict(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(outbox_handlers, "get_current_tenant", lambda: "tenant-a")
     conflict = LlmUsageEventConflict("different exact charge")
     writer = AsyncMock(side_effect=conflict)
     monkeypatch.setattr(outbox_handlers, "insert_llm_usage_event_in_session", writer)
@@ -1224,3 +1241,18 @@ def test_card_backed_estimated_ceiling_allows_only_synthetic_lines_without_rate_
                 ),
             )
         )
+
+
+def test_new_charge_needs_no_deployment_identity_and_retains_historical_identity():
+    for identity in (None, "historical-installation"):
+        raw = _payload(
+            input_cost_usd="0.001",
+            output_cost_usd="0.002",
+            cached_cost_usd="0",
+            cache_write_cost_usd="0",
+            total_cost_usd="0.003",
+            **_charge_fields(installation_id=identity),
+        )
+        event = LlmUsageOutboxPayload.decode(raw)
+        assert event.installation_id == identity
+        assert event.to_payload().get("installation_id") == identity

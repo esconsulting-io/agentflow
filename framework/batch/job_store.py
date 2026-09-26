@@ -849,6 +849,41 @@ async def mark_processing(job_id: str) -> BatchJobOwnership | None:
         return ownership
 
 
+async def fail_queued_job_if_generation(*, job_id: str, claim_generation: int, error: str) -> bool:
+    """Fail only the queued generation observed by a dispatching worker."""
+    if type(claim_generation) is not int or claim_generation < 0:
+        raise ValueError("claim_generation must be non-negative")
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                UPDATE batch_jobs
+                SET status = 'failed',
+                    processed_items = total_items,
+                    error = :error,
+                    completed_at = :now,
+                    claim_token = NULL,
+                    claim_started_at = NULL,
+                    claim_owner_id = NULL,
+                    lease_expires_at = NULL,
+                    heartbeat_at = NULL
+                WHERE id = :job_id
+                  AND status = 'queued'
+                  AND claim_generation = :claim_generation
+                """
+            ),
+            {
+                "job_id": job_id,
+                "claim_generation": claim_generation,
+                "error": error,
+                "now": datetime.now(timezone.utc),
+            },
+        )
+        await session.commit()
+        return (result.rowcount or 0) > 0
+
+
 async def fail_unfinished_job_if_stale(
     *,
     job_id: str,
@@ -1975,7 +2010,7 @@ async def get_pending_jobs(
         result = await session.execute(
             sa.text(
                 f"""
-                SELECT id, created_by_user_id, status,
+                SELECT id, created_by_user_id, status, claim_generation,
                        total_items, processed_items, created_at,
                        run_after, started_at, claim_started_at, heartbeat_at,
                        lease_expires_at, completed_at, error, metadata
@@ -2859,6 +2894,7 @@ __all__ = [
     "increment_child_message_wake_count",
     "mark_async_job_terminal_in_session",
     "mark_processing",
+    "fail_queued_job_if_generation",
     "fail_unfinished_job_if_stale",
     "mark_completed",
     "mark_failed",

@@ -12,6 +12,7 @@ from framework.context.tool_context import ensure_request_cache, get_effective_u
 from framework.database.connection import get_current_tenant
 from framework.evals.context import bypass_integration_gating_for_fixture_eval
 from framework.exceptions import ToolError
+from framework.integrations.custom_api_identity import is_custom_api_reference
 from framework.integrations.tool_dependencies import IntegrationDependencyMode, get_tool_integration_dependencies
 from framework.services.tenant_external_api_key_service import (
     INTEGRATION_SPECS,
@@ -172,7 +173,7 @@ async def get_integration_availability(
     Probe status is deliberately not a hard gate: a configured integration can
     have a stale/transient error while credentials still resolve.
     """
-    if integration_id not in INTEGRATION_SPECS:
+    if integration_id not in INTEGRATION_SPECS and not is_custom_api_reference(integration_id):
         raise ValueError(f"Unknown integration id {integration_id!r}.")
     effective_tenant_id = tenant_id if tenant_id is not None else get_current_tenant()
     return await _resolve_request_cached(
@@ -185,6 +186,20 @@ async def _resolve_integration_availability(
     integration_id: str,
     tenant_id: str | None,
 ) -> IntegrationAvailability:
+    if integration_id not in INTEGRATION_SPECS and is_custom_api_reference(integration_id):
+        from framework.integrations.custom_api_service import get_custom_api_integration_service
+
+        record = (
+            await get_custom_api_integration_service().get_integration(tenant_id, integration_id) if tenant_id else None
+        )
+        configured = bool(record and record.is_active and record.configured)
+        return IntegrationAvailability(
+            integration_id=integration_id,
+            configured=configured,
+            source="tenant" if configured else "none",
+            status="configured" if configured else "unconfigured",
+            reason=None if configured else "Custom API integration is not configured in this tenant.",
+        )
     custom_resolver = _CUSTOM_AVAILABILITY_RESOLVERS.get(integration_id)
     if custom_resolver is not None:
         availability = await custom_resolver(tenant_id)
@@ -341,8 +356,8 @@ async def build_tool_integration_availability_snapshot(
     async def resolve_dependency(
         dependency: ToolIntegrationDependency,
     ) -> ToolIntegrationDependencyAvailability:
-        spec = INTEGRATION_SPECS[dependency.provider_id]
-        if spec.uses_external_api_keys and dependency.provider_id not in _CUSTOM_AVAILABILITY_RESOLVERS:
+        spec = INTEGRATION_SPECS.get(dependency.provider_id)
+        if spec and spec.uses_external_api_keys and dependency.provider_id not in _CUSTOM_AVAILABILITY_RESOLVERS:
             statuses = await _get_external_integration_statuses(effective_tenant_id)
             integration_availability = _integration_availability_from_statuses(dependency.provider_id, statuses)
             return _dependency_availability_from_integration(dependency, integration_availability)
@@ -379,12 +394,12 @@ async def get_integration_dependency_availability(
     tenant_id: str | None = None,
 ) -> ToolIntegrationDependencyAvailability:
     """Return non-secret availability for one concrete tool dependency."""
-    if dependency.provider_id not in INTEGRATION_SPECS:
+    if dependency.provider_id not in INTEGRATION_SPECS and not is_custom_api_reference(dependency.provider_id):
         raise ValueError(f"Unknown integration id {dependency.provider_id!r}.")
 
     effective_tenant_id = tenant_id if tenant_id is not None else get_current_tenant()
-    spec = INTEGRATION_SPECS[dependency.provider_id]
-    if spec.credential_mode == "managed_oauth_installation" and dependency.provider_id == "slack_agent":
+    spec = INTEGRATION_SPECS.get(dependency.provider_id)
+    if spec and spec.credential_mode == "managed_oauth_installation" and dependency.provider_id == "slack_agent":
         snapshot = await _get_slack_availability_snapshot(effective_tenant_id)
         return snapshot.for_dependency(dependency)
 

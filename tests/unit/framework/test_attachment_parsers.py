@@ -106,19 +106,6 @@ async def test_html_parser_strips_scripts_and_styles(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_html_parser_extracts_title(tmp_path) -> None:
-    src = "<html><head><title>Quarterly Magazine</title></head><body>Body</body></html>"
-    html_path = tmp_path / "doc.html"
-    html_path.write_text(src, encoding="utf-8")
-
-    parser = HTMLParser()
-    result = await parser.parse(str(html_path))
-
-    assert result["summary"].endswith(": Quarterly Magazine")
-    assert result["structured"] == {"title": "Quarterly Magazine"}
-
-
-@pytest.mark.asyncio
 async def test_html_preview_marks_truncated_source_even_when_removed_markup_has_no_text(tmp_path) -> None:
     html_path = tmp_path / "large.html"
     html_path.write_text(

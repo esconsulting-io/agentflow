@@ -270,21 +270,12 @@ evidence persists one exact execution charge, regardless of whether the executio
 charge uses native usage or a provider receipt plus the captured billing identities. The write is idempotent and a
 retry with different charge facts is a hard conflict.
 
-A scope-specific rate card always wins. Pricing authorization is persisted independently
-from scope ownership: only `standard_list` may select a provider-global card, while
-`scope_bound` requires an exact billing-scope card. Each BYO provider configuration chooses
-one authorization when it is created; the choice is immutable. Existing configurations
-migrate to non-dispatchable `unconfigured` and require one explicit administrator choice of
-`standard_list` or `scope_bound`; the selected choice then becomes immutable. Platform
-direct-provider accounts default to scope-bound and receive standard-list authorization
-only through the explicit `AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS` operator
-configuration. A stable scope ID cannot be reused with a different authorization; an
-operator change after registration fails closed. Import a scope-bound card for that stable
-scope instead; do not change the installation identity to reclassify an existing provider
-account. OpenRouter and xAI chat remain receipt-authoritative. xAI TTS instead requires an
-exact provider rate card: either explicitly authorize the platform xAI scope for the
-provider-global published TTS rate before first registration, or import a scope-bound TTS
-card. None of these paths uses LiteLLM pricing as a runtime fallback.
+Future requests use the reviewed code-owned catalog regardless of legacy pricing
+markers. Custom rate selection and pricing DB lookup are retired. Only the optional
+constant `standard_list` remains in the configuration API. Existing configuration and
+billing-scope markers do not strand execution or change historical charges. OpenRouter
+and xAI chat still require exact provider cost receipts. xAI TTS captures the JSON
+character schedule. Missing reviewed rates fail closed without a LiteLLM fallback.
 
 `POST /llm/config/test-key` validates candidate credentials through provider-owned,
 non-billable APIs. It does not run inference, reserve budget, or write an execution charge.

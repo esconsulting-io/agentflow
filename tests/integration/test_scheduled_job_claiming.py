@@ -81,6 +81,107 @@ async def _delete_jobs(db, *job_ids: UUID) -> None:
 
 
 @pytest.mark.asyncio
+async def test_reporting_worker_advances_coverage_without_claiming_or_reaping_other_jobs(
+    processing_tenant, monkeypatch
+):
+    from framework.billing import usage_summary
+    from scripts.run_reporting_worker import run
+
+    class Clock(datetime):
+        current = datetime(2026, 9, 10, 10, 59, tzinfo=timezone.utc)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current.astimezone(tz) if tz else cls.current
+
+    async def forbidden_handler(_tenant, _config):
+        raise AssertionError("Reporting worker must not execute financial or paid maintenance jobs")
+
+    monkeypatch.setattr(usage_summary, "datetime", Clock)
+    monkeypatch.setattr(
+        scheduled_job_worker,
+        "_HANDLERS",
+        {
+            "sleep_time_memory_recovery": forbidden_handler,
+            "funder_settlement_delivery": forbidden_handler,
+        },
+    )
+    db = await get_database()
+    job_types = ("usage_summary_daily", "sleep_time_memory_recovery", "funder_settlement_delivery")
+    ids = {name: uuid4() for name in job_types}
+    due = datetime.now(timezone.utc) - timedelta(minutes=1)
+    try:
+        for name, job_id in ids.items():
+            await _insert_job(db, job_id=job_id, tenant_id=processing_tenant, job_type=name, scheduled_run_at=due)
+        async with db.async_session_factory() as session:
+            for name, job_id in ids.items():
+                await session.execute(
+                    sa.text("""
+                    INSERT INTO scheduled_job_executions(id, job_id, tenant_id, execution_key, status, started_at)
+                    VALUES (:id, :job_id, :tenant, :key, 'running', now() - interval '2 hours')
+                """),
+                    {"id": uuid4(), "job_id": job_id, "tenant": processing_tenant, "key": "stale:" + name},
+                )
+            await session.commit()
+
+        await run(processing_tenant, once=True)
+        async with db.async_session_factory() as session:
+            covered = await session.scalar(
+                sa.text("SELECT covered_before FROM usage_summary_hour_state WHERE tenant_name=:tenant"),
+                {"tenant": processing_tenant},
+            )
+            statuses = dict(
+                (
+                    await session.execute(
+                        sa.text(
+                            "SELECT execution_key, status FROM scheduled_job_executions "
+                            "WHERE execution_key LIKE 'stale:%'"
+                        )
+                    )
+                ).all()
+            )
+            assert covered == Clock.current.replace(minute=0)
+            assert statuses == {
+                "stale:usage_summary_daily": "failed",
+                "stale:sleep_time_memory_recovery": "running",
+                "stale:funder_settlement_delivery": "running",
+            }
+            # Move only this fixture's reporting occurrence due, simulating the next minute/hour.
+            await session.execute(
+                sa.text("UPDATE scheduled_jobs SET next_run_at=:due WHERE id=:id"),
+                {"due": due + timedelta(seconds=1), "id": ids["usage_summary_daily"]},
+            )
+            await session.commit()
+        Clock.current = datetime(2026, 9, 10, 11, 1, tzinfo=timezone.utc)
+        await run(processing_tenant, once=True)
+        async with db.async_session_factory() as session:
+            assert await session.scalar(
+                sa.text("SELECT covered_before FROM usage_summary_hour_state WHERE tenant_name=:tenant"),
+                {"tenant": processing_tenant},
+            ) == Clock.current.replace(minute=0)
+            assert (
+                await session.scalar(
+                    sa.text("SELECT count(*) FROM scheduled_job_executions WHERE status='completed' AND job_id=:id"),
+                    {"id": ids["usage_summary_daily"]},
+                )
+                == 2
+            )
+            untouched = (
+                (
+                    await session.execute(
+                        sa.text("SELECT next_run_at FROM scheduled_jobs WHERE id = ANY(CAST(:ids AS uuid[]))"),
+                        {"ids": [str(ids[name]) for name in job_types[1:]]},
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert untouched == [due, due]
+    finally:
+        await _delete_jobs(db, *ids.values())
+
+
+@pytest.mark.asyncio
 async def test_claim_due_job_is_tenant_scoped_and_duplicate_safe(
     processing_tenant: str,
     registered_job_type: str,

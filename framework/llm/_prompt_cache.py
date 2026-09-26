@@ -11,8 +11,12 @@ stays focused on dispatch/streaming/accounting:
   history with an intermediate lookback anchor when the system prompt has not
   already spent the spare breakpoint (``_apply_anthropic_history_cache``).
   Anthropic allows at most four breakpoints per request.
-- **OpenAI prompt_cache_key.** ``_openai_prompt_cache_key`` derives the stable
-  routing key OpenAI uses for its automatic prompt cache.
+- **OpenAI/OpenRouter prompt cache routing.** ``_openai_prompt_cache_key``
+  derives the stable routing key OpenAI uses for its automatic prompt cache.
+  OpenRouter uses a tenant-scoped conversation key as ``session_id`` and the
+  same bounded key shape as its ``prompt_cache_key`` fallback.
+  ``_openai_prompt_cache_retention`` selects explicit retention on supported models
+  from ``OPENAI_PROMPT_CACHE_RETENTION`` (24h by default).
 - **TTL.** ``resolve_anthropic_cache_ttls`` resolves both breakpoint classes'
   5m vs 1h TTLs once per dispatch, from ``ANTHROPIC_CACHE_TTL`` /
   ``ANTHROPIC_HISTORY_CACHE_TTL`` and the catalog's published Bedrock TTLs;
@@ -36,6 +40,7 @@ from __future__ import annotations
 import contextlib
 from dataclasses import dataclass
 import hashlib
+import json
 import os
 import re
 from typing import Any, Mapping, Sequence
@@ -54,13 +59,18 @@ from framework.models.enums import (
 _ORDERED_SYSTEM_PREFIX_PROVIDERS = frozenset({"anthropic", "bedrock"})
 
 
+def _is_openrouter_claude_model(model: str) -> bool:
+    return model.startswith("openrouter/anthropic/claude-")
+
+
 def _supports_anthropic_prompt_cache(model_name: str | None) -> bool:
     """Return True when the target model should honour Anthropic prompt caching.
 
-    Direct Anthropic models all accept ``cache_control`` markers. Bedrock
-    serves Claude through the Converse API, where LiteLLM converts the
-    markers to ``cachePoint`` blocks — but AWS enables prompt caching per
-    model, so Bedrock models are gated on registry data
+    Direct Anthropic models all accept ``cache_control`` markers. OpenRouter
+    forwards Anthropic Claude routes' content-block markers to the selected
+    upstream provider. Bedrock serves Claude through the Converse API, where
+    LiteLLM converts the markers to ``cachePoint`` blocks — but AWS enables
+    prompt caching per model, so Bedrock models are gated on registry data
     (``ModelSpec.supports_prompt_caching``).
     """
     if not isinstance(model_name, str):
@@ -68,6 +78,8 @@ def _supports_anthropic_prompt_cache(model_name: str | None) -> bool:
     provider = extract_provider(model_name, default=None)
     if provider == "anthropic":
         return True
+    if provider == "openrouter":
+        return _is_openrouter_claude_model(model_name)
     if provider == "bedrock":
         spec = get_model_spec(model_name)
         if spec is None:
@@ -249,8 +261,15 @@ def resolve_anthropic_cache_ttls(model_name: str | None) -> AnthropicCacheTtls:
             static=_DEFAULT_STATIC_ANTHROPIC_CACHE_TTL,
             history=_DEFAULT_HISTORY_ANTHROPIC_CACHE_TTL,
         )
+    # New OpenRouter routes use the provider's cheaper 5m default; explicit
+    # Anthropic TTL overrides apply equally to direct and routed Claude.
+    static_default = (
+        "5m"
+        if isinstance(model_name, str) and _is_openrouter_claude_model(model_name)
+        else _DEFAULT_STATIC_ANTHROPIC_CACHE_TTL
+    )
     return AnthropicCacheTtls(
-        static=_resolve_cache_ttl(model_name, _DEFAULT_STATIC_ANTHROPIC_CACHE_TTL, _STATIC_ANTHROPIC_CACHE_TTL_ENV),
+        static=_resolve_cache_ttl(model_name, static_default, _STATIC_ANTHROPIC_CACHE_TTL_ENV),
         history=_resolve_cache_ttl(model_name, _DEFAULT_HISTORY_ANTHROPIC_CACHE_TTL, _HISTORY_ANTHROPIC_CACHE_TTL_ENV),
     )
 
@@ -320,6 +339,90 @@ def _openai_prompt_cache_key(
     return f"af:{tenant_key}:{model_part}:{agent_part}"
 
 
+# Models with a published choice between in-memory and extended retention.
+# Exact families avoid accidentally enabling 24h on mini/nano or newer APIs.
+# https://developers.openai.com/api/docs/guides/prompt-caching#extended-retention-models
+_OPENAI_EXTENDED_CACHE_MODELS = frozenset(
+    {
+        "gpt-5.4",
+        "gpt-5.2",
+        "gpt-5.1-codex-max",
+        "gpt-5.1",
+        "gpt-5.1-codex",
+        "gpt-5.1-codex-mini",
+        "gpt-5.1-chat-latest",
+        "gpt-5",
+        "gpt-5-codex",
+        "gpt-4.1",
+    }
+)
+
+
+def _openai_prompt_cache_retention(model: str) -> str | None:
+    """Select explicit retention only for models supporting both retention policies."""
+    if extract_provider(model) != "openai":
+        return None
+    model_name = re.sub(r"-\d{4}-\d{2}-\d{2}$", "", model.rsplit("/", 1)[-1])
+    if model_name not in _OPENAI_EXTENDED_CACHE_MODELS:
+        return None
+    retention = os.getenv("OPENAI_PROMPT_CACHE_RETENTION", "24h")
+    if retention not in {"24h", "in_memory"}:
+        raise ValueError("OPENAI_PROMPT_CACHE_RETENTION must be '24h' or 'in_memory'")
+    return retention
+
+
+def _openrouter_prompt_cache_key(
+    *,
+    model: str,
+    tenant_id: str | None,
+    agent_name: str | None,
+    conversation_id: str | None,
+) -> str | None:
+    """Return one OpenRouter sticky-routing key for this request.
+
+    OpenRouter prefers a stable conversation ``session_id`` and falls back to
+    ``prompt_cache_key`` when no conversation exists. Hashing the tenant and
+    conversation together prevents cross-tenant routing collisions and avoids
+    sending a raw conversation identifier to the provider. The no-conversation
+    fallback keeps the existing tenant/model/agent cache grouping shape.
+    """
+    if extract_provider(model) != "openrouter":
+        return None
+    if conversation_id is not None:
+        if not isinstance(conversation_id, str):
+            raise ValueError("OpenRouter conversation_id must be a string when provided")
+        if conversation_id.strip():
+            session_payload = json.dumps((tenant_id, conversation_id), separators=(",", ":"))
+            return f"af-or:{hashlib.blake2s(session_payload.encode('utf-8'), digest_size=10).hexdigest()}"
+
+    tenant_key = hashlib.blake2s(tenant_id.encode("utf-8"), digest_size=5).hexdigest() if tenant_id else "no-tenant"
+    model_part = _prompt_cache_key_part(model.rsplit("/", 1)[-1], fallback="model", max_len=18)
+    agent_part = _prompt_cache_key_part(agent_name, fallback="agent", max_len=14)
+    return f"af:{tenant_key}:{model_part}:{agent_part}"
+
+
+def _xai_prompt_cache_key(
+    *,
+    model: str,
+    tenant_id: str | None,
+    conversation_id: str | None,
+) -> str | None:
+    """Derive xAI's stable per-tenant, per-conversation cache routing key."""
+    if extract_provider(model) != "xai" or tenant_id is None or conversation_id is None:
+        return None
+    if not isinstance(tenant_id, str):
+        raise ValueError("xAI tenant_id must be a string when provided")
+    if not isinstance(conversation_id, str):
+        raise ValueError("xAI conversation_id must be a string when provided")
+    if not tenant_id.strip() or not conversation_id.strip():
+        return None
+    digest = hashlib.blake2s(
+        json.dumps((tenant_id, conversation_id), separators=(",", ":")).encode("utf-8"),
+        digest_size=16,
+    ).hexdigest()
+    return f"af:xai:{digest}"
+
+
 def _is_message_user_role(msg: dict[str, Any]) -> bool:
     """Return True when an outbound message dict represents a user turn.
 
@@ -359,7 +462,9 @@ def _validate_anthropic_ordered_system_messages(
     ``_supports_anthropic_prompt_cache`` — a Bedrock Claude model with caching
     disabled still loses the block's position.
     """
-    if extract_provider(model_name, default=None) not in _ORDERED_SYSTEM_PREFIX_PROVIDERS:
+    if extract_provider(
+        model_name, default=None
+    ) not in _ORDERED_SYSTEM_PREFIX_PROVIDERS and not _is_openrouter_claude_model(model_name):
         return
 
     first_user_idx = next((index for index, message in enumerate(messages) if _is_message_user_role(message)), None)
@@ -547,6 +652,22 @@ def _count_user_turns(messages: list[dict[str, Any]]) -> int:
     history eligible for the prior-turn breakpoint.
     """
     return sum(1 for msg in messages if _is_message_user_role(msg))
+
+
+def _previous_turn_ran_tool_loop(messages: list[dict[str, Any]]) -> bool:
+    """Return True when the turn before the active user turn contains a tool result.
+
+    That turn's in-loop breakpoint already wrote its history to the cache
+    moments ago, so a prior-turn breakpoint on its final answer reads nearly
+    all of it back and writes only the answer. The min-turn gate exists to
+    avoid speculative writes of history nothing has cached yet; it does not
+    apply to history a tool loop has just cached.
+    """
+    user_indices = [index for index, message in enumerate(messages) if _is_message_user_role(message)]
+    if len(user_indices) < 2:
+        return False
+    previous_user_idx, active_user_idx = user_indices[-2], user_indices[-1]
+    return any(_is_message_tool_role(message) for message in messages[previous_user_idx + 1 : active_user_idx])
 
 
 def _is_active_turn_runtime_context_message(msg: dict[str, Any]) -> bool:
@@ -893,6 +1014,64 @@ def _apply_anthropic_history_cache(
     *,
     ttls: AnthropicCacheTtls,
 ) -> list[dict[str, Any]]:
+    """Spend the breakpoints left after tools and the static system prefix.
+
+    History breakpoints come first (see ``_place_history_breakpoints``). When
+    none is placed -- a first request, a short chat still under the min-turn
+    gate, or history caching switched off -- the spare slot caches the
+    per-conversation session tail of the system prompt instead
+    (``_mark_system_session_tail``). That tail (user identity, memory, mention
+    types, goal guidance, response preferences, owner-scoped catalogs) is
+    byte-stable for the whole conversation but sits after both static
+    breakpoints, so without its own marker every request re-bills it as
+    uncached input until the history gate opens.
+    """
+    if not _supports_anthropic_prompt_cache(model_name):
+        return messages
+    marked = _place_history_breakpoints(messages, ttls=ttls)
+    if marked is not messages:
+        return marked
+    return _mark_system_session_tail(messages, ttls=ttls)
+
+
+def _mark_system_session_tail(
+    messages: list[dict[str, Any]],
+    *,
+    ttls: AnthropicCacheTtls,
+) -> list[dict[str, Any]]:
+    """Mark the unmarked last part of a split leading system prompt.
+
+    Applies only when ``_apply_anthropic_prompt_cache`` split the system prompt
+    at a static offset, so the last part is the session tail following a static
+    breakpoint. It uses the history TTL: the tail is conversation-scoped. With
+    two static system markers and the tool marker this is the fourth and last
+    Anthropic breakpoint.
+    """
+    for index, message in enumerate(messages):
+        if not _is_message_system_role(message):
+            continue
+        content = message.get("content")
+        if not isinstance(content, list) or len(content) < 2:
+            return messages
+        tail = content[-1]
+        if not isinstance(tail, dict) or tail.get("type") not in ("text", "input_text") or "cache_control" in tail:
+            return messages
+        if not str(tail.get("text", "")).strip() or not _content_already_cache_marked(content[:-1]):
+            return messages
+        updated = list(messages)
+        updated[index] = {
+            **message,
+            "content": [*content[:-1], {**tail, "cache_control": _cache_control_marker(ttls.history)}],
+        }
+        return updated
+    return messages
+
+
+def _place_history_breakpoints(
+    messages: list[dict[str, Any]],
+    *,
+    ttls: AnthropicCacheTtls,
+) -> list[dict[str, Any]]:
     """Place up to two sliding ``cache_control`` breakpoints over the
     conversation history in a single backward pass: a *prior-turn* breakpoint
     that caches the whole history up to turn N-1, and an *intermediate*
@@ -944,10 +1123,11 @@ def _apply_anthropic_history_cache(
 
     Gating and no-ops
     -----------------
-    Returns the input unchanged for non-Anthropic models, conversations shorter
-    than 3 messages, when ``_prior_turn_cache_enabled`` is off, when the
-    conversation has fewer than ``_prior_turn_cache_min_turns`` completed user
-    turns and is not inside an active tool loop, and when no markable non-user
+    Returns the input unchanged for conversations shorter than 3 messages,
+    when ``_prior_turn_cache_enabled`` is off, when the conversation has fewer
+    than ``_prior_turn_cache_min_turns`` completed user turns and is neither
+    inside an active tool loop nor directly after a turn that ran one, and when
+    no markable non-user
     content distinct from the system breakpoint exists. The "only place the
     intermediate when stable history exceeds 20 blocks" rule falls out of the
     single walk: if the front breakpoint (or index 0) is reached before 18
@@ -966,12 +1146,16 @@ def _apply_anthropic_history_cache(
     The returned list is a shallow copy with only the marked messages replaced
     by new dicts; the caller's list and message dicts are never mutated.
     """
-    if not _supports_anthropic_prompt_cache(model_name) or len(messages) < 3:
+    if len(messages) < 3:
         return messages
     if not _prior_turn_cache_enabled():
         return messages
     latest_tool_result_idx = _latest_completed_tool_result_index_after_latest_user(messages)
-    if _count_user_turns(messages) < _prior_turn_cache_min_turns() and latest_tool_result_idx is None:
+    if (
+        _count_user_turns(messages) < _prior_turn_cache_min_turns()
+        and latest_tool_result_idx is None
+        and not _previous_turn_ran_tool_loop(messages)
+    ):
         return messages
     system_breakpoints = _first_system_developer_breakpoint_count(messages)
     # Tool caching currently spends exactly one Anthropic breakpoint. If

@@ -379,6 +379,57 @@ async def test_models_requires_exact_bedrock_profile_inventory_even_when_generic
 
 
 @pytest.mark.asyncio
+async def test_bedrock_probe_timeout_returns_retryable_error_then_recovers(
+    client_with_stub_registry,
+    monkeypatch,
+):
+    from framework.services.bedrock_llm import BedrockModelDiscoveryError
+
+    profile_id = "bedrock/us.anthropic.claude-sonnet-4-6"
+    set_catalog_model_specs(
+        overrides={},
+        discovered={
+            profile_id: ModelSpec(
+                "Bedrock Claude Sonnet 4.6",
+                1_000_000,
+                "bedrock",
+                supports_tools=True,
+                released_at="2026-02-17",
+                catalog_source="bedrock_inventory",
+            )
+        },
+        available_model_ids={profile_id},
+        snapshot_id="catalog:bedrock-retry",
+    )
+    monkeypatch.setattr(
+        _StubTenantLLMService,
+        "policy",
+        TenantModelPolicy(
+            "platform",
+            frozenset(),
+            frozenset(),
+            enabled_models=frozenset({profile_id}),
+        ),
+    )
+    monkeypatch.setattr(
+        _StubTenantLLMService,
+        "get_bedrock_accessible_model_ids",
+        AsyncMock(
+            side_effect=[BedrockModelDiscoveryError("Provider inventory timed out"), frozenset({profile_id})],
+        ),
+    )
+    async with client_with_stub_registry as client:
+        failed = await client.get("/api/v1/models")
+        recovered = await client.get("/api/v1/models")
+    assert failed.status_code == 503
+    assert failed.headers["retry-after"] == "2"
+    assert "temporarily unavailable" in failed.text
+    assert recovered.status_code == 200
+    assert recovered.json()[0]["id"] == profile_id
+    assert recovered.json()[0]["available"] is True
+
+
+@pytest.mark.asyncio
 async def test_xplor_extension_candidates_intersect_exact_bedrock_inventory(
     client_with_stub_registry,
     monkeypatch,

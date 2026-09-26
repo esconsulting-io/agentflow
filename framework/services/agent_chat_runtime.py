@@ -21,7 +21,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType
 from framework.models.question_models import QuestionPermissionError
-from framework.observability.llmobs import resolve_ml_app, start_llmobs_span
+from framework.observability.llmobs import mark_llmobs_span_error, resolve_ml_app, start_llmobs_span
 from framework.security.redaction import redact_text
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
 from framework.services.conversation_service import ConversationService
@@ -809,6 +809,28 @@ async def consume_agent_chat_stream(
                 final_status = "failed"
             if not sink_failed:
                 try:
+                    # Typed SDKs interpret a plain root END as a successful
+                    # FinalResponse. Send the existing cancellation lifecycle
+                    # discriminator first; keep END for raw-stream consumers.
+                    if final_status == "cancelled" and (
+                        is_root_error_event(event, root_call_id)
+                        or root_end_cancelled_info(event, root_call_id) is not None
+                    ):
+                        await sink.publish(
+                            {
+                                "type": "run_cancelled",
+                                "call_id": root_call_id,
+                                "root_call_id": root_call_id,
+                                "parent_call_id": None,
+                                "content": {
+                                    "conversation_id": conversation_id,
+                                    "run_id": conversation_run_id,
+                                    "status": "cancelled",
+                                    "terminal": True,
+                                    "terminal_reason": "cancelled",
+                                },
+                            }
+                        )
                     await sink.publish(event)
                 except Exception as sink_exc:  # noqa: BLE001
                     sink_failed = True
@@ -890,15 +912,40 @@ async def consume_agent_chat_stream(
                         tenant_name,
                         agent_id=agent_id,
                     )
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 — preserve finalization failures after recording telemetry
+            mark_llmobs_span_error(
+                span=workflow_llmobs_handle.span,
+                error_type=type(e).__name__,
+                error_message=str(e),
+            )
+            raise
         finally:
             try:
                 with contextlib.suppress(Exception):
                     await sink.finish()
             finally:
                 try:
-                    if finish_watchdog is not None:
-                        await finish_watchdog()
+                    try:
+                        if finish_watchdog is not None:
+                            await finish_watchdog()
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as e:  # noqa: BLE001 — preserve watchdog failures after recording telemetry
+                        mark_llmobs_span_error(
+                            span=workflow_llmobs_handle.span,
+                            error_type=type(e).__name__,
+                            error_message=str(e),
+                        )
+                        raise
                 finally:
+                    if final_status == "failed":
+                        mark_llmobs_span_error(
+                            span=workflow_llmobs_handle.span,
+                            error_type=error_info.get("error_type") if error_info else None,
+                            error_message=error_info.get("error_message") if error_info else None,
+                        )
                     try:
                         workflow_llmobs_handle.annotate(
                             output_data={"final_status": final_status},

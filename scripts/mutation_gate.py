@@ -400,6 +400,242 @@ MUTATIONS: tuple[Mutation, ...] = (
             "test_the_month_spend_counter_is_widened_with_the_ledger_it_copies",
         ),
     ),
+    Mutation(
+        "M29-sleep-time-event-admission",
+        "framework/memory/sleep_time.py",
+        "    if not sleep_time_enabled(tenant_id):\n        return\n    # Increment",
+        "    # Increment",
+        "Paused or pricing-blocked tenants continue enqueueing maintenance on every event.",
+        (
+            "tests/unit/framework/test_memory_sleep_time.py::"
+            "test_containment_stops_event_and_queued_work_without_consuming_progress",
+        ),
+    ),
+    Mutation(
+        "M30-sleep-time-pricing-preflight",
+        "framework/memory/sleep_time.py",
+        "            await validate_memory_embedding_pricing(tenant_id)",
+        "            pass",
+        "Missing embedding prices amplify into paid memory and Wiki calls before the dependency is checked.",
+        (
+            "tests/unit/framework/test_memory_sleep_time.py::"
+            "test_missing_pricing_blocks_tenant_without_paid_wiki_or_continuation[preflight]",
+        ),
+    ),
+    Mutation(
+        "M32-sleep-time-between-stage-pause",
+        "framework/memory/sleep_time.py",
+        "return settings.AGENTFLOW_SLEEP_TIME_ENABLED and tenant_id not in _pricing_blocked_tenants",
+        "return tenant_id not in _pricing_blocked_tenants",
+        "An admitted memory call starts additional paid Wiki work after maintenance is paused.",
+        (
+            "tests/unit/framework/test_memory_sleep_time.py::"
+            "test_pause_allows_started_memory_to_settle_but_prevents_next_wiki_call",
+        ),
+    ),
+    Mutation(
+        "M33-materialized-embedding-price",
+        "framework/llm/model_catalog.py",
+        "sorted({*snapshot.available_model_ids, *get_supported_embedding_model_ids()})",
+        "sorted(snapshot.available_model_ids)",
+        "A chat-only catalog snapshot omits the memory embedding price from the effective provider card.",
+        (
+            "tests/unit/framework/test_memory_embedding.py::"
+            "test_memory_preflight_uses_materialized_embedding_card_without_paid_dispatch[True]",
+        ),
+    ),
+    Mutation(
+        "M34-durable-claim-single-owner",
+        "framework/memory/maintenance_progress.py",
+        "AND p.claim_token IS NULL AND c.next_conversation_part_seq",
+        "AND c.next_conversation_part_seq",
+        "Competing or restarted workers repeat a paid maintenance operation.",
+        (
+            "tests/integration/test_maintenance_progress.py::test_duplicate_claims_and_stale_completion_preserve_independent_cursors",
+            "tests/integration/test_maintenance_progress.py::test_crash_boundaries_do_not_automatically_repeat_paid_work",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M35-durable-completion-token-fence",
+        "framework/memory/maintenance_progress.py",
+        "AND p.claim_token = :token AND p.completed_seq = :after_seq",
+        "AND p.completed_seq = :after_seq",
+        "A stale worker can complete another worker's claim.",
+        (
+            "tests/integration/test_maintenance_progress.py::test_duplicate_claims_and_stale_completion_preserve_independent_cursors",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M36-independent-wiki-progress",
+        "framework/memory/sleep_time.py",
+        "claim_maintenance(conversation_id, user_id, operation)",
+        'claim_maintenance(conversation_id, user_id, "memory")',
+        "Memory failure suppresses or replays independent Wiki work.",
+        ("tests/integration/test_maintenance_progress.py::test_recovery_does_not_repay_wiki_when_memory_failed",),
+        requires_database=True,
+    ),
+    Mutation(
+        "M37-reviewed-source-fence",
+        "framework/memory/maintenance_progress.py",
+        "            if review_fingerprint([dict(row) for row in source.mappings()]) != claim.review_digest:\n"
+        "                return False\n",
+        "",
+        "Source edited after review is incorrectly recorded as completed.",
+        (
+            "tests/integration/test_maintenance_progress.py::test_new_content_remains_pending_and_structural_edits_fence_completion",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M38-historical-enrollment-boundary",
+        "framework/memory/maintenance_progress.py",
+        "AND c.created_at >= e.eligible_since",
+        "",
+        "Migration silently enrolls historical conversations for paid replay.",
+        (
+            "tests/integration/test_maintenance_progress.py::test_historical_and_wrong_owner_conversations_are_not_silently_enrolled",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M39-streaming-progress-boundary",
+        "framework/memory/sleep_time.py",
+        '        if getattr(part, "status", None) == "streaming":\n            break\n',
+        "",
+        "A streaming part and later content are retired before review.",
+        ("tests/unit/framework/test_memory_sleep_time.py::test_streaming_content_is_not_checkpointed_or_skipped_over",),
+    ),
+    Mutation(
+        "M40-empty-wiki-response-is-not-completion",
+        "framework/wiki/sleep_time_curator.py",
+        '            if content_payload is None:\n                outcome("wiki_skipped_empty_response")',
+        '            if content_payload is None:\n                outcome("wiki_unchanged")',
+        "A missing provider response is mistaken for a successful unchanged review.",
+        (
+            "tests/unit/framework/test_wiki_sleep_time_curator.py::test_empty_content_response_is_not_completed_as_unchanged",
+        ),
+    ),
+    Mutation(
+        "M41-maintenance-cancellation-before-dispatch",
+        "framework/memory/sleep_time.py",
+        "            except asyncio.CancelledError:\n"
+        "                if not provider_dispatch_started:\n"
+        '                    await abandon_maintenance_safely(claim, outcome="cancelled_before_dispatch")\n'
+        "                raise\n",
+        "            except asyncio.CancelledError:\n                raise\n",
+        "Shutdown before provider dispatch permanently strands a maintenance claim.",
+        ("tests/integration/test_maintenance_progress.py::test_cancellation_before_provider_dispatch_releases_claim",),
+        requires_database=True,
+    ),
+    Mutation(
+        "M42-maintenance-new-turn-wakeup",
+        "framework/memory/sleep_time.py",
+        "        if made_progress:\n            should_continue = has_more\n            if not should_continue:\n",
+        "        if made_progress:\n            should_continue = has_more\n            if False:\n",
+        "A newer turn loses its only maintenance wake-up behind an in-flight claim.",
+        ("tests/integration/test_maintenance_progress.py::test_new_turn_wakeup_survives_an_in_flight_claim",),
+        requires_database=True,
+    ),
+    Mutation(
+        "M43-maintenance-enrollment-utc",
+        "migrations/versions/0220_conversation_maintenance_progress.py",
+        "DEFAULT (clock_timestamp() AT TIME ZONE 'UTC')",
+        "DEFAULT clock_timestamp()",
+        "A non-UTC database session shifts the historical enrollment boundary.",
+        ("tests/integration/test_maintenance_progress.py::test_enrollment_epoch_default_is_utc_naive",),
+        requires_database=True,
+    ),
+    Mutation(
+        "M45-maintenance-claim-acquisition-cleanup",
+        "framework/memory/maintenance_progress.py",
+        '                await abandon_maintenance_safely(claim, outcome="claim_acquisition_interrupted")',
+        "                pass",
+        "Cancellation or an error after claim commit strands a claim before the caller receives its token.",
+        (
+            "tests/integration/test_maintenance_progress.py::"
+            "test_claim_acquisition_interruption_after_commit_releases_claim",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M46-maintenance-abandonment-cancellation-shield",
+        "framework/memory/maintenance_progress.py",
+        "    return await await_cancellation_safe(abandon_maintenance(claim, outcome=outcome))",
+        "    return await abandon_maintenance(claim, outcome=outcome)",
+        "A second cancellation interrupts token-fenced abandonment and permanently strands pre-dispatch work.",
+        (
+            "tests/integration/test_maintenance_progress.py::"
+            "test_second_cancellation_cannot_interrupt_pre_dispatch_abandonment",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M47-maintenance-post-provider-disabled-retention",
+        "framework/memory/sleep_time.py",
+        '                elif observed_outcome == "skipped_disabled":\n'
+        "                    if provider_dispatch_started:\n"
+        '                        emit("needs_reconciliation", level=logging.WARNING)\n'
+        "                    else:\n"
+        "                        await abandon_maintenance_safely(claim, outcome=observed_outcome)",
+        '                elif observed_outcome == "skipped_disabled":\n'
+        "                    await abandon_maintenance_safely(claim, outcome=observed_outcome)",
+        "A post-dispatch disabled outcome is released and can replay a paid provider attempt.",
+        ("tests/integration/test_maintenance_progress.py::test_post_provider_disabled_outcome_retains_claim",),
+        requires_database=True,
+    ),
+    Mutation(
+        "M48-wiki-missing-pricing-propagation",
+        "framework/wiki/sleep_time_curator.py",
+        "    except ModelPricingMissingError:\n        raise\n",
+        "    except ModelPricingMissingError as e:\n"
+        '        outcome("wiki_skipped_error", level=logging.WARNING, error=repr(str(e)))\n',
+        "Wiki swallows missing pricing, bypassing the tenant circuit breaker and allowing repeated preflight work.",
+        (
+            "tests/integration/test_maintenance_progress.py::"
+            "test_wiki_missing_pricing_reaches_outer_circuit_and_releases_no_dispatch_claim",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M49-maintenance-dispatch-flag-threading",
+        "framework/memory/sleep_time.py",
+        "    archival_candidates, _ = await _select_archival_candidates(\n"
+        "        user_id,\n"
+        "        conversation_text,\n"
+        "        agent_id=None,\n"
+        "        on_provider_dispatch=on_provider_dispatch,\n"
+        "        partition=partition,\n"
+        "    )\n",
+        "    archival_candidates, _ = await _select_archival_candidates(\n"
+        "        user_id,\n"
+        "        conversation_text,\n"
+        "        agent_id=None,\n"
+        "        partition=partition,\n"
+        "    )\n",
+        "The paid archival embedding no longer arms the dispatch flag, so a later failure or cancellation "
+        "releases a claim whose provider call was already charged and a retry pays for it twice.",
+        (
+            "tests/unit/framework/test_maintenance_claim_evidence.py::"
+            "test_only_a_failure_before_the_first_paid_call_hands_its_claim_back",
+        ),
+    ),
+    Mutation(
+        "M50-maintenance-freeze-precedes-spend",
+        "framework/memory/sleep_time.py",
+        "                claim = await prepare_maintenance(claim, reviewed_parts=review_parts)\n"
+        '                if operation == "memory":\n',
+        "                await _select_archival_candidates(user_id, conversation_text, agent_id=None)\n"
+        "                claim = await prepare_maintenance(claim, reviewed_parts=review_parts)\n"
+        '                if operation == "memory":\n',
+        "A paid embedding dispatches before the review digest is frozen, so a NULL digest under a live claim "
+        "no longer proves nothing was billed and reconciliation releases claims that already spent.",
+        (
+            "tests/unit/framework/test_maintenance_claim_evidence.py::"
+            "test_no_paid_provider_call_is_dispatched_before_the_review_digest_is_frozen",
+        ),
+    ),
 )
 
 

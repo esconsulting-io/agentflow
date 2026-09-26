@@ -6,11 +6,9 @@ precisely what a crashed pod does not get. These tests run the arming half in a
 real subprocess that kills itself with no unwinding at all, then bring up a
 second process against the same database and ask what is still there.
 
-The invariant is one-directional. A request that reached the provider may have
-been billed, so its accounting intent has to be durable *before* dispatch and
-has to converge to a charge afterwards even though no outcome ever came back.
-Losing it under-reports spend; recording it twice over-charges the tenant. Both
-are pinned here.
+A request that reached the provider may have been billed, so its intent must
+be durable before dispatch. Legacy and new dispatches retain unresolved evidence
+without inventing measured spend; only a durable outcome can authorize recovery.
 """
 
 from __future__ import annotations
@@ -31,7 +29,6 @@ import sqlalchemy as sa
 from framework.billing.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
 from framework.billing.provider_dispatch_attempt import (
     HANDLER_PROVIDER_DISPATCH_ATTEMPT,
-    STALE_DISPATCH_ERROR_TYPE,
 )
 from framework.database.connection import get_database
 from framework.llm import litellm_service
@@ -41,7 +38,6 @@ pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regress
 
 TEST_REDIS_URL = os.getenv("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
 _PROCESS_HELPER = Path(__file__).parents[1] / "fixtures" / "provider_cost_process.py"
-_SNAPSHOT_CEILING = Decimal("0.25")
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -196,6 +192,40 @@ async def _cleanup(usage_event_key: str) -> None:
         await session.commit()
 
 
+async def _assert_uncertain_attempt_parked(outbox_id: str, usage_event_key: str) -> None:
+    database = await get_database()
+    async with database.async_session_factory() as session:
+        assert (
+            await session.scalar(
+                sa.text("SELECT count(*) FROM llm_usage_events WHERE usage_event_key=:key"),
+                {"key": usage_event_key},
+            )
+            == 0
+        )
+        assert (
+            await session.scalar(
+                sa.text("""
+                SELECT count(*) FROM persistence_outbox WHERE handler=:handler
+                AND COALESCE(payload->>'usage_event_key', usage_event_key)=:key
+            """),
+                {"handler": HANDLER_RECORD_LLM_USAGE, "key": usage_event_key},
+            )
+            == 0
+        )
+        row = (
+            (
+                await session.execute(
+                    sa.text("SELECT payload, last_error FROM persistence_outbox WHERE id=:id"), {"id": outbox_id}
+                )
+            )
+            .mappings()
+            .one()
+        )
+        assert row["payload"]["phase"] == "dispatchable"
+        assert row["payload"]["usage_event_key"] == usage_event_key
+        assert "uncertain exposure retained" in row["last_error"]
+
+
 @pytest.mark.asyncio
 async def test_dispatch_intent_survives_a_hard_process_exit_and_is_recoverable(
     processing_tenant: str,
@@ -237,16 +267,11 @@ async def test_dispatch_intent_survives_a_hard_process_exit_and_is_recoverable(
 
 
 @pytest.mark.asyncio
-async def test_a_stale_dispatchable_attempt_converts_to_a_flagged_ceiling_charge(
+async def test_a_stale_dispatchable_attempt_retains_evidence_without_a_charge(
     processing_tenant: str,
     tmp_path: Path,
 ) -> None:
-    """No outcome came back, so the captured price receipt is the bound.
-
-    There are no tokens to price -- the process died before any response was
-    read -- so the charge is the snapshot ceiling captured before dispatch.
-    The deliberately different Redis reservation must not rewrite that fact.
-    """
+    """A captured bound is exposure, not evidence of a provider charge."""
     usage_event_key = f"usage_crash_ceiling_{uuid4().hex}"
     try:
         outbox_id = await _crash_after_arming(
@@ -256,34 +281,8 @@ async def test_a_stale_dispatchable_attempt_converts_to_a_flagged_ceiling_charge
         )
         assert await _make_attempt_stale(outbox_id) == "dispatchable"
 
-        assert "drained=1" in await _run_provider_cost_process("drain", tenant=processing_tenant)
-
-        database = await get_database()
-        async with database.async_session_factory() as session:
-            recovered = (
-                (
-                    await session.execute(
-                        sa.text(
-                            "SELECT payload, usage_total_cost_usd FROM persistence_outbox "
-                            "WHERE handler = :handler AND COALESCE("
-                            "  payload->>'usage_event_key', usage_event_key) = :key"
-                        ),
-                        {"handler": HANDLER_RECORD_LLM_USAGE, "key": usage_event_key},
-                    )
-                )
-                .mappings()
-                .one()
-            )
-
-        assert recovered["usage_total_cost_usd"] == _SNAPSHOT_CEILING
-        payload = recovered["payload"]
-        assert payload["success"] is False
-        assert payload["error_type"] == STALE_DISPATCH_ERROR_TYPE
-        assert payload["pricing_basis"]["cost_source"] == "captured_ceiling"
-        assert payload["pricing_basis"]["pricing_source"] == "attempt_price_snapshot"
-        assert payload["price_snapshot"]["ceiling_usd"] == "0.25"
-        assert payload["metadata"]["provider_dispatch_phase"] == "dispatchable"
-        assert payload["installation_id"] == "installation-crash-boundary-test"
+        await _run_provider_cost_process("drain", tenant=processing_tenant)
+        await _assert_uncertain_attempt_parked(outbox_id, usage_event_key)
     finally:
         await _cleanup(usage_event_key)
 
@@ -329,17 +328,17 @@ async def test_an_unbounded_stale_dispatch_is_parked_rather_than_invented(
             )
 
         assert usage_rows == 0
-        assert "neither a price snapshot nor reserved capacity available" in (parked["last_error"] or "")
+        assert "uncertain exposure retained" in (parked["last_error"] or "")
     finally:
         await _cleanup(usage_event_key)
 
 
 @pytest.mark.asyncio
-async def test_a_legacy_reservation_only_dispatch_remains_recoverable(
+async def test_a_legacy_reservation_only_dispatch_remains_unresolved(
     processing_tenant: str,
     tmp_path: Path,
 ) -> None:
-    """An attempt armed before snapshot rollout still settles its held bound."""
+    """Legacy one-dollar reservations must not become fabricated charges."""
     usage_event_key = f"usage_crash_legacy_reservation_{uuid4().hex}"
     try:
         outbox_id = await _crash_after_arming(
@@ -351,46 +350,18 @@ async def test_a_legacy_reservation_only_dispatch_remains_recoverable(
         )
         assert await _make_attempt_stale(outbox_id) == "dispatchable"
 
-        assert "drained=1" in await _run_provider_cost_process("drain", tenant=processing_tenant)
-
-        database = await get_database()
-        async with database.async_session_factory() as session:
-            recovered = (
-                (
-                    await session.execute(
-                        sa.text(
-                            "SELECT payload, usage_total_cost_usd FROM persistence_outbox "
-                            "WHERE handler = :handler AND COALESCE("
-                            "  payload->>'usage_event_key', usage_event_key) = :key"
-                        ),
-                        {"handler": HANDLER_RECORD_LLM_USAGE, "key": usage_event_key},
-                    )
-                )
-                .mappings()
-                .one()
-            )
-
-        assert recovered["usage_total_cost_usd"] == Decimal("1.00")
-        payload = recovered["payload"]
-        assert "price_snapshot" not in payload
-        assert payload["pricing_basis"]["pricing_source"] == "budget_reservation_ceiling"
-        assert payload["pricing_basis"]["rate_card_id"] is None
+        await _run_provider_cost_process("drain", tenant=processing_tenant)
+        await _assert_uncertain_attempt_parked(outbox_id, usage_event_key)
     finally:
         await _cleanup(usage_event_key)
 
 
 @pytest.mark.asyncio
-async def test_settlement_is_idempotent_across_a_process_restart(
+async def test_uncertain_recovery_stays_non_charging_across_a_process_restart(
     processing_tenant: str,
     tmp_path: Path,
 ) -> None:
-    """A crash between draining and acknowledging must not double-charge.
-
-    The recovered ceiling is enqueued once, then the same intent is replayed as
-    a second independent process would replay it. The charge is keyed by
-    `usage_event_key`, so the second write must land on the existing row rather
-    than beside it.
-    """
+    """A fresh recovery process must not convert parked uncertainty to spend."""
     usage_event_key = f"usage_crash_idempotent_{uuid4().hex}"
     try:
         outbox_id = await _crash_after_arming(
@@ -399,51 +370,11 @@ async def test_settlement_is_idempotent_across_a_process_restart(
             usage_event_key=usage_event_key,
         )
         assert await _make_attempt_stale(outbox_id) == "dispatchable"
-        assert "drained=1" in await _run_provider_cost_process("drain", tenant=processing_tenant)
-
-        database = await get_database()
-        async with database.async_session_factory() as session:
-            recovered = (
-                (
-                    await session.execute(
-                        sa.text(
-                            "SELECT id, payload FROM persistence_outbox WHERE handler = :handler "
-                            "AND COALESCE(payload->>'usage_event_key', usage_event_key) = :key"
-                        ),
-                        {"handler": HANDLER_RECORD_LLM_USAGE, "key": usage_event_key},
-                    )
-                )
-                .mappings()
-                .one()
-            )
-        replay_path = tmp_path / f"replay-{usage_event_key}.json"
-        replay_path.write_text(json.dumps(recovered["payload"]))
-
-        # Settle it in one process, then have a second process re-enqueue and
-        # settle the identical intent, exactly as a crashed-then-retried worker
-        # would.
-        assert "drained=1" in await _run_provider_cost_process("drain", tenant=processing_tenant)
-        assert "enqueued" in await _run_provider_cost_process(
-            "enqueue", tenant=processing_tenant, payload_path=replay_path
-        )
-        assert "drained=1" in await _run_provider_cost_process("drain", tenant=processing_tenant)
-
-        async with database.async_session_factory() as session:
-            rows = (
-                (
-                    await session.execute(
-                        sa.text(
-                            "SELECT total_cost_usd FROM llm_usage_events WHERE usage_event_key = :key",
-                        ),
-                        {"key": usage_event_key},
-                    )
-                )
-                .mappings()
-                .all()
-            )
-
-        assert len(rows) == 1, f"the restart double-charged: {rows}"
-        assert rows[0]["total_cost_usd"] == _SNAPSHOT_CEILING
+        await _run_provider_cost_process("drain", tenant=processing_tenant)
+        await _assert_uncertain_attempt_parked(outbox_id, usage_event_key)
+        await _make_attempt_stale(outbox_id)
+        await _run_provider_cost_process("drain", tenant=processing_tenant)
+        await _assert_uncertain_attempt_parked(outbox_id, usage_event_key)
     finally:
         await _cleanup(usage_event_key)
 
@@ -451,6 +382,7 @@ async def test_settlement_is_idempotent_across_a_process_restart(
 @pytest.mark.asyncio
 async def test_the_provider_is_reached_only_after_the_intent_is_durable(
     processing_tenant: str,
+    funded_processing_tenant,
     tmp_path: Path,
 ) -> None:
     """Ordering, proven from inside the provider call itself.
@@ -463,7 +395,14 @@ async def test_the_provider_is_reached_only_after_the_intent_is_durable(
     """
     usage_event_key = f"usage_responses_dispatch_crash_{uuid4().hex}"
     payload_path = tmp_path / "responses-dispatch-crash.json"
-    payload_path.write_text(json.dumps({"usage_event_key": usage_event_key}))
+    payload_path.write_text(
+        json.dumps(
+            {
+                "usage_event_key": usage_event_key,
+                "budget_context": funded_processing_tenant[0].model_dump(mode="json", by_alias=True),
+            }
+        )
+    )
     try:
         output = await _run_provider_cost_process(
             "responses-dispatch-crash",
@@ -478,14 +417,14 @@ async def test_the_provider_is_reached_only_after_the_intent_is_durable(
             row = (
                 (
                     await session.execute(
-                        sa.text("SELECT payload FROM persistence_outbox WHERE id = :id AND handler = :handler"),
-                        {"id": outbox_id, "handler": HANDLER_PROVIDER_DISPATCH_ATTEMPT},
+                        sa.text("SELECT phase, usage_event_key FROM provider_attempt_evidence WHERE attempt_id = :id"),
+                        {"id": outbox_id},
                     )
                 )
                 .mappings()
                 .one()
             )
-        assert row["payload"]["phase"] == "dispatchable"
-        assert row["payload"]["usage_event_key"] == usage_event_key
+        assert row["phase"] == "dispatchable"
+        assert row["usage_event_key"] == usage_event_key
     finally:
         await _cleanup(usage_event_key)

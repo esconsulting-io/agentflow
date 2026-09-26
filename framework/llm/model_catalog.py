@@ -1,33 +1,9 @@
-"""Refreshable model-catalog overlay for the canonical model registry.
+"""Catalog diagnostics and offline provider-source comparison utilities.
 
-External sources feed validated facts — per-1k pricing, long-context tiers,
-context windows, max output tokens, and provider-published reasoning
-capabilities — that are overlaid onto the
-code-owned registry. LiteLLM supplements direct-provider routing metadata but
-does not retire code-owned models with valid direct-provider rate cards. The
-same refresh retains provider-specific discoveries
-for credential-scoped BYO without changing the code-owned platform defaults:
-
-- LiteLLM raw map: route discovery, deprecation dates, and capability/token
-  metadata. It never owns direct-provider prices.
-- xAI first-party API (authoritative for ``xai/*`` models): prices in USD
-  cents per 100 million tokens.
-- OpenRouter API: route catalog, modalities, supported params, and rates.
-- models.dev (cross-check only, never applied): USD per 1M tokens.
-
-Validated snapshots are persisted in the dedicated global catalog database when
-``AGENTFLOW_CONTROL_DATABASE_URL`` is configured, with the local JSON snapshot as a
-development/rollout fallback. The database is intentionally separate from
-tenant databases because this catalog is process-global.
-
-For code-owned models, identity/display/capability fields stay code-owned and
-only validated facts are overlaid. Newly discovered LiteLLM models become
-eligible from the same live set after passing the AgentFlow runtime contract;
-they do not need a code release or static registry entry. A snapshot that fails
-validation is discarded and the previous snapshot is retained for diagnostics,
-but catalog endpoints are gated until a successful live refresh verifies the
-model set. Before the first successful live or persisted snapshot, catalog
-endpoints stay empty rather than exposing an unverified static model list.
+Runtime startup, listing and pricing use the reviewed code-owned JSON registry.
+Shared-database publication, refresh leadership, and rollback have been retired.
+Historical catalog payload parsers remain available for retained evidence and
+source comparison; they are not a runtime pricing or availability authority.
 """
 
 import asyncio
@@ -80,6 +56,7 @@ from framework.llm.model_registry import (
     get_model_id_aliases,
     get_model_spec,
     get_published_batch_rates,
+    get_supported_embedding_model_ids,
     get_supported_model_ids,
     is_provider_qualified_catalog_model_id,
     normalize_rate_table,
@@ -161,6 +138,13 @@ _REVIEWED_RATE_CARD_SOURCE_BY_PROVIDER = {
     "openai": OPENAI_MODEL_PRICING_URL,
     "anthropic": ANTHROPIC_PRICING_URL,
     "google": GOOGLE_PRICING_URL,
+}
+# Adding embedding meters changes OpenAI's immutable card, not historical
+# execution prices or other providers' cards. Publish a new effective revision.
+_REVIEWED_RATE_CARD_VERSION_BY_PROVIDER = {
+    "openai": "2026-09-08-1",
+    "anthropic": PRICING_VERSION,
+    "google": PRICING_VERSION,
 }
 # Providers with no cache-creation operation AgentFlow can bill: Google, because
 # AgentFlow never creates explicit cached-content resources, and xAI, which
@@ -436,6 +420,8 @@ def _provider_rate_cards_for_snapshot(
             return
         operation = _RATE_CARD_OPERATIONS[get_model_category(model_id)]
         for bucket in sorted(_RATE_BUCKET_KEYS):
+            if operation == "embedding" and bucket != "input":
+                continue
             rate = rates[bucket]
             if rate is None:
                 # The provider or route publishes no rate for this operation.
@@ -478,16 +464,13 @@ def _provider_rate_cards_for_snapshot(
                     )
                 )
 
-    for model_id in sorted(snapshot.available_model_ids):
+    for model_id in sorted({*snapshot.available_model_ids, *get_supported_embedding_model_ids()}):
         if model_id in snapshot.discovered:
             spec = snapshot.discovered[model_id]
         else:
-            spec = overrides.get(model_id)
+            spec = overrides.get(model_id) or get_model_spec(model_id)
             if spec is None:
-                try:
-                    spec = get_code_model_spec(model_id)
-                except KeyError:
-                    continue
+                continue
         if spec.provider == "bedrock" or spec.cost_per_1k_tokens is None:
             continue
 
@@ -507,7 +490,9 @@ def _provider_rate_cards_for_snapshot(
                 long_context_tier="standard",
             )
         batch_rates, long_batch_rates = (
-            (None, None) if model_id in snapshot.discovered else get_published_batch_rates(model_id)
+            (None, None)
+            if model_id in snapshot.discovered or get_model_category(model_id) != "chat"
+            else get_published_batch_rates(model_id)
         )
         if batch_rates is not None and "batch" not in (spec.service_tier_cost_per_1k_tokens or {}):
             add_rate_table(
@@ -594,8 +579,9 @@ def _provider_rate_cards_for_snapshot(
             # The rates are code-owned reviewed literals; the published pricing
             # page is the document they were reviewed against, not a live feed.
             source = _REVIEWED_RATE_CARD_SOURCE_BY_PROVIDER[provider]
-            source_version = _REVIEWED_RATE_CARD_SOURCE_VERSION
-            effective_from = datetime.fromisoformat(PRICING_VERSION[:10]).replace(tzinfo=timezone.utc)
+            reviewed_version = _REVIEWED_RATE_CARD_VERSION_BY_PROVIDER[provider]
+            source_version = f"reviewed@{reviewed_version}"
+            effective_from = datetime.fromisoformat(reviewed_version[:10]).replace(tzinfo=timezone.utc)
         elif provider == "openrouter":
             source = _OPENROUTER_MODELS_URL
             source_version = f"{snapshot.source_versions['openrouter']}@{snapshot.fetched_at}"
@@ -3162,231 +3148,6 @@ class ModelCatalogService:
             degraded_reason="Serving a validated local last-known-good snapshot until the next successful live refresh",
         )
 
-    async def load_persisted_snapshot_from_database(self) -> bool:
-        """Converge to the shared snapshot, with validated local LKG fallback."""
-        async with self._refresh_lock:
-            return await self._load_persisted_snapshot_from_database_locked()
-
-    def _serve_validated_lkg_after_database_issue(self, database_issue: str) -> bool:
-        """Keep a validated active/local snapshot while retaining DB diagnostics."""
-        if self._active is not None:
-            self._catalog_degraded_reason = (
-                "Continuing to serve the active validated snapshot because the configured global catalog "
-                f"database cannot supply an installable head: {database_issue}"
-            )
-            self._persisted_snapshot_last_error = database_issue
-            set_model_catalog_ready(True)
-            return True
-        if self.load_persisted_snapshot():
-            self._catalog_degraded_reason = (
-                "Serving a validated local last-known-good snapshot because the configured global catalog "
-                f"database cannot supply an installable head: {database_issue}"
-            )
-            self._persisted_snapshot_last_error = database_issue
-            return True
-        local_issue = self._persisted_snapshot_last_error
-        self._persisted_snapshot_loaded = False
-        self._persisted_snapshot_path = "database:model_catalog_snapshots"
-        self._persisted_snapshot_last_error = (
-            f"{database_issue}; no validated local last-known-good snapshot is usable"
-            + (f": {local_issue}" if local_issue else "")
-        )
-        return False
-
-    async def _load_persisted_snapshot_from_database_locked(self) -> bool:
-        from framework.llm.model_catalog_store import (
-            ModelCatalogStoreError,
-            database_catalog_persistence_configured,
-            load_model_catalog_head,
-            load_model_catalog_state,
-        )
-
-        try:
-            if (
-                self._active is not None
-                and self._database_revision > 0
-                and self._persisted_snapshot_path == "database:model_catalog_snapshots"
-            ):
-                head = await load_model_catalog_head()
-                if (
-                    head is not None
-                    and self.active_snapshot_id == head.snapshot_id
-                    and self._database_revision == head.revision
-                ):
-                    self._persisted_snapshot_loaded = True
-                    self._persisted_snapshot_last_error = None
-                    self._catalog_degraded_reason = None
-                    self._last_refresh_succeeded_at = head.committed_at.isoformat()
-                    set_model_catalog_ready(True)
-                    return True
-            state = await load_model_catalog_state()
-        except ModelCatalogStoreError as exc:
-            database_error = str(exc)
-            if self._serve_validated_lkg_after_database_issue(database_error):
-                return True
-            raise ModelCatalogRefreshError(self._persisted_snapshot_last_error or database_error) from exc
-        if state is not None:
-            # Preserve the observed monotonic head even when this rolling
-            # application version cannot install its payload.
-            self._database_revision = state.revision
-        payload = state.payload if state is not None else None
-        if payload is not None:
-            try:
-                snapshot = _catalog_snapshot_from_payload(payload)
-            except ModelCatalogSnapshotLoadError as exc:
-                database_issue = str(exc)
-                logger.warning(
-                    f"Global model catalog snapshot is invalid; attempting validated local fallback: {exc}",
-                    event="model_catalog.database_snapshot_invalid",
-                )
-            else:
-                try:
-                    overrides = self._validate_snapshot_for_publication(snapshot)
-                except (KeyError, ValueError) as exc:
-                    database_issue = str(exc)
-                    logger.warning(
-                        "Global model catalog snapshot failed publication validation; "
-                        f"attempting validated local fallback: {exc}",
-                        event="model_catalog.database_snapshot_incompatible",
-                        data={"revision": self._database_revision, "reason": database_issue},
-                    )
-                else:
-                    installed = self._install_persisted_snapshot(
-                        snapshot,
-                        source="database:model_catalog_snapshots",
-                        ready=True,
-                        overrides=overrides,
-                    )
-                    if installed and state is not None:
-                        self._last_refresh_succeeded_at = state.committed_at.isoformat()
-                        self._mirror_snapshot_locally(snapshot)
-                        return True
-                    database_issue = self._persisted_snapshot_last_error or (
-                        "Global model catalog head is incompatible with this registry version"
-                    )
-                    logger.warning(
-                        "Global model catalog snapshot could not be installed; attempting validated local fallback",
-                        event="model_catalog.database_snapshot_incompatible",
-                        data={"revision": self._database_revision, "reason": database_issue},
-                    )
-            if self._serve_validated_lkg_after_database_issue(database_issue):
-                return True
-            raise ModelCatalogRefreshError(self._persisted_snapshot_last_error or database_issue)
-        if database_catalog_persistence_configured():
-            safe_increment("model_catalog.snapshot_load", tags=["outcome:miss"])
-            database_issue = "Configured global model catalog database has no committed head"
-            if self._serve_validated_lkg_after_database_issue(database_issue):
-                return True
-            raise ModelCatalogRefreshError(self._persisted_snapshot_last_error or database_issue)
-        return self.load_persisted_snapshot()
-
-    async def refresh(self) -> CatalogSnapshot:
-        """Fetch, validate, commit, then atomically publish a catalog snapshot."""
-        if not config_settings.MODEL_CATALOG_AUTO_REFRESH:
-            raise ModelCatalogDisabledError("Model catalog auto-refresh is disabled (MODEL_CATALOG_AUTO_REFRESH)")
-        async with self._refresh_lock:
-            from framework.llm.model_catalog_store import (
-                commit_model_catalog_snapshot,
-                database_catalog_persistence_configured,
-                model_catalog_refresh_lease,
-            )
-
-            database_configured = database_catalog_persistence_configured()
-            async with model_catalog_refresh_lease() as lease_acquired:
-                if not lease_acquired:
-                    await self._load_persisted_snapshot_from_database_locked()
-                    if self._active is None:
-                        raise ModelCatalogRefreshError("Another replica owns refresh and no committed snapshot exists")
-                    return self._active
-                return await self._refresh_locked(
-                    database_configured=database_configured,
-                    commit_snapshot=commit_model_catalog_snapshot,
-                )
-
-    async def _refresh_locked(self, *, database_configured: bool, commit_snapshot: Any) -> CatalogSnapshot:
-        """Refresh while both the process lock and optional global lease are held."""
-        try:
-            snapshot = await self._build_snapshot()
-        except ModelCatalogRefreshError as exc:
-            self._record_refresh_failure(exc)
-            raise
-        try:
-            overrides = self._validate_snapshot_for_publication(snapshot)
-        except (KeyError, ValueError) as exc:
-            failure = ModelCatalogRefreshError(f"Model catalog snapshot failed registry validation: {exc}")
-            self._record_refresh_failure(failure)
-            raise failure from exc
-
-        if database_configured:
-            try:
-                provider_rate_cards = _provider_rate_cards_for_snapshot(snapshot, overrides=overrides)
-            except (RuntimeError, TypeError, ValueError) as exc:
-                failure = ModelCatalogRefreshError(f"Model catalog provider rate cards could not be built: {exc}")
-                self._record_refresh_failure(failure)
-                raise failure from exc
-            result = await commit_snapshot(
-                _catalog_snapshot_to_payload(snapshot),
-                expected_revision=self._database_revision,
-                provider_rate_cards=provider_rate_cards,
-            )
-            if result is None:
-                failure = ModelCatalogRefreshError(
-                    "Model catalog snapshot could not be durably committed in the configured global catalog database"
-                )
-                self._record_refresh_failure(failure)
-                raise failure
-            self._database_revision = result.state.revision
-            self._persisted_snapshot_path = "database:model_catalog_snapshots"
-            self._persisted_snapshot_last_error = None
-            if not result.committed:
-                try:
-                    winner = _catalog_snapshot_from_payload(result.state.payload)
-                    winner_overrides = self._validate_snapshot_for_publication(winner)
-                except (KeyError, ValueError, ModelCatalogSnapshotLoadError) as exc:
-                    failure = ModelCatalogRefreshError(f"Committed global catalog head is invalid: {exc}")
-                    self._record_refresh_failure(failure)
-                    raise failure from exc
-                self._mirror_snapshot_locally(winner)
-                self._activate_snapshot(winner, overrides=winner_overrides)
-                self._last_refresh_error = None
-                self._last_refresh_succeeded_at = result.state.committed_at.isoformat()
-                return winner
-            self._mirror_snapshot_locally(snapshot)
-        elif not self._persist_snapshot(snapshot):
-            failure = ModelCatalogRefreshError(
-                f"Model catalog snapshot could not be durably persisted at {_model_catalog_snapshot_path()}"
-            )
-            self._record_refresh_failure(failure)
-            raise failure
-
-        try:
-            overridden = self._activate_snapshot(snapshot, overrides=overrides)
-        except (KeyError, ValueError) as exc:
-            failure = ModelCatalogRefreshError(f"Model catalog snapshot failed registry validation: {exc}")
-            self._record_refresh_failure(failure)
-            raise failure from exc
-        self._last_refresh_error = None
-        self._last_refresh_succeeded_at = _utc_now_iso()
-        non_blocking_findings = len(snapshot.warnings)
-        safe_increment("model_catalog.refresh", tags=["outcome:success"])
-        logger.info(
-            f"Model catalog refreshed: snapshot {snapshot.snapshot_id} "
-            f"({len(snapshot.facts)} models covered, {overridden} overridden, "
-            f"{len(snapshot.discovered)} discovered, {len(snapshot.rejected)} rejected, "
-            f"{non_blocking_findings} non-blocking findings)",
-            event="model_catalog.refreshed",
-            data={
-                "snapshot_id": snapshot.snapshot_id,
-                "covered": len(snapshot.facts),
-                "overridden": overridden,
-                "discovered": len(snapshot.discovered),
-                "rejected": len(snapshot.rejected),
-                "warnings": non_blocking_findings,
-                "non_blocking_findings": non_blocking_findings,
-            },
-        )
-        return snapshot
-
     def _record_refresh_failure(self, exc: Exception) -> None:
         self._last_refresh_error = str(exc)
         safe_increment("model_catalog.refresh", tags=["outcome:failed"])
@@ -3425,62 +3186,6 @@ class ModelCatalogService:
         self._catalog_degraded_reason = None
         set_model_catalog_ready(True)
         return overridden
-
-    async def rollback_with_persistence(self) -> bool:
-        """Roll back the active snapshot and update the shared catalog store."""
-        async with self._refresh_lock:
-            return await self._rollback_with_persistence_locked()
-
-    async def _rollback_with_persistence_locked(self) -> bool:
-        """Commit a rollback target before publishing it in this process."""
-        from framework.llm.model_catalog_store import (
-            database_catalog_persistence_configured,
-            rollback_model_catalog_head,
-        )
-
-        database_configured = database_catalog_persistence_configured()
-        if database_configured:
-            result = await rollback_model_catalog_head(expected_revision=self._database_revision)
-            if result is None:
-                if self._database_revision <= 1:
-                    return False
-                raise ModelCatalogRefreshError(
-                    "Model catalog rollback could not be committed in the configured global catalog database"
-                )
-            try:
-                target = _catalog_snapshot_from_payload(result.state.payload)
-                overrides = self._validate_snapshot_for_publication(target)
-            except (KeyError, ValueError, ModelCatalogSnapshotLoadError) as exc:
-                raise ModelCatalogRefreshError(f"Committed rollback snapshot is invalid: {exc}") from exc
-            self._database_revision = result.state.revision
-            self._persisted_snapshot_path = "database:model_catalog_snapshots"
-            self._persisted_snapshot_last_error = None
-            self._mirror_snapshot_locally(target)
-            self._activate_snapshot(target, overrides=overrides)
-            self._last_refresh_succeeded_at = result.state.committed_at.isoformat()
-            if not result.committed:
-                self._last_refresh_error = None
-                return False
-        else:
-            if self._previous is None:
-                return False
-            target = self._previous
-            overrides = self._validate_snapshot_for_publication(target)
-            if not self._persist_snapshot(target):
-                raise ModelCatalogRefreshError(
-                    f"Model catalog rollback could not be durably persisted at {_model_catalog_snapshot_path()}"
-                )
-            previous = self._active
-            self._activate_snapshot(target, overrides=overrides)
-            self._previous = previous
-        self._last_refresh_error = None
-        safe_increment("model_catalog.rollback")
-        logger.warning(
-            f"Model catalog rolled back to snapshot {target.snapshot_id}",
-            event="model_catalog.rollback",
-            data={"snapshot_id": target.snapshot_id},
-        )
-        return True
 
     def clear(self) -> None:
         """Drop all snapshots and gate catalog lists (tests / kill-switch path)."""
@@ -4143,28 +3848,6 @@ class ModelCatalogService:
 def get_model_catalog_service() -> ModelCatalogService:
     """Return the shared per-process ModelCatalogService singleton."""
     return ModelCatalogService()
-
-
-async def reconcile_persisted_provider_rate_cards() -> tuple[str, ...]:
-    """Reconcile standard-list cards from an already validated persisted catalog head."""
-    from framework.billing.provider_rate_cards import insert_provider_global_rate_cards
-    from framework.llm.model_catalog_store import load_model_catalog_state
-
-    state = await load_model_catalog_state()
-    if state is None:
-        return ()
-    snapshot = _catalog_snapshot_from_payload(state.payload)
-    service = ModelCatalogService()
-    cards = _provider_rate_cards_for_snapshot(snapshot, overrides=service._overrides_for_snapshot(snapshot))
-    await insert_provider_global_rate_cards(cards)
-    providers = tuple(sorted(card.provider for card in cards))
-    safe_increment("model_catalog.provider_rate_card_reconcile", tags=["outcome:success"])
-    logger.info(
-        "Reconciled provider standard-list rate cards from the persisted model catalog head",
-        event="model_catalog.provider_rate_cards_reconciled",
-        data={"snapshot_id": snapshot.snapshot_id, "providers": list(providers)},
-    )
-    return providers
 
 
 def has_catalog_rate_card_pricing(model_id: str) -> bool:

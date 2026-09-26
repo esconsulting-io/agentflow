@@ -820,6 +820,7 @@ class MemoryData(BaseModel):
     source_conversation_id: str | None = None
     scope_partition_key: str | None = None
     valid_until: datetime | None = None
+    content_embedding_model: str | None = None
     created_at: datetime
     updated_at: datetime
     deleted_at: datetime | None = None
@@ -855,10 +856,11 @@ class MemoryMutationData(BaseModel):
     source_conversation_id: str | None = None
     valid_until: datetime | None = None
     set_valid_until: bool = False
-    # Final-state archival embedding (None for core rows, which are never
-    # searched, and for deletes). Populated by the memory service before the
-    # write so the row and its vector land in one transaction.
+    # Final-state archival embedding and its exact model (both None for core
+    # rows, which are never searched, and for deletes). Populated by the memory
+    # service before the write so provenance and vector land in one transaction.
     content_embedding: list[float] | None = None
+    content_embedding_model: str | None = None
     # True when this ``update`` is a write-time dedup redirect of an archival
     # ``add`` onto a near-duplicate row. If that target was soft-deleted before
     # the target lock, the batch reverts this mutation to an insert of the
@@ -874,12 +876,14 @@ class MemoryDedupProbeData(BaseModel):
     scope: Literal["user", "agent"]
     agent_id: str | None = None
     query_embedding: list[float]
+    query_embedding_model: str
 
 
 class WikiPageData(BaseModel):
     """Full user-owned wiki page content."""
 
     owner_user_id: str
+    scope_partition_key: str | None = None
     path: str
     content: str
     created_at: datetime
@@ -895,6 +899,7 @@ class WikiPageSummaryData(BaseModel):
     """Lightweight wiki page metadata used for prompt maps and listings."""
 
     owner_user_id: str
+    scope_partition_key: str | None = None
     path: str
     size_chars: int
     created_at: datetime

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 import json
 from typing import Any
+import uuid
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -88,9 +89,9 @@ class ScopedConfigOverrideService:
         new: dict[str, Any],
         request_id: str | None,
         reason: str,
-    ) -> None:
+    ) -> tuple[uuid.UUID, ...]:
         if old.get("budget") == new.get("budget"):
-            return
+            return ()
         if user_id is None:
             raise ValueError("Budget changes require an identified actor")
         await audit_budget_change(
@@ -103,6 +104,32 @@ class ScopedConfigOverrideService:
             old_value=old.get("budget"),
             new_value=new.get("budget"),
         )
+        from framework.budget.funder_policy_changes import prepare_scoped_cap_changes_in_session
+
+        return await prepare_scoped_cap_changes_in_session(
+            session,
+            scope=ScopeRef(provider=provider, scope_type=scope_type, scope_id=scope_id),
+            document=new.get("budget") or {},
+            actor=user_id,
+            reason=reason,
+        )
+
+    @staticmethod
+    async def _deliver_budget_changes(db: Any, changes: tuple[uuid.UUID, ...]) -> None:
+        if not changes:
+            return
+        from framework.budget.funder_authority import AuthorityUnavailable
+        from framework.budget.funder_policy_changes import deliver_funder_policy_change
+        from framework.budget.funder_runtime import runtime_authority
+
+        try:
+            authority = runtime_authority()
+            for change_id in changes:
+                await deliver_funder_policy_change(db.async_session_factory, authority, change_id=change_id)
+        except AuthorityUnavailable as exc:
+            raise AuthorityUnavailable(
+                "Scoped budget saved; admission synchronization is pending automatic retry"
+            ) from exc
 
     async def upsert_override(
         self,
@@ -160,7 +187,7 @@ class ScopedConfigOverrideService:
                 )
             result = await session.execute(stmt)
             row = result.scalar_one()
-            await self._audit(
+            changes = await self._audit(
                 session,
                 provider=provider,
                 scope_type=scope_type,
@@ -178,7 +205,9 @@ class ScopedConfigOverrideService:
                 scope_id=scope_id,
             )
             await session.commit()
-            return _override_from_model(row)
+            result_override = _override_from_model(row)
+        await self._deliver_budget_changes(db, changes)
+        return result_override
 
     async def patch_override_section(
         self,
@@ -274,7 +303,7 @@ class ScopedConfigOverrideService:
                 if creating:
                     raise ScopedConfigConflictError("Scoped configuration changed; reload before saving") from exc
                 raise
-            await self._audit(
+            changes = await self._audit(
                 session,
                 provider=provider,
                 scope_type=scope_type,
@@ -292,7 +321,9 @@ class ScopedConfigOverrideService:
                 scope_id=scope_id,
             )
             await session.commit()
-            return _override_from_model(row)
+            result_override = _override_from_model(row)
+        await self._deliver_budget_changes(db, changes)
+        return result_override
 
     async def get_override(
         self,
@@ -401,8 +432,9 @@ class ScopedConfigOverrideService:
             await self._lock(session, provider, scope_type, scope_id)
             result = await session.execute(stmt)
             deleted_id = result.scalar_one_or_none()
+            changes = ()
             if deleted_id is not None:
-                await self._audit(
+                changes = await self._audit(
                     session,
                     provider=provider,
                     scope_type=scope_type,
@@ -420,4 +452,5 @@ class ScopedConfigOverrideService:
                     scope_id=scope_id,
                 )
             await session.commit()
-            return deleted_id is not None
+        await self._deliver_budget_changes(db, changes)
+        return deleted_id is not None

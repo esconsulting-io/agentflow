@@ -549,6 +549,7 @@ async def test_get_current_user_uses_legacy_auth0_when_issuer_does_not_match_aut
             "sub": canonical_test_user_id("auth0|legacy-user"),
             "email": "legacy@example.com",
             f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant_id": "account-a",
         }
 
     monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
@@ -562,6 +563,7 @@ async def test_get_current_user_uses_legacy_auth0_when_issuer_does_not_match_aut
     assert principal.principal_type == "user"
     assert principal.identity.subject == canonical_test_user_id("auth0|legacy-user")
     assert principal.email == "legacy@example.com"
+    assert principal.account_id == "account-a"
 
 
 @pytest.mark.asyncio
@@ -1618,7 +1620,7 @@ async def test_auth_service_user_exchange_preserves_authenticated_actor_user_id(
 
 
 @pytest.mark.asyncio
-async def test_signed_user_exchange_actor_reaches_per_user_budget_reservation(monkeypatch, _reset_usage_context):
+async def test_signed_user_exchange_actor_reaches_usage_and_legacy_budget_helper(monkeypatch, _reset_usage_context):
     from framework.llm import litellm_service
     from framework.observability.usage_context import get_usage_principal_id
 
@@ -1686,6 +1688,7 @@ async def test_signed_user_exchange_actor_reaches_per_user_budget_reservation(mo
         SecurityScopes(scopes=["agentflow:conversations"]),
     )
     await litellm_service.check_and_reserve_tenant_capacity("tenant-good")
+    await litellm_service._reserve_tenant_and_user_budget("tenant-good", get_usage_principal_id())
     execution_charge = ExecutionCharge(
         source="provider_receipt",
         source_reference="auth0-attribution-test-receipt",

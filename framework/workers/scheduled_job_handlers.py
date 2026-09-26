@@ -34,6 +34,13 @@ from framework.workers.scheduled_job_worker import register_job_handler
 
 logger = get_logger()
 
+# Maximum conversations one sleep-time recovery tick may requeue. Selected rows
+# hold a cursor behind the conversation's part-sequence counter, so this is a
+# spend/concurrency ceiling far more than a scan budget; operators can lower it
+# per tenant with the job config key ``scan_limit`` while resuming a cohort. It
+# caps dispatch, not the tick's read cost — see docs/maintenance-progress.md.
+SLEEP_TIME_RECOVERY_SCAN_LIMIT = 100
+
 # Canonical per-tenant scheduled jobs. Seeded into each tenant's ``scheduled_jobs``
 # table during tenant bootstrap (idempotent, one row per (tenant, job_type)).
 # ``schedule`` is a standard 5-field cron expression evaluated in ``timezone``.
@@ -42,6 +49,12 @@ logger = get_logger()
 # and Redis recovery running against a schema nothing else uses. Migration 0199
 # deactivates the rows they already seeded into each tenant.
 DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
+    {"job_type": "funder_reservation_recovery", "schedule": "* * * * *", "timezone": "UTC"},
+    {"job_type": "funder_settlement_delivery", "schedule": "* * * * *", "timezone": "UTC"},
+    # Bounded oldest-first polling; each healthy funder is checked once/hour.
+    # Checkpointed recovery resumes on the next minute, not the next hour.
+    {"job_type": "funder_hourly_reconciliation", "schedule": "* * * * *", "timezone": "UTC"},
+    {"job_type": "usage_summary_daily", "schedule": "* * * * *", "timezone": "UTC"},
     {"job_type": "kb_processing_reaper", "schedule": "*/10 * * * *", "timezone": "UTC"},
     {"job_type": "kb_creation_recovery", "schedule": "*/5 * * * *", "timezone": "UTC"},
     {"job_type": "system_kb_reindex", "schedule": "0 6 * * 0", "timezone": "UTC"},
@@ -49,6 +62,7 @@ DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
     {"job_type": "llm_request_snapshot_reaper", "schedule": "30 3 * * *", "timezone": "UTC"},
     {"job_type": "agent_lab_trace_phase_reaper", "schedule": "45 3 * * *", "timezone": "UTC"},
     {"job_type": "runtime_scope_policy_snapshot_reaper", "schedule": "15 4 * * *", "timezone": "UTC"},
+    {"job_type": "sleep_time_maintenance_reconciliation", "schedule": "*/15 * * * *", "timezone": "UTC"},
 )
 
 
@@ -83,6 +97,16 @@ def _resolve_kb_stale_threshold_seconds(config: dict[str, Any]) -> int:
     if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold <= 0:
         raise ValueError(f"stale_threshold_seconds must be a positive integer, got {threshold!r}")
     return threshold
+
+
+def _positive_job_int(config: dict[str, Any], key: str, default: int) -> int:
+    """Read a positive integer bound from job config, rejecting anything else."""
+    value = config.get(key)
+    if value is None:
+        return default
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise ValueError(f"{key} must be a positive integer, got {value!r}")
+    return value
 
 
 @dataclass(frozen=True)
@@ -492,37 +516,77 @@ async def handle_system_kb_reindex(tenant_id: str, config: dict[str, Any]) -> di
     }
 
 
-async def handle_sleep_time_memory_recovery(tenant_id: str, _config: dict[str, Any]) -> dict[str, int]:
-    """Requeue settled conversations after a worker or process interruption."""
-    from framework.memory.sleep_time import CREATION_DELAY_SECONDS, schedule_memory_creation
+async def handle_sleep_time_memory_recovery(tenant_id: str, config: dict[str, Any]) -> dict[str, int]:
+    """Requeue settled conversations that still have unclaimed maintenance work.
 
-    async with get_async_session() as session:
-        result = await session.execute(
-            text(
-                "SELECT id, owner_user_id, agent_id "
-                "FROM conversations "
-                "WHERE is_active = true "
-                "AND owner_user_id IS NOT NULL "
-                "AND updated_at <= now() - (:delay * interval '1 second') "
-                "ORDER BY updated_at ASC "
-                "LIMIT 100"
-            ),
-            {"delay": CREATION_DELAY_SECONDS},
-        )
-        conversations = result.mappings().all()
+    ES-291 left this handler inert because a scan ordered by conversation age
+    has no way to tell pending work from work that is complete or was never
+    enrolled. Selection is now driven by durable progress: a conversation is
+    offered only when it holds an enrolled row that ``claim_maintenance`` would
+    still accept, so an un-enrolled or already-complete conversation cannot
+    consume a scan slot, and a claimed operation is left to reconciliation
+    rather than stolen. One statement per tick, capped at ``scan_limit`` rows
+    regardless of tenant size.
+    """
+    from config.settings import AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED
+    from framework.memory.maintenance_progress import select_pending_maintenance
+    from framework.memory.sleep_time import CREATION_DELAY_SECONDS, schedule_memory_creation, sleep_time_enabled
 
-    for row in conversations:
+    if not AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED or not sleep_time_enabled(tenant_id):
+        return {"scheduled": 0}
+
+    scan_limit = _resolve_positive_int_config(config, "scan_limit", SLEEP_TIME_RECOVERY_SCAN_LIMIT)
+    pending = await select_pending_maintenance(settle_delay_seconds=CREATION_DELAY_SECONDS, limit=scan_limit)
+    for conversation in pending:
         schedule_memory_creation(
-            str(row["id"]),
-            str(row["owner_user_id"]),
+            conversation.conversation_id,
+            conversation.user_id,
             tenant_id,
-            str(row["agent_id"]) if row["agent_id"] is not None else None,
+            conversation.agent_id,
         )
-    return {"scheduled": len(conversations)}
+    logger.info(
+        f"sleep_time_memory_recovery scheduled {len(pending)} pending conversation(s) for tenant {tenant_id}",
+        event="sleep_time.recovery_scan",
+        data={"tenant_id": tenant_id, "scheduled": len(pending), "scan_limit": scan_limit},
+    )
+    return {"scheduled": len(pending)}
+
+
+async def handle_sleep_time_maintenance_reconciliation(tenant_id: str, config: dict[str, Any]) -> dict[str, int]:
+    """Resolve interrupted maintenance claims from recorded provider evidence.
+
+    This is deliberately independent of the two ES-290 spend switches: it makes
+    no provider call, it can only release a claim proven never to have
+    dispatched, and it can only complete an interval whose provider call is
+    shown to have settled. Its own switch still defaults to false so claim
+    repair is enabled as a reviewed rollout step.
+    """
+    from config.settings import AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED
+    from framework.memory.maintenance_progress import MaintenanceReconciliation, reconcile_maintenance_claims
+
+    if not AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED:
+        return MaintenanceReconciliation().to_result()
+    report = await reconcile_maintenance_claims(
+        tenant_id,
+        batch_limit=_positive_job_int(config, "batch_limit", 100),
+        completion_limit=_positive_job_int(config, "completion_limit", 25),
+    )
+    logger.info(
+        "Sleep-time maintenance claim reconciliation completed",
+        event="sleep_time.maintenance_reconciliation_completed",
+        data={"tenant_id": tenant_id, **report.to_result()},
+    )
+    return report.to_result()
 
 
 def register_all_handlers() -> None:
+    from framework.workers.funder_recovery_worker import register_funder_handlers
+
+    register_funder_handlers()
     extension_jobs = _extension_scheduled_jobs()
+    from framework.billing.usage_summary import handle_usage_summary_daily
+
+    register_job_handler("usage_summary_daily", handle_usage_summary_daily)
     register_job_handler("kb_processing_reaper", handle_kb_processing_reaper)
     register_job_handler("kb_creation_recovery", handle_kb_creation_recovery)
     register_job_handler("system_kb_reindex", handle_system_kb_reindex)
@@ -530,5 +594,6 @@ def register_all_handlers() -> None:
     register_job_handler("llm_request_snapshot_reaper", handle_llm_request_snapshot_reaper)
     register_job_handler("agent_lab_trace_phase_reaper", handle_agent_lab_trace_phase_reaper)
     register_job_handler("runtime_scope_policy_snapshot_reaper", handle_runtime_scope_policy_snapshot_reaper)
+    register_job_handler("sleep_time_maintenance_reconciliation", handle_sleep_time_maintenance_reconciliation)
     for job in extension_jobs:
         register_job_handler(job.job_type, job.handler)

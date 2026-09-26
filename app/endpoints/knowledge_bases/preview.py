@@ -17,7 +17,7 @@ from app.endpoints.knowledge_bases.processors import (
     MAX_KB_CRAWL_DELAY_SECONDS,
     MAX_KB_CRAWL_DEPTH,
     MAX_KB_CRAWL_PAGES,
-    parse_json_field,
+    parse_kb_metadata_field,
     parse_url_patterns,
     resolve_overlap_percentage,
     validate_chunking_parameters,
@@ -243,9 +243,7 @@ async def preview_knowledge_base(
         absolute_overlap = int(chunk_size * overlap_percentage) if chunk_size is not None else None
 
         # Parse JSON inputs if provided
-        default_metadata = parse_json_field(kb_metadata, "kb_metadata")
-        if default_metadata is not None and not isinstance(default_metadata, dict):
-            raise HTTPException(status_code=400, detail="kb_metadata must be a JSON object")
+        default_metadata = parse_kb_metadata_field(kb_metadata)
 
         # Limit the number of files and chunks for preview (server-capped)
         MAX_FILES = max(1, min(5, int(max_files or 3)))
@@ -657,9 +655,7 @@ async def preview_website_knowledge_base(
     )
     strategy_override = _parse_strategy_or_400(chunking_strategy)
 
-    default_metadata = parse_json_field(kb_metadata, "kb_metadata")
-    if default_metadata is not None and not isinstance(default_metadata, dict):
-        raise HTTPException(status_code=400, detail="kb_metadata must be a JSON object")
+    default_metadata = parse_kb_metadata_field(kb_metadata)
 
     validate_website_crawl_config(
         min(max_crawl_depth, MAX_KB_CRAWL_DEPTH),

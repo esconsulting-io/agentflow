@@ -28,6 +28,7 @@ def test_budget_mutation_metadata_normalizes_reason(monkeypatch):
 
 
 _MUTATIONS = [
+    ("POST", "/budget/prepare", None),
     ("PUT", "/budget", {"tenant_cap_usd": 25}),
     ("PUT", "/budget/templates/tenant", {"expected_lock_version": 1, "document": {"monthly_cap_usd": "25"}}),
     ("PUT", "/budget/users", {"user_id": "user", "user_cap_usd": 25}),
@@ -104,6 +105,10 @@ async def test_legacy_budget_update_merges_locked_current_policy_and_passes_audi
 
     monkeypatch.setattr(budget, "merge_budget_policy_in_session", merge)
     monkeypatch.setattr(budget, "_current_budget_payload", AsyncMock(return_value="success"))
+    finish = AsyncMock()
+    authority = object()
+    monkeypatch.setattr("framework.budget.funder_runtime.runtime_authority", lambda: authority)
+    monkeypatch.setattr("framework.budget.funder_policy_changes.finish_context_policy_change", finish)
     request = Request({"type": "http", "headers": [], "state": {"request_id": "request-123"}})
     assert await budget.update_budget(budget.BudgetUpdateRequest(tenant_cap_usd=25), request, principal) == "success"
     assert captured["result"].monthly_cap_usd == 25
@@ -112,3 +117,5 @@ async def test_legacy_budget_update_merges_locked_current_policy_and_passes_audi
     assert captured["request_id"] == "request-123"
     assert captured["reason"] == "Administrative budget update"
     session.commit.assert_awaited_once()
+    finish.assert_awaited_once()
+    assert finish.await_args.args[1] is authority

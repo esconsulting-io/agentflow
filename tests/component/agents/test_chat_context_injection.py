@@ -133,7 +133,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
     """Patch auth, conversation, and user-profile internals so chat_with_agent
     can be called directly (outside FastAPI dependency injection)."""
 
-    async def _fake_init_auth(*, current_user, credentials, agent_id):  # noqa: ARG001
+    async def _fake_init_auth(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
         set_full_context_fixture(bearer_token=None, tenant_id="syncly", user_id=canonical_test_user_id("test-user"))
         return user_settings_fixture(), fake_agent
 

@@ -7,7 +7,7 @@ import pytest
 
 from framework.tools.jsdoc_tool_parser import JSDocToolParserError, parse_sandbox_tools_from_source
 from framework.tools.sandbox.deno_argv import require_deno_executable
-from framework.tools.sandbox.deno_discover import discover_exported_tools_from_source
+from framework.tools.sandbox.deno_discover import DenoValidationUnavailable, discover_exported_tools_from_source
 from framework.tools.sandbox.import_policy import sandbox_import_restriction_flags
 
 pytestmark = pytest.mark.unit
@@ -112,7 +112,7 @@ def test_discover_requires_configured_deno_binary(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr("framework.tools.sandbox.deno_discover.require_deno_executable", _missing)
 
-    with pytest.raises(JSDocToolParserError, match="AGENTFLOW_DENO_PATH"):
+    with pytest.raises(DenoValidationUnavailable, match="retry"):
         parse_sandbox_tools_from_source("export function add(a) { return a; }")
 
 

@@ -17,6 +17,49 @@ from framework.billing.provider_rate_cards import (
 pytestmark = pytest.mark.unit
 
 
+@pytest.mark.parametrize("base_model", ["anthropic.claude-sonnet-4-6", "anthropic.claude-haiku-4-5-20251001-v1:0"])
+@pytest.mark.parametrize(
+    ("prefix", "route", "price"), [("us.", "geo", "3"), ("global.", "global", "2"), ("", "in_region", "4")]
+)
+def test_bedrock_snapshot_uses_base_rate_key_but_retains_dispatch_profile(base_model, prefix, route, price):
+    card = ProviderRateCard(
+        rate_card_id="bedrock-scoped-card",
+        billing_scope_id="xplor-scope",
+        provider="bedrock",
+        source="aws-price-list",
+        source_version="2026-09-01",
+        currency="USD",
+        effective_from=datetime(2026, 9, 1, tzinfo=timezone.utc),
+        entries=tuple(
+            ProviderRateEntry(
+                model=f"bedrock/{base_model}",
+                operation="chat_completion",
+                meter="input_tokens",
+                unit="token",
+                unit_size=Decimal("1000000"),
+                unit_price=Decimal(amount),
+                dimensions={"source_region": "us-east-1", "routing_type": routing},
+            )
+            for routing, amount in [("geo", "3"), ("global", "2"), ("in_region", "4")]
+        ),
+    )
+    dispatch_model = f"bedrock/{prefix}{base_model}"
+    snapshot = snapshot_provider_rate_card(
+        rate_card=card,
+        model_name=dispatch_model,
+        operation="chat_completion",
+        request_dimensions={"source_region": "us-east-1", "routing_type": route},
+        ceiling_usd=Decimal("1"),
+        conservative=False,
+    )
+    assert snapshot.model_name == dispatch_model
+    assert snapshot.source_digest == card.digest
+    assert len(snapshot.rates) == 1
+    assert snapshot.rates[0].unit_price == Decimal(price)
+    assert snapshot.rates[0].dimensions["routing_type"] == route
+    assert AttemptPriceSnapshot.from_payload(snapshot.to_payload()) == snapshot
+
+
 def _snapshot() -> AttemptPriceSnapshot:
     return AttemptPriceSnapshot(
         provider="anthropic",

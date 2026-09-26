@@ -13,7 +13,7 @@ from framework.services.scoped_resource_binding_service import ScopedResourceBin
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 _FIXTURE = Path("tests/fixtures/scoped_policy_scenarios.v1.json")
-_EXPECTED_SHA256 = "d46e73f8a1885d32d616a33f0341336bc5063f774f1e3330406b3bf7621be407"
+_EXPECTED_SHA256 = "a8db52a5ec7f4db88aae97010ebf86d506daa6f29a28acc424d79cc3c94b759c"
 
 
 def _binding(

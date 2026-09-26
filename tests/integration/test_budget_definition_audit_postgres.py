@@ -2,8 +2,8 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from decimal import Decimal
 import importlib
-import os
 from types import SimpleNamespace
 import uuid
 
@@ -11,8 +11,8 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from framework.budget.context import BudgetSubject
 from framework.budget.policy import BudgetPolicyDocument
 from framework.budget.policy_store import (
     append_budget_policy_version_in_session,
@@ -21,44 +21,53 @@ from framework.budget.policy_store import (
 )
 from framework.database.connection import tenant_context
 from framework.database.migration_models import BudgetPolicyActive, BudgetPolicyVersion, ScopedConfigOverrideModel
-from framework.extensions.budget_context import register_scoped_budget_definition_validator
+from framework.extensions.budget_context import (
+    ScopedBudgetFundingDefinition,
+    register_scoped_budget_definition_validator,
+    register_scoped_budget_funding_resolver,
+    restore_budget_contributions,
+    snapshot_budget_contributions,
+)
 from framework.services.scoped_config_override_service import ScopedConfigOverrideService
+from tests.integration.test_durable_attempt_evidence import isolated_attempts
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
-@asynccontextmanager
-async def isolated_definitions():
-    url = (os.environ.get("BUDGET_TEST_DATABASE_URL") or os.environ["DATABASE_URL"]).replace(
-        "postgresql://", "postgresql+asyncpg://", 1
-    )
-    if sa.engine.make_url(url).host not in {"localhost", "127.0.0.1", "postgres", "postgresql"}:
-        raise RuntimeError("Budget definition tests require an explicitly local disposable PostgreSQL host")
-    schema = "es267_" + uuid.uuid4().hex
-    engine = create_async_engine(url, connect_args={"server_settings": {"search_path": schema}})
-    async with engine.begin() as conn:
-        await conn.execute(sa.text(f'CREATE SCHEMA "{schema}"'))
-        for table in (BudgetPolicyVersion.__table__, BudgetPolicyActive.__table__, ScopedConfigOverrideModel.__table__):
-            await conn.run_sync(lambda sync, table=table: table.create(sync))
-        migration = importlib.import_module("migrations.versions.0214_budget_change_audit")
-
-        def upgrade(connection):
-            with Operations.context(MigrationContext.configure(connection)):
-                migration.upgrade()
-
-        await conn.run_sync(upgrade)
-    sessions = async_sessionmaker(engine, expire_on_commit=False)
+@pytest.fixture(autouse=True)
+def isolated_contributions():
+    snapshot = snapshot_budget_contributions()
     try:
+        yield
+    finally:
+        restore_budget_contributions(snapshot)
+
+
+@asynccontextmanager
+async def isolated_definitions(monkeypatch):
+    # Policy writes also fence enrolled authorities. Use the real finance schema,
+    # even when this audit-only fixture intentionally enrolls no authorities.
+    async with isolated_attempts(monkeypatch) as (sessions, engine):
+        async with engine.begin() as conn:
+            for table in (
+                BudgetPolicyVersion.__table__,
+                BudgetPolicyActive.__table__,
+                ScopedConfigOverrideModel.__table__,
+            ):
+                await conn.run_sync(lambda sync, table=table: table.create(sync))
+            migration = importlib.import_module("migrations.versions.0214_budget_change_audit")
+
+            def upgrade(connection):
+                with Operations.context(MigrationContext.configure(connection)):
+                    migration.upgrade()
+
+            await conn.run_sync(upgrade)
         async with tenant_context("es267-disposable"):
             yield sessions
-    finally:
-        async with engine.begin() as conn:
-            await conn.execute(sa.text(f'DROP SCHEMA "{schema}" CASCADE'))
-        await engine.dispose()
 
 
-async def test_policy_edit_records_exact_old_new_and_rollback_cannot_publish_audit():
-    async with isolated_definitions() as sessions:
+async def test_policy_edit_records_exact_old_new_and_rollback_cannot_publish_audit(monkeypatch):
+    async with isolated_definitions(monkeypatch) as sessions:
         async with sessions() as session:
             initial = await ensure_budget_policy_in_session(
                 session, policy_id="default", default_document=BudgetPolicyDocument(monthly_cap_usd="100")
@@ -115,7 +124,20 @@ async def test_scoped_put_patch_delete_all_audit_budget_changes(monkeypatch):
     )
     provider = "audit-" + uuid.uuid4().hex
     register_scoped_budget_definition_validator(provider, lambda **_kwargs: None)
-    async with isolated_definitions() as sessions:
+    register_scoped_budget_funding_resolver(
+        provider,
+        lambda *, scope, document: ScopedBudgetFundingDefinition(
+            (BudgetSubject(provider=provider, subject_type="account", subject_id=scope.scope_id),),
+            "default",
+            Decimal(document["monthly_budget_usd"]) if "monthly_budget_usd" in document else None,
+        ),
+    )
+    async with isolated_definitions(monkeypatch) as sessions:
+        async with sessions() as session:
+            await ensure_budget_policy_in_session(
+                session, policy_id="default", default_document=BudgetPolicyDocument(monthly_cap_usd="100")
+            )
+            await session.commit()
 
         async def database():
             return SimpleNamespace(async_session_factory=sessions)
@@ -148,10 +170,10 @@ async def test_scoped_put_patch_delete_all_audit_budget_changes(monkeypatch):
         ]
 
 
-async def test_concurrent_policy_writers_have_one_winner_and_one_audit():
+async def test_concurrent_policy_writers_have_one_winner_and_one_audit(monkeypatch):
     from framework.budget.policy_store import BudgetPolicyConflictError
 
-    async with isolated_definitions() as sessions:
+    async with isolated_definitions(monkeypatch) as sessions:
         async with sessions() as session:
             await ensure_budget_policy_in_session(
                 session, policy_id="default", default_document=BudgetPolicyDocument(monthly_cap_usd="100")
@@ -175,7 +197,9 @@ async def test_concurrent_policy_writers_have_one_winner_and_one_audit():
                     await session.rollback()
                     return "conflict"
 
-        assert sorted(await asyncio.gather(edit("200"), edit("300"))) == ["committed", "conflict"]
+        results = await asyncio.gather(edit("200"), edit("300"), return_exceptions=True)
+        assert results.count("committed") == 1, results
+        assert results.count("conflict") == 1, results
         async with sessions() as session:
             assert await session.scalar(sa.text("SELECT count(*) FROM budget_change_audit")) == 1
 
@@ -183,7 +207,7 @@ async def test_concurrent_policy_writers_have_one_winner_and_one_audit():
 async def test_user_cap_edit_and_clear_are_audited_atomically(monkeypatch):
     from framework.services.user_budget_service import set_user_monthly_budget
 
-    async with isolated_definitions() as sessions:
+    async with isolated_definitions(monkeypatch) as sessions:
         async with sessions() as session:
             await session.execute(
                 sa.text("""
@@ -216,7 +240,7 @@ async def test_unrelated_scoped_edit_preserves_unchanged_legacy_budget(monkeypat
     monkeypatch.setattr(
         "framework.services.scoped_config_override_service.revoke_runtime_snapshots_for_scope_in_session", revoke
     )
-    async with isolated_definitions() as sessions:
+    async with isolated_definitions(monkeypatch) as sessions:
         legacy_budget = {"monthlyBudgetUsd": "100", "poolEnabled": True}
         async with sessions() as session:
             session.add(

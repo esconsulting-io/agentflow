@@ -49,19 +49,22 @@ class AgentFactory:
         )
         from framework.services.tool_service import ToolService, tool_runtime_from_data
 
+        registered_tools = {name: tool_registry.get_tool(name) for name in tool_names}
+        missing_names = [name for name in tool_names if registered_tools[name] is None]
+        persisted_tools = {tool.name: tool for tool in await ToolService.list_tools_by_names(missing_names)}
         tools = []
         for tool_name in tool_names:
-            tool = tool_registry.get_tool(tool_name)
+            tool = registered_tools[tool_name]
             if tool is None:
-                persisted_tool = await ToolService.get_tool_by_name(tool_name)
+                persisted_tool = persisted_tools.get(tool_name)
                 tool = tool_runtime_from_data(persisted_tool) if persisted_tool is not None else None
             if tool is None:
                 raise ValueError(
                     f"Active assignment for tool '{tool_name}' on agent '{agent.name}' has no catalog tool"
                 )
             tools.append(tool)
-        agent._integration_dependent_tool_names = frozenset(
-            tool.name for tool in tools if _required_integration_dependencies_for_tool(tool)
+        agent._integration_dependent_tools = tuple(
+            tool for tool in tools if _required_integration_dependencies_for_tool(tool)
         )
         available_tools = await filter_required_integration_tools(tools, tenant_id=get_current_tenant())
         agent._active_available_tool_names = frozenset(tool.name for tool in available_tools)
@@ -584,7 +587,7 @@ class AgentFactory:
         scoped._active_agent_updated_at = sub_agent._active_agent_updated_at
         scoped._active_sub_agent_fingerprints = sub_agent._active_sub_agent_fingerprints
         scoped._active_available_tool_names = sub_agent._active_available_tool_names
-        scoped._integration_dependent_tool_names = sub_agent._integration_dependent_tool_names
+        scoped._integration_dependent_tools = sub_agent._integration_dependent_tools
         scoped._active_available_sub_agent_ids = sub_agent._active_available_sub_agent_ids
         scoped._id = sub_agent.id
         scoped._registered_knowledge_bases = list(sub_agent._registered_knowledge_bases)

@@ -111,8 +111,7 @@ def test_backfilled_configurations_resolve_without_raising() -> None:
     assert TenantLLMService.pricing_authorization_for_configuration(backfilled) == "standard_list"
 
     unbackfilled = SimpleNamespace(pricing_authorization="unconfigured")
-    with pytest.raises(RuntimeError, match="invalid pricing authorization"):
-        TenantLLMService.pricing_authorization_for_configuration(unbackfilled)
+    assert TenantLLMService.pricing_authorization_for_configuration(unbackfilled) == "standard_list"
 
 
 def test_downgrade_preserves_custom_pricing_contracts() -> None:

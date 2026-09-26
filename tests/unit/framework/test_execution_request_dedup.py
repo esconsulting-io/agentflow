@@ -458,7 +458,7 @@ def _patch_common_chat_dependencies(
 ):
     fake_agent = fake_agent or _FakeAgent()
 
-    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
+    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
         return user_settings_fixture(), fake_agent
 
     async def _fake_resolve_or_create_conversation(**kwargs):
@@ -620,7 +620,7 @@ def _patch_direct_subagent_lock_dependencies(
                 raise ValueError(f"Unknown selected_tools entries for agent '{self.name}': {', '.join(unresolved)}")
             return set(selected_tools)
 
-    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
+    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
         return user_settings_fixture(), SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
 
     async def _fake_require_sub_agent(_agent, _subagent_id):  # noqa: ARG001
@@ -1391,7 +1391,7 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
 
             return _events()
 
-    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
+    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
         return user_settings_fixture(), SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
 
     async def _fake_require_sub_agent(_agent, _subagent_id):  # noqa: ARG001
@@ -1498,7 +1498,7 @@ async def test_direct_subagent_cancels_started_pre_llm_tasks_when_prompt_configs
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
 
-    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
+    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
         return user_settings_fixture(), SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
 
     async def _fake_require_sub_agent(_agent, _subagent_id):  # noqa: ARG001
@@ -3692,6 +3692,7 @@ async def test_chat_kb_search_applies_retrieval_options_to_assigned_kbs(monkeypa
                         "source_file": "allowed.txt",
                         "chunk_index": 0,
                         "content": "Allowed KB context",
+                        "metadata": {"file_name": "allowed.txt"},
                     },
                 }
             ],
@@ -5007,7 +5008,7 @@ async def test_direct_subagent_second_turn_with_different_message_id_gets_turn_i
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
 
-    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
+    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
         return user_settings_fixture(), SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
 
     async def _fake_require_sub_agent(_agent, _subagent_id):  # noqa: ARG001
@@ -5070,7 +5071,7 @@ async def test_direct_subagent_concurrent_conversation_turn_lock_rejects_second_
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
 
-    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
+    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
         return user_settings_fixture(), SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
 
     async def _fake_require_sub_agent(_agent, _subagent_id):  # noqa: ARG001
@@ -5166,7 +5167,7 @@ def _patch_direct_subagent_execution_deps(
 
             return _events()
 
-    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
+    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
         return user_settings_fixture(), SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
 
     async def _fake_require_sub_agent(_agent, _subagent_id):  # noqa: ARG001

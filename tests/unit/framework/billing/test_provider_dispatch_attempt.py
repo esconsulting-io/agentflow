@@ -1,12 +1,14 @@
 from decimal import Decimal
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
 from framework.billing import provider_dispatch_attempt as dispatch
 from framework.billing.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
+from framework.budget.context import BudgetContext, BudgetSubject
 from framework.llm import litellm_service
+from framework.observability.usage_context import LLMUsageContext
 
 pytestmark = pytest.mark.unit
 
@@ -87,144 +89,64 @@ def _dispatch_payload(
     }
 
 
-async def test_stale_pre_dispatch_releases_reservation_without_manufacturing_usage(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.mark.parametrize("payload_phase", ["pre_dispatch", "dispatchable"])
+@pytest.mark.parametrize("durable_phase", [None, "pre_dispatch", "dispatchable", "unknown"])
+async def test_stale_dispatch_never_invents_charge_or_releases_uncertain_exposure(
+    monkeypatch, payload_phase, durable_phase
+):
     session = AsyncMock()
-    enqueue = AsyncMock(return_value="release-outbox-id")
-    monkeypatch.setattr(dispatch, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(dispatch, "enqueue_outbox_in_session", enqueue)
-
-    payload = _dispatch_payload(phase="pre_dispatch")
-    await dispatch.release_stale_provider_dispatch_attempt(payload, session=session)
-
-    enqueue.assert_awaited_once_with(
-        session,
-        dispatch.HANDLER_RELEASE_LLM_BUDGET_RESERVATIONS,
-        _release_payload(),
+    result = MagicMock()
+    result.mappings.return_value.one_or_none.return_value = (
+        None if durable_phase is None else {"phase": durable_phase, "enrolled": False}
     )
-    assert "cost" not in repr(enqueue.await_args).lower()
-    assert "uncertain_usage" not in payload
-    assert "total_cost_usd" not in payload
-
-
-async def test_stale_dispatchable_attempt_converts_to_a_flagged_ceiling_charge(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A stale dispatch settles the captured price, never today's catalog or its Redis hold."""
-    session = AsyncMock()
+    session.execute.return_value = result
     enqueue = AsyncMock()
     monkeypatch.setattr(dispatch, "get_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(dispatch, "enqueue_outbox_in_session", enqueue)
-
-    await dispatch.release_stale_provider_dispatch_attempt(
-        _dispatch_payload(phase="dispatchable"),
-        session=session,
-    )
-
-    usage_call, release_call = enqueue.await_args_list
-    assert usage_call.args[1] == "record_llm_usage"
-    recorded = LlmUsageOutboxPayload.decode(usage_call.args[2])
-    assert recorded.usage_event_key == "usage-1"
-    assert recorded.total_cost_usd == Decimal("0.25")
-    assert recorded.price_snapshot is not None
-    assert recorded.price_snapshot.ceiling_usd == Decimal("0.25")
-    assert recorded.execution_charge is not None
-    assert recorded.execution_charge.source == "estimated_ceiling"
-    assert recorded.execution_charge.source_reference == f"attempt_price_snapshot:{recorded.price_snapshot.digest}"
-    assert recorded.rate_card_id is None
-    assert recorded.success is False
-    assert recorded.error_type == dispatch.STALE_DISPATCH_ERROR_TYPE
-    assert recorded.installation_id == "installation-primary"
-    assert recorded.billing_scope_id == "scope-1"
-    assert recorded.credential_version_id == "credential-1"
-    # The hold is only given back once the ceiling is durably queued.
-    assert release_call.args[1] == dispatch.HANDLER_RELEASE_LLM_BUDGET_RESERVATIONS
-    assert release_call.args[2] == _release_payload()
-
-
-async def test_stale_responses_attempt_preserves_usage_and_pricing_operations(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    session = AsyncMock()
-    enqueue = AsyncMock()
-    monkeypatch.setattr(dispatch, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(dispatch, "enqueue_outbox_in_session", enqueue)
-
-    await dispatch.release_stale_provider_dispatch_attempt(
-        _dispatch_payload(operation="responses_api", pricing_operation="chat_completion"),
-        session=session,
-    )
-
-    recorded = LlmUsageOutboxPayload.decode(enqueue.await_args_list[0].args[2])
-    assert recorded.operation_name == "responses_api"
-    assert recorded.price_snapshot is not None
-    assert recorded.price_snapshot.operation == "chat_completion"
-
-
-async def test_legacy_reservation_only_stale_attempt_keeps_its_pricing_breadcrumb(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    session = AsyncMock()
-    enqueue = AsyncMock()
-    monkeypatch.setattr(dispatch, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(dispatch, "enqueue_outbox_in_session", enqueue)
-
-    await dispatch.release_stale_provider_dispatch_attempt(
-        _dispatch_payload(phase="dispatchable", snapshot_ceiling=None, reservation_ceiling="1.00"),
-        session=session,
-    )
-
-    recorded = LlmUsageOutboxPayload.decode(enqueue.await_args_list[0].args[2])
-    assert recorded.total_cost_usd == Decimal("1.00")
-    assert recorded.price_snapshot is None
-    assert recorded.rate_card_id is None
-    assert recorded.pricing_basis == {
-        "pricing_source": "budget_reservation_ceiling",
-        "cost_source": "reservation_basis",
-        "operation": "chat_completion",
-        "rate_card_id": "rate-card-1",
-        "provider_request_id": "request-1",
-        "request_digest": "a" * 64,
-    }
-
-
-async def test_stale_dispatchable_attempt_without_a_bound_stays_parked(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """With no reserved capacity nothing bounds the spend; do not invent one."""
-    session = AsyncMock()
-    enqueue = AsyncMock()
-    monkeypatch.setattr(dispatch, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(dispatch, "enqueue_outbox_in_session", enqueue)
-
-    with pytest.raises(
-        dispatch.TerminalOutboxError,
-        match="neither a price snapshot nor reserved capacity available",
-    ):
-        await dispatch.release_stale_provider_dispatch_attempt(
-            _dispatch_payload(phase="dispatchable", snapshot_ceiling=None, reservation_ceiling=None),
-            session=session,
-        )
-
+    with pytest.raises(dispatch.TerminalOutboxError, match="uncertain exposure retained"):
+        await dispatch.release_stale_provider_dispatch_attempt(_dispatch_payload(phase=payload_phase), session=session)
     enqueue.assert_not_awaited()
+
+
+@pytest.mark.parametrize("phase", ["settled", "rejected"])
+@pytest.mark.parametrize("enrolled", [True, False])
+async def test_only_durable_legacy_terminal_outcome_authorizes_legacy_release(monkeypatch, phase, enrolled):
+    session = AsyncMock()
+    result = MagicMock()
+    result.mappings.return_value.one_or_none.return_value = {"phase": phase, "enrolled": enrolled}
+    session.execute.return_value = result
+    enqueue = AsyncMock()
+    monkeypatch.setattr(dispatch, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(dispatch, "enqueue_outbox_in_session", enqueue)
+    await dispatch.release_stale_provider_dispatch_attempt(_dispatch_payload(), session=session)
+    if enrolled:
+        enqueue.assert_not_awaited()
+    else:
+        enqueue.assert_awaited_once_with(session, dispatch.HANDLER_RELEASE_LLM_BUDGET_RESERVATIONS, _release_payload())
 
 
 async def test_dispatch_arm_delegates_live_reservation_without_releasing_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    attempt = dispatch.ProviderDispatchAttempt(outbox_id="dispatch-1", tenant_id="tenant-a", usage_event_key="usage-1")
+    attempt = dispatch.ProviderDispatchAttempt(attempt_id="dispatch-1", tenant_id="tenant-a", usage_event_key="usage-1")
     reservations = litellm_service._BudgetReservationBundle(
         tenant=litellm_service._BudgetReservation("tenant-budget", Decimal("0.25"), "reservation-1")
     )
     arm = AsyncMock(return_value=attempt)
-    mark = AsyncMock()
     release = AsyncMock()
     monkeypatch.setattr(litellm_service, "arm_provider_dispatch_attempt", arm)
-    monkeypatch.setattr(litellm_service, "mark_provider_dispatch_attempt_dispatchable", mark)
     monkeypatch.setattr(litellm_service, "_adjust_budget_counter_with_retry_or_raise", release)
+    fence, authority = object(), object()
+    admit = AsyncMock()
+    monkeypatch.setattr("framework.budget.funder_runtime.runtime_authority", lambda: authority)
+    monkeypatch.setattr("framework.budget.funder_runtime.load_runtime_fence", AsyncMock(return_value=fence))
+    monkeypatch.setattr("framework.budget.funder_admission.admit_prepared_attempt", admit)
+    monkeypatch.setattr(litellm_service._litellm_any, "token_counter", lambda **_kwargs: 100)
+
+    from tests.component.llm.test_litellm_service_core import _local_charge_plan
 
     result = await litellm_service.arm_provider_dispatch_accounting(
+        charge_plan=_local_charge_plan("openai/gpt-5.4-mini"),
         tenant_id="tenant-a",
         model="openai/gpt-5.4-mini",
         requested_model_name="openai/chat-latest",
@@ -237,24 +159,39 @@ async def test_dispatch_arm_delegates_live_reservation_without_releasing_it(
             "model": "openai/gpt-5.4-mini",
             "api_key": "sk-provider-secret",
             "messages": [{"role": "user", "content": "sensitive prompt"}],
+            "max_tokens": 100,
         },
+        context=LLMUsageContext(
+            budget_context=BudgetContext(
+                provider="xplor",
+                funder_subject=BudgetSubject(provider="xplor", subject_type="hq_pool", subject_id="hq-a"),
+                attribution_subject=BudgetSubject(provider="xplor", subject_type="account", subject_id="account-a"),
+            )
+        ),
     )
 
     assert result is attempt
     release.assert_not_awaited()
-    mark.assert_awaited_once_with(attempt)
+    assert arm.await_args.kwargs["dispatchable"] is False
+    admit.assert_awaited_once()
+    assert admit.await_args.args[1:] == (authority, attempt, fence)
     assert reservations.release_delegated is True
     assert arm.await_args.kwargs["budget_reservation_release"] == _release_payload()
     evidence = arm.await_args.kwargs["dispatch_evidence"]
+    assert evidence["funding"]["tenant_id"] == "tenant-a"
+    assert evidence["funding"]["context"]["funderSubject"]["subjectId"] == "hq-a"
+    assert evidence["funding"]["context"]["attributionSubject"]["subjectId"] == "account-a"
     assert evidence["provider"] == "openai"
     assert evidence["model_name"] == "openai/gpt-5.4-mini"
     assert evidence["requested_model_name"] == "openai/chat-latest"
     assert evidence["resolved_model_name"] == "openai/gpt-5.4-mini"
     assert evidence["provider_request_id"] == "provider-request-1"
-    # The Redis hold survives for release diagnostics; pricing uses the snapshot.
-    assert evidence["reservation_ceiling_usd"] == "0.25"
-    assert AttemptPriceSnapshot.from_payload(evidence["price_snapshot"]) == _price_snapshot()
-    assert evidence["installation_id"]
+    # Legacy release evidence survives; the new hold is priced from this request.
+    assert Decimal(evidence["reservation_ceiling_usd"]) == Decimal("0.000225")
+    retained_price = AttemptPriceSnapshot.from_payload(evidence["price_snapshot"])
+    assert retained_price.rates == _price_snapshot().rates
+    assert retained_price.ceiling_usd == Decimal("0.000225")
+    assert evidence["installation_id"] is None
     assert evidence["principal_type"] in {"human", "service", "system"}
     assert len(evidence["request_digest"]) == 64
     assert "sk-provider-secret" not in repr(arm.await_args)
@@ -264,15 +201,15 @@ async def test_dispatch_arm_delegates_live_reservation_without_releasing_it(
 async def test_ambiguous_provider_failure_preserves_dispatch_evidence_and_hold_without_usage(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    attempt = dispatch.ProviderDispatchAttempt(outbox_id="dispatch-1", tenant_id="tenant-a", usage_event_key="usage-1")
+    attempt = dispatch.ProviderDispatchAttempt(attempt_id="dispatch-1", tenant_id="tenant-a", usage_event_key="usage-1")
     reservations = litellm_service._BudgetReservationBundle(
         tenant=litellm_service._BudgetReservation("tenant-budget", Decimal("0.25"), "reservation-1"),
         release_delegated=True,
     )
-    cancel = AsyncMock()
+    unknown = AsyncMock()
     release = AsyncMock(return_value=True)
     record = AsyncMock()
-    monkeypatch.setattr(litellm_service, "cancel_provider_dispatch_attempt", cancel)
+    monkeypatch.setattr(litellm_service, "record_provider_dispatch_unknown", unknown)
     monkeypatch.setattr(litellm_service, "_release_budget_reservation_bundle", release)
     monkeypatch.setattr(litellm_service, "_record_llm_usage_event", record)
 
@@ -290,6 +227,75 @@ async def test_ambiguous_provider_failure_preserves_dispatch_evidence_and_hold_w
     )
 
     assert recorded is False
-    cancel.assert_not_awaited()
+    unknown.assert_awaited_once_with(attempt, reason="TimeoutError")
     release.assert_not_awaited()
     record.assert_not_awaited()
+
+
+async def test_exact_charge_above_snapshot_ceiling_is_recorded_with_breach_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Known provider spend wins over a pre-dispatch ceiling that proved too low."""
+    snapshot = _price_snapshot(ceiling="0.25")
+    attempt = dispatch.ProviderDispatchAttempt(
+        attempt_id="dispatch-1",
+        tenant_id="tenant-a",
+        usage_event_key="usage-1",
+        price_snapshot=snapshot,
+    )
+    line = litellm_service.BillableLineItem(
+        meter="input_tokens",
+        quantity=Decimal("2000000"),
+        unit="token",
+        unit_size=Decimal("1000000"),
+        unit_price=Decimal("0.25"),
+        amount=Decimal("0.5"),
+        rate_entry_id="rate-input",
+    )
+    charge = litellm_service.ExecutionCharge(
+        source="rate_card",
+        source_reference="rate-card-test",
+        lines=(line,),
+        total=Decimal("0.5"),
+    )
+    enqueue = AsyncMock(return_value=True)
+    log_error = Mock()
+    monkeypatch.setattr(litellm_service, "_enqueue_llm_usage_event_payload", enqueue)
+    monkeypatch.setattr(litellm_service.logger, "error", log_error)
+
+    assert await litellm_service.record_llm_usage_event(
+        tenant_id="tenant-a",
+        context=None,
+        model="openai/gpt-5.4-mini",
+        input_tokens=2_000_000,
+        output_tokens=0,
+        cached_tokens=0,
+        cache_write_tokens=0,
+        input_cost_usd=Decimal("0.5"),
+        total_cost_usd=Decimal("0.5"),
+        pricing_version="test-pricing-v1",
+        pricing_basis={"pricing_source": "test"},
+        usage_event_key="usage-1",
+        success=True,
+        provider_dispatch_attempt=attempt,
+        execution_charge=charge,
+        installation_id="installation-primary",
+        billing_scope_id="scope-1",
+        credential_version_id="credential-1",
+        billing_provider="openai",
+        served_model_name="openai/gpt-5.4-mini",
+    )
+
+    queued = LlmUsageOutboxPayload.decode(enqueue.await_args.kwargs["payload"])
+    assert queued.execution_charge == charge
+    assert queued.price_snapshot == snapshot
+    assert queued.total_cost_usd == Decimal("0.5")
+    assert queued.pricing_basis == {
+        "pricing_source": "test",
+        "price_snapshot_ceiling_breached": True,
+        "price_snapshot_ceiling_usd": "0.25",
+        "price_snapshot_actual_usd": "0.5",
+        "price_snapshot_ceiling_overage_usd": "0.25",
+    }
+    assert enqueue.await_args.kwargs["provider_dispatch_attempt"] == attempt
+    assert log_error.call_args.kwargs["event"] == "llm.cost_accounting.price_snapshot_ceiling_breached"

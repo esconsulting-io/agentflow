@@ -15,6 +15,8 @@ from types import SimpleNamespace
 from typing import AsyncIterator
 from uuid import uuid4
 
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -88,7 +90,11 @@ async def _wait_for_blocked_migration_lock(
 ) -> None:
     engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
     try:
-        for _attempt in range(200):
+        # Alembic imports the application before reaching the DDL. A two-second
+        # startup allowance races heavily contended CI runners; the predicate,
+        # not elapsed sleep, remains the synchronization signal.
+        deadline = asyncio.get_running_loop().time() + 30
+        while asyncio.get_running_loop().time() < deadline:
             with engine.connect() as connection:
                 waiting = connection.execute(
                     sa.text(
@@ -106,7 +112,7 @@ async def _wait_for_blocked_migration_lock(
                 ).scalar_one()
             if waiting:
                 return
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0.05)
     finally:
         engine.dispose()
     raise AssertionError(f"migration did not wait for expected lock: {query_pattern}")
@@ -713,9 +719,10 @@ async def test_snapshot_migration_preserves_multi_month_history_during_concurren
             assert process.returncode == 0, output
 
             with engine.begin() as connection:
-                assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == (
-                    "0215_attempt_price_snapshots"
-                )
+                # This rehearsal upgrades to head, including migrations added after snapshots.
+                migration_config = Config(str(Path(__file__).parents[2] / "alembic.ini"))
+                expected_head = ScriptDirectory.from_config(migration_config).get_current_head()
+                assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == expected_head
                 assert connection.scalar(sa.text("SELECT count(*) FROM llm_usage_events")) == 3
                 assert (
                     connection.scalar(

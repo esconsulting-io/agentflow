@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
@@ -110,15 +111,45 @@ async def test_authenticated_request_binds_context_before_loading_agent(monkeypa
     monkeypatch.setattr(execution, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", fake_resolve_admin)
 
+    timings: dict[str, float] = {}
     user_settings, agent = await execution._init_authenticated_request(
         current_user=principal,
         credentials=HTTPAuthorizationCredentials(scheme="Bearer", credentials="request-jwt"),
         agent_id="main-agent-id",
+        timings_ms=timings,
     )
 
     assert user_settings == {"settings": True}
     assert agent is expected_agent
     assert get_is_tenant_admin() is True
+    assert set(timings) == {"auth_user_settings", "auth_agent_load", "auth_admin_resolution"}
+    assert all(duration >= 0 for duration in timings.values())
+
+
+async def test_chat_initialization_shares_integration_reads_with_preparation_but_not_next_request(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from framework.integrations import availability
+
+    provider_read = AsyncMock(
+        return_value=availability.IntegrationAvailability(
+            integration_id="perplexity", configured=True, source="tenant", status="configured"
+        )
+    )
+    monkeypatch.setattr(availability, "_resolve_integration_availability", provider_read)
+    monkeypatch.setattr(execution, "_load_user_settings", AsyncMock(return_value={}))
+    monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
+
+    async def load_agent(_agent_id: str):
+        await availability.get_integration_availability("perplexity", tenant_id="syncly")
+        return SimpleNamespace(name="MainAgent", _db_agent_id="agent-id")
+
+    monkeypatch.setattr(execution, "get_agent_by_id", load_agent)
+    for request_number in (1, 2):
+        await execution._init_authenticated_request(current_user=_principal(), credentials=None, agent_id="agent-id")
+        # Prompt preparation runs in the parent context after gather returns.
+        await availability.get_integration_availability("perplexity", tenant_id="syncly")
+        assert provider_read.await_count == request_number
 
 
 async def test_authenticated_request_denies_scoped_off_root_agent(monkeypatch: pytest.MonkeyPatch):

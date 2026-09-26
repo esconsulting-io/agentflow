@@ -587,6 +587,20 @@ async def test_list_providers_and_options_use_configured_registry_provider(scope
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("parent_level,parent_value", [("team", ""), ("", "engineering"), ("team", "  ")])
+async def test_empty_parent_scope_returns_client_error_without_directory_lookup(
+    scope_api_client: SimpleNamespace, parent_level: str, parent_value: str
+) -> None:
+    response = await scope_api_client.client.get(
+        "/api/v1/admin/scopes/options",
+        params={"provider_id": "teams", "parent_level_id": parent_level, "parent_value": parent_value},
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Parent scope fields must be non-empty when provided"
+    assert scope_api_client.directory_provider.calls == []
+
+
+@pytest.mark.asyncio
 async def test_path_and_effective_config_use_resolver_and_scoped_storage(scope_api_client: SimpleNamespace) -> None:
     path_response = await scope_api_client.client.get(
         "/api/v1/admin/scopes/path",

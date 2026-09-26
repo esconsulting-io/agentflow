@@ -36,7 +36,13 @@ from framework.database.base import (
     ConversationRunStatus,
 )
 from framework.database.connection import get_database
-from framework.llm.model_registry import LLM_CONFIG_KEYS, build_llm_config, get_model_spec, supports_top_p
+from framework.llm.model_registry import (
+    LLM_CONFIG_KEYS,
+    build_llm_config,
+    get_model_spec,
+    supported_reasoning_efforts_payload,
+    supports_top_p,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_lab_recommendations import (
     AgentLabAutoState,
@@ -70,6 +76,7 @@ from framework.services.agent_lab_recommendation_jobs import (
     remove_agent_lab_recommendation_evidence,
 )
 from framework.services.agent_lab_recommendations import (
+    AgentLabEvidenceTooLarge,
     agent_lab_auto_state,
     build_evidence_snapshot,
     update_agent_lab_auto_state,
@@ -1423,7 +1430,7 @@ async def _build_agent_lab_recommendation_evidence(
             "min_temperature": spec.min_temperature,
             "max_temperature": spec.max_temperature,
             "supports_top_p": spec.supports_top_p,
-            "supported_reasoning_efforts": spec.supported_reasoning_efforts,
+            "supported_reasoning_efforts": supported_reasoning_efforts_payload(spec.reasoning),
             "supports_tools": spec.supports_tools,
             "supports_json_schema_response_format": spec.supports_json_schema_response_format,
             "cost_per_1k_tokens": spec.cost_per_1k_tokens,
@@ -1444,28 +1451,31 @@ async def _build_agent_lab_recommendation_evidence(
             },
         }
     )
-    return build_evidence_snapshot(
-        session_id=conversation.id,
-        source_conversation_id=source_conversation.id,
-        source_agent_id=source_agent_id,
-        source_agent_name=source_agent.name,
-        source_user_part_id=seed.source_user_part_id,
-        source_assistant_part_id=seed.source_assistant_part_id,
-        source_assistant_call_id=getattr(source_assistant_part, "call_id", None),
-        current_agent_config=current_agent_config,
-        source_trace=source_trace,
-        observed_request_snapshot=observed_request_snapshot,
-        feedback=feedback,
-        messages=evidence_messages,
-        available_options={
-            "models": available_models,
-            "model_details": model_details,
-            "tools": tool_options,
-            "skills": skill_options,
-            "artifacts": artifact_options,
-            "prompt_blocks": prompt_block_options,
-        },
-    )
+    try:
+        return build_evidence_snapshot(
+            session_id=conversation.id,
+            source_conversation_id=source_conversation.id,
+            source_agent_id=source_agent_id,
+            source_agent_name=source_agent.name,
+            source_user_part_id=seed.source_user_part_id,
+            source_assistant_part_id=seed.source_assistant_part_id,
+            source_assistant_call_id=getattr(source_assistant_part, "call_id", None),
+            current_agent_config=current_agent_config,
+            source_trace=source_trace,
+            observed_request_snapshot=observed_request_snapshot,
+            feedback=feedback,
+            messages=evidence_messages,
+            available_options={
+                "models": available_models,
+                "model_details": model_details,
+                "tools": tool_options,
+                "skills": skill_options,
+                "artifacts": artifact_options,
+                "prompt_blocks": prompt_block_options,
+            },
+        )
+    except AgentLabEvidenceTooLarge as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
 
 async def _resolve_agent_lab_effective_config(

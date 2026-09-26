@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from typing import cast
 
 import pytest
@@ -11,7 +12,7 @@ from framework.database.postgresql import PostgreSQLDatabase
 @pytest.mark.asyncio
 async def test_initialize_passes_pool_hygiene_options_to_sqlalchemy(monkeypatch):
     captured: dict[str, object] = {}
-    fake_engine = object()
+    fake_engine = SimpleNamespace(sync_engine=object())
     fake_factory = object()
 
     def fake_create_async_engine(url: str, **kwargs):
@@ -25,6 +26,9 @@ async def test_initialize_passes_pool_hygiene_options_to_sqlalchemy(monkeypatch)
 
     monkeypatch.setattr(postgresql_module, "create_async_engine", fake_create_async_engine)
     monkeypatch.setattr(postgresql_module, "sessionmaker", fake_sessionmaker)
+    monkeypatch.setattr(
+        postgresql_module, "install_connection_metrics", lambda engine: captured.update(metrics_engine=engine)
+    )
 
     db = PostgreSQLDatabase(
         DatabaseConfig(
@@ -59,6 +63,7 @@ async def test_initialize_passes_pool_hygiene_options_to_sqlalchemy(monkeypatch)
         "expire_on_commit": False,
     }
     assert db.async_session_factory is fake_factory
+    assert captured["metrics_engine"] is fake_engine.sync_engine
 
 
 @pytest.mark.asyncio

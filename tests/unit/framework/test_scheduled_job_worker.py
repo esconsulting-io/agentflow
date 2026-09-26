@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import importlib.util
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -72,6 +74,36 @@ async def test_claim_due_jobs_without_registered_handlers_performs_no_io(monkeyp
     finally:
         scheduled_job_worker._HANDLERS.clear()
         scheduled_job_worker._HANDLERS.update(saved_handlers)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recovery,reporting", [(False, False), (True, False), (False, True)])
+async def test_worker_modes_claim_only_their_allowed_jobs(monkeypatch, recovery, reporting):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from framework.workers import scheduled_job_worker as worker
+
+    # Keep expected ownership independent of the production partition: widening
+    # that partition must not silently move reporting or provider work to recovery.
+    recovery_jobs = {"funder_reservation_recovery", "funder_settlement_delivery", "funder_hourly_reconciliation"}
+    general_jobs = {"usage_summary_daily", "account_summary_refresh"}
+    names = general_jobs | recovery_jobs
+    monkeypatch.setattr(worker, "_HANDLERS", {name: AsyncMock() for name in names})
+    result = MagicMock()
+    result.mappings.return_value.all.return_value = []
+    session = MagicMock(execute=AsyncMock(return_value=result), commit=AsyncMock(), rollback=AsyncMock())
+    monkeypatch.setattr(worker, "get_async_session", lambda: _FakeSessionContext(session))
+    assert await worker._claim_due_jobs("tenant", funder_recovery=recovery, reporting_only=reporting) == []
+    selected = set(session.execute.call_args.args[1]["registered_job_types"])
+    assert selected == ({"usage_summary_daily"} if reporting else recovery_jobs if recovery else general_jobs)
+
+
+@pytest.mark.asyncio
+async def test_conflicting_worker_modes_are_rejected_before_io():
+    from framework.workers import scheduled_job_worker as worker
+
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        await worker.poll_tenant("tenant", funder_recovery=True, reporting_only=True)
 
 
 class _FakeRowcountResult:
@@ -435,4 +467,144 @@ async def test_poll_tenant_runs_handler_as_tenant_service_principal(monkeypatch)
     # Tool-context is restored (not leaked) once poll_tenant returns.
     assert get_auth_principal() is None
     assert get_tenant_id() is None
+    clear_context()
+
+
+@pytest.mark.asyncio
+async def test_reused_worker_rebinds_each_tenant_and_restores_context_after_cancellation(monkeypatch):
+    """A long-lived poller must not carry one tenant into the next job.
+
+    The cancellation leg is load-bearing: rolling shutdowns and handler
+    timeouts unwind through BaseException rather than the ordinary error path.
+    """
+    scheduled_job_worker = _load_scheduled_job_worker()
+    from framework.context.tool_context import clear_context, get_auth_principal, get_tenant_id
+    from framework.database.connection import get_current_tenant
+
+    clear_context()
+    observed: list[tuple[str, str | None, str | None, str | None]] = []
+    tenant_a_started = asyncio.Event()
+
+    async def _handler(tenant_id, _config):
+        principal = get_auth_principal()
+        observed.append(
+            (
+                tenant_id,
+                get_tenant_id(),
+                get_current_tenant(),
+                principal.tenant_name if principal else None,
+            )
+        )
+        if tenant_id == "tenant-a":
+            tenant_a_started.set()
+            await asyncio.Future()
+        return {"ok": True}
+
+    async def _claim_due_jobs(tenant_id, *, limit):
+        del limit
+        return [
+            {
+                "id": f"job-{tenant_id}",
+                "job_type": "isolation-reuse",
+                "config_json": {},
+                "execution_id": f"exec-{tenant_id}",
+                "execution_key": f"job-{tenant_id}:2026-09-10T00:00:00+00:00",
+            }
+        ]
+
+    scheduled_job_worker.register_job_handler("isolation-reuse", _handler)
+    monkeypatch.setattr(scheduled_job_worker, "reap_stale_executions", AsyncMock(return_value=0))
+    monkeypatch.setattr(scheduled_job_worker, "_claim_due_jobs", _claim_due_jobs)
+    monkeypatch.setattr(scheduled_job_worker, "_mark_execution_started", AsyncMock(return_value=True))
+    monkeypatch.setattr(scheduled_job_worker, "_complete_execution", AsyncMock())
+    monkeypatch.setattr(scheduled_job_worker, "_update_job_after_run", AsyncMock())
+    monkeypatch.setattr(scheduled_job_worker, "_metrics", _NoopMetrics())
+
+    cancelled_context: list[tuple[str | None, str | None, str | None]] = []
+
+    async def _poll_and_capture_restored_context() -> None:
+        try:
+            await scheduled_job_worker.poll_tenant("tenant-a")
+        except asyncio.CancelledError:
+            principal = get_auth_principal()
+            cancelled_context.append(
+                (
+                    get_tenant_id(),
+                    get_current_tenant(),
+                    principal.tenant_name if principal else None,
+                )
+            )
+            raise
+
+    tenant_a_poll = asyncio.create_task(_poll_and_capture_restored_context())
+    await tenant_a_started.wait()
+    tenant_a_poll.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await tenant_a_poll
+    assert cancelled_context == [(None, None, None)]
+
+    await scheduled_job_worker.poll_tenant("tenant-b")
+
+    assert observed == [
+        ("tenant-a", "tenant-a", "tenant-a", "tenant-a"),
+        ("tenant-b", "tenant-b", "tenant-b", "tenant-b"),
+    ]
+    clear_context()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_tenant_polls_keep_task_local_principals(monkeypatch):
+    scheduled_job_worker = _load_scheduled_job_worker()
+    from framework.context.tool_context import clear_context, get_auth_principal, get_tenant_id
+    from framework.database.connection import get_current_tenant
+
+    clear_context()
+    both_started = asyncio.Event()
+    arrivals = 0
+    observed: dict[str, tuple[str | None, str | None, str | None]] = {}
+
+    async def _handler(tenant_id, _config):
+        nonlocal arrivals
+        arrivals += 1
+        if arrivals == 2:
+            both_started.set()
+        await both_started.wait()
+        await asyncio.sleep(0)
+        principal = get_auth_principal()
+        observed[tenant_id] = (
+            get_tenant_id(),
+            get_current_tenant(),
+            principal.tenant_name if principal else None,
+        )
+        return {"ok": True}
+
+    async def _claim_due_jobs(tenant_id, *, limit):
+        del limit
+        return [
+            {
+                "id": f"job-{tenant_id}",
+                "job_type": "isolation-concurrent",
+                "config_json": {},
+                "execution_id": f"exec-{tenant_id}",
+                "execution_key": f"job-{tenant_id}:2026-09-10T00:00:00+00:00",
+            }
+        ]
+
+    scheduled_job_worker.register_job_handler("isolation-concurrent", _handler)
+    monkeypatch.setattr(scheduled_job_worker, "reap_stale_executions", AsyncMock(return_value=0))
+    monkeypatch.setattr(scheduled_job_worker, "_claim_due_jobs", _claim_due_jobs)
+    monkeypatch.setattr(scheduled_job_worker, "_mark_execution_started", AsyncMock(return_value=True))
+    monkeypatch.setattr(scheduled_job_worker, "_complete_execution", AsyncMock())
+    monkeypatch.setattr(scheduled_job_worker, "_update_job_after_run", AsyncMock())
+    monkeypatch.setattr(scheduled_job_worker, "_metrics", _NoopMetrics())
+
+    await asyncio.gather(
+        scheduled_job_worker.poll_tenant("tenant-a"),
+        scheduled_job_worker.poll_tenant("tenant-b"),
+    )
+
+    assert observed == {
+        "tenant-a": ("tenant-a", "tenant-a", "tenant-a"),
+        "tenant-b": ("tenant-b", "tenant-b", "tenant-b"),
+    }
     clear_context()

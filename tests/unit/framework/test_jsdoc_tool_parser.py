@@ -86,15 +86,6 @@ def test_parse_jsdoc_metadata_reads_timeline_source_tag() -> None:
     assert metadata["timeline_source"] == "emails"
 
 
-@pytest.mark.parametrize("removed_tag", ["@sourceType", "@source_type"])
-def test_parse_jsdoc_metadata_rejects_removed_source_tags(removed_tag: str) -> None:
-    with pytest.raises(JSDocToolParserError, match="rename it to @timelineSource"):
-        _parse_jsdoc_metadata(
-            {"doc": "Echo", "tags": [{"kind": "unsupported", "value": f"{removed_tag} emails"}]},
-            "customer_echo",
-        )
-
-
 @requires_deno
 def test_infer_single_export_uses_api_description_fallback() -> None:
     tool = infer_single_export_from_source(

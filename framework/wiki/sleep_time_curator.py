@@ -6,7 +6,7 @@ from collections.abc import Callable
 import hashlib
 import logging
 import re
-from typing import Literal, TypeVar
+from typing import TYPE_CHECKING, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.exc import SQLAlchemyError
@@ -14,13 +14,16 @@ from sqlalchemy.exc import SQLAlchemyError
 from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework.context.tool_context import get_tenant_id
 from framework.database.base import WikiPageSummaryData
+from framework.llm.litellm_service import ModelPricingMissingError
 from framework.llm.model_registry import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
+from framework.memory.maintenance_progress import maintenance_usage_context
 from framework.observability.usage_context import main_agent_usage_attribution
 from framework.services.system_events import OpenWikiPageSystemEventAction, SystemEventKind, write_system_event
 from framework.wiki.wiki_service import (
     MAX_WIKI_PAGE_CHARS,
+    WikiScopePartition,
     edit_wiki_page,
     get_wiki_page,
     list_relevant_wiki_page_summaries,
@@ -30,6 +33,9 @@ from framework.wiki.wiki_service import (
 )
 
 logger = get_logger()
+
+if TYPE_CHECKING:
+    from framework.memory.maintenance_progress import MaintenanceClaim
 
 MAX_WIKI_CURATOR_PATHS = 40
 MAX_WIKI_CURATOR_EXCERPT_CHARS = 12_000
@@ -209,10 +215,21 @@ async def _call_json_llm(
     output_type: type[_CuratorOutputT],
     *,
     max_tokens: int,
+    on_provider_dispatch: Callable[[], None] | None = None,
 ) -> _CuratorOutputT | None:
     from framework.services.service_registry import ServiceRegistry
 
     llm_service = ServiceRegistry.get("llm_service")
+    dispatch_reported = False
+
+    def report_provider_dispatch() -> None:
+        nonlocal dispatch_reported
+        if dispatch_reported:
+            return
+        dispatch_reported = True
+        if on_provider_dispatch is not None:
+            on_provider_dispatch()
+
     with main_agent_usage_attribution():
         response = await llm_service.create_chat_completion(
             messages=[{"role": "user", "content": prompt}],
@@ -226,7 +243,10 @@ async def _call_json_llm(
             max_tokens=max_tokens,
             response_format=schema,
             tenant_id=get_tenant_id(),
+            context=maintenance_usage_context(),
+            _on_provider_dispatch=report_provider_dispatch,
         )
+        report_provider_dispatch()
     raw_content = response.choices[0].message.content
     if not raw_content:
         return None
@@ -269,14 +289,27 @@ async def run_sleep_time_wiki_curation(
     conversation_id: str,
     user_id: str,
     conversation_text: str,
+    scope_partition_key: str | None,
     outcome: Callable[..., None],
+    on_provider_dispatch: Callable[[], None] | None = None,
+    maintenance_claim: MaintenanceClaim | None = None,
 ) -> None:
     """Create or update at most one Wiki page after a settled conversation."""
+    partition = WikiScopePartition(scope_partition_key)
+    provider_dispatch_started = False
+
+    def mark_provider_dispatch_started() -> None:
+        nonlocal provider_dispatch_started
+        provider_dispatch_started = True
+        if on_provider_dispatch is not None:
+            on_provider_dispatch()
+
     try:
         pages = await list_relevant_wiki_page_summaries(
             user_id,
             conversation_text,
             limit=MAX_WIKI_CURATOR_PATHS,
+            partition=partition,
         )
         decision = await _call_json_llm(
             _WIKI_DECISION_PROMPT.format(
@@ -286,6 +319,7 @@ async def run_sleep_time_wiki_curation(
             WIKI_DECISION_SCHEMA,
             _WikiDecision,
             max_tokens=500,
+            on_provider_dispatch=mark_provider_dispatch_started,
         )
         if not decision:
             outcome("wiki_skipped_empty_response")
@@ -300,7 +334,7 @@ async def run_sleep_time_wiki_curation(
             return
 
         path = validate_wiki_page_path(decision.path)
-        current = await get_wiki_page(user_id, path)
+        current = await get_wiki_page(user_id, path, partition=partition)
         if action == "create" and current is not None:
             outcome("wiki_skipped_exists")
             return
@@ -313,8 +347,12 @@ async def run_sleep_time_wiki_curation(
                 WIKI_CREATE_SCHEMA,
                 _WikiCreate,
                 max_tokens=3500,
+                on_provider_dispatch=mark_provider_dispatch_started,
             )
-            if not content_payload or content_payload.unchanged:
+            if content_payload is None:
+                outcome("wiki_skipped_empty_response")
+                return
+            if content_payload.unchanged:
                 outcome("wiki_unchanged")
                 return
 
@@ -325,7 +363,15 @@ async def run_sleep_time_wiki_curation(
             if len(content) > MAX_WIKI_PAGE_CHARS:
                 outcome("wiki_skipped_oversize", page_chars=len(content))
                 return
-            await upsert_wiki_page(user_id, path, content, expected_updated_at=None)
+            write_kwargs = {"maintenance_claim": maintenance_claim} if maintenance_claim is not None else {}
+            await upsert_wiki_page(
+                user_id,
+                path,
+                content,
+                expected_updated_at=None,
+                partition=partition,
+                **write_kwargs,
+            )
         else:
             assert current is not None
             excerpt = _select_relevant_page_excerpt(current.content, conversation_text)
@@ -338,8 +384,12 @@ async def run_sleep_time_wiki_curation(
                 WIKI_UPDATE_SCHEMA,
                 _WikiUpdate,
                 max_tokens=3500,
+                on_provider_dispatch=mark_provider_dispatch_started,
             )
-            if not content_payload or content_payload.unchanged:
+            if content_payload is None:
+                outcome("wiki_skipped_empty_response")
+                return
+            if content_payload.unchanged:
                 outcome("wiki_unchanged")
                 return
 
@@ -364,14 +414,21 @@ async def run_sleep_time_wiki_curation(
             if final_page_chars > MAX_WIKI_PAGE_CHARS:
                 outcome("wiki_skipped_oversize_page", page_chars=final_page_chars)
                 return
+            write_kwargs = {"maintenance_claim": maintenance_claim} if maintenance_claim is not None else {}
             await edit_wiki_page(
                 user_id,
                 path,
                 old_text,
                 new_text,
                 expected_updated_at=current.updated_at,
+                partition=partition,
+                **write_kwargs,
             )
         await _record_wiki_update_event(conversation_id=conversation_id, path=path, action=action)
         outcome("wiki_updated")
+    except ModelPricingMissingError:
+        raise
     except (ValueError, TypeError, RuntimeError) as e:
+        if not provider_dispatch_started:
+            raise
         outcome("wiki_skipped_error", level=logging.WARNING, error=repr(str(e)))

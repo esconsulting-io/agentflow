@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 import inspect
 import threading
 from typing import Generic, Literal, Protocol, TypeVar
@@ -13,7 +14,7 @@ from framework.budget.context import BudgetContext, BudgetGuardrailIdentity, Bud
 from framework.budget.policy import BudgetPolicyDocument
 from framework.budget.providers import tenant_budget_context
 from framework.extensions.contributions import ExtensionContributionError
-from framework.plugins.contracts import AuthPrincipal, ScopePath
+from framework.plugins.contracts import AuthPrincipal, ScopePath, ScopeRef
 
 
 class BudgetPrimaryContextProvider(Protocol):
@@ -28,6 +29,23 @@ class BudgetPrimaryContextProvider(Protocol):
 
 class ScopedBudgetDefinitionValidator(Protocol):
     def __call__(self, *, scope_type: str, document: dict[str, object]) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ScopedBudgetFundingDefinition:
+    """Pure scope-owner mapping; core never interprets a provider's budget JSON.
+
+    Subjects name only funders whose cap is owned by this exact scope. This is
+    not a descendant reporting list. None removes the local cap override.
+    """
+
+    subjects: tuple[BudgetSubject, ...]
+    policy_template_id: str
+    allowance_override_usd: Decimal | None
+
+
+class ScopedBudgetFundingResolver(Protocol):
+    def __call__(self, *, scope: ScopeRef, document: dict[str, object]) -> ScopedBudgetFundingDefinition: ...
 
 
 class BudgetGuardrailIdentityContributor(Protocol):
@@ -146,6 +164,7 @@ budget_reporting_subject_label_provider_registry = _SingleOwnerRegistry[BudgetRe
 _policy_template_defaults: dict[str, BudgetPolicyDocument] = {}
 _policy_template_defaults_lock = threading.RLock()
 _scoped_budget_validators: dict[str, ScopedBudgetDefinitionValidator] = {}
+_scoped_budget_funding_resolvers: dict[str, ScopedBudgetFundingResolver] = {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,12 +175,14 @@ class BudgetContributionSnapshot:
     reporting_subject_label_provider: BudgetReportingSubjectLabelProvider | None
     policy_template_defaults: tuple[tuple[str, BudgetPolicyDocument], ...]
     scoped_budget_validators: tuple[tuple[str, ScopedBudgetDefinitionValidator], ...] = ()
+    scoped_budget_funding_resolvers: tuple[tuple[str, ScopedBudgetFundingResolver], ...] = ()
 
 
 def snapshot_budget_contributions() -> BudgetContributionSnapshot:
     with _policy_template_defaults_lock:
         defaults = tuple(sorted(_policy_template_defaults.items()))
         validators = tuple(sorted(_scoped_budget_validators.items()))
+        funding_resolvers = tuple(sorted(_scoped_budget_funding_resolvers.items()))
     return BudgetContributionSnapshot(
         primary_context_provider=budget_primary_context_provider_registry.snapshot(),
         guardrail_identity_contributor=budget_guardrail_identity_contributor_registry.snapshot(),
@@ -169,6 +190,7 @@ def snapshot_budget_contributions() -> BudgetContributionSnapshot:
         reporting_subject_label_provider=budget_reporting_subject_label_provider_registry.snapshot(),
         policy_template_defaults=defaults,
         scoped_budget_validators=validators,
+        scoped_budget_funding_resolvers=funding_resolvers,
     )
 
 
@@ -182,6 +204,52 @@ def restore_budget_contributions(snapshot: BudgetContributionSnapshot) -> None:
         _policy_template_defaults.update(snapshot.policy_template_defaults)
         _scoped_budget_validators.clear()
         _scoped_budget_validators.update(snapshot.scoped_budget_validators)
+        _scoped_budget_funding_resolvers.clear()
+        _scoped_budget_funding_resolvers.update(snapshot.scoped_budget_funding_resolvers)
+
+
+def register_scoped_budget_funding_resolver(provider_id: str, resolver: ScopedBudgetFundingResolver) -> None:
+    if not isinstance(provider_id, str) or not provider_id or provider_id != provider_id.strip():
+        raise ExtensionContributionError("budget funding provider ID must be a non-empty exact string")
+    if (
+        not callable(resolver)
+        or inspect.iscoroutinefunction(resolver)
+        or inspect.iscoroutinefunction(resolver.__call__)
+    ):
+        raise ExtensionContributionError("budget funding resolver must be synchronous")
+    with _policy_template_defaults_lock:
+        existing = _scoped_budget_funding_resolvers.get(provider_id)
+        if existing is not None and existing is not resolver:
+            raise ExtensionContributionError("budget funding resolver is already registered")
+        _scoped_budget_funding_resolvers[provider_id] = resolver
+
+
+def resolve_scoped_budget_funding(*, scope: ScopeRef, document: dict[str, object]) -> ScopedBudgetFundingDefinition:
+    from framework.budget.funder_authority import usd_units
+
+    with _policy_template_defaults_lock:
+        resolver = _scoped_budget_funding_resolvers.get(scope.provider)
+    if resolver is None:
+        raise ValueError(f"Provider {scope.provider!r} has no registered budget funding resolver")
+    result = resolver(scope=scope, document=document)
+    if not isinstance(result, ScopedBudgetFundingDefinition):
+        if inspect.iscoroutine(result):
+            result.close()
+        raise ValueError("budget funding resolver returned an invalid definition")
+    if (
+        not isinstance(result.subjects, tuple)
+        or not 1 <= len(result.subjects) <= 8
+        or any(
+            not isinstance(subject, BudgetSubject) or subject.provider != scope.provider for subject in result.subjects
+        )
+        or len({subject.identity_key for subject in result.subjects}) != len(result.subjects)
+        or not result.policy_template_id
+        or result.policy_template_id != result.policy_template_id.strip()
+    ):
+        raise ValueError("budget funding definition must contain bounded, unique, same-provider subjects")
+    if result.allowance_override_usd is not None:
+        usd_units(result.allowance_override_usd)
+    return result
 
 
 def register_scoped_budget_definition_validator(provider_id: str, validator: ScopedBudgetDefinitionValidator) -> None:
@@ -410,6 +478,10 @@ async def resolve_budget_reporting_subject_labels(
 
 
 __all__ = [
+    "ScopedBudgetFundingDefinition",
+    "ScopedBudgetFundingResolver",
+    "register_scoped_budget_funding_resolver",
+    "resolve_scoped_budget_funding",
     "BudgetContributionSnapshot",
     "BudgetGuardrailIdentityContributor",
     "BudgetPrimaryContextProvider",

@@ -23,6 +23,7 @@ from framework.knowledge import kb_lookup, kb_registry
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.llm.litellm_service import _BudgetReservationBundle
+from framework.plugins.contracts import ScopeRef
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal import retrieval as retrieval_module
@@ -157,7 +158,7 @@ def _real_kb(
 
 
 @pytest.fixture()
-def _mock_embedding_io():
+def _mock_embedding_io(admitted_budget_context):
     """Stub only the provider + budget boundaries of LiteLLMEmbedder.
 
     Returns the ``aembedding`` call list so a test can assert the query hit
@@ -273,6 +274,9 @@ async def test_load_from_database_hydrates_updated_at(monkeypatch):
         updated_at=updated_at,
         enrichment_completed_at=None,
         available=True,
+        owner_provider="xplor",
+        owner_scope_type="account",
+        owner_scope_id="downtown",
     )
     monkeypatch.setattr("framework.knowledge.knowledge_base.get_database", AsyncMock(return_value=_Db([record])))
 
@@ -282,6 +286,7 @@ async def test_load_from_database_hydrates_updated_at(monkeypatch):
     assert kb.id == str(record.id)
     assert kb.created_at == created_at
     assert kb.updated_at == updated_at
+    assert kb.owner_scope == ScopeRef(provider="xplor", scope_type="account", scope_id="downtown")
 
 
 @pytest.mark.asyncio

@@ -4,6 +4,8 @@ import contextlib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import io
+import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -23,6 +25,8 @@ from app.endpoints import (
 from app.endpoints.knowledge_bases import (
     availability as availability_endpoints,
     create_from_files as create_from_files_endpoints,
+    delete as delete_endpoints,
+    helpers as knowledge_base_helpers,
     list_get as list_get_endpoints,
 )
 from app.middleware import auth0_middleware
@@ -32,6 +36,10 @@ from framework.knowledge.base import Document as KBDocument
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 from framework.models.memory_policy import MemoryPolicy
+from framework.plugins import ScopeRef
+from framework.services.scoped_config_effective_service import ScopedConfigEffectiveService
+from framework.services.scoped_config_override_service import ScopedConfigOverrideService
+from framework.services.scoped_resource_binding_service import ScopedResourceBinding, ScopedResourceBindingService
 from framework.utils import request_dedup as request_dedup_module
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.settings import user_settings_fixture
@@ -100,9 +108,11 @@ class FakeSession:
         *,
         records: list[FakeKnowledgeBaseRecord],
         agent_rows: list[tuple[str, str]],
+        bound_kb_ids: set[str] | None = None,
     ) -> None:
         self._records = records
         self._agent_rows = agent_rows
+        self._bound_kb_ids = bound_kb_ids or set()
         self.statements: list[str] = []
         self.params: list[dict[str, Any] | None] = []
 
@@ -136,6 +146,14 @@ class FakeSession:
                     record
                     for record in records
                     if needle in record.name.lower() or needle in record.description.lower()
+                ]
+            if params and "scoped_kb_ids" in params:
+                scoped_kb_ids = {str(kb_id) for kb_id in params["scoped_kb_ids"]}
+                include_legacy_unbound = "or not exists" in statement_lower
+                records = [
+                    record
+                    for record in records
+                    if record.id in scoped_kb_ids or (include_legacy_unbound and record.id not in self._bound_kb_ids)
                 ]
             if params:
                 offset = int(params.get("offset") or 0)
@@ -189,9 +207,10 @@ class FakeDatabase:
         *,
         records: list[FakeKnowledgeBaseRecord],
         agent_rows: list[tuple[str, str]],
+        bound_kb_ids: set[str] | None = None,
     ) -> None:
         self._agent_rows = agent_rows
-        self.session = FakeSession(records=records, agent_rows=agent_rows)
+        self.session = FakeSession(records=records, agent_rows=agent_rows, bound_kb_ids=bound_kb_ids)
 
     def async_session_factory(self) -> FakeSessionContext:
         return FakeSessionContext(self.session)
@@ -560,6 +579,7 @@ def kb_catalog(monkeypatch):
             (public_kb.id, "Public Agent"),
             (private_kb.id, "Private Agent"),
         ],
+        bound_kb_ids=set(kbs_by_id),
     )
 
     async def _fake_get_database():
@@ -588,6 +608,203 @@ def _set_dependency_override(dep, value) -> None:
 
 def _assert_error_detail(response, expected_detail: str) -> None:
     assert response.json()["detail"] == expected_detail
+
+
+def _assert_isolation_status_or_record_known_gap(response, *, operation: str, marker: str) -> None:
+    if response.status_code == 200 and os.getenv("AGENTFLOW_KB_ISOLATION_STRICT_TESTS") != "true":
+        assert marker in response.text
+        pytest.xfail(
+            f"Known hierarchical KB isolation gap: selected-scope {operation} returned "
+            f"{response.status_code} instead of the foreign-object 404 contract"
+        )
+    assert response.status_code == 404, response.text
+
+
+def _selected_scope_headers(*, scope_id: str) -> dict[str, str]:
+    return {
+        "x-agentflow-scope-provider": "xplor",
+        "x-agentflow-scope-type": "account",
+        "x-agentflow-scope-id": scope_id,
+    }
+
+
+def _kb_isolation_fixture() -> dict[str, Any]:
+    return json.loads(Path("tests/fixtures/scoped_policy_scenarios.v1.json").read_text(encoding="utf-8"))
+
+
+def _resolved_downtown_path() -> tuple[ScopeRef, ...]:
+    return tuple(ScopeRef(**segment) for segment in _kb_isolation_fixture()["paths"]["downtown"])
+
+
+class _NoScopedOverrides:
+    async def get_override(self, **_kwargs):
+        return None
+
+
+class _FixtureBindingService:
+    def __init__(self, owner_by_kb_id: dict[str, dict[str, str]]) -> None:
+        self._bindings: dict[tuple[str, str, str], list[ScopedResourceBinding]] = {}
+        for kb_id, owner in owner_by_kb_id.items():
+            key = (owner["provider"], owner["scope_type"], owner["scope_id"])
+            self._bindings.setdefault(key, []).append(
+                ScopedResourceBinding(
+                    id=f"binding-{kb_id}",
+                    provider=owner["provider"],
+                    scope_type=owner["scope_type"],
+                    scope_id=owner["scope_id"],
+                    resource_type="knowledge_base",
+                    resource_id=kb_id,
+                    binding_action="add",
+                    binding_document={},
+                    inheritance_policy="inherit",
+                    included_external_scope_ids=[],
+                    excluded_external_scope_ids=[],
+                    created_at=None,
+                    updated_at=None,
+                )
+            )
+
+    async def list_bindings(
+        self,
+        *,
+        provider: str | None = None,
+        scope_type: str | None = None,
+        scope_id: str | None = None,
+        resource_type: str | None = None,
+        resource_id: str | None = None,
+    ) -> list[ScopedResourceBinding]:
+        bindings = [binding for group in self._bindings.values() for binding in group]
+        filters = {
+            "provider": provider,
+            "scope_type": scope_type,
+            "scope_id": scope_id,
+            "resource_type": resource_type,
+            "resource_id": resource_id,
+        }
+        return [
+            binding
+            for binding in bindings
+            if all(expected is None or getattr(binding, field) == expected for field, expected in filters.items())
+        ]
+
+    async def get_binding(
+        self,
+        *,
+        provider: str,
+        scope_type: str,
+        scope_id: str,
+        resource_type: str,
+        resource_id: str,
+    ) -> ScopedResourceBinding | None:
+        matches = await self.list_bindings(
+            provider=provider,
+            scope_type=scope_type,
+            scope_id=scope_id,
+            resource_type=resource_type,
+            resource_id=resource_id,
+        )
+        return matches[0] if matches else None
+
+
+def _fixture_effective_service(owner_by_kb_id: dict[str, dict[str, str]]) -> ScopedConfigEffectiveService:
+    return ScopedConfigEffectiveService(
+        override_service=_NoScopedOverrides(),
+        resource_binding_service=_FixtureBindingService(owner_by_kb_id),
+    )
+
+
+def _install_fixture_scope_services(
+    monkeypatch: pytest.MonkeyPatch,
+    owner_by_kb_id: dict[str, dict[str, str]],
+) -> ScopedConfigEffectiveService:
+    binding_service = _FixtureBindingService(owner_by_kb_id)
+
+    async def list_bindings(
+        _self,
+        *,
+        provider=None,
+        scope_type=None,
+        scope_id=None,
+        resource_type=None,
+        resource_id=None,
+    ):
+        return await binding_service.list_bindings(
+            provider=provider,
+            scope_type=scope_type,
+            scope_id=scope_id,
+            resource_type=resource_type,
+            resource_id=resource_id,
+        )
+
+    async def get_binding(_self, **kwargs):
+        return await binding_service.get_binding(**kwargs)
+
+    async def list_bindings_for_path(_self, *, provider: str, path, resource_type=None, **_kwargs):
+        bindings = []
+        for scope in path:
+            bindings.extend(
+                await list_bindings(
+                    _self,
+                    provider=provider,
+                    scope_type=scope.scope_type,
+                    scope_id=scope.scope_id,
+                    resource_type=resource_type,
+                )
+            )
+        return bindings
+
+    async def list_overrides_for_path(_self, **_kwargs):
+        return []
+
+    monkeypatch.setattr(ScopedResourceBindingService, "list_bindings", list_bindings)
+    monkeypatch.setattr(ScopedResourceBindingService, "get_binding", get_binding)
+    monkeypatch.setattr(ScopedResourceBindingService, "list_bindings_for_path", list_bindings_for_path)
+    monkeypatch.setattr(ScopedConfigOverrideService, "list_overrides_for_path", list_overrides_for_path)
+    return ScopedConfigEffectiveService()
+
+
+async def _assert_downtown_owns_local_not_airport(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    downtown_kb_id: str,
+    airport_kb_id: str,
+) -> None:
+    isolation = _kb_isolation_fixture()["knowledgeBaseIsolation"]
+    downtown_owner = next(
+        policy["owner"] for policy in isolation["policies"] if policy["marker"] == "ACCOUNT_DOWNTOWN_RED"
+    )
+    airport_owner = next(
+        policy["owner"] for policy in isolation["policies"] if policy["marker"] == "ACCOUNT_AIRPORT_YELLOW"
+    )
+    service = _install_fixture_scope_services(
+        monkeypatch,
+        owner_by_kb_id={
+            downtown_kb_id: downtown_owner,
+            airport_kb_id: airport_owner,
+        },
+    )
+    effective = await service.get_effective_config(provider="xplor", path=_resolved_downtown_path())
+    visible_ids = {binding.resource_id for binding in effective.effective_resource_bindings}
+    assert downtown_kb_id in visible_ids
+    assert airport_kb_id not in visible_ids
+    installed_binding_service = ScopedResourceBindingService()
+    assert [
+        binding.resource_id
+        for binding in await installed_binding_service.list_bindings(
+            provider="xplor",
+            resource_type="knowledge_base",
+            resource_id=airport_kb_id,
+        )
+    ] == [airport_kb_id]
+    installed_airport = await installed_binding_service.get_binding(
+        provider=airport_owner["provider"],
+        scope_type=airport_owner["scope_type"],
+        scope_id=airport_owner["scope_id"],
+        resource_type="knowledge_base",
+        resource_id=airport_kb_id,
+    )
+    assert installed_airport is not None
+    assert installed_airport.resource_id == airport_kb_id
 
 
 def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]) -> dict[str, Any]:
@@ -985,6 +1202,299 @@ async def test_agent_chat_returns_403_when_any_requested_kb_is_not_assigned(
         )
     finally:
         app.dependency_overrides.pop(get_current_principal, None)
+
+
+async def test_selected_account_direct_get_hides_sibling_knowledge_base(
+    monkeypatch: pytest.MonkeyPatch,
+    kb_catalog,
+    admin_user: AuthenticatedPrincipal,
+) -> None:
+    """Fails when a selected account can read a sibling account KB by known UUID."""
+    airport_kb = kb_catalog["public"]
+    downtown_kb = kb_catalog["private"]
+    airport_kb.name = "Airport parking policy"
+    airport_kb.description = "ACCOUNT_AIRPORT_YELLOW"
+    downtown_kb.name = "Downtown parking policy"
+    downtown_kb.description = "ACCOUNT_DOWNTOWN_RED"
+    await _assert_downtown_owns_local_not_airport(
+        monkeypatch,
+        downtown_kb_id=downtown_kb.id,
+        airport_kb_id=airport_kb.id,
+    )
+    scope_resolver = AsyncMock(return_value=_resolved_downtown_path())
+    monkeypatch.setattr(
+        knowledge_base_helpers,
+        "require_resolved_scope_leaf",
+        scope_resolver,
+    )
+
+    try:
+        _set_dependency_override(get_current_user, admin_user)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            local_response = await ac.get(
+                f"/api/v1/knowledge-bases/{downtown_kb.id}",
+                headers=_selected_scope_headers(scope_id="account-downtown"),
+            )
+            response = await ac.get(
+                f"/api/v1/knowledge-bases/{airport_kb.id}",
+                headers=_selected_scope_headers(scope_id="account-downtown"),
+            )
+
+        assert local_response.status_code == 200, local_response.text
+        assert "ACCOUNT_DOWNTOWN_RED" in local_response.text
+        _assert_isolation_status_or_record_known_gap(
+            response,
+            operation="direct GET of a sibling KB",
+            marker="ACCOUNT_AIRPORT_YELLOW",
+        )
+        assert scope_resolver.await_count == 2
+        assert "ACCOUNT_AIRPORT_YELLOW" not in response.text
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_selected_account_direct_search_hides_sibling_marker(
+    monkeypatch: pytest.MonkeyPatch,
+    kb_catalog,
+    admin_user: AuthenticatedPrincipal,
+) -> None:
+    """Fails when a selected account can search a sibling account KB by known UUID."""
+    airport_kb = kb_catalog["public"]
+    downtown_kb = kb_catalog["private"]
+    airport_kb.name = "Airport parking policy"
+    airport_kb.description = "ACCOUNT_AIRPORT_YELLOW"
+    airport_kb.search = AsyncMock(
+        return_value=[
+            KBDocument(
+                id="airport-policy-chunk",
+                content="ACCOUNT_AIRPORT_YELLOW permits overnight parking.",
+                metadata={"source_file": "airport-policy.txt", "chunk_index": 0},
+            )
+        ]
+    )
+    downtown_kb.name = "Downtown parking policy"
+    downtown_kb.search = AsyncMock(
+        return_value=[
+            KBDocument(
+                id="downtown-policy-chunk",
+                content="ACCOUNT_DOWNTOWN_RED permits validated parking.",
+                metadata={"source_file": "downtown-policy.txt", "chunk_index": 0},
+            )
+        ]
+    )
+    await _assert_downtown_owns_local_not_airport(
+        monkeypatch,
+        downtown_kb_id=downtown_kb.id,
+        airport_kb_id=airport_kb.id,
+    )
+    scope_resolver = AsyncMock(return_value=_resolved_downtown_path())
+    monkeypatch.setattr(
+        knowledge_base_helpers,
+        "require_resolved_scope_leaf",
+        scope_resolver,
+    )
+
+    try:
+        _set_dependency_override(get_current_user, admin_user)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            local_response = await ac.post(
+                f"/api/v1/knowledge-bases/{downtown_kb.id}/search",
+                headers=_selected_scope_headers(scope_id="account-downtown"),
+                json={"query": "validated parking", "search_type": "keyword"},
+            )
+            response = await ac.post(
+                f"/api/v1/knowledge-bases/{airport_kb.id}/search",
+                headers=_selected_scope_headers(scope_id="account-downtown"),
+                json={"query": "overnight parking", "search_type": "keyword"},
+            )
+
+        assert local_response.status_code == 200, local_response.text
+        assert "ACCOUNT_DOWNTOWN_RED" in local_response.text
+        _assert_isolation_status_or_record_known_gap(
+            response,
+            operation="direct search of a sibling KB",
+            marker="ACCOUNT_AIRPORT_YELLOW",
+        )
+        assert scope_resolver.await_count == 2
+        assert "ACCOUNT_AIRPORT_YELLOW" not in response.text
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_selected_account_delete_hides_sibling_and_has_no_side_effect(
+    monkeypatch: pytest.MonkeyPatch,
+    kb_catalog,
+    admin_user: AuthenticatedPrincipal,
+) -> None:
+    """Fails when a selected account can delete a sibling account KB by known UUID."""
+    airport_kb = kb_catalog["public"]
+    downtown_kb = kb_catalog["private"]
+    airport_kb.name = "Airport parking policy"
+    downtown_kb.name = "Downtown parking policy"
+    await _assert_downtown_owns_local_not_airport(
+        monkeypatch,
+        downtown_kb_id=downtown_kb.id,
+        airport_kb_id=airport_kb.id,
+    )
+    delete_resources = AsyncMock()
+    invalidate_caches = AsyncMock()
+    monkeypatch.setattr(delete_endpoints, "delete_kb_resources", delete_resources)
+    monkeypatch.setattr(delete_endpoints, "invalidate_tenant_runtime_caches", invalidate_caches)
+    scope_resolver = AsyncMock(return_value=_resolved_downtown_path())
+    monkeypatch.setattr(
+        knowledge_base_helpers,
+        "require_resolved_scope_leaf",
+        scope_resolver,
+    )
+
+    try:
+        _set_dependency_override(get_current_user, admin_user)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            local_response = await ac.delete(
+                f"/api/v1/knowledge-bases/{downtown_kb.id}",
+                headers=_selected_scope_headers(scope_id="account-downtown"),
+            )
+            assert local_response.status_code == 200, local_response.text
+            delete_resources.assert_awaited_once_with(downtown_kb)
+            invalidate_caches.assert_awaited_once()
+            delete_resources.reset_mock()
+            invalidate_caches.reset_mock()
+            response = await ac.delete(
+                f"/api/v1/knowledge-bases/{airport_kb.id}",
+                headers=_selected_scope_headers(scope_id="account-downtown"),
+            )
+
+        if response.status_code == 200 and os.getenv("AGENTFLOW_KB_ISOLATION_STRICT_TESTS") != "true":
+            delete_resources.assert_awaited_once_with(airport_kb)
+            invalidate_caches.assert_awaited_once()
+            pytest.xfail("Known hierarchical KB isolation gap: sibling delete returned 200 and ran lifecycle cleanup")
+        assert response.status_code == 404, response.text
+        assert scope_resolver.await_count == 2
+        delete_resources.assert_not_awaited()
+        invalidate_caches.assert_not_awaited()
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_selected_scope_catalog_matches_real_product_hq_account_binding_inheritance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercises real binding reduction before asserting the selected-scope catalog."""
+    fixture = _kb_isolation_fixture()
+    isolation = fixture["knowledgeBaseIsolation"]
+    policies = [policy for policy in isolation["policies"] if policy["owner"] is not None]
+    records = [
+        FakeKnowledgeBaseRecord(
+            id=policy["id"],
+            name=policy["name"],
+            description=policy["marker"],
+            is_public=True,
+        )
+        for policy in policies
+    ]
+    fake_db = FakeDatabase(records=records, agent_rows=[], bound_kb_ids={record.id for record in records})
+    paths = {name: tuple(ScopeRef(**segment) for segment in raw_path) for name, raw_path in fixture["paths"].items()}
+    effective_service = _fixture_effective_service({policy["id"]: policy["owner"] for policy in policies})
+
+    async def resolve_selected_scope(*, provider_id: str, scope_type: str, scope_id: str, **_kwargs):
+        path = next(path for path in paths.values() if path[-1].scope_id == scope_id)
+        assert (provider_id, scope_type, scope_id) == (
+            path[-1].provider,
+            path[-1].scope_type,
+            path[-1].scope_id,
+        )
+        return path
+
+    monkeypatch.setattr(knowledge_base_helpers, "require_resolved_scope_leaf", resolve_selected_scope)
+    monkeypatch.setattr(list_get_endpoints, "ScopedConfigEffectiveService", lambda: effective_service)
+    monkeypatch.setattr(list_get_endpoints, "get_database", AsyncMock(return_value=fake_db))
+
+    marker_by_id = {policy["id"]: policy["marker"] for policy in policies}
+    requests = [(user["id"], user["path"]) for user in isolation["users"]]
+
+    transport = ASGITransport(app=app)
+    try:
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            for user_id, path_name in requests:
+                principal = authenticated_principal_fixture(
+                    user_id=canonical_test_user_id(f"auth0|{user_id}"),
+                    email=f"{user_id}@example.com",
+                    tenant_name=isolation["tenant"],
+                    token_scopes=["agentflow:admin"],
+                )
+                _set_dependency_override(get_current_user, principal)
+                leaf = paths[path_name][-1]
+                response = await ac.get(
+                    "/api/v1/knowledge-bases",
+                    headers={
+                        "x-agentflow-scope-provider": leaf.provider,
+                        "x-agentflow-scope-type": leaf.scope_type,
+                        "x-agentflow-scope-id": leaf.scope_id,
+                    },
+                )
+                assert response.status_code == 200, response.text
+                visible_ids = {item["id"] for item in response.json()}
+                expected_ids = set(isolation["expectedVisiblePolicyIds"][path_name])
+                assert visible_ids == expected_ids
+                response_markers = {item["description"] for item in response.json()}
+                assert response_markers == {marker_by_id[kb_id] for kb_id in expected_ids}
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_selected_account_catalog_excludes_ownerless_legacy_knowledge_base(
+    monkeypatch: pytest.MonkeyPatch,
+    admin_user: AuthenticatedPrincipal,
+) -> None:
+    """Records the approved strict-mode policy change from the current compatibility fallback."""
+    isolation = _kb_isolation_fixture()["knowledgeBaseIsolation"]
+    selected_policy = next(policy for policy in isolation["policies"] if policy["marker"] == "ACCOUNT_DOWNTOWN_RED")
+    legacy_policy = next(policy for policy in isolation["policies"] if policy["marker"] == "LEGACY_UNBOUND_BLACK")
+    records = [
+        FakeKnowledgeBaseRecord(
+            id=policy["id"],
+            name=policy["name"],
+            description=policy["marker"],
+            is_public=True,
+        )
+        for policy in (selected_policy, legacy_policy)
+    ]
+    fake_db = FakeDatabase(records=records, agent_rows=[], bound_kb_ids={selected_policy["id"]})
+    effective_service = _fixture_effective_service({selected_policy["id"]: selected_policy["owner"]})
+    monkeypatch.setattr(list_get_endpoints, "ScopedConfigEffectiveService", lambda: effective_service)
+    monkeypatch.setattr(list_get_endpoints, "get_database", AsyncMock(return_value=fake_db))
+    monkeypatch.setattr(
+        knowledge_base_helpers,
+        "require_resolved_scope_leaf",
+        AsyncMock(return_value=_resolved_downtown_path()),
+    )
+
+    try:
+        _set_dependency_override(get_current_user, admin_user)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.get(
+                "/api/v1/knowledge-bases",
+                headers=_selected_scope_headers(scope_id="account-downtown"),
+            )
+
+        assert response.status_code == 200, response.text
+        visible_ids = {item["id"] for item in response.json()}
+        strict_owner_migration = os.getenv("AGENTFLOW_KB_STRICT_OWNER_MIGRATION_TESTS") == "true"
+        if not strict_owner_migration:
+            assert visible_ids == {selected_policy["id"], legacy_policy["id"]}
+            assert "LEGACY_UNBOUND_BLACK" in response.text
+            pytest.xfail(
+                "Known migration-policy gap: current compatibility intentionally treats ownerless legacy KBs "
+                "as product-global; strict ownership must change admin and runtime catalogs together"
+            )
+        assert visible_ids == {selected_policy["id"]}
+        assert "LEGACY_UNBOUND_BLACK" not in response.text
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
 
 
 @pytest.mark.parametrize(

@@ -121,11 +121,17 @@ async def _cached_agent_integration_availability_is_current(
     if not AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED or live_assignment is None:
         return True
 
-    dependent_tool_names = getattr(agent, "_integration_dependent_tool_names", frozenset())
+    from framework.integrations.availability import filter_required_integration_tools
+
+    dependent_tools = getattr(agent, "_integration_dependent_tools", ())
+    dependent_tool_names = frozenset(tool.name for tool in dependent_tools)
     cached_available_tool_names = getattr(agent, "_active_available_tool_names", frozenset())
     if dependent_tool_names:
-        names, _fingerprints = active_tool_authority(live_assignment)
-        available_tools = await AgentFactory._resolve_assignment_tools(agent, sorted(names))
+        # The caller already compared live assignment/catalog fingerprints.
+        # Reuse those validated definitions and check only mutable integration
+        # state. Reconstructing tools here reopens a catalog session per tool
+        # and mutates the shared cached agent even when validation fails.
+        available_tools = await filter_required_integration_tools(list(dependent_tools), tenant_id=get_current_tenant())
         current_available = frozenset(tool.name for tool in available_tools)
         if current_available & dependent_tool_names != (cached_available_tool_names & dependent_tool_names):
             return False

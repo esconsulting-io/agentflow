@@ -635,7 +635,7 @@ async def test_interrupted_stream_books_a_flagged_ceiling_and_never_a_locally_in
         release_delegated=True,
     )
     dispatch_attempt = ProviderDispatchAttempt(
-        outbox_id="dispatch-1", tenant_id="tenant-a", usage_event_key="usage-interrupted"
+        attempt_id="dispatch-1", tenant_id="tenant-a", usage_event_key="usage-interrupted"
     )
 
     with (
@@ -690,7 +690,7 @@ async def test_interrupted_stream_books_a_flagged_ceiling_and_never_a_locally_in
 
 def test_auto_service_tier_requires_provider_report_for_exact_rate_card_accounting():
     from framework.llm import litellm_service
-    from framework.llm.litellm_service import ProviderServiceTierMissingError, _local_development_rate_card
+    from framework.llm.litellm_service import ProviderServiceTierMissingError, _code_catalog_rate_card
 
     effective_at = datetime(2026, 8, 22, tzinfo=timezone.utc)
     plan = litellm_service.ProviderChargePlan(
@@ -701,11 +701,10 @@ def test_auto_service_tier_requires_provider_report_for_exact_rate_card_accounti
         operation="chat_completion",
         effective_at=effective_at,
         request_dimensions={"service_tier": "auto"},
-        rate_card=_local_development_rate_card(
+        rate_card=_code_catalog_rate_card(
             model="openai/gpt-5.4",
             provider="openai",
             operation="chat_completion",
-            effective_at=effective_at,
         ),
     )
 

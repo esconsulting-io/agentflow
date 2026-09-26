@@ -1385,9 +1385,9 @@ async def _prepare_agent_chat_run(
         # Endpoint receipt -> preparation start: dedup lock, auth, conversation
         # resolution, replay check, and turn-serialization guard.
         record_preparation_timing("endpoint_preflight", preflight_started_at)
-    # The endpoint measured each serial step inside that total. Carrying them
-    # here rather than emitting a parallel metric family means they ride the
-    # existing latency-stage pipeline and show up beside the total they sum to.
+    # Carry endpoint steps through the existing latency-stage pipeline.
+    # auth_* dependency timings overlap inside auth_and_agent; these nested
+    # diagnostics must not be added together to calculate preflight latency.
     # Steps that did not run for this request are absent, not zero.
     for step_name, duration_ms in (preflight_timings_ms or {}).items():
         preparation_timings_ms[f"preflight.{step_name}"] = duration_ms

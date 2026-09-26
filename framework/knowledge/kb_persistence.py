@@ -29,6 +29,15 @@ _WEBSITE_STATUS_SAVE_ATTEMPTS = 3
 WEBSITE_PROVISIONAL_PUBLICATION_PROTOCOL = "atomic-v1"
 
 
+def source_kb_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
+    """Remove control-plane metadata before chunk enrichment."""
+    return {
+        key: copy.deepcopy(value)
+        for key, value in (metadata or {}).items()
+        if key != "managed_by" and not key.startswith("ownership_")
+    }
+
+
 def _stable_source_config(source_config: dict[str, Any] | None) -> dict[str, Any]:
     config = copy.deepcopy(source_config or {})
     config.pop("needs_reindex", None)
@@ -71,6 +80,9 @@ def build_kb_cache_fingerprint(kb: "KnowledgeBase") -> str:
         "default_field_alphas": kb.default_field_alphas,
         "query_processor_config": kb.query_processor_config,
         "source_config": _stable_source_config(kb.source_config),
+        # Keep the historical raw-metadata input for cache compatibility.
+        # Code-managed KBs have long persisted ``managed_by`` here, so
+        # filtering it would invalidate every existing system-KB index.
         "kb_metadata": kb.kb_metadata,
     }
     # Chonkie implementation identity shapes chunks for semantic and token KBs;

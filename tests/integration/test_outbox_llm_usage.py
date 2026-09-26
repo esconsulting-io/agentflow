@@ -64,13 +64,21 @@ async def _cleanup_tables():
         # keeps this disposable integration database isolated without adding a
         # production mutation bypass to the immutable-row trigger. The month-spend
         # counter is the same spend recorded a second way, so it clears with it.
-        await session.execute(sa.text("TRUNCATE TABLE llm_usage_adjustments, llm_usage_events, tenant_month_spend"))
+        await session.execute(
+            sa.text(
+                "TRUNCATE TABLE funder_delivery_events, llm_usage_adjustments, llm_usage_events, tenant_month_spend"
+            )
+        )
         await session.execute(sa.text("DELETE FROM persistence_outbox"))
         await session.execute(sa.text("DELETE FROM budget_legacy_capture"))
         await session.commit()
     yield
     async with db.async_session_factory() as session:
-        await session.execute(sa.text("TRUNCATE TABLE llm_usage_adjustments, llm_usage_events, tenant_month_spend"))
+        await session.execute(
+            sa.text(
+                "TRUNCATE TABLE funder_delivery_events, llm_usage_adjustments, llm_usage_events, tenant_month_spend"
+            )
+        )
         await session.execute(sa.text("DELETE FROM persistence_outbox"))
         await session.execute(sa.text("DELETE FROM budget_legacy_capture"))
         await session.execute(sa.text("UPDATE budget_schema_state SET state = 'active' WHERE singleton_id = 1"))
@@ -448,6 +456,71 @@ class TestRecordLlmUsageHandler:
         assert retry["attempts"] == 1
         assert "input_tokens" in retry["last_error"]
         assert await _fetch_all_rows() == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("explicit_version", [False, True])
+    async def test_legacy_delivery_is_parked_without_losing_payload_or_blocking_current_usage(self, explicit_version):
+        """An unreplayable pre-cutover charge needs operator action, not endless SQL retries."""
+        legacy = _minimal_payload(usage_event_key="usage_legacy_unreplayable")
+        for field in (
+            "accounting_contract_version",
+            "usage_event_digest",
+            "billable_line_items",
+            "charge_source",
+            "charge_currency",
+            "charge_digest",
+            "charge_source_reference",
+            "installation_id",
+            "billing_scope_id",
+            "credential_version_id",
+            "rate_card_id",
+        ):
+            legacy.pop(field, None)
+        if explicit_version:
+            legacy["accounting_contract_version"] = 0
+        current = _minimal_payload(usage_event_key="usage_current_after_legacy")
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            legacy_id = await session.scalar(
+                sa.text(
+                    "INSERT INTO persistence_outbox (handler, payload, attempts, next_retry_at) "
+                    "VALUES (:handler, CAST(:payload AS jsonb), 373, NOW() - INTERVAL '1 hour') RETURNING id"
+                ),
+                {"handler": HANDLER_RECORD_LLM_USAGE, "payload": json.dumps(legacy)},
+            )
+            await session.execute(
+                sa.text("INSERT INTO persistence_outbox (handler, payload) VALUES (:handler, CAST(:payload AS jsonb))"),
+                {"handler": HANDLER_RECORD_LLM_USAGE, "payload": json.dumps(current)},
+            )
+            await session.commit()
+
+        assert await drain_outbox(limit=2) == 1
+        assert await drain_outbox(limit=2) == 0
+        async with db.async_session_factory() as session:
+            parked = (
+                (
+                    await session.execute(
+                        sa.text(
+                            "SELECT id, payload, attempts, last_error, "
+                            "next_retry_at = 'infinity'::timestamptz AS parked "
+                            "FROM persistence_outbox"
+                        )
+                    )
+                )
+                .mappings()
+                .one()
+            )
+        assert parked["id"] == legacy_id
+        assert parked["payload"] == legacy
+        assert parked["attempts"] == 374
+        assert parked["parked"] is True
+        assert parked["last_error"] == (
+            "terminal: Legacy LLM usage requires operator reconciliation; "
+            "the current ledger requires accounting_contract_version=1. Original payload retained."
+        )
+        rows = await _fetch_all_rows()
+        assert [row["usage_event_key"] for row in rows] == [current["usage_event_key"]]
+        assert rows[0]["total_cost_usd"] == Decimal("0.01206")
 
     @pytest.mark.asyncio
     async def test_recorded_monthly_spend_counts_every_contract_version_once(self):

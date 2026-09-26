@@ -1,0 +1,38 @@
+{
+  "schema": "agentflow.operation-prices.v1",
+  "effective_from": "2026-09-22T00:00:00+00:00",
+  "models": {
+    "openai/text-embedding-3-small": {
+      "operation": "embedding",
+      "meter": "input_tokens",
+      "unit": "token",
+      "unit_size": "1000",
+      "unit_price": "0.00002",
+      "source": "https://developers.openai.com/api/docs/pricing.md"
+    },
+    "openai/text-embedding-3-large": {
+      "operation": "embedding",
+      "meter": "input_tokens",
+      "unit": "token",
+      "unit_size": "1000",
+      "unit_price": "0.00013",
+      "source": "https://developers.openai.com/api/docs/pricing.md"
+    },
+    "openai/text-embedding-ada-002": {
+      "operation": "embedding",
+      "meter": "input_tokens",
+      "unit": "token",
+      "unit_size": "1000",
+      "unit_price": "0.0001",
+      "source": "https://developers.openai.com/api/docs/pricing.md"
+    },
+    "xai/tts": {
+      "operation": "tts",
+      "meter": "input_characters",
+      "unit": "character",
+      "unit_size": "1000000",
+      "unit_price": "15",
+      "source": "https://docs.x.ai/developers/models/text-to-speech"
+    }
+  }
+}

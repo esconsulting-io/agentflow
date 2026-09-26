@@ -233,6 +233,8 @@ async def test_application_lifespan_mounts_routes_registered_during_application_
     monkeypatch.setattr(lifespan_module, "_enable_llmobs", lambda: None)
     monkeypatch.setattr(lifespan_module, "_check_customer_toolkit_sandbox", lambda _app: None)
     monkeypatch.setattr(lifespan_module, "_prewarm_llm_providers", no_async_cleanup)
+    monkeypatch.setattr("framework.budget.funder_runtime.start_funder_runtime", no_async_cleanup)
+    monkeypatch.setattr("framework.budget.funder_runtime.close_funder_runtime", no_async_cleanup)
     monkeypatch.setattr(lifespan_module, "resolve_worker_mode", lambda: "web")
     monkeypatch.setattr(lifespan_module, "drain_background_tasks", no_async_cleanup)
     monkeypatch.setattr(lifespan_module, "_cleanup_knowledge_bases", no_async_cleanup)

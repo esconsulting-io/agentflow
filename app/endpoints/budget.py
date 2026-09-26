@@ -14,23 +14,21 @@ carry the explicit ``agentflow:admin`` permission in their verified token.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
-import json
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.endpoints.decimal_response import DecimalCompatibilityResponse, ExactDecimal, LegacyDecimal
 from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.endpoints.scope_tenant_authorization import require_scope_tenant_mapping
+from app.endpoints.scope_selection import principal_with_verified_scope, resolve_admin_scope_selection
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from config import settings as config_settings
 from config.settings import LLM_BUDGET_PER_USER
-from framework.budget.context import BudgetSubject
+from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.effective_policy import resolve_effective_budget_policy
-from framework.budget.identity import BudgetPeriod
 from framework.budget.policy import BudgetCounterRule, BudgetPolicyDocument, registered_counter_rule_types
 from framework.budget.policy_store import (
     ActiveBudgetPolicy,
@@ -43,14 +41,9 @@ from framework.budget.policy_store import (
     registered_budget_policy_default,
 )
 from framework.budget.providers import tenant_budget_context
-from framework.budget.reporting import (
-    REGISTERED_ROLLUP_SCHEMAS,
-    load_budget_counter_status_in_session,
-    load_budget_lineage_rollups_in_session,
-    load_budget_rollups_in_session,
-)
 from framework.database.connection import get_current_tenant, get_database
 from framework.extensions.budget_context import (
+    BudgetReportingEntitlement,
     resolve_budget_context,
     resolve_budget_reporting_entitlement,
     resolve_budget_reporting_subject_labels,
@@ -61,18 +54,13 @@ from framework.plugins.contracts import (
     ScopeOption,
     ScopePath,
     ScopeRef,
-    ValidatedScopePathResolver,
 )
 from framework.plugins.principal_adapter import to_plugin_auth_principal
-from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
+from framework.plugins.registry import PluginProviderNotFoundError
 from framework.services.user_budget_service import list_user_monthly_budgets, set_user_monthly_budget
 
 router = APIRouter(prefix="/admin/budget", tags=["admin-budget"])
 _BUDGET_CENT = Decimal("0.01")
-_SCOPE_PROVIDER_HEADER = "x-agentflow-scope-provider"
-_SCOPE_TYPE_HEADER = "x-agentflow-scope-type"
-_SCOPE_ID_HEADER = "x-agentflow-scope-id"
-_SCOPE_PATH_HEADER = "x-agentflow-scope-path"
 
 
 class BudgetMutationMetadata(TypedDict):
@@ -90,121 +78,18 @@ def budget_mutation_metadata(
     return {"request_id": request_id if isinstance(request_id, str) and request_id else None, "reason": reason.strip()}
 
 
-def _scope_path_snapshot(scope_path: ScopePath) -> tuple[dict[str, object], ...]:
-    return tuple(
-        {
-            "provider": segment.ref.provider,
-            "scopeType": segment.ref.scope_type,
-            "scopeId": segment.ref.scope_id,
-            "displayName": segment.display_name,
-            "description": segment.description,
-            "parent": (
-                {
-                    "provider": segment.parent_ref.provider,
-                    "scopeType": segment.parent_ref.scope_type,
-                    "scopeId": segment.parent_ref.scope_id,
-                }
-                if segment.parent_ref is not None
-                else None
-            ),
-            "metadata": dict(segment.metadata),
-        }
-        for segment in scope_path.segments
-    )
-
-
-def _asserted_scope_path(request: Request, *, provider_id: str) -> list[ScopeRef]:
-    """Parse the admin-asserted canonical scope path header, if present.
-
-    The header is advisory: it says which ancestry the caller believes it is
-    acting under. It is never trusted directly - the provider directory
-    validates it before any budget state is read or written.
-    """
-
-    raw = request.headers.get(_SCOPE_PATH_HEADER)
-    if not raw or not raw.strip():
-        return []
-    try:
-        decoded = json.loads(raw)
-    except ValueError as exc:
-        raise ValueError("budget scope path header is not valid JSON") from exc
-    if not isinstance(decoded, list) or not decoded:
-        raise ValueError("budget scope path header must be a non-empty array")
-    refs: list[ScopeRef] = []
-    for entry in decoded:
-        if not isinstance(entry, dict):
-            raise ValueError("budget scope path segments must be objects")
-        scope_type = str(entry.get("scopeType") or entry.get("scope_type") or "").strip()
-        scope_id = str(entry.get("scopeId") or entry.get("scope_id") or "").strip()
-        segment_provider = str(entry.get("provider") or entry.get("provider_id") or provider_id).strip()
-        if not scope_type or not scope_id:
-            raise ValueError("budget scope path segments require scopeType and scopeId")
-        if segment_provider != provider_id:
-            raise ValueError("budget scope path segments must use the selected provider")
-        refs.append(ScopeRef(provider=provider_id, scope_type=scope_type, scope_id=scope_id))
-    return refs
-
-
 async def _resolve_scoped_budget_principal(
     request: Request,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> AuthenticatedPrincipal:
     """Bind admin budget reads and writes to the selected canonical scope."""
 
-    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
-    provider_id = request.headers.get(_SCOPE_PROVIDER_HEADER)
-    scope_type = request.headers.get(_SCOPE_TYPE_HEADER)
-    scope_id = request.headers.get(_SCOPE_ID_HEADER)
-    provided = (provider_id, scope_type, scope_id)
-    if all(value is None for value in provided):
+    selection = await resolve_admin_scope_selection(request, current_user)
+    if selection is None:
         return current_user
-    if any(value is None or not value.strip() for value in provided):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Budget scope headers must identify one complete selected scope.",
-        )
-
-    provider_id = provider_id.strip()
-    configured_provider = config_settings.AGENTFLOW_SCOPE_RESOLVER_PROVIDER.strip()
-    if provider_id != configured_provider:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Budget scope provider is not configured for this tenant.",
-        )
-
-    scope = ScopeRef(
-        provider=provider_id,
-        scope_type=scope_type.strip(),
-        scope_id=scope_id.strip(),
-    )
+    provider_id, scope_path = selection
     plugin_principal = to_plugin_auth_principal(current_user)
     try:
-        resolver = plugin_registry.get_scope_resolver(provider_id)
-        asserted_path = _asserted_scope_path(request, provider_id=provider_id)
-        if asserted_path and isinstance(resolver, ValidatedScopePathResolver):
-            # An admin selecting a scope carries no Bridge-asserted ancestry, so
-            # validate the ancestry it asserts against the provider directory
-            # rather than requiring the principal to already know it.
-            if asserted_path[-1] != scope:
-                raise ValueError("asserted budget scope path does not end at the requested leaf")
-            scope_path = await resolver.resolve_validated_scope_path(
-                principal=plugin_principal,
-                path=tuple(asserted_path),
-            )
-        else:
-            scope_path = await resolver.resolve_scope_path(principal=plugin_principal, scope=scope)
-            if scope_path is None:
-                raise ValueError("selected budget scope did not resolve")
-            if isinstance(resolver, ValidatedScopePathResolver):
-                scope_path = await resolver.resolve_validated_scope_path(
-                    principal=plugin_principal,
-                    path=tuple(segment.ref for segment in scope_path.segments),
-                )
-        if scope_path.leaf != scope:
-            raise ValueError("selected budget scope did not resolve to the requested leaf")
-        await require_scope_tenant_mapping(
-            principal=plugin_principal, path=tuple(segment.ref for segment in scope_path.segments)
-        )
         budget_context = await resolve_budget_context(
             principal=plugin_principal,
             tenant_name=current_user.tenant_name,
@@ -221,13 +106,11 @@ async def _resolve_scoped_budget_principal(
             detail="Budget scope is invalid or no longer authorized.",
         ) from exc
 
-    return current_user.model_copy(
-        update={
-            "runtime_budget_context": budget_context,
-            "runtime_provider": provider_id,
-            "runtime_scope_path": _scope_path_snapshot(scope_path),
-        }
-    )
+    return principal_with_verified_scope(
+        current_user,
+        provider_id=provider_id,
+        scope_path=scope_path,
+    ).model_copy(update={"runtime_budget_context": budget_context})
 
 
 class BudgetResponse(DecimalCompatibilityResponse):
@@ -358,11 +241,23 @@ class BudgetLineageRollupResponse(DecimalCompatibilityResponse):
     descendant_requests: int
 
 
+class ReportingBudgetWithoutEnforcement(DecimalCompatibilityResponse):
+    """Known accounting identity/spend; no claim about unavailable live capacity."""
+
+    model_config = ConfigDict(extra="forbid")
+    subject: BudgetSubjectResponse
+    recorded_monthly_cost_usd: LegacyDecimal
+    recorded_monthly_cost_usd_exact: ExactDecimal
+    enforcement_available: Literal[False] = False
+    authority_status: Literal["not_enrolled", "unavailable"]
+    enforcement_error: str
+
+
 class BudgetUsageSummaryResponse(BaseModel):
     since: str
     before: str
     reporting_only: bool = True
-    primary_budget: PrimaryBudgetResponse
+    primary_budget: PrimaryBudgetResponse | ReportingBudgetWithoutEnforcement
     rollups: list[BudgetUsageRollupResponse]
     lineage: list[BudgetLineageRollupResponse]
 
@@ -479,23 +374,41 @@ async def _current_budget_payload(current_user: AuthenticatedPrincipal) -> Budge
     budget_context = current_user.runtime_budget_context or tenant_budget_context(current_user.tenant_name)
     db = await get_database()
     async with db.async_session_factory() as session:
-        active = await _active_policy(session, budget_context.policy_template_id)
+        try:
+            active = await get_active_budget_policy_in_session(session, policy_id=budget_context.policy_template_id)
+        except BudgetPolicyNotProvisionedError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Budget policy is awaiting provisioning; admission is unavailable.",
+                headers={"Retry-After": "30"},
+            ) from exc
         effective = resolve_effective_budget_policy(
             budget_context=budget_context,
             active_template=active,
         )
-        statuses = await load_budget_counter_status_in_session(
-            session,
-            period_start=BudgetPeriod.from_instant(datetime.now(timezone.utc)).period_start,
-            budget_context=budget_context,
-        )
         await session.commit()
-    primary_status = next((item for item in statuses if item.counter_kind == "primary"), None)
     cap = effective.document.monthly_cap_usd
-    committed = primary_status.committed_cost_usd if primary_status else Decimal("0")
-    authorized = primary_status.authorized_cost_usd if primary_status else Decimal("0")
+    from framework.budget.funder_authority import AuthorityUnavailable
+    from framework.budget.funder_runtime import AuthorityNotEnrolled, load_runtime_fence, runtime_authority
+
+    try:
+        fence = await load_runtime_fence(
+            db.async_session_factory, context=budget_context, instant=datetime.now(timezone.utc)
+        )
+        if fence.cap_usd != cap:
+            raise AuthorityUnavailable("Saved budget policy is awaiting admission synchronization")
+        admission = await runtime_authority().read(fence)
+    except AuthorityNotEnrolled as exc:
+        raise HTTPException(
+            status_code=503, detail=str(exc), headers={"X-Budget-Authority-Status": "not_enrolled"}
+        ) from exc
+    except AuthorityUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "30"}) from exc
+    committed = admission.settled_usd
+    unsettled_reserved = admission.reserved_usd
+    authorized = committed + unsettled_reserved
     remaining = max(cap - authorized, Decimal("0"))
-    over_limit = authorized > cap or bool(primary_status and primary_status.over_limit)
+    over_limit = authorized > cap
     enabled_guardrails = _enabled_guardrails(current_user)
     reset_iso = next_month_reset_utc().isoformat().replace("+00:00", "Z")
     return BudgetResponse(
@@ -528,9 +441,9 @@ async def _current_budget_payload(current_user: AuthenticatedPrincipal) -> Budge
             recorded_monthly_cost_usd=committed,
             authorized_monthly_cost_usd=authorized,
             committed_cost_usd=committed,
-            unsettled_reserved_usd=primary_status.unsettled_reserved_usd if primary_status else Decimal("0"),
-            outstanding_granted_usd=primary_status.outstanding_granted_usd if primary_status else Decimal("0"),
-            retained_recovery_usd=primary_status.retained_recovery_usd if primary_status else Decimal("0"),
+            unsettled_reserved_usd=unsettled_reserved,
+            outstanding_granted_usd=Decimal("0"),
+            retained_recovery_usd=Decimal("0"),
             remaining_usd=remaining,
             percent_used=float(authorized / cap * 100) if cap > 0 else 100.0,
             over_limit=over_limit,
@@ -544,8 +457,11 @@ async def _user_budget_payload(
     user_override_usd: float | None,
     *,
     tenant_cap_usd: float,
+    user_default_usd: Decimal | None,
 ) -> UserBudgetResponse:
-    user_cap = user_override_usd if user_override_usd is not None else LLM_BUDGET_PER_USER
+    user_cap = user_override_usd if user_override_usd is not None else user_default_usd
+    if user_cap is None:
+        user_cap = LLM_BUDGET_PER_USER  # Display-only default while user budgets are disabled.
     reset_iso = next_month_reset_utc().isoformat().replace("+00:00", "Z")
     return UserBudgetResponse(
         user_id=user_id,
@@ -553,6 +469,38 @@ async def _user_budget_payload(
         tenant_cap_usd=tenant_cap_usd,
         period_resets_at=reset_iso,
     )
+
+
+@router.post("/prepare", response_model=BudgetResponse)
+async def prepare_budget(
+    current_user: AuthenticatedPrincipal = Depends(_resolve_scoped_budget_principal),
+) -> BudgetResponse:
+    """Prepare only the selected funder for ordinary budget management.
+
+    This explicit mutation shares chat's first-use barriers. Existing accounting,
+    rebuilding authorities and lost Redis state still require recovery. Budget
+    GETs remain read-only; callers can safely retry this operation after a save
+    or when opening a scope in a new month, without sending a paid request.
+    """
+    from framework.budget.funder_authority import AuthorityUnavailable
+    from framework.budget.funder_first_use import ensure_runtime_fence
+    from framework.budget.funder_policy_changes import finish_context_policy_change
+    from framework.budget.funder_runtime import runtime_authority
+
+    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
+    if get_current_tenant() != current_user.tenant_name:
+        raise HTTPException(status_code=403, detail="Budget mutation tenant context does not match the principal.")
+    context = current_user.runtime_budget_context or tenant_budget_context(current_user.tenant_name)
+    db = await get_database()
+    try:
+        authority = runtime_authority()
+        await finish_context_policy_change(db.async_session_factory, authority, context)
+        await ensure_runtime_fence(
+            db.async_session_factory, authority, context=context, instant=datetime.now(timezone.utc)
+        )
+    except AuthorityUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "30"}) from exc
+    return await _current_budget_payload(current_user)
 
 
 @router.get("", response_model=BudgetResponse)
@@ -633,6 +581,18 @@ async def update_budget(
             except BudgetPolicyConflictError as exc:
                 await session.rollback()
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        from framework.budget.funder_authority import AuthorityUnavailable
+        from framework.budget.funder_policy_changes import finish_context_policy_change
+        from framework.budget.funder_runtime import runtime_authority
+
+        try:
+            await finish_context_policy_change(db.async_session_factory, runtime_authority(), budget_context)
+        except AuthorityUnavailable as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Budget policy saved; admission synchronization is pending automatic retry.",
+                headers={"Retry-After": "30"},
+            ) from exc
     return await _current_budget_payload(current_user)
 
 
@@ -698,21 +658,12 @@ async def put_budget_policy_template(
     return _template_response(active)
 
 
-@router.get("/usage", response_model=BudgetUsageSummaryResponse)
-async def get_budget_usage(
-    days: int = Query(30, ge=1, le=365),
-    current_user: AuthenticatedPrincipal = Depends(_resolve_scoped_budget_principal),
-) -> BudgetUsageSummaryResponse:
-    """Return entitlement-filtered analytical rollups beside the live hard-stop state."""
-
-    await require_tenant_admin_principal(
-        current_user,
-        detail="Tenant admin permission required for budget usage reports.",
-    )
-    budget_context = current_user.runtime_budget_context or tenant_budget_context(current_user.tenant_name)
+async def _reporting_entitlement(
+    current_user: AuthenticatedPrincipal, budget_context: BudgetContext
+) -> BudgetReportingEntitlement:
     try:
         scope_path = _runtime_scope_path(current_user)
-        entitlement = await resolve_budget_reporting_entitlement(
+        return await resolve_budget_reporting_entitlement(
             principal=to_plugin_auth_principal(current_user),
             tenant_name=current_user.tenant_name,
             scope_path=scope_path,
@@ -729,25 +680,40 @@ async def get_budget_usage(
             detail="Budget reporting scope is invalid or no longer authorized.",
         ) from exc
 
-    before = datetime.now(timezone.utc).date() + timedelta(days=1)
+
+@router.get("/usage", response_model=BudgetUsageSummaryResponse)
+async def get_budget_usage(
+    days: int = Query(30, ge=1, le=365),
+    current_user: AuthenticatedPrincipal = Depends(_resolve_scoped_budget_principal),
+) -> BudgetUsageSummaryResponse:
+    """Return entitlement-filtered analytical rollups beside the live hard-stop state."""
+    await require_tenant_admin_principal(
+        current_user, detail="Tenant admin permission required for budget usage reports."
+    )
+    budget_context = current_user.runtime_budget_context or tenant_budget_context(current_user.tenant_name)
+    entitlement = await _reporting_entitlement(current_user, budget_context)
+    from framework.billing.scoped_usage_summary import ReportingCoverageUnavailable, load_scoped_usage_summary
+
+    now = datetime.now(timezone.utc)
+    before = now.date() + timedelta(days=1)
     since = before - timedelta(days=days)
     db = await get_database()
-    async with db.async_session_factory() as session:
-        rollups = await load_budget_rollups_in_session(
-            session,
-            since=since,
-            before=before,
-            schemas=tuple(sorted(REGISTERED_ROLLUP_SCHEMAS)),
-            entitlement=entitlement,
-            budget_context=budget_context,
-        )
-        lineage = await load_budget_lineage_rollups_in_session(
-            session,
-            since=since,
-            before=before,
-            entitlement=entitlement,
-            budget_context=budget_context,
-        )
+    try:
+        async with asyncio.timeout(15), db.async_session_factory() as session:
+            rollups, lineage, funded_cost = await load_scoped_usage_summary(
+                session,
+                tenant=current_user.tenant_name,
+                since=since,
+                now=now,
+                entitlement=entitlement,
+                context=budget_context,
+            )
+    except ReportingCoverageUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "30"}) from exc
+    except TimeoutError as exc:
+        raise HTTPException(
+            status_code=504, detail="Cost reporting is taking too long. Please retry.", headers={"Retry-After": "30"}
+        ) from exc
     lineage_subjects = tuple(
         BudgetSubject(
             provider=row.provider,
@@ -768,11 +734,40 @@ async def get_budget_usage(
         # Preserve the immutable IDs when the external directory is unavailable.
         labeled_lineage_subjects = lineage_subjects
     display_names = {subject.identity_key: subject.display_name for subject in labeled_lineage_subjects}
-    budget = await _current_budget_payload(current_user)
+    try:
+        budget = await _current_budget_payload(current_user)
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_503_SERVICE_UNAVAILABLE:
+            raise
+        # Entitlement and reporting coverage have already succeeded. A missing
+        # live authority must not erase those authorized accounting results.
+        # Do not invent a cap, remaining balance, or in-flight reservation state.
+        subject = budget_context.funder_subject
+        primary_budget = ReportingBudgetWithoutEnforcement(
+            subject=BudgetSubjectResponse(
+                provider=subject.provider,
+                subject_type=subject.subject_type,
+                subject_id=subject.subject_id,
+                display_name=subject.display_name,
+            ),
+            recorded_monthly_cost_usd=funded_cost,
+            recorded_monthly_cost_usd_exact=funded_cost,
+            enforcement_error=str(exc.detail),
+            authority_status=(
+                "not_enrolled"
+                if exc.headers is not None and exc.headers.get("X-Budget-Authority-Status") == "not_enrolled"
+                else "unavailable"
+            ),
+        )
+    else:
+        primary_budget = budget.primary_budget
+        # Recorded spend comes from accounting evidence, not enforcement balances.
+        primary_budget.recorded_monthly_cost_usd = funded_cost
+        primary_budget.recorded_monthly_cost_usd_exact = funded_cost
     return BudgetUsageSummaryResponse(
         since=since.isoformat(),
         before=before.isoformat(),
-        primary_budget=budget.primary_budget,
+        primary_budget=primary_budget,
         rollups=[
             BudgetUsageRollupResponse(
                 rollup_schema=row.rollup_schema,
@@ -857,6 +852,7 @@ async def _list_user_budgets_payload(
                 resolved_user_id,
                 monthly_budget,
                 tenant_cap_usd=tenant_cap,
+                user_default_usd=effective.document.user_monthly_cap_usd,
             )
         )
     return UserBudgetListResponse(users=users)
@@ -893,4 +889,5 @@ async def update_user_budget(
         user_id,
         monthly_budget,
         tenant_cap_usd=float(effective.document.monthly_cap_usd),
+        user_default_usd=effective.document.user_monthly_cap_usd,
     )

@@ -18,7 +18,11 @@ class DenoDiscoverError(ValueError):
     """Raised when ``deno doc`` discovery fails."""
 
 
-_UNSUPPORTED_TAG_RE = re.compile(r"^@([A-Za-z0-9_.]+)(?:\s+(.*))?$")
+class DenoValidationUnavailable(DenoDiscoverError):
+    """The structural validator could not run; the draft may be retried."""
+
+
+_UNSUPPORTED_TAG_RE = re.compile(r"^@([A-Za-z0-9_.-]+)(?:\s+(.*))?$")
 
 
 def discover_exported_tools_from_source(source: str, *, filename: str = "module.ts") -> list[dict[str, Any]]:
@@ -44,7 +48,9 @@ def discover_exported_tools_from_source(source: str, *, filename: str = "module.
         try:
             deno_path = require_deno_executable()
         except FileNotFoundError as exc:
-            raise DenoDiscoverError(str(exc)) from exc
+            raise DenoValidationUnavailable(
+                "Tool validation is unavailable. Please retry when Deno is available."
+            ) from exc
 
         doc_argv = [deno_path, "doc", "--json", *sandbox_import_restriction_flags()]
         if bundle_config is not None:
@@ -59,13 +65,22 @@ def discover_exported_tools_from_source(source: str, *, filename: str = "module.
                 timeout=30,
                 check=False,
             )
-        except FileNotFoundError as exc:
-            raise DenoDiscoverError(f"Failed to execute Deno binary: {exc}") from exc
+        except OSError as exc:
+            raise DenoValidationUnavailable(
+                "Tool validation is unavailable. Please retry when Deno is available."
+            ) from exc
         except subprocess.TimeoutExpired as exc:
-            raise DenoDiscoverError("deno doc timed out while discovering tools") from exc
+            raise DenoValidationUnavailable("Tool validation timed out. Please retry.") from exc
 
         if completed.returncode != 0:
             message = (completed.stderr or completed.stdout or "deno doc failed").strip()
+            syntax_error = re.search(r"SyntaxError: ([^\n]+)", message)
+            if syntax_error:
+                location = re.search(re.escape(module_path) + r":(\d+):(\d+)", message)
+                position = f" at line {location[1]}, column {location[2]}" if location else ""
+                message = (
+                    f"JavaScript syntax error{position}: {syntax_error[1]}. Correct the function and validate again."
+                )
             raise DenoDiscoverError(message)
 
         try:

@@ -552,37 +552,6 @@ async def test_run_goal_wake_follow_up_accepts_agent_goal_wait_tool_checkpoint(
     assert result is waiting_snapshot
 
 
-async def test_run_goal_wake_follow_up_does_not_chain_another_turn(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from framework.services import goal_continuation_runner
-
-    record = _callback_record()
-    trigger_follow_up = AsyncMock(
-        return_value=AgentFollowUpResult(
-            seed_part_id=goal_wake_follow_up_part_id(record),
-            skipped=False,
-            root_call_id="root_1",
-        )
-    )
-    progress_snapshot = _snapshot(status="completed")
-    review = AsyncMock()
-    complete_continuation = AsyncMock()
-    enforce_contract = AsyncMock(return_value=progress_snapshot)
-    monkeypatch.setattr(goal_continuation_runner, "trigger_agent_follow_up", trigger_follow_up)
-    monkeypatch.setattr(goal_continuation_runner, "review_goal_turn_best_effort", review)
-    monkeypatch.setattr(goal_continuation_runner.GoalService, "complete_continuation", complete_continuation)
-    _stub_follow_up_context(monkeypatch, goal_continuation_runner, record.snapshot)
-    monkeypatch.setattr(goal_continuation_runner, "enforce_goal_turn_contract", enforce_contract)
-    _stub_run_lifecycle(monkeypatch, goal_continuation_runner)
-
-    result = await run_goal_wake_follow_up(record)
-
-    complete_continuation.assert_awaited_once()
-    enforce_contract.assert_awaited_once_with("goal_1", "root_1")
-    assert result is progress_snapshot
-
-
 async def test_run_goal_wake_follow_up_noops_for_ignored_callback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

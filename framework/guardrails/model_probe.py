@@ -20,6 +20,7 @@ from framework.guardrails.parsing import (
     build_policy_native_messages,
     extract_json_object,
 )
+from framework.llm._prompt_cache import resolve_anthropic_cache_ttls
 from framework.llm.http_client import install_shared_http_client
 from framework.llm.litellm_service import (
     _provider_request_rate_dimensions,
@@ -97,14 +98,20 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
                 params=provider_kwargs,
                 service_tier=None,
             ),
+            requested_cache_write_ttl=resolve_anthropic_cache_ttls(model).most_expensive,
+            tenant_id=tenant,
         )
-        budget_reservations = await check_and_reserve_tenant_capacity(tenant, context=usage_context)
+        budget_reservations = await check_and_reserve_tenant_capacity(
+            tenant,
+            context=usage_context,
+        )
         usage_event_key = f"guardrail_probe_{guardrail_id}_{time.time_ns()}"
         provider_request_id = attach_provider_request_correlation(provider_kwargs, model)
         provider_dispatch_attempt = None
         provider_started = False
         try:
             provider_dispatch_attempt = await arm_provider_dispatch_accounting(
+                context=usage_context,
                 tenant_id=tenant,
                 model=model,
                 usage_event_key=usage_event_key,

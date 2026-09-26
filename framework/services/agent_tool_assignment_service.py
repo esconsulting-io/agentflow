@@ -49,8 +49,10 @@ def _tool_authority_fingerprint(row: Any) -> str:
     payload = json.dumps(
         {
             "assignment_config": assignment_config,
-            "catalog_config": catalog_config,
-            "tool_updated_at": str(row.tool_updated_at),
+            # Display labels and the general modification timestamp are not execution policy.
+            # Keep every other configuration key, including unknown extension-owned policy.
+            "catalog_config": {key: value for key, value in catalog_config.items() if key != "display_name"},
+            "tool_contract": row.tool_contract,
         },
         ensure_ascii=False,
         separators=(",", ":"),
@@ -123,7 +125,14 @@ async def get_active_agent_tool_assignments(
                     t.name AS tool_name,
                     at.config AS assignment_config,
                     t.configuration AS catalog_config,
-                    t.updated_at AS tool_updated_at
+                    jsonb_build_object(
+                        'id', t.id,
+                        'name', t.name,
+                        'source', t.source,
+                        'description', t.description,
+                        'function_code', t.function_code,
+                        'created_by_user_id', t.created_by_user_id
+                    ) AS tool_contract
                 FROM agents a
                 LEFT JOIN agent_tools at
                   ON at.agent_id = a.id
