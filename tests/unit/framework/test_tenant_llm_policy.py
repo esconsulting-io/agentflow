@@ -104,8 +104,7 @@ def _install_catalog_discovered_model(*, supports_tools: bool = False, supports_
 
 
 def _install_unpriced_catalog_model(provider: str) -> str:
-    provider_model_id = "example/receipt-priced-model" if provider == "openrouter" else "receipt-priced-model"
-    model_id = f"{provider}/{provider_model_id}"
+    model_id = f"{provider}/receipt-priced-model"
     set_catalog_model_specs(
         overrides={},
         discovered={
@@ -659,8 +658,28 @@ def test_build_model_policy_rejects_retired_model_under_wrong_provider() -> None
 
 
 @pytest.mark.asyncio
-async def test_openrouter_unpriced_model_survives_save_reload_and_runtime_resolution() -> None:
-    model_id = _install_unpriced_catalog_model("openrouter")
+async def test_catalog_priced_openrouter_model_survives_save_reload_and_runtime_resolution() -> None:
+    model_id = "openrouter/example/receipt-priced-model"
+    set_catalog_model_specs(
+        overrides={},
+        discovered={
+            model_id: ModelSpec(
+                "Receipt-priced Model",
+                131072,
+                "openrouter",
+                cost_per_1k_tokens={
+                    "input": Decimal("0.001"),
+                    "output": Decimal("0.002"),
+                    "cached": None,
+                    "cache_write": None,
+                },
+                supports_tools=True,
+                released_at="2026-08-21",
+                catalog_source="openrouter",
+            )
+        },
+        snapshot_id="test:openrouter:catalog-priced",
+    )
     service = TenantLLMService()
     stored_configs: list[object] = []
     query_result = MagicMock()
