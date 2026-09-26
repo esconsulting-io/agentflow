@@ -192,3 +192,166 @@ async def test_list_knowledge_bases_raises_tool_error_on_db_failure(monkeypatch)
 
     with pytest.raises(ToolError, match="Failed to list knowledge bases"):
         await _collect(retrieval_module.list_knowledge_bases())
+
+
+async def test_retrieval_returns_each_hit_with_its_neighbouring_chunks(monkeypatch):
+    """The tool asks for one neighbour each side and nests the neighbours under their hit.
+
+    The result card and citation lookups keep reading the hits only; the model
+    view reads the nested neighbours.
+    """
+    captured: dict[str, object] = {}
+    monkeypatch.setattr(
+        retrieval_module,
+        "_get_available_kbs",
+        AsyncMock(return_value=[SimpleNamespace(id="kb-1", name="Docs")]),
+    )
+
+    def _chunk(index: int, *, context: bool) -> dict[str, object]:
+        return {
+            "id": f"kb-1:doc-1:{index}",
+            "content": f"chunk {index}",
+            "chunk_index": index,
+            "citation_id": f"kb-1:kb-1:doc-1:{index}:{index}",
+            "source": "kb://kb-1/doc-1",
+            "document_id": "doc-1",
+            "kb_id": "kb-1",
+            "metadata": {"Header 1": "Guide", **({"is_context_chunk": True} if context else {})},
+        }
+
+    async def _fake_search_multiple_kbs(*, params, **_kwargs):
+        captured["neighbours"] = params.neighboring_chunks_count
+        results = [
+            {"kb_id": "kb-1", "kb_name": "Docs", "score": 0.9, "chunk": _chunk(4, context=False)},
+            {"kb_id": "kb-1", "kb_name": "Docs", "score": 0.5, "chunk": _chunk(5, context=True)},
+            {"kb_id": "kb-1", "kb_name": "Docs", "score": 0.5, "chunk": _chunk(3, context=True)},
+        ]
+        return {"results": results, "total_results": 3, "search_metadata": {"truncated": False}}
+
+    monkeypatch.setattr(retrieval_module, "search_multiple_kbs", _fake_search_multiple_kbs)
+
+    [result] = await _collect(retrieval_module.retrieval(query="guide"))
+
+    assert captured["neighbours"] == 1
+    assert result.total_results == 1
+    assert [item["chunk"]["chunk_index"] for item in result.results] == [4]
+    assert result.results[0]["chunk"]["context_chunks"] == [
+        {
+            "id": f"kb-1:doc-1:{index}",
+            "content": f"chunk {index}",
+            "chunk_index": index,
+            "citation_id": f"kb-1:kb-1:doc-1:{index}:{index}",
+            "source": "kb://kb-1/doc-1",
+            "document_id": "doc-1",
+            "kb_id": "kb-1",
+            "section": "Guide",
+        }
+        for index in (3, 5)
+    ]
+
+
+async def test_retrieval_output_stays_complete_under_the_tool_event_cap(monkeypatch):
+    """A search too large for the tool-event cap is trimmed, not cut to a preview the model view cannot read.
+
+    Neighbours go first, lowest-ranked hit first; hits are dropped only after
+    that, and the result says it was trimmed.
+    """
+    from framework.tools import tool as tool_module
+    from framework.tools.result_serialization import model_visible_tool_result, tool_result_to_json_string
+
+    cap = 60_000
+    monkeypatch.setattr(retrieval_module, "MAX_TOOL_EVENT_CONTENT_CHARS", cap)
+    monkeypatch.setattr(tool_module, "MAX_TOOL_EVENT_CONTENT_CHARS", cap)
+    monkeypatch.setattr(
+        retrieval_module,
+        "_get_available_kbs",
+        AsyncMock(return_value=[SimpleNamespace(id="kb-1", name="Docs")]),
+    )
+
+    def _chunk(doc: int, index: int, *, context: bool) -> dict[str, object]:
+        return {
+            "id": f"kb-1:doc-{doc}:{index}",
+            "content": f"doc {doc} chunk {index} " + "x" * 4_000,
+            "chunk_index": index,
+            "citation_id": f"kb-1:kb-1:doc-{doc}:{index}:{index}",
+            "source": f"kb://kb-1/doc-{doc}",
+            "document_id": f"doc-{doc}",
+            "kb_id": "kb-1",
+            "metadata": {"is_context_chunk": True} if context else {},
+        }
+
+    async def _fake_search_multiple_kbs(**_kwargs):
+        results = []
+        for doc in range(20):
+            results.append(
+                {"kb_id": "kb-1", "kb_name": "Docs", "score": 1 - doc / 100, "chunk": _chunk(doc, 5, context=False)}
+            )
+        for doc in range(20):
+            for index in (4, 6):
+                results.append(
+                    {"kb_id": "kb-1", "kb_name": "Docs", "score": 0.1, "chunk": _chunk(doc, index, context=True)}
+                )
+        return {"results": results, "total_results": len(results), "search_metadata": {"truncated": False}}
+
+    monkeypatch.setattr(retrieval_module, "search_multiple_kbs", _fake_search_multiple_kbs)
+
+    [result] = await _collect(retrieval_module.retrieval(query="guide", limit=20))
+
+    bounded = tool_module._bounded_tool_result_to_jsonable(result)
+    assert not isinstance(bounded, tool_module._ClientBoundedToolResult)
+    hit_docs = [item["chunk"]["document_id"] for item in result.results]
+    assert hit_docs == [f"doc-{doc}" for doc in range(len(hit_docs))]
+    assert 0 < len(hit_docs) < 20
+    assert all("context_chunks" not in item["chunk"] for item in result.results)
+    assert result.search_metadata["truncated"] is True
+    assert result.search_metadata["omitted_for_size"] == {"results": 20 - len(hit_docs), "context_chunks": 40}
+
+    assert "SerializationError" not in tool_result_to_json_string(bounded, tool_name="retrieval")
+    model_view = model_visible_tool_result(bounded, tool_name="retrieval")
+    assert len(model_view["results"]) == len(hit_docs)
+    assert model_view["note"] == retrieval_module.SIZE_LIMITED_NOTE
+
+
+async def test_retrieval_drops_neighbours_before_hits_to_fit_the_cap(monkeypatch):
+    from framework.tools import tool as tool_module
+
+    cap = 40_000
+    monkeypatch.setattr(retrieval_module, "MAX_TOOL_EVENT_CONTENT_CHARS", cap)
+    monkeypatch.setattr(
+        retrieval_module,
+        "_get_available_kbs",
+        AsyncMock(return_value=[SimpleNamespace(id="kb-1", name="Docs")]),
+    )
+
+    def _chunk(doc: int, index: int, *, context: bool) -> dict[str, object]:
+        return {
+            "id": f"kb-1:doc-{doc}:{index}",
+            "content": "y" * 3_000,
+            "chunk_index": index,
+            "source": f"kb://kb-1/doc-{doc}",
+            "document_id": f"doc-{doc}",
+            "kb_id": "kb-1",
+            "metadata": {"is_context_chunk": True} if context else {},
+        }
+
+    async def _fake_search_multiple_kbs(**_kwargs):
+        results = [
+            {"kb_id": "kb-1", "kb_name": "Docs", "score": 1.0, "chunk": _chunk(d, 5, context=False)} for d in range(5)
+        ]
+        results += [
+            {"kb_id": "kb-1", "kb_name": "Docs", "score": 0.1, "chunk": _chunk(d, i, context=True)}
+            for d in range(5)
+            for i in (4, 6)
+        ]
+        return {"results": results, "total_results": len(results), "search_metadata": {"truncated": False}}
+
+    monkeypatch.setattr(retrieval_module, "search_multiple_kbs", _fake_search_multiple_kbs)
+
+    [result] = await _collect(retrieval_module.retrieval(query="guide"))
+
+    assert result.total_results == 5
+    assert result.search_metadata["truncated"] is False
+    kept = ["context_chunks" in item["chunk"] for item in result.results]
+    assert kept[0] is True and kept[-1] is False
+    assert kept == sorted(kept, reverse=True)
+    assert not isinstance(tool_module._bounded_tool_result_to_jsonable(result), tool_module._ClientBoundedToolResult)

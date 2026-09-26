@@ -6,6 +6,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, TypeAlias, cast
 
+from framework.integrations.custom_api_identity import is_custom_api_reference
 from framework.services.tenant_external_api_key_service import INTEGRATION_SPECS
 
 ToolIntegrationDependencyVisibility: TypeAlias = Literal["catalog", "runtime"]
@@ -41,7 +42,7 @@ class ToolIntegrationDependency:
             raise ValueError("integration dependency provider_id must be a non-empty string")
         if self.provider_id != self.provider_id.strip():
             raise ValueError("integration dependency provider_id must not contain surrounding whitespace")
-        if self.provider_id not in INTEGRATION_SPECS:
+        if self.provider_id not in INTEGRATION_SPECS and not is_custom_api_reference(self.provider_id):
             supported = ", ".join(sorted(INTEGRATION_SPECS))
             raise ValueError(
                 f"Unsupported integration dependency provider_id {self.provider_id!r}. "

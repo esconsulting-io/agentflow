@@ -876,11 +876,6 @@ async def test_production_embedding_rejects_tenantless_dispatch_before_provider(
     from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
     from framework.llm import litellm_service
 
-    monkeypatch.setattr(
-        litellm_service.config_settings,
-        "AGENTFLOW_CONTROL_DATABASE_URL",
-        "postgresql+asyncpg://control/agentflow",
-    )
     monkeypatch.setattr(litellm_embedder, "get_tenant_id", lambda: None)
     provider_call = AsyncMock()
 

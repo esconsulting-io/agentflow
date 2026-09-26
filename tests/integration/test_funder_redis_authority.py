@@ -106,6 +106,24 @@ async def test_unenforced_overflow_does_not_mutate_redis(authority):
     assert not await engine.redis.exists(fence.attempt_key(attempt))
 
 
+async def test_zero_hold_is_admitted_under_cap_and_denied_at_or_over_cap(authority):
+    engine, fence = authority
+    free = uuid.uuid4()
+    assert await engine.reserve(fence, free, digest("free"), Decimal("0")) == "applied"
+    assert await engine.settle(fence, free, digest("free"), digest("outcome"), Decimal("0.25")) == "applied"
+    # A priced model is refused at the cap, so a free one must be too: its
+    # settlement can still record a real provider charge.
+    await engine.redis.hset(fence.state_key, "settled", str(usd_units(fence.cap_usd)))
+    with pytest.raises(ReservationDenied):
+        await engine.reserve(fence, uuid.uuid4(), digest("at-cap"), Decimal("0"))
+    await engine.redis.hset(fence.state_key, "settled", str(usd_units(fence.cap_usd) + 1))
+    with pytest.raises(ReservationDenied):
+        await engine.reserve(fence, uuid.uuid4(), digest("over-cap"), Decimal("0"))
+    assert await engine.reserve(fence, uuid.uuid4(), digest("observed"), Decimal("0"), enforce=False) == (
+        "applied_over_cap"
+    )
+
+
 async def test_cap_change_preserves_holds_and_fences_old_admission(authority):
     engine, old = authority
     first = uuid.uuid4()

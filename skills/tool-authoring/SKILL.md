@@ -47,3 +47,12 @@ emitting: reject missing values, wrong types, and out-of-range numbers without c
 Explain the inputs and output briefly. A reviewable draft is not a registered or execution-tested tool. If generation
 validation reports incompatibility, revise the same draft against that feedback; never claim validation or execution
 succeeded without evidence. Registration remains an explicit user action.
+
+## Saved API integrations
+
+Use the saved unique identifier (such as `customer_api`) rather than its display name. UUID references also work. For a user-provided saved custom integration reference, import `integration` from `@agentflow/sandbox`.
+Declare `@integrationDependencies.<integration identifier> required` and `@allowNet <API hostname>` in the exported function's JSDoc.
+Use `const api = integration.client("<integration identifier>")` inside the function, then `await api.get("/endpoint")` or `await api.post("/endpoint", body)`. The helper applies the saved header, Bearer, query-key, or no-auth configuration automatically and returns parsed JSON (undefined for HTTP 204). Paths are relative to the saved API URL; absolute URLs and redirects are rejected. Network access still requires `@allowNet`. Do not retrieve or assemble credentials manually for custom API calls. Tool saves reject missing, inactive, or required-but-unconfigured custom integration references in the current tenant.
+Keep the key out of the source, arguments, artifact content, logs and returned result. Do not ask the user to paste a key into chat.
+If the integration reference or API hostname is missing, ask the user to create the integration in Integrations and provide its tool example.
+Preserve these declarations when revising the draft; registration derives its dependency and network permissions from them.

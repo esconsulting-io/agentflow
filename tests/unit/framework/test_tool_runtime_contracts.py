@@ -123,7 +123,7 @@ def test_persisted_tool_runtime_restores_integration_dependencies() -> None:
     ]
 
 
-def test_persisted_tool_runtime_rejects_unknown_integration_dependency() -> None:
+def test_persisted_tool_runtime_rejects_malformed_integration_dependency() -> None:
     data = ToolData(
         id="tool-runtime-invalid-integration-dependencies",
         name="persisted_invalid_integration_tool",
@@ -131,7 +131,7 @@ def test_persisted_tool_runtime_rejects_unknown_integration_dependency() -> None
         function_code="def persisted_invalid_integration_tool() -> dict:\n    return {'ok': True}\n",
         configuration={
             "secure_execution": False,
-            "integration_dependencies": [{"provider_id": "not_a_provider"}],
+            "integration_dependencies": [{"provider_id": "not/a/provider"}],
         },
     )
 

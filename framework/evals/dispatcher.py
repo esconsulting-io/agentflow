@@ -199,6 +199,11 @@ def eval_environment_includes_tool(eval_environment: str, tool_name: str) -> boo
     return tool_name in _load_environment(eval_environment).known_tools
 
 
+def eval_environment_mocked_tools(eval_environment: str) -> list[str]:
+    """Return the exact tool names an eval environment answers; every other tool executes live."""
+    return sorted(_load_environment(eval_environment).known_tools)
+
+
 def resolve_eval_environment_tool_arguments(
     *, eval_environment: str, tool_name: str, arguments: dict[str, Any]
 ) -> dict[str, Any]:
@@ -1146,6 +1151,7 @@ __all__ = [
     "EvalEnvironment",
     "dispatch_eval_environment_tool",
     "eval_environment_includes_tool",
+    "eval_environment_mocked_tools",
     "eval_environment_state_snapshot",
     "get_eval_environment_initial_state_value",
     "resolve_eval_environment_tool_arguments",

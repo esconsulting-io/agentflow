@@ -1,5 +1,6 @@
 """The configured admin provider owns identity and permissions, without fallback."""
 
+import json
 from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
@@ -86,9 +87,15 @@ async def test_provider_denial_status_is_preserved(configured):
     assert error.value.status_code == 403
 
 
-async def test_mapping_receives_verified_provider_principal(configured, monkeypatch):
-    from framework.plugins.contracts import TenantMapping
+@pytest.mark.parametrize("depth", [1, 2, 3])
+@pytest.mark.parametrize("has_control_tenant", [True, False])
+async def test_mapping_receives_verified_provider_principal(configured, monkeypatch, depth, has_control_tenant):
+    from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef, TenantMapping
 
+    if not has_control_tenant:
+        configured.authenticate.return_value = configured.authenticate.return_value.model_copy(
+            update={"tenant_name": None}
+        )
     monkeypatch.setattr(auth, "_configured_tenant_mapping_provider_id", lambda: "example")
     mapping_provider = AsyncMock()
     mapping_provider.resolve_tenant_mapping.return_value = TenantMapping(
@@ -97,22 +104,47 @@ async def test_mapping_receives_verified_provider_principal(configured, monkeypa
         scope={"provider": "example", "scope_type": "product", "scope_id": "one"},
     )
     monkeypatch.setattr(plugin_registry, "get_tenant_mapping_provider", lambda _name: mapping_provider)
+    path = tuple(
+        ScopeRef(provider="example", scope_type=kind, scope_id=value)
+        for kind, value in [("product", "one"), ("hq", "headquarters"), ("account", "child")][:depth]
+    )
+    # Match the real provider contract: only the product maps to a tenant.
+    mapping = mapping_provider.resolve_tenant_mapping.return_value
+    mapping_provider.resolve_tenant_mapping.side_effect = lambda **kwargs: (
+        mapping if kwargs["scope"] == path[0] else None
+    )
+    resolver = AsyncMock()
+    resolver.resolve_validated_scope_path.return_value = ScopePath(
+        segments=tuple(ScopeOption(ref=ref, display_name=ref.scope_id) for ref in path)
+    )
+    monkeypatch.setattr(auth.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "example")
+    monkeypatch.setattr(plugin_registry, "get_scope_resolver", lambda _name: resolver)
     req = Request(
         {
             "type": "http",
             "headers": [
                 (b"snc-tenant", b"product"),
                 (b"x-agentflow-scope-provider", b"example"),
-                (b"x-agentflow-scope-type", b"product"),
-                (b"x-agentflow-scope-id", b"one"),
+                (b"x-agentflow-scope-type", path[-1].scope_type.encode()),
+                (b"x-agentflow-scope-id", path[-1].scope_id.encode()),
+                (
+                    b"x-agentflow-scope-path",
+                    json.dumps(
+                        [
+                            {"provider": ref.provider, "scopeType": ref.scope_type, "scopeId": ref.scope_id}
+                            for ref in path
+                        ]
+                    ).encode(),
+                ),
             ],
         }
     )
     principal = await auth._get_current_user(req, HTTPAuthorizationCredentials(scheme="Bearer", credentials="opaque"))
     assert principal.tenant_name == "product"
-    assert principal.admin_tenant_name == "control"
+    assert principal.admin_tenant_name == ("control" if has_control_tenant else None)
     passed = mapping_provider.resolve_tenant_mapping.call_args.kwargs["principal"]
     assert passed == configured.authenticate.return_value
+    resolver.resolve_validated_scope_path.assert_awaited_once_with(principal=passed, path=path)
 
 
 def test_custom_provider_production_config_does_not_require_auth0(configured, monkeypatch):
@@ -358,3 +390,88 @@ def test_production_still_requires_enabled_legacy_trust(configured, monkeypatch,
     monkeypatch.setattr(auth.settings, "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES", ())
     with pytest.raises(RuntimeError, match=missing):
         auth.config_settings._validate_production_security_config()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "malformed",
+        "empty",
+        "too_deep",
+        "wrong_leaf",
+        "mixed_provider",
+        "unauthorized",
+        "rewritten_path",
+        "wrong_tenant",
+    ],
+)
+async def test_descendant_tenant_mapping_rejects_unverified_ancestry(configured, monkeypatch, failure):
+    from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef, TenantMapping
+
+    monkeypatch.setattr(auth, "_configured_tenant_mapping_provider_id", lambda: "example")
+    monkeypatch.setattr(auth.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "example")
+    path = [
+        {"provider": "example", "scopeType": "product", "scopeId": "one"},
+        {"provider": "example", "scopeType": "hq", "scopeId": "headquarters"},
+    ]
+    resolver = AsyncMock()
+    resolver.resolve_validated_scope_path.return_value = ScopePath(
+        segments=tuple(
+            ScopeOption(
+                ref=ScopeRef(provider=item["provider"], scope_type=item["scopeType"], scope_id=item["scopeId"]),
+                display_name=item["scopeId"],
+            )
+            for item in path
+        )
+    )
+    mapper = AsyncMock()
+    mapper.resolve_tenant_mapping.return_value = TenantMapping(
+        provider="example",
+        tenant_name="other" if failure == "wrong_tenant" else "product",
+        scope=resolver.resolve_validated_scope_path.return_value.segments[0].ref,
+    )
+    monkeypatch.setattr(plugin_registry, "get_scope_resolver", lambda _name: resolver)
+    monkeypatch.setattr(plugin_registry, "get_tenant_mapping_provider", lambda _name: mapper)
+    if failure == "wrong_leaf":
+        path[-1]["scopeId"] = "different-hq"
+    elif failure == "mixed_provider":
+        path[0]["provider"] = "other"
+    elif failure == "empty":
+        path = []
+    elif failure == "too_deep":
+        path = path * 17
+    elif failure == "unauthorized":
+        resolver.resolve_validated_scope_path.side_effect = ValueError("HQ does not belong to product")
+    elif failure == "rewritten_path":
+        resolver.resolve_validated_scope_path.return_value = ScopePath(
+            segments=(
+                ScopeOption(
+                    ref=ScopeRef(provider="example", scope_type="product", scope_id="other"), display_name="Other"
+                ),
+            )
+        )
+    req = Request(
+        {
+            "type": "http",
+            "headers": [
+                (b"snc-tenant", b"product"),
+                (b"x-agentflow-scope-provider", b"example"),
+                (b"x-agentflow-scope-type", b"hq"),
+                (b"x-agentflow-scope-id", b"headquarters"),
+                (b"x-agentflow-scope-path", b"not-json" if failure == "malformed" else json.dumps(path).encode()),
+            ],
+        }
+    )
+    with pytest.raises(HTTPException) as error:
+        await auth._get_current_user(req, HTTPAuthorizationCredentials(scheme="Bearer", credentials="opaque"))
+    assert error.value.status_code == 403
+    expected = (
+        "Requested tenant override is not authorized for the selected scope."
+        if failure == "wrong_tenant"
+        else "Selected scope ancestry could not be verified."
+        if failure in {"unauthorized", "rewritten_path"}
+        else "Selected scope path header is invalid."
+    )
+    assert error.value.detail == expected
+    if failure != "wrong_tenant":
+        mapper.resolve_tenant_mapping.assert_not_awaited()

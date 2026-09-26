@@ -602,9 +602,18 @@ MUTATIONS: tuple[Mutation, ...] = (
         "M49-maintenance-dispatch-flag-threading",
         "framework/memory/sleep_time.py",
         "    archival_candidates, _ = await _select_archival_candidates(\n"
-        "        user_id, conversation_text, agent_id=None, on_provider_dispatch=on_provider_dispatch\n"
+        "        user_id,\n"
+        "        conversation_text,\n"
+        "        agent_id=None,\n"
+        "        on_provider_dispatch=on_provider_dispatch,\n"
+        "        partition=partition,\n"
         "    )\n",
-        "    archival_candidates, _ = await _select_archival_candidates(user_id, conversation_text, agent_id=None)\n",
+        "    archival_candidates, _ = await _select_archival_candidates(\n"
+        "        user_id,\n"
+        "        conversation_text,\n"
+        "        agent_id=None,\n"
+        "        partition=partition,\n"
+        "    )\n",
         "The paid archival embedding no longer arms the dispatch flag, so a later failure or cancellation "
         "releases a claim whose provider call was already charged and a retry pays for it twice.",
         (

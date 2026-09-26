@@ -14,6 +14,7 @@ from config import settings as config
 from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
 from framework.llm import litellm_service as llm
 from framework.observability.usage_context import LLMUsageContext
+from tests.component.llm.test_litellm_service_core import _local_charge_plan
 from tests.integration.test_funder_recovery import recovery_stack
 from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
 
@@ -65,7 +66,7 @@ async def test_chat_service_checks_real_admission_before_provider_sdk(
 ):
     """Only model/credential setup and provider I/O are replaced, not admission."""
     from framework.budget import funder_runtime
-    from tests.component.llm.test_litellm_service_core import _local_charge_plan, _resolved_credentials
+    from tests.component.llm.test_litellm_service_core import _resolved_credentials
 
     class ProviderBoundaryReached(Exception):
         pass
@@ -234,6 +235,53 @@ async def test_chat_service_checks_real_admission_before_provider_sdk(
             )
 
 
+async def test_budget_enforced_anthropic_prewarm_is_admitted_to_the_provider(monkeypatch):
+    """The endpoint's ``max_tokens=0`` cache warm passes real admission instead of being refused."""
+    from app.endpoints.execution import prewarm_agent_cache
+    from framework.budget import funder_runtime
+    from framework.context.tool_context import set_tenant_context
+    from framework.utils.async_tasks import drain_background_tasks
+    from tests.component.llm.test_litellm_service_core import _resolved_credentials
+    from tests.unit.endpoints.test_prewarm_cache import _FakeAgent, _patch_prewarm_dependencies
+
+    model = "anthropic/claude-opus-4-8"
+    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    async with recovery_stack(monkeypatch) as (sessions, _, context, _, authority):
+        monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
+        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(llm, "resolve_tenant_model", AsyncMock(return_value=SimpleNamespace(model=model)))
+        monkeypatch.setattr(
+            llm, "_resolve_cached_litellm_credentials", AsyncMock(return_value=_resolved_credentials({}))
+        )
+
+        async def capture_plan(**kwargs):
+            return replace(_local_charge_plan(model), request_dimensions=kwargs["request_dimensions"])
+
+        monkeypatch.setattr(llm, "capture_provider_charge_plan", capture_plan)
+        monkeypatch.setattr(llm, "record_llm_request_snapshot", AsyncMock())
+        provider = AsyncMock(side_effect=RuntimeError("disposable provider boundary"))
+        monkeypatch.setattr(llm.litellm, "acompletion", provider)
+        agent = _FakeAgent(model)
+        agent.llm_service = llm.LiteLLMService()
+        _patch_prewarm_dependencies(monkeypatch, agent)
+        set_tenant_context("es268-disposable")
+        user = SimpleNamespace(tenant_name="es268-disposable", user_id="qa", runtime_budget_context=context)
+
+        assert await prewarm_agent_cache(id="agent-db-id", current_user=user, credentials=None) == {
+            "status": "scheduled",
+            "model": model,
+        }
+        await drain_background_tasks()
+
+        provider.assert_awaited_once()
+        assert provider.await_args.kwargs["max_tokens"] == 0
+        async with sessions() as session:
+            assert (
+                await session.scalar(sa.text("SELECT count(*) FROM provider_attempt_evidence WHERE phase='rejected'"))
+                == 0
+            )
+
+
 async def test_enabled_dispatch_requires_tenant_before_any_accounting_or_provider_call(monkeypatch):
     monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     with pytest.raises(llm.BudgetEnforcementUnavailable, match="requires a tenant"):
@@ -267,6 +315,7 @@ async def test_failed_input_estimate_never_creates_attempt_or_hold(monkeypatch, 
                 usage_event_key=uuid.uuid4().hex,
                 budget_reservations=None,
                 price_snapshot=_price_snapshot(),
+                charge_plan=_local_charge_plan("openai/gpt-5.4-mini"),
                 context=LLMUsageContext(budget_context=context),
                 request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": 100},
             )
@@ -297,6 +346,7 @@ async def test_dispatch_gate_denies_then_allows_after_cap_increase_without_reset
                 usage_event_key=uuid.uuid4().hex,
                 budget_reservations=None,
                 price_snapshot=_price_snapshot(),
+                charge_plan=_local_charge_plan("openai/gpt-5.4-mini"),
                 request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": 125000},
                 context=LLMUsageContext(budget_context=context),
             )
@@ -337,6 +387,7 @@ async def test_enabled_dispatch_does_not_fall_back_when_runtime_authority_is_mis
                 usage_event_key=uuid.uuid4().hex,
                 budget_reservations=None,
                 price_snapshot=_price_snapshot(),
+                charge_plan=_local_charge_plan("openai/gpt-5.4-mini"),
                 context=LLMUsageContext(budget_context=context),
             )
         async with sessions() as session:
@@ -383,6 +434,7 @@ async def test_concurrent_pooled_chats_share_one_cap_without_blocking_independen
                         usage_event_key=uuid.uuid4().hex,
                         budget_reservations=None,
                         price_snapshot=_price_snapshot(),
+                        charge_plan=_local_charge_plan("openai/gpt-5.4-mini"),
                         request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": 125000},
                         context=LLMUsageContext(budget_context=context),
                     )

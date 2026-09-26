@@ -360,6 +360,48 @@ async def test_wiki_effect_and_application_evidence_commit_before_cursor_complet
     assert row["application_outcome"] is None
 
 
+async def test_wiki_effect_rolls_back_when_conversation_moves_partitions(conversation, monkeypatch):
+    """A stale maintenance claim cannot write conversation content into its former partition."""
+    from framework.wiki.wiki_service import WikiScopePartition, get_wiki_page, upsert_wiki_page
+
+    db, identity, user = conversation
+    downtown = "scope:v1:sha256:" + "a" * 64
+    airport = "scope:v1:sha256:" + "b" * 64
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text("UPDATE conversations SET scope_partition_key = :partition WHERE id = :id"),
+            {"id": identity, "partition": downtown},
+        )
+        await session.commit()
+
+    monkeypatch.setattr(progress, "scoped_maintenance_enabled", lambda: True)
+    claim = await progress.claim_maintenance(identity, user, "wiki")
+    assert claim is not None
+    frozen = await _freeze(db, claim)
+
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text("UPDATE conversations SET scope_partition_key = :partition WHERE id = :id"),
+            {"id": identity, "partition": airport},
+        )
+        await session.commit()
+
+    path = f"projects/stale-partition-{identity}.md"
+    former_partition = WikiScopePartition(downtown)
+    with pytest.raises(RuntimeError, match="lost its claim fence"):
+        await upsert_wiki_page(
+            user,
+            path,
+            "# Stale scope\n\nThis must roll back.",
+            expected_updated_at=None,
+            maintenance_claim=frozen,
+            partition=former_partition,
+        )
+
+    assert await get_wiki_page(user, path, partition=former_partition) is None
+    assert (await _row(db, identity, "wiki"))["application_outcome"] is None
+
+
 async def test_settled_evidence_for_another_conversation_never_completes_this_claim(conversation, processing_tenant):
     """A token whose outcome names a different conversation is not proof for this one."""
     db, identity, user = conversation
