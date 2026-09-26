@@ -110,6 +110,7 @@ from framework.billing.extension_model_pricing_authority import (
     select_extension_model_pricing_authority,
 )
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
+from framework.billing.model_spec_pricing import published_catalog_rate_card
 from framework.billing.openrouter_exact_receipt_adapter import install_openrouter_exact_receipt_adapter
 from framework.billing.pricing import (
     CacheBucket,
@@ -4417,8 +4418,16 @@ async def arm_provider_dispatch_accounting(
         # Published catalog prices estimate the hold only. Keep the charge plan
         # receipt-authoritative: actual settlement still requires the provider's
         # receipt, including when it exceeds this request-sized estimate.
+        try:
+            estimate_card = published_catalog_rate_card(
+                model=model,
+                provider=provider,
+                effective_at=charge_plan.effective_at if charge_plan is not None else datetime.now(timezone.utc),
+            )
+        except ProviderRateCardPricingError as exc:
+            raise ModelPricingMissingError(model) from exc
         price_snapshot = snapshot_provider_rate_card(
-            rate_card=_code_catalog_rate_card(model=model, provider=provider),
+            rate_card=estimate_card,
             model_name=canonical_model,
             operation=priced_operation,
             request_dimensions=charge_plan.request_dimensions if charge_plan is not None else {},
