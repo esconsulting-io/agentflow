@@ -4491,8 +4491,13 @@ async def arm_provider_dispatch_accounting(
                     data={**budget_log_data, "reason": str(exc)},
                 )
                 raise BudgetEnforcementUnavailable(str(exc)) from exc
-            log_unenforced_budget(tenant_id=tenant_id, reason=str(exc))
-            admission_fence = None
+            log_unenforced_budget(tenant_id=tenant_id, reason=str(exc), accounting_available=price_snapshot is not None)
+            # An unestimated chat still binds to the healthy authority, holding
+            # only its captured ceiling, so settlement reaches the funder without
+            # the unbound claim that closes the authority for enforced dispatch.
+            reservation_estimate = None
+            if price_snapshot is None:
+                admission_fence = None
     release_payload = (
         {
             "usage_event_key": usage_event_key,
