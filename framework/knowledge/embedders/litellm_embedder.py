@@ -266,6 +266,7 @@ class LiteLLMEmbedder(BaseEmbedder):
                 operation="embedding",
                 usage_event_key=usage_event_key or f"llm_usage_{uuid.uuid4().hex}",
                 duration_ms=duration_ms,
+                no_spend_proven=False,
                 error_type=error_type or "ProviderOutcomeUncertain",
                 budget_reservations=budget_reservations,
                 provider_request_id=provider_request_id,
@@ -549,7 +550,7 @@ class LiteLLMEmbedder(BaseEmbedder):
             provider_started = True
             response = await aembedding_with_exact_provider_receipt(**kwargs)
         except (asyncio.CancelledError, Exception) as exc:
-            provider_outcome_uncertain = provider_started and not provider_rejection_proves_no_spend(type(exc).__name__)
+            provider_outcome_uncertain = provider_started and not provider_rejection_proves_no_spend(exc)
             accounting = self._safe_record_embedding_usage(
                 tenant_id=tenant_id,
                 resolved_model=resolved_model.model,
@@ -691,7 +692,7 @@ class LiteLLMEmbedder(BaseEmbedder):
                 on_provider_dispatch()
             response = await aembedding_with_exact_provider_receipt(**kwargs)
         except (asyncio.CancelledError, Exception) as exc:
-            provider_outcome_uncertain = provider_started and not provider_rejection_proves_no_spend(type(exc).__name__)
+            provider_outcome_uncertain = provider_started and not provider_rejection_proves_no_spend(exc)
             accounting = self._safe_record_embedding_usage(
                 tenant_id=tenant_id,
                 resolved_model=resolved_model.model,
@@ -888,9 +889,7 @@ class LiteLLMEmbedder(BaseEmbedder):
                     provider_started = True
                     response = await aembedding_with_exact_provider_receipt(**kwargs)
                 except (asyncio.CancelledError, Exception) as exc:
-                    provider_outcome_uncertain = provider_started and not provider_rejection_proves_no_spend(
-                        type(exc).__name__
-                    )
+                    provider_outcome_uncertain = provider_started and not provider_rejection_proves_no_spend(exc)
                     accounting = self._safe_record_embedding_usage(
                         tenant_id=tenant_id,
                         resolved_model=resolved_model.model,

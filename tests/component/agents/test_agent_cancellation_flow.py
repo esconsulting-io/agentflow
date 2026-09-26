@@ -17,6 +17,7 @@ from framework.agents._models import (
     _RunState,
 )
 from framework.agents.agent import Agent
+from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.cancellation import OperationCancelled
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import USER_TURN_STARTED_AT_KEY, MessageRole
@@ -509,7 +510,12 @@ async def test_silent_model_stop_survives_agent_trace_teardown_without_another_t
         async def chat(self, messages, context, **kwargs):
             calls.append(context.call_id)
             async for _ in service._wrap_stream_with_metrics(
-                provider(), [], "openai/gpt-5.4", context, True, provider_dispatch_attempt=SimpleNamespace()
+                provider(),
+                [],
+                "openai/gpt-5.4",
+                context,
+                True,
+                provider_dispatch_attempt=ProviderDispatchAttempt("dispatch-1", "tenant-123", "usage-1"),
             ):
                 pass
             yield (

@@ -351,6 +351,13 @@ AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS = _positive_int_env(
     "AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS",
     "1000",
 )
+# How long a dispatched call whose charge is still unknown keeps its budget
+# hold. After this the hold is released with an audited expiry; the call stays
+# unknown and a late provider receipt still settles it.
+AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS = _positive_int_env(
+    "AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS",
+    "24",
+)
 
 # ============ LEGACY CATALOG MAINTENANCE ============
 # Retained for offline verification and historical snapshot maintenance.
@@ -877,6 +884,7 @@ __all__ = [
     "AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS",
     "AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS",
     "AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS",
+    "AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS",
     # Core LLM defaults
     "DEFAULT_AGENT_LLM_CONFIG",
     "DEFAULT_AGENT_LLM_MODEL",

@@ -4,13 +4,20 @@ import asyncio
 from datetime import datetime
 import time
 from typing import Any
+import uuid
 
 import sqlalchemy as sa
 
 from config import settings as config
 from framework.budget.context import BudgetContext
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
-from framework.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row, require_tenant
+from framework.budget.funder_delivery import (
+    SessionFactory,
+    bounded_session,
+    deliver_funder_events,
+    fence_from_row,
+    require_tenant,
+)
 from framework.budget.identity import BudgetPeriod, TenantShardIdentity, canonical_budget_subject_key
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
@@ -94,6 +101,26 @@ def runtime_authority() -> FunderRedisAuthority:
     if _authority is None:
         raise AuthorityUnavailable("Redis admission pool is not ready; provider dispatch is disabled")
     return _authority
+
+
+async def deliver_committed_outcome(sessions: SessionFactory, *, tenant_id: str, attempt_id: uuid.UUID) -> None:
+    """Replace this attempt's hold with its just-committed outcome before the call returns.
+
+    The committed delivery event stays the source of truth: this only claims it
+    early through the same idempotent claim/ack protocol the scheduled lane
+    uses. Any failure leaves the event unacknowledged for that lane to apply.
+    """
+    if _authority is None:
+        return
+    try:
+        await deliver_funder_events(sessions, _authority, tenant_id=tenant_id, attempt_id=attempt_id)
+    except Exception:  # noqa: BLE001 - the outcome is durable; the scheduled lane owns recovery
+        get_logger().warning(
+            "Immediate budget outcome delivery unavailable; the scheduled delivery lane will apply it",
+            event="funder_immediate_delivery_unavailable",
+            data={"tenant_id": tenant_id, "attempt_id": str(attempt_id)},
+            exc_info=True,
+        )
 
 
 async def start_funder_runtime() -> None:
