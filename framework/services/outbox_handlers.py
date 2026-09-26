@@ -339,6 +339,8 @@ async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = No
       matching ``persistence_outbox.payload`` in ``outbox_service.py``.
     """
     usage_event = LlmUsageOutboxPayload.decode(payload)
+    if get_current_tenant() != usage_event.tenant_name:
+        raise ValueError("LLM usage payload tenant must match the active worker tenant")
     release_payload = budget_reservation_release_payload(usage_event)
 
     if session is not None:

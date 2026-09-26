@@ -113,8 +113,11 @@ def test_tool_payload_validates_integration_dependencies() -> None:
         ToolUpdateRequest(integration_dependencies=[]).model_dump(exclude_unset=True)["integration_dependencies"] == []
     )
 
+    named = ToolRegistrationRequest(**base_payload, integration_dependencies=[{"provider_id": "customer_api"}])
+    assert named.integration_dependencies is not None
+    assert named.integration_dependencies[0]["provider_id"] == "customer_api"
     with pytest.raises(ValidationError):
-        ToolRegistrationRequest(**base_payload, integration_dependencies=[{"provider_id": "not_a_provider"}])
+        ToolRegistrationRequest(**base_payload, integration_dependencies=[{"provider_id": "not/a/provider"}])
 
 
 def test_persisted_tool_mutation_allows_any_tenant_admin() -> None:

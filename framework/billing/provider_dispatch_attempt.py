@@ -12,7 +12,7 @@ from framework.billing.attempt_evidence import prepare_attempt_in_session, trans
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
-from framework.database.connection import get_current_tenant, get_database, tenant_context
+from framework.database.connection import get_current_tenant, get_database, tenant_context, validate_tenant_name
 from framework.services.outbox_service import TerminalOutboxError, enqueue_outbox_in_session
 from framework.utils.validation import require_non_empty_str
 
@@ -54,7 +54,6 @@ def _decode_payload(
         "provider",
         "model_name",
         "operation",
-        "installation_id",
         "billing_scope_id",
         "credential_version_id",
         "principal_type",
@@ -62,6 +61,7 @@ def _decode_payload(
     ):
         require_non_empty_str(evidence.get(field_name), f"dispatch_evidence.{field_name}")
     for field_name in (
+        "installation_id",
         "requested_model_name",
         "resolved_model_name",
         "served_model_name",
@@ -98,8 +98,10 @@ async def arm_provider_dispatch_attempt(
     dispatchable: bool = False,
 ) -> ProviderDispatchAttempt | None:
     """Commit reservation ownership before the provider can receive a request."""
-    if tenant_id is None:
-        return None
+    if not isinstance(tenant_id, str) or not tenant_id:
+        raise ValueError("Provider dispatch requires an explicit tenant")
+    if validate_tenant_name(tenant_id) != tenant_id or get_current_tenant() not in (None, tenant_id):
+        raise ValueError("Provider dispatch tenant differs from the active tenant context")
     created_at = now or datetime.now(timezone.utc)
     if created_at.tzinfo is None:
         raise ValueError("Provider dispatch attempt time must be timezone-aware")
@@ -162,6 +164,8 @@ async def mark_provider_dispatch_attempt_dispatchable(attempt: ProviderDispatchA
             )
             await session.commit()
 
+    if get_current_tenant() not in (None, attempt.tenant_id):
+        raise ValueError("Provider dispatch tenant differs from the active tenant context")
     if get_current_tenant() == attempt.tenant_id:
         await _mark()
     else:
@@ -194,6 +198,8 @@ async def cancel_provider_dispatch_attempt(attempt: ProviderDispatchAttempt, *, 
             )
             await session.commit()
 
+    if get_current_tenant() not in (None, attempt.tenant_id):
+        raise ValueError("Provider dispatch tenant differs from the active tenant context")
     if get_current_tenant() == attempt.tenant_id:
         await _cancel()
     else:

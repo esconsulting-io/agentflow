@@ -42,6 +42,7 @@ from framework.services.evaluation_run_service import (
     EvaluationQuestionSetInput,
     EvaluationRunService,
 )
+from tests.component.llm.test_litellm_service_core import _local_charge_plan
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
 
@@ -1234,6 +1235,7 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
                     usage_event_key=uuid4().hex,
                     budget_reservations=None,
                     price_snapshot=_price_snapshot(),
+                    charge_plan=_local_charge_plan("openai/gpt-5.4-mini"),
                     request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": 100},
                     context=LLMUsageContext(budget_context=budget_context),
                 )

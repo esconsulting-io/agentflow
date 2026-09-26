@@ -19,6 +19,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import text
 
+from config import settings
 from framework.database.connection import get_async_session
 from framework.utils.async_tasks import await_cancellation_safe
 
@@ -113,6 +114,7 @@ class MaintenanceClaim:
     through_seq: int
     user_id: str
     review_digest: str | None = None
+    scope_partition_key: str | None = None
 
 
 current_maintenance_claim: ContextVar[MaintenanceClaim | None] = ContextVar("maintenance_claim", default=None)
@@ -130,7 +132,7 @@ current_maintenance_claim: ContextVar[MaintenanceClaim | None] = ContextVar("mai
 # excluded: a claim and a wake-up bind one user, the scan accepts any owned
 # conversation, and that is the only axis on which the three legitimately differ.
 _CLAIMABLE_WORK = (
-    "c.is_active AND c.scope_partition_key IS NULL "
+    "c.is_active AND (:scoped_maintenance_enabled OR c.scope_partition_key IS NULL) "
     "AND p.claim_token IS NULL "
     "AND EXISTS ("
     "SELECT 1 FROM conversation_parts pending_part "
@@ -143,6 +145,18 @@ _CLAIMABLE_WORK = (
     "AND p.failure_streak < :max_streak "
     "AND (p.retry_not_before IS NULL OR p.retry_not_before <= now())"
 )
+
+
+def scoped_maintenance_enabled() -> bool:
+    """Admit scoped work only after operators activate session-atomic partitioning."""
+    return settings.RUNTIME_SCOPE_PARTITIONING_ENABLED
+
+
+def _claimable_params() -> dict[str, Any]:
+    return {
+        "max_streak": MAX_NO_PROGRESS_STREAK,
+        "scoped_maintenance_enabled": scoped_maintenance_enabled(),
+    }
 
 
 def maintenance_usage_context(*, agent_id: str | None = None):
@@ -164,7 +178,7 @@ async def claim_maintenance(conversation_id: str, user_id: str, operation: Opera
         "user": user_id,
         "operation": operation,
         "token": token,
-        "max_streak": MAX_NO_PROGRESS_STREAK,
+        **_claimable_params(),
     }
     claim: MaintenanceClaim | None = None
     try:
@@ -196,7 +210,7 @@ async def claim_maintenance(conversation_id: str, user_id: str, operation: Opera
                 )
                 FROM conversations c CROSS JOIN conversation_maintenance_epoch e
                 WHERE c.id = :conversation AND c.owner_user_id = :user AND c.is_active
-                  AND c.scope_partition_key IS NULL
+                  AND (:scoped_maintenance_enabled OR c.scope_partition_key IS NULL)
                   AND NOT EXISTS (
                       SELECT 1 FROM conversation_maintenance_progress enrolled
                       WHERE enrolled.conversation_id = c.id AND enrolled.operation = :operation
@@ -209,13 +223,15 @@ async def claim_maintenance(conversation_id: str, user_id: str, operation: Opera
                 text(f"""
                 UPDATE conversation_maintenance_progress p
                 SET claim_token = :token, claimed_through_seq = c.next_conversation_part_seq - 1,
+                    claim_scope_partition_key = c.scope_partition_key,
                     structural_version = c.structural_version,
                     last_outcome = 'running', updated_at = now()
                 FROM conversations c
                 WHERE p.conversation_id = :conversation AND p.operation = :operation
                   AND c.id = p.conversation_id AND c.owner_user_id = :user
                   AND {_CLAIMABLE_WORK}
-                RETURNING p.completed_seq, p.claimed_through_seq, p.structural_version
+                RETURNING p.completed_seq, p.claimed_through_seq, p.structural_version,
+                          p.claim_scope_partition_key
             """),
                 params,
             )
@@ -229,6 +245,7 @@ async def claim_maintenance(conversation_id: str, user_id: str, operation: Opera
                     row["completed_seq"],
                     row["claimed_through_seq"],
                     user_id,
+                    scope_partition_key=row["claim_scope_partition_key"],
                 )
             await session.commit()
     except (asyncio.CancelledError, Exception):
@@ -272,11 +289,15 @@ async def prepare_maintenance(claim: MaintenanceClaim, *, reviewed_parts: list[A
     async with get_async_session() as session:
         result = await session.execute(
             text("""
-            UPDATE conversation_maintenance_progress
+            UPDATE conversation_maintenance_progress p
             SET claimed_through_seq = :seq, review_digest = :digest
-            WHERE conversation_id = :conversation AND operation = :operation
-              AND claim_token = :token AND review_digest IS NULL
-            RETURNING claim_token
+            FROM conversations c
+            WHERE p.conversation_id = :conversation AND p.operation = :operation
+              AND p.claim_token = :token AND p.review_digest IS NULL
+              AND p.claim_scope_partition_key IS NOT DISTINCT FROM :scope_partition
+              AND c.id = p.conversation_id AND c.owner_user_id = :user AND c.is_active
+              AND c.scope_partition_key IS NOT DISTINCT FROM :scope_partition
+            RETURNING p.claim_token
         """),
             {
                 "conversation": claim.conversation_id,
@@ -284,6 +305,8 @@ async def prepare_maintenance(claim: MaintenanceClaim, *, reviewed_parts: list[A
                 "token": claim.token,
                 "seq": seq,
                 "digest": digest,
+                "scope_partition": claim.scope_partition_key,
+                "user": claim.user_id,
             },
         )
         if result.scalar_one_or_none() is None:
@@ -307,12 +330,13 @@ async def abandon_maintenance(claim: MaintenanceClaim, *, outcome: str) -> bool:
                 """
                 UPDATE conversation_maintenance_progress p
                 SET claim_token = NULL, claimed_through_seq = NULL, review_digest = NULL,
-                    application_outcome = NULL,
+                    claim_scope_partition_key = NULL, application_outcome = NULL,
                     last_outcome = :outcome, updated_at = now(),"""
                 + _NO_PROGRESS_ACCOUNTING_SQL
                 + """
                 WHERE p.conversation_id = :conversation AND p.operation = :operation
                   AND p.claim_token = :token
+                  AND p.claim_scope_partition_key IS NOT DISTINCT FROM :scope_partition
                 RETURNING p.completed_seq
             """
             ),
@@ -321,6 +345,7 @@ async def abandon_maintenance(claim: MaintenanceClaim, *, outcome: str) -> bool:
                 "operation": claim.operation,
                 "token": claim.token,
                 "outcome": outcome,
+                "scope_partition": claim.scope_partition_key,
                 **_no_progress_params(outcome=outcome, advanced=False),
             },
         )
@@ -353,7 +378,7 @@ async def has_claimable_maintenance(conversation_id: str, user_id: str) -> bool:
                           AND {_CLAIMABLE_WORK}
                     )
                 """),
-                {"conversation": conversation_id, "user": user_id, "max_streak": MAX_NO_PROGRESS_STREAK},
+                {"conversation": conversation_id, "user": user_id, **_claimable_params()},
             )
         )
 
@@ -393,6 +418,7 @@ async def finish_maintenance(claim: MaintenanceClaim, *, completed_seq: int | No
                 UPDATE conversation_maintenance_progress p
                 SET completed_seq = COALESCE(:seq, p.completed_seq), claim_token = NULL,
                     claimed_through_seq = NULL, review_digest = NULL, application_outcome = NULL,
+                    claim_scope_partition_key = NULL,
                     last_outcome = :outcome, updated_at = now(),"""
                 + _NO_PROGRESS_ACCOUNTING_SQL
                 + """
@@ -400,7 +426,8 @@ async def finish_maintenance(claim: MaintenanceClaim, *, completed_seq: int | No
                 WHERE p.conversation_id = :conversation AND p.operation = :operation
                   AND p.claim_token = :token AND p.completed_seq = :after_seq
                   AND c.id = p.conversation_id AND c.owner_user_id = :user AND c.is_active
-                  AND c.scope_partition_key IS NULL
+                  AND c.scope_partition_key IS NOT DISTINCT FROM :scope_partition
+                  AND p.claim_scope_partition_key IS NOT DISTINCT FROM :scope_partition
                   AND p.review_digest IS NOT DISTINCT FROM :digest
                 RETURNING p.completed_seq
             """
@@ -414,6 +441,7 @@ async def finish_maintenance(claim: MaintenanceClaim, *, completed_seq: int | No
                 "user": claim.user_id,
                 "seq": completed_seq,
                 "outcome": outcome,
+                "scope_partition": claim.scope_partition_key,
                 **_no_progress_params(outcome=outcome, advanced=completed_seq is not None),
             },
         )
@@ -437,11 +465,20 @@ async def record_maintenance_application(claim: MaintenanceClaim, *, outcome: st
     async with get_async_session() as session:
         result = await session.execute(
             text("""
+                WITH live_conversation AS (
+                    SELECT id FROM conversations
+                    WHERE id = :conversation AND owner_user_id = :user AND is_active
+                      AND scope_partition_key IS NOT DISTINCT FROM :scope_partition
+                    FOR SHARE
+                )
                 UPDATE conversation_maintenance_progress p
                 SET application_outcome = :outcome
+                FROM live_conversation c
                 WHERE p.conversation_id = :conversation AND p.operation = :operation
+                  AND c.id = p.conversation_id
                   AND p.claim_token = :token AND p.completed_seq = :after_seq
                   AND p.claimed_through_seq = :through_seq AND p.review_digest = :digest
+                  AND p.claim_scope_partition_key IS NOT DISTINCT FROM :scope_partition
                   AND (p.application_outcome IS NULL OR p.application_outcome = :outcome)
                 RETURNING p.claim_token
             """),
@@ -453,6 +490,8 @@ async def record_maintenance_application(claim: MaintenanceClaim, *, outcome: st
                 "through_seq": claim.through_seq,
                 "digest": claim.review_digest,
                 "outcome": outcome,
+                "scope_partition": claim.scope_partition_key,
+                "user": claim.user_id,
             },
         )
         recorded = result.scalar_one_or_none() is not None
@@ -468,11 +507,20 @@ async def record_maintenance_application_in_session(session: Any, claim: Mainten
         raise ValueError(f"Unsupported {claim.operation} application outcome: {outcome!r}")
     result = await session.execute(
         text("""
+            WITH live_conversation AS (
+                SELECT id FROM conversations
+                WHERE id = :conversation AND owner_user_id = :user AND is_active
+                  AND scope_partition_key IS NOT DISTINCT FROM :scope_partition
+                FOR SHARE
+            )
             UPDATE conversation_maintenance_progress p
             SET application_outcome = :outcome
+            FROM live_conversation c
             WHERE p.conversation_id = :conversation AND p.operation = :operation
+              AND c.id = p.conversation_id
               AND p.claim_token = :token AND p.completed_seq = :after_seq
               AND p.claimed_through_seq = :through_seq AND p.review_digest = :digest
+              AND p.claim_scope_partition_key IS NOT DISTINCT FROM :scope_partition
               AND (p.application_outcome IS NULL OR p.application_outcome = :outcome)
             RETURNING p.claim_token
         """),
@@ -484,6 +532,8 @@ async def record_maintenance_application_in_session(session: Any, claim: Mainten
             "through_seq": claim.through_seq,
             "digest": claim.review_digest,
             "outcome": outcome,
+            "scope_partition": claim.scope_partition_key,
+            "user": claim.user_id,
         },
     )
     if result.scalar_one_or_none() is None:
@@ -563,6 +613,7 @@ class ParkedClaim:
     application_outcome: str | None
     reconcile_attempts: int
     user_id: str | None
+    scope_partition_key: str | None = None
 
     def to_claim(self) -> MaintenanceClaim:
         if self.user_id is None:
@@ -576,6 +627,7 @@ class ParkedClaim:
             self.claimed_through_seq,
             self.user_id,
             self.review_digest,
+            self.scope_partition_key,
         )
 
 
@@ -673,7 +725,7 @@ async def load_parked_claims(*, limit: int) -> list[ParkedClaim]:
             text("""
                 SELECT p.conversation_id, p.operation, p.claim_token, p.structural_version, p.completed_seq,
                        p.claimed_through_seq, p.review_digest, p.application_outcome,
-                       p.reconcile_attempts, c.owner_user_id
+                       p.reconcile_attempts, c.owner_user_id, p.claim_scope_partition_key
                 FROM conversation_maintenance_progress p
                 JOIN conversations c ON c.id = p.conversation_id
                 WHERE p.claim_token IS NOT NULL
@@ -700,6 +752,7 @@ async def load_parked_claims(*, limit: int) -> list[ParkedClaim]:
                 application_outcome=row["application_outcome"],
                 reconcile_attempts=int(row["reconcile_attempts"]),
                 user_id=str(row["owner_user_id"]) if row["owner_user_id"] is not None else None,
+                scope_partition_key=row["claim_scope_partition_key"],
             )
         )
     return claims
@@ -774,14 +827,16 @@ async def release_undispatched_claims(claims: list[ParkedClaim]) -> int:
                 """
                 UPDATE conversation_maintenance_progress p
                 SET claim_token = NULL, claimed_through_seq = NULL, review_digest = NULL,
-                    application_outcome = NULL,
+                    claim_scope_partition_key = NULL, application_outcome = NULL,
                     last_outcome = 'reconciled_undispatched', updated_at = now(),"""
                 + _NO_PROGRESS_ACCOUNTING_SQL
                 + """
-                FROM unnest(CAST(:conversations AS text[]), CAST(:operations AS text[]), CAST(:tokens AS uuid[]))
-                     AS parked(conversation_id, operation, token)
+                FROM unnest(CAST(:conversations AS text[]), CAST(:operations AS text[]), CAST(:tokens AS uuid[]),
+                            CAST(:scope_partitions AS text[]))
+                     AS parked(conversation_id, operation, token, scope_partition_key)
                 WHERE p.conversation_id = parked.conversation_id AND p.operation = parked.operation
                   AND p.claim_token = parked.token AND p.review_digest IS NULL
+                  AND p.claim_scope_partition_key IS NOT DISTINCT FROM parked.scope_partition_key
                 RETURNING p.conversation_id
             """
             ),
@@ -789,6 +844,7 @@ async def release_undispatched_claims(claims: list[ParkedClaim]) -> int:
                 "conversations": [claim.conversation_id for claim in claims],
                 "operations": [claim.operation for claim in claims],
                 "tokens": [claim.token for claim in claims],
+                "scope_partitions": [claim.scope_partition_key for claim in claims],
                 **_no_progress_params(outcome="reconciled_undispatched", advanced=False),
             },
         )
@@ -806,15 +862,18 @@ async def record_unresolved_claims(claims: list[ParkedClaim]) -> None:
             text("""
                 UPDATE conversation_maintenance_progress p
                 SET reconcile_attempts = p.reconcile_attempts + 1
-                FROM unnest(CAST(:conversations AS text[]), CAST(:operations AS text[]), CAST(:tokens AS uuid[]))
-                     AS parked(conversation_id, operation, token)
+                FROM unnest(CAST(:conversations AS text[]), CAST(:operations AS text[]), CAST(:tokens AS uuid[]),
+                            CAST(:scope_partitions AS text[]))
+                     AS parked(conversation_id, operation, token, scope_partition_key)
                 WHERE p.conversation_id = parked.conversation_id AND p.operation = parked.operation
                   AND p.claim_token = parked.token
+                  AND p.claim_scope_partition_key IS NOT DISTINCT FROM parked.scope_partition_key
             """),
             {
                 "conversations": [claim.conversation_id for claim in claims],
                 "operations": [claim.operation for claim in claims],
                 "tokens": [claim.token for claim in claims],
+                "scope_partitions": [claim.scope_partition_key for claim in claims],
             },
         )
         await session.commit()
@@ -1002,7 +1061,7 @@ async def select_pending_maintenance(*, settle_delay_seconds: int, limit: int) -
                 ORDER BY min(p.updated_at) ASC, c.id ASC
                 LIMIT :limit
             """),
-            {"delay": settle_delay_seconds, "limit": limit, "max_streak": MAX_NO_PROGRESS_STREAK},
+            {"delay": settle_delay_seconds, "limit": limit, **_claimable_params()},
         )
         rows = result.mappings().all()
     return [

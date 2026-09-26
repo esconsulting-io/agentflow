@@ -56,21 +56,16 @@ def request_output_limit(request_params: Mapping[str, Any]) -> int:
         for key in ("max_tokens", "max_completion_tokens", "max_output_tokens")
         if key in request_params
     ]
-    if not limits or any(type(value) is not int or value <= 0 for value in limits) or len(set(limits)) != 1:
-        raise AuthorityUnavailable("Admission requires one unambiguous positive provider output limit")
+    # Zero is an exact bound: Anthropic's ``max_tokens=0`` prefill-only cache warm generates no output.
+    if not limits or any(type(value) is not int or value < 0 for value in limits) or len(set(limits)) != 1:
+        raise AuthorityUnavailable("Admission requires one unambiguous non-negative provider output limit")
     return limits[0]
 
 
 def estimate_chat_reservation(
     snapshot: AttemptPriceSnapshot, *, input_tokens: int | None, request_params: Mapping[str, Any]
 ) -> AttemptPriceSnapshot:
-    if snapshot.operation != "chat_completion" or snapshot.provider not in {
-        "openai",
-        "anthropic",
-        "bedrock",
-        "openrouter",
-        "xai",
-    }:
+    if snapshot.operation != "chat_completion":
         raise AuthorityUnavailable("This provider operation has no supported admission estimate")
     if type(input_tokens) is not int or input_tokens <= 0:
         raise AuthorityUnavailable("Admission requires a positive input token estimate")
@@ -121,7 +116,5 @@ def estimate_chat_reservation(
     ceiling = (input_tokens * rates["input_tokens"][1] + output_tokens * rates["output_tokens"][1]).quantize(
         Decimal("0.00000001"), rounding=ROUND_CEILING
     )
-    if ceiling <= 0:
-        raise AuthorityUnavailable("Admission requires a positive captured request ceiling")
     usd_units(ceiling)
     return replace(snapshot, conservative=False, ceiling_usd=ceiling)

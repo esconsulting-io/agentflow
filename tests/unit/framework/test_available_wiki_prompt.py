@@ -121,6 +121,26 @@ async def test_available_wiki_scope_key_agrees_with_render_guard() -> None:
         assert "<available_wiki>" in await available_wiki_prompt.render()
 
 
+async def test_available_wiki_scope_key_separates_runtime_partitions(monkeypatch) -> None:
+    """A warm prompt map from one location must not be reused in a sibling location."""
+    from framework.prompts.block_registry import prompt_block_registry
+
+    reg = prompt_block_registry.get_block("available_wiki")
+    assert reg is not None
+    assert reg.scope_key is not None
+
+    downtown = "scope:v1:sha256:" + "a" * 64
+    airport = "scope:v1:sha256:" + "b" * 64
+    monkeypatch.setattr(available_wiki_prompt.wiki_service, "active_wiki_scope_partition", lambda: downtown)
+    downtown_key = reg.scope_key()
+    monkeypatch.setattr(available_wiki_prompt.wiki_service, "active_wiki_scope_partition", lambda: airport)
+    airport_key = reg.scope_key()
+
+    assert downtown in downtown_key
+    assert airport in airport_key
+    assert downtown_key != airport_key
+
+
 async def test_available_wiki_raises_empty_when_no_pages() -> None:
     with (
         patch.object(available_wiki_prompt, "list_wiki_page_summaries", new=AsyncMock(return_value=[])),
@@ -157,7 +177,9 @@ async def test_eval_environment_catalog_renders_environment_wiki_without_live_st
     assert "<root_pages />" in rendered
 
 
-async def test_available_wiki_renders_directories_and_root_pages_only() -> None:
+async def test_available_wiki_renders_directories_and_root_pages_only(monkeypatch) -> None:
+    downtown = "scope:v1:sha256:" + "a" * 64
+    monkeypatch.setattr(available_wiki_prompt.wiki_service, "active_wiki_scope_partition", lambda: downtown)
     summaries = [
         _summary("home.md"),
         _summary("projects/acme.md"),
@@ -181,10 +203,12 @@ async def test_available_wiki_renders_directories_and_root_pages_only() -> None:
     mock_pages.assert_awaited_once_with(
         canonical_test_user_id("u1"),
         limit=available_wiki_prompt.MAX_ROOT_PAGE_QUERY_ROWS,
+        partition=available_wiki_prompt.WikiScopePartition(downtown),
     )
     mock_directories.assert_awaited_once_with(
         canonical_test_user_id("u1"),
         limit=available_wiki_prompt.MAX_TOP_LEVEL_DIRECTORY_QUERY_ROWS,
+        partition=available_wiki_prompt.WikiScopePartition(downtown),
     )
     assert '<directory name="projects" pages="2" />' in rendered
     assert '<directory name="topics" pages="1" />' in rendered

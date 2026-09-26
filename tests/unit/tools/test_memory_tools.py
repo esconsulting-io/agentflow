@@ -253,7 +253,12 @@ async def test_forget_memory_deletes_one_memory_row():
     ):
         result = await memory_tools.forget_memory(TEST_MEMORY_ID)
 
-    mock.assert_awaited_once_with(canonical_test_user_id("u1"), TEST_MEMORY_ID)
+    mock.assert_awaited_once_with(
+        canonical_test_user_id("u1"),
+        TEST_MEMORY_ID,
+        requesting_agent_id=None,
+        enforce_agent_scope=True,
+    )
     suppress_mock.assert_called_once_with("conv-forget")
     assert result == "Memory forgotten."
 
@@ -312,6 +317,27 @@ async def test_forget_memory_propagates_unexpected_service_failure():
         pytest.raises(RuntimeError, match="service unavailable"),
     ):
         await memory_tools.forget_memory(TEST_MEMORY_ID)
+
+
+async def test_forget_memory_cannot_delete_another_agents_memory():
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id="t",
+        user_id=canonical_test_user_id("u1"),
+        agent_id="agent-b",
+    )
+    with (
+        patch.object(memory_tools, "delete_memory", new=AsyncMock(return_value=False)) as delete_mock,
+        pytest.raises(ToolError, match="not found"),
+    ):
+        await memory_tools.forget_memory(TEST_MEMORY_ID)
+
+    delete_mock.assert_awaited_once_with(
+        canonical_test_user_id("u1"),
+        TEST_MEMORY_ID,
+        requesting_agent_id="agent-b",
+        enforce_agent_scope=True,
+    )
 
 
 async def test_recall_memory_passes_user_and_agent_id_through():
@@ -420,7 +446,7 @@ async def test_save_then_forget_leaves_no_recalled_memory_rows():
         store[row.id] = row
         return row
 
-    async def fake_delete(user_id, memory_id):
+    async def fake_delete(user_id, memory_id, **_kwargs):
         return store.pop(memory_id, None) is not None
 
     async def fake_recall(user_id, query, *, agent_id=None):

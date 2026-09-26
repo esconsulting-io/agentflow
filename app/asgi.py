@@ -824,33 +824,10 @@ async def readiness_check():
     if not migrations_ok:
         return _unready({"ready": False, "reason": "pending migrations"})
 
-    from framework.llm.model_catalog import get_model_catalog_service
-    from framework.llm.model_catalog_store import (
-        ModelCatalogStoreError,
-        database_catalog_persistence_configured,
-        load_model_catalog_head,
-    )
+    from framework.llm.model_registry import is_model_catalog_ready
 
-    if database_catalog_persistence_configured():
-        from framework.control_database import health_check_control_database
-
-        if not await health_check_control_database():
-            return _unready({"ready": False, "reason": "control database unavailable"})
-        catalog_status = get_model_catalog_service().status()
-        try:
-            catalog_head = await load_model_catalog_head()
-        except ModelCatalogStoreError:
-            return _unready({"ready": False, "reason": "model catalog unavailable"})
-        if (
-            catalog_status.get("catalog_ready") is not True
-            or catalog_status.get("snapshot_active") is not True
-            or catalog_status.get("snapshot_stale") is not False
-            or not isinstance(catalog_status.get("snapshot_id"), str)
-            or catalog_head is None
-            or catalog_status.get("snapshot_id") != catalog_head.snapshot_id
-            or catalog_status.get("database_revision") != catalog_head.revision
-        ):
-            return _unready({"ready": False, "reason": "model catalog unavailable"})
+    if not is_model_catalog_ready():
+        return _unready({"ready": False, "reason": "model catalog unavailable"})
 
     from framework.tools.sandbox.probe import customer_sandbox_required
 

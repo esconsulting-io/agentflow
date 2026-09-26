@@ -224,7 +224,6 @@ def test_save_llm_configuration_allows_machine_principal(monkeypatch):
         user_id=_MACHINE_USER_ID,
         model_preferences=None,
         allowed_models=["openai/gpt-5.4-mini"],
-        pricing_authorization="standard_list",
     )
 
 
@@ -628,7 +627,6 @@ def test_save_llm_configuration_creates_config_for_user_principal(monkeypatch):
         user_id=canonical_test_user_id("auth0|user_123"),
         model_preferences={"chat": "balanced"},
         allowed_models=["openai/gpt-5.4-mini"],
-        pricing_authorization="standard_list",
     )
 
 
@@ -703,7 +701,6 @@ def test_save_llm_configuration_creates_bedrock_api_key_config(monkeypatch):
         user_id=canonical_test_user_id("auth0|user_123"),
         model_preferences=None,
         allowed_models=["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
-        pricing_authorization="standard_list",
     )
 
 

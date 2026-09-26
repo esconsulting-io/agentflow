@@ -7,6 +7,7 @@ import pytest
 
 from framework.database.migration_models import Conversation
 from framework.execution import runtime_partition
+from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 from framework.services import access_control_service, artifact_service, conversation_service
 from tests.utils.postgresql_helpers import make_postgresql_db
 
@@ -25,7 +26,11 @@ def test_runtime_partitioning_is_inert_for_sessions_minted_before_activation(mon
 
 def test_runtime_partitioning_follows_signed_session_activation_across_replicas(monkeypatch: pytest.MonkeyPatch):
     partition = "scope:v1:sha256:" + "a" * 64
-    principal = SimpleNamespace(
+    principal = AuthenticatedPrincipal(
+        identity=PrincipalRef(
+            provider="auth0", issuer="https://issuer.test", subject="service@clients", kind="service"
+        ),
+        tenant_name="runtime_tenant",
         token_use="runtime_session",
         token_claims={"scope_partition": partition, "scope_partition_enforced": True},
     )

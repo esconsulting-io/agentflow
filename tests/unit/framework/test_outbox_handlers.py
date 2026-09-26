@@ -668,6 +668,7 @@ async def test_record_llm_usage_binds_aware_created_at(monkeypatch) -> None:
     from datetime import datetime, timedelta, timezone
 
     captured: dict[str, object] = {}
+    monkeypatch.setattr("framework.services.outbox_handlers.get_current_tenant", lambda: "tenant")
     monkeypatch.setattr("framework.billing.rejected_admission_usage.get_current_tenant", lambda: "tenant")
 
     class _InsertedRow:

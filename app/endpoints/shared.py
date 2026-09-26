@@ -148,6 +148,7 @@ ERROR_CODE_SEQ_RESERVATION_EXHAUSTED = "conversation_seq_reservation_exhausted"
 ERROR_CODE_DUPLICATE_IN_FLIGHT = "duplicate_in_flight"
 ERROR_CODE_ALREADY_PROCESSED = "already_processed"
 ERROR_CODE_CONVERSATION_AGENT_MISMATCH = "conversation_agent_mismatch"
+ERROR_CODE_READ_ONLY_CONVERSATION = "read_only_conversation"
 ERROR_CODE_TURN_IN_FLIGHT = "turn_in_flight"
 
 

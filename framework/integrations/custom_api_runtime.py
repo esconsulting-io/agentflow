@@ -12,15 +12,14 @@ import aiohttp
 from framework.cancellation import await_with_cancellation
 from framework.evals.context import guard_business_egress
 from framework.exceptions import ToolExecutionError, ToolValidationError
+from framework.integrations.custom_api_connection import custom_api_auth, resolve_custom_api_key
 from framework.integrations.custom_api_models import (
     CustomApiToolConfiguration,
-    custom_api_storage_integration_id,
 )
 from framework.knowledge.sources.url_safety import PublicNetworkResolver, UnsafeUrlError, assert_url_fetch_allowed
 from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import ExecutionContext
 from framework.security.redaction import redact_text, redact_value
-from framework.services.tenant_external_api_key_service import get_tenant_external_api_key_service
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import _UNSET, Tool, _Sentinel
 
@@ -111,8 +110,12 @@ class CustomApiTool(Tool):
             error = self._execution_error("Custom API request timed out", validated_args, context, "CUSTOM_API_TIMEOUT")
             raise error from exc
         except (aiohttp.ClientError, UnsafeUrlError, ValueError, RuntimeError) as exc:
-            message = redact_text(str(exc), max_chars=500) or "Custom API request failed"
-            raise self._execution_error(message, validated_args, context, "CUSTOM_API_REQUEST_FAILED") from exc
+            message = (
+                "Custom API request failed"
+                if isinstance(exc, aiohttp.ClientError)
+                else (redact_text(str(exc), max_chars=500) or "Custom API request failed")
+            )
+            raise self._execution_error(message, validated_args, context, "CUSTOM_API_REQUEST_FAILED") from None
 
     def _execution_error(
         self,
@@ -152,15 +155,10 @@ class CustomApiTool(Tool):
         guard_business_egress(boundary="custom_api", operation=self.api_config.operation_key)
 
         headers = {"Accept": "application/json"}
-        if integration.auth_type == "api_key":
-            api_key = await get_tenant_external_api_key_service().resolve_stored_credential(
-                tenant_id=tenant_id,
-                integration_id=custom_api_storage_integration_id(self.api_config.integration_id),
-                field_id="api_key",
-            )
-            if not api_key:
-                raise RuntimeError("Custom API credential is not configured")
-            headers[integration.auth_header_name or "Authorization"] = api_key
+        api_key = await resolve_custom_api_key(integration, tenant_id)
+        auth_headers, auth_query = custom_api_auth(integration, api_key)
+        headers.update(auth_headers)
+        query.update(auth_query)
 
         connector = aiohttp.TCPConnector(resolver=PublicNetworkResolver())
         request_timeout = aiohttp.ClientTimeout(total=float(timeout))
