@@ -7,8 +7,8 @@ the worker-owned rebuild of the tenant run projection, never admission.
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0257_evaluation_run_spend_cap"
-down_revision = "0256_backfill_evaluation_candidate_answers"
+revision = "0258_evaluation_run_spend_cap"
+down_revision = "0257_merge_evaluation_main"
 branch_labels = None
 depends_on = None
 
