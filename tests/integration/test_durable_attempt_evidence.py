@@ -111,7 +111,7 @@ async def isolated_attempts(monkeypatch, *, link=True, pool_size=3, legacy_cutof
 
         def upgrade_hold_expiry(sync):
             with Operations.context(MigrationContext.configure(sync)):
-                importlib.import_module("migrations.versions.0245_funder_hold_expiry").upgrade()
+                importlib.import_module("migrations.versions.0246_funder_hold_expiry").upgrade()
 
         await conn.run_sync(upgrade_hold_expiry)
 

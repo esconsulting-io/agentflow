@@ -8,8 +8,8 @@ expiry, so its ``settle``/``release`` event names the expiry as predecessor.
 
 from alembic import op
 
-revision = "0245_funder_hold_expiry"
-down_revision = "0244_maintenance_claim_scope_partition"
+revision = "0246_funder_hold_expiry"
+down_revision = "0245_budget_funding_provider"
 branch_labels = None
 depends_on = None
 
