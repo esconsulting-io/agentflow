@@ -277,8 +277,9 @@ async def _admit_prepared_attempt(
 ) -> None:
     """Return provider permission only after reserve + a single durable dispatch CAS.
 
-    The attempt must contain a positive captured reservation. Chat holds are
-    request estimates, not certified worst-case spend bounds. A lost
+    The attempt must contain a captured reservation; a chat priced at zero
+    holds zero. Chat holds are request estimates, not certified worst-case
+    spend bounds. A lost
     reserve reply is not permission: a no-spend transition fences this owner and
     the existing delivery worker releases any hold idempotently. An `existing`
     reservation belongs to another invocation and never authorizes a replay.
@@ -303,8 +304,8 @@ async def _admit_prepared_attempt(
             raise AuthorityConflict("Admission requires an unclaimed pre-dispatch attempt")
         raw_snapshot = row["evidence"]["dispatch_evidence"].get("price_snapshot")
         snapshot = AttemptPriceSnapshot.from_payload(raw_snapshot) if raw_snapshot is not None else None
-        if snapshot is None or snapshot.ceiling_usd <= 0:
-            raise AuthorityConflict("Admission requires a positive captured request reservation")
+        if snapshot is None or (snapshot.conservative and snapshot.ceiling_usd <= 0):
+            raise AuthorityConflict("Admission requires a captured request reservation")
         if not snapshot.conservative:
             from framework.billing.request_price_ceiling import estimate_chat_reservation
 

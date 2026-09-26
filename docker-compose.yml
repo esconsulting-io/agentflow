@@ -33,8 +33,7 @@ services:
       # Database connection. Use AGENTFLOW_ALLOW_NO_DATABASE=true only for health/docs-only bootstraps.
       - DATABASE_URL=${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/agentflow}
       - AGENTFLOW_ALLOW_NO_DATABASE=${AGENTFLOW_ALLOW_NO_DATABASE:-false}
-      - AGENTFLOW_CONTROL_DATABASE_URL=${AGENTFLOW_CONTROL_DATABASE_URL:-}
-      - AGENTFLOW_INSTALLATION_ID=${AGENTFLOW_INSTALLATION_ID:-}
+      - AGENTFLOW_RETIRED_DATABASE_NAMES=${AGENTFLOW_RETIRED_DATABASE_NAMES:-agentflow_control}
       # Redis for LLM response caching.
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
       # Optional tenant object storage. Point at http://localstack:4566 when
@@ -115,8 +114,7 @@ services:
       # Database connection. Use AGENTFLOW_ALLOW_NO_DATABASE=true only for health/docs-only bootstraps.
       - DATABASE_URL=${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/agentflow}
       - AGENTFLOW_ALLOW_NO_DATABASE=${AGENTFLOW_ALLOW_NO_DATABASE:-false}
-      - AGENTFLOW_CONTROL_DATABASE_URL=${AGENTFLOW_CONTROL_DATABASE_URL:-}
-      - AGENTFLOW_INSTALLATION_ID=${AGENTFLOW_INSTALLATION_ID:-}
+      - AGENTFLOW_RETIRED_DATABASE_NAMES=${AGENTFLOW_RETIRED_DATABASE_NAMES:-agentflow_control}
       # Redis for LLM response caching
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
       # Optional tenant object storage. Point at http://localstack:4566 when
@@ -245,8 +243,7 @@ services:
       - AURORA_USERNAME=${AURORA_USERNAME:-postgres}
       - AURORA_PASSWORD=${AURORA_PASSWORD:-postgres}
       - AURORA_PORT=${AURORA_PORT:-5432}
-      - AGENTFLOW_CONTROL_DATABASE_URL=${AGENTFLOW_CONTROL_DATABASE_URL:-}
-      - AGENTFLOW_INSTALLATION_ID=${AGENTFLOW_INSTALLATION_ID:-}
+      - AGENTFLOW_RETIRED_DATABASE_NAMES=${AGENTFLOW_RETIRED_DATABASE_NAMES:-agentflow_control}
       # Tenant databases to migrate (comma or whitespace separated)
       - TENANT_NAMES=${TENANT_NAMES:-}
     networks:

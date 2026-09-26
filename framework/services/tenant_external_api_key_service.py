@@ -22,6 +22,7 @@ from functools import cache
 import os
 import time
 from typing import cast
+from uuid import UUID
 
 import sqlalchemy as sa
 from sqlalchemy.exc import ProgrammingError
@@ -473,7 +474,14 @@ class TenantExternalApiKeyService:
         Intended for the live-connection probe flow (PR-2). Returns False when
         no active integration row exists for the tenant.
         """
-        self._require_external_api_key_integration(integration_id)
+        if integration_id.startswith("custom_api:"):
+            # Custom APIs store credentials under their immutable UUID, not a
+            # first-party manifest id. Never accept an arbitrary storage key.
+            custom_id = integration_id.removeprefix("custom_api:")
+            if str(UUID(custom_id)) != custom_id:
+                raise ValueError("Custom API integration id must contain a canonical UUID")
+        else:
+            self._require_external_api_key_integration(integration_id)
 
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             result = await session.execute(

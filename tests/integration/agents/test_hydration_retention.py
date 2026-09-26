@@ -524,7 +524,7 @@ async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_hi
                 conversation_id=conversation_id,
                 part_type="user",
                 seq=1,
-                content="search the kb",
+                content="search the web",
                 started_at=base_ts,
             ),
             ConversationPartData(
@@ -532,10 +532,10 @@ async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_hi
                 conversation_id=conversation_id,
                 part_type="tool_request",
                 seq=2,
-                call_id="call_retrieval_1",
+                call_id="call_search_web_1",
                 parent_call_id="root_1",
                 root_call_id="root_1",
-                tool_name="retrieval",
+                tool_name="search_web",
                 input_data={"query": "anything"},
                 status="running",
                 started_at=base_ts,
@@ -545,10 +545,10 @@ async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_hi
                 conversation_id=conversation_id,
                 part_type="tool_response",
                 seq=3,
-                call_id="call_retrieval_1",
+                call_id="call_search_web_1",
                 parent_call_id="root_1",
                 root_call_id="root_1",
-                tool_name="retrieval",
+                tool_name="search_web",
                 output_data=full_output,
                 status="completed",
                 started_at=base_ts,
@@ -570,7 +570,7 @@ async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_hi
         evict_stale_tool_results(history)
 
         tool_messages = [
-            m for m in history if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "retrieval"
+            m for m in history if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "search_web"
         ]
         assert len(tool_messages) == 1
         rendered = json.loads(tool_messages[0]["content"])

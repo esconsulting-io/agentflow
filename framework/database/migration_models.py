@@ -845,6 +845,7 @@ class ConversationMaintenanceProgress(Base):
     completed_seq = Column(BigInteger, nullable=False, server_default="-1")
     claim_token = Column(postgresql.UUID(as_uuid=True))
     claimed_through_seq = Column(BigInteger)
+    claim_scope_partition_key = Column(Text)
     review_digest = Column(String(64))
     application_outcome = Column(Text)
     last_outcome = Column(Text)
@@ -856,6 +857,10 @@ class ConversationMaintenanceProgress(Base):
         CheckConstraint("operation IN ('memory', 'wiki')", name="maintenance_operation_check"),
         CheckConstraint("completed_seq >= -1", name="maintenance_completed_seq_check"),
         CheckConstraint("(claim_token IS NULL) = (claimed_through_seq IS NULL)", name="maintenance_claim_pair_check"),
+        CheckConstraint(
+            "claim_token IS NOT NULL OR claim_scope_partition_key IS NULL",
+            name="maintenance_claim_scope_check",
+        ),
         CheckConstraint(
             "claimed_through_seq IS NULL OR claimed_through_seq > completed_seq", name="maintenance_claim_range_check"
         ),
@@ -1583,6 +1588,7 @@ class WikiPage(Base):
     __mapper_args__ = {"eager_defaults": True}
 
     owner_user_id = Column(String(255), primary_key=True)
+    scope_partition_key = Column(Text, primary_key=True, default="wiki:unpartitioned:v1", nullable=False)
     path = Column(String(500), primary_key=True)
     content = Column(Text, nullable=False)
     created_at = Column(DateTime, default=func.now(), nullable=False)
@@ -2314,6 +2320,7 @@ class Memory(Base):
         )
     )
     content_embedding = deferred(Column(VECTOR(1536), nullable=True))
+    content_embedding_model = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
     deleted_at = Column(DateTime, nullable=True)
@@ -2868,6 +2875,9 @@ class CustomApiIntegrationModel(Base):
     base_url = Column(Text, nullable=False)
     auth_type = Column(String(32), nullable=False)
     auth_header_name = Column(String(128), nullable=True)
+    auth_query_param = Column(String(128), nullable=True)
+    test_method = Column(String(8), nullable=False, server_default="GET")
+    test_path = Column(Text, nullable=True)
     revision = Column(Integer, nullable=False, server_default="1")
     is_active = Column(Boolean, nullable=False, server_default=sa.text("true"))
     created_by_user_id = Column(String(255), nullable=False)
@@ -2881,13 +2891,22 @@ class CustomApiIntegrationModel(Base):
         CheckConstraint("btrim(display_name) <> ''", name="check_custom_api_display_name"),
         CheckConstraint("btrim(description) <> ''", name="check_custom_api_description"),
         CheckConstraint("btrim(base_url) <> ''", name="check_custom_api_base_url"),
-        CheckConstraint("auth_type IN ('api_key', 'none')", name="check_custom_api_auth_type"),
         CheckConstraint(
-            "(auth_type = 'none' AND auth_header_name IS NULL) OR "
+            "auth_type IN ('api_key', 'bearer', 'api_key_query', 'none')", name="check_custom_api_auth_type"
+        ),
+        CheckConstraint(
+            "(auth_type IN ('none', 'api_key_query') AND auth_header_name IS NULL) OR "
+            "(auth_type = 'bearer' AND auth_header_name IS NOT NULL AND auth_header_name = 'Authorization') OR "
             "(auth_type = 'api_key' AND auth_header_name IS NOT NULL AND btrim(auth_header_name) <> '')",
             name="check_custom_api_auth_header",
         ),
         CheckConstraint("revision >= 1", name="check_custom_api_revision"),
+        CheckConstraint("test_method IN ('GET', 'HEAD')", name="check_custom_api_test_method"),
+        CheckConstraint(
+            "(auth_type = 'api_key_query' AND auth_query_param IS NOT NULL AND btrim(auth_query_param) "
+            "<> '') OR (auth_type <> 'api_key_query' AND auth_query_param IS NULL)",
+            name="check_custom_api_auth_query",
+        ),
         Index(
             "uq_custom_api_integrations_active_slug",
             "slug",
@@ -4052,9 +4071,9 @@ class LLMUsageEvent(Base):
                         AND charge_source_reference IS NOT NULL
                         AND charge_source_reference <> ''
                         AND charge_source_reference = btrim(charge_source_reference)
-                        AND installation_id IS NOT NULL
-                        AND installation_id <> ''
-                        AND installation_id = btrim(installation_id)
+                        AND (installation_id IS NULL OR (
+                            installation_id <> '' AND installation_id = btrim(installation_id)
+                        ))
                         AND billing_scope_id IS NOT NULL
                         AND billing_scope_id <> ''
                         AND billing_scope_id = btrim(billing_scope_id)

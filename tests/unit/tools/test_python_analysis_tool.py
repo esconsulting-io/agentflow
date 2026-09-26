@@ -1,3 +1,4 @@
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -218,11 +219,12 @@ def test_python_analysis_bounds_structured_result(monkeypatch):
         def execute_securely(self, code, function_name, args, kwargs):
             return SimpleNamespace(
                 success=True,
-                output='log line\n{"rows":["' + ("x" * 120_000) + '"]}',
+                output="log line\n" + json_result,
                 error=None,
                 execution_time=0.123,
             )
 
+    json_result = '{"rows":["' + ("x" * 120_000) + '"]}'
     monkeypatch.setattr(python_analysis_module, "SecureExecutor", _LargeResultExecutor)
 
     resp = python_analysis_module.python_analysis(code='result = {"a": 1}')
@@ -230,3 +232,8 @@ def test_python_analysis_bounds_structured_result(monkeypatch):
     assert resp["status"] == "success"
     assert resp["result"]["truncated"] is True
     assert resp["result"]["original_type"] == "json"
+    preview = resp["result"]["preview"]
+    marker = re.search(r"\.\.\.<truncated (\d+) chars>$", preview)
+    assert len(preview) <= python_analysis_module.MAX_RESULT_CHARS
+    assert json_result.startswith(preview[: marker.start()])
+    assert resp["result"]["omitted_chars"] == int(marker.group(1)) == len(json_result) - marker.start()

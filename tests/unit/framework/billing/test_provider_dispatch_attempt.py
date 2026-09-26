@@ -1,10 +1,11 @@
 from decimal import Decimal
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
 from framework.billing import provider_dispatch_attempt as dispatch
 from framework.billing.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
+from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.budget.context import BudgetContext, BudgetSubject
 from framework.database.connection import get_async_session
 from framework.llm import litellm_service
@@ -143,7 +144,10 @@ async def test_dispatch_arm_delegates_live_reservation_without_releasing_it(
     monkeypatch.setattr("framework.budget.funder_admission.admit_prepared_attempt", admit)
     monkeypatch.setattr(litellm_service._litellm_any, "token_counter", lambda **_kwargs: 100)
 
+    from tests.component.llm.test_litellm_service_core import _local_charge_plan
+
     result = await litellm_service.arm_provider_dispatch_accounting(
+        charge_plan=_local_charge_plan("openai/gpt-5.4-mini"),
         tenant_id="tenant-a",
         model="openai/gpt-5.4-mini",
         requested_model_name="openai/chat-latest",
@@ -189,7 +193,7 @@ async def test_dispatch_arm_delegates_live_reservation_without_releasing_it(
     retained_price = AttemptPriceSnapshot.from_payload(evidence["price_snapshot"])
     assert retained_price.rates == _price_snapshot().rates
     assert retained_price.ceiling_usd == Decimal("0.000225")
-    assert evidence["installation_id"]
+    assert evidence["installation_id"] is None
     assert evidence["principal_type"] in {"human", "service", "system"}
     assert len(evidence["request_digest"]) == 64
     assert "sk-provider-secret" not in repr(arm.await_args)
@@ -292,3 +296,72 @@ async def test_ambiguous_provider_failure_preserves_dispatch_evidence_and_hold_w
     unknown.assert_awaited_once_with(attempt, reason="TimeoutError")
     release.assert_not_awaited()
     record.assert_not_awaited()
+
+
+async def test_exact_charge_above_snapshot_ceiling_is_recorded_with_breach_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Known provider spend wins over a pre-dispatch ceiling that proved too low."""
+    snapshot = _price_snapshot(ceiling="0.25")
+    attempt = dispatch.ProviderDispatchAttempt(
+        attempt_id="dispatch-1",
+        tenant_id="tenant-a",
+        usage_event_key="usage-1",
+        price_snapshot=snapshot,
+    )
+    line = litellm_service.BillableLineItem(
+        meter="input_tokens",
+        quantity=Decimal("2000000"),
+        unit="token",
+        unit_size=Decimal("1000000"),
+        unit_price=Decimal("0.25"),
+        amount=Decimal("0.5"),
+        rate_entry_id="rate-input",
+    )
+    charge = litellm_service.ExecutionCharge(
+        source="rate_card",
+        source_reference="rate-card-test",
+        lines=(line,),
+        total=Decimal("0.5"),
+    )
+    enqueue = AsyncMock(return_value=True)
+    log_error = Mock()
+    monkeypatch.setattr(litellm_service, "_enqueue_llm_usage_event_payload", enqueue)
+    monkeypatch.setattr(litellm_service.logger, "error", log_error)
+
+    assert await litellm_service.record_llm_usage_event(
+        tenant_id="tenant-a",
+        context=None,
+        model="openai/gpt-5.4-mini",
+        input_tokens=2_000_000,
+        output_tokens=0,
+        cached_tokens=0,
+        cache_write_tokens=0,
+        input_cost_usd=Decimal("0.5"),
+        total_cost_usd=Decimal("0.5"),
+        pricing_version="test-pricing-v1",
+        pricing_basis={"pricing_source": "test"},
+        usage_event_key="usage-1",
+        success=True,
+        provider_dispatch_attempt=attempt,
+        execution_charge=charge,
+        installation_id="installation-primary",
+        billing_scope_id="scope-1",
+        credential_version_id="credential-1",
+        billing_provider="openai",
+        served_model_name="openai/gpt-5.4-mini",
+    )
+
+    queued = LlmUsageOutboxPayload.decode(enqueue.await_args.kwargs["payload"])
+    assert queued.execution_charge == charge
+    assert queued.price_snapshot == snapshot
+    assert queued.total_cost_usd == Decimal("0.5")
+    assert queued.pricing_basis == {
+        "pricing_source": "test",
+        "price_snapshot_ceiling_breached": True,
+        "price_snapshot_ceiling_usd": "0.25",
+        "price_snapshot_actual_usd": "0.5",
+        "price_snapshot_ceiling_overage_usd": "0.25",
+    }
+    assert enqueue.await_args.kwargs["provider_dispatch_attempt"] == attempt
+    assert log_error.call_args.kwargs["event"] == "llm.cost_accounting.price_snapshot_ceiling_breached"

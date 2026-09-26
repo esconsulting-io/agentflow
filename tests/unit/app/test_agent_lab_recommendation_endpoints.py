@@ -1,6 +1,9 @@
 """High-signal tests for the Agent Lab recommendation lifecycle seams."""
 
+import copy
 from datetime import datetime
+import json
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -11,6 +14,7 @@ from app.endpoints import agent_lab
 from framework.database.base import ConversationData
 from framework.llm.model_registry import get_code_model_spec
 from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig, AgentLabFeedback
+from framework.services.agent_lab_recommendations import MAX_RECOMMENDATION_EVIDENCE_CHARS
 
 
 def _session_with_seed() -> ConversationData:
@@ -44,34 +48,56 @@ def _session_with_seed() -> ConversationData:
     )
 
 
-@pytest.mark.asyncio
-async def test_recommendation_evidence_keeps_exact_source_parts_beyond_transcript_window(monkeypatch):
-    session = _session_with_seed()
-    source_conversation = session.model_copy(update={"id": "source-conversation", "agent_id": "agent-1"})
-    source_user = SimpleNamespace(
+_TOOL_DEFINITION = {
+    "type": "function",
+    "function": {"name": "search", "parameters": {"type": "object"}},
+}
+_TRUNCATION_MARKER = re.compile(r"\.\.\.<truncated (\d+) chars>$")
+
+
+def _source_user(*, seq: int) -> SimpleNamespace:
+    return SimpleNamespace(
         id="user-candidate",
         part_type="user",
         content="The request that produced the disliked answer",
-        seq=151,
+        seq=seq,
     )
-    source_assistant = SimpleNamespace(
+
+
+def _source_assistant(*, seq: int) -> SimpleNamespace:
+    return SimpleNamespace(
         id="assistant-candidate",
         part_type="agent_text",
         content="The answer the user sent to Lab",
-        seq=152,
+        seq=seq,
         call_id="call-source",
     )
-    transcript = [
-        SimpleNamespace(
-            id=f"part-{index}",
-            part_type="user" if index % 2 == 0 else "agent_text",
-            content=f"visible part {index}",
-            seq=index,
-            output_data=None,
-            error_info=None,
-        )
-        for index in range(150)
-    ]
+
+
+def _install_evidence_sources(
+    monkeypatch,
+    *,
+    source_user,
+    source_assistant,
+    transcript,
+    trace,
+    assigned_tool_definitions=None,
+) -> None:
+    source_conversation = _session_with_seed().model_copy(update={"id": "source-conversation", "agent_id": "agent-1"})
+    if assigned_tool_definitions is None:
+        definitions = {"search": _TOOL_DEFINITION}
+        catalog = [
+            SimpleNamespace(id="tool-1", name="search", description="Search records", source="custom"),
+            SimpleNamespace(id="tool-2", name="unassigned", description="Must not be exposed", source="custom"),
+        ]
+        assigned_ids = ["tool-1"]
+    else:
+        definitions = {definition["function"]["name"]: definition for definition in assigned_tool_definitions}
+        catalog = [
+            SimpleNamespace(id=f"tool-{name}", name=name, description=f"The {name} tool", source="custom")
+            for name in definitions
+        ]
+        assigned_ids = [tool.id for tool in catalog]
 
     class FakeDb:
         async def get_agent(self, _agent_id):
@@ -121,46 +147,11 @@ async def test_recommendation_evidence_keeps_exact_source_parts_beyond_transcrip
 
     async def get_assignments(*args, **kwargs):
         return {
-            "agent-1": SimpleNamespace(tool_ids=["tool-1"], tool_count=1),
+            "agent-1": SimpleNamespace(tool_ids=assigned_ids, tool_count=len(assigned_ids)),
         }
 
     async def get_trace(_conversation_id):
-        return {
-            "conversation_id": "source-conversation",
-            "call_count": 3,
-            "calls": [
-                {
-                    "call_id": "call-other",
-                    "usage": {"success": False},
-                    "request_snapshot": {
-                        "messages": [{"role": "user", "content": "A different call"}],
-                        "params": {"model": "openai/gpt-5.4", "temperature": 0.9},
-                    },
-                },
-                {
-                    "call_id": "call-source",
-                    "usage": {"success": False},
-                    "request_snapshot": {
-                        "messages": [{"role": "user", "content": "The failed source attempt"}],
-                        "params": {"model": "openai/gpt-5.4", "temperature": 0.8},
-                    },
-                },
-                {
-                    "call_id": "call-source",
-                    "usage": {"success": True},
-                    "request_snapshot": {
-                        "messages": [{"role": "user", "content": "The source call"}],
-                        "tools": [
-                            {
-                                "type": "function",
-                                "function": {"name": "search", "parameters": {"type": "object"}},
-                            }
-                        ],
-                        "params": {"model": "openai/gpt-5.4", "temperature": 0.2},
-                    },
-                },
-            ],
-        }
+        return copy.deepcopy(trace)
 
     async def get_execution_metrics(_conversation_id):
         return [
@@ -195,41 +186,79 @@ async def test_recommendation_evidence_keeps_exact_source_parts_beyond_transcrip
     monkeypatch.setattr(agent_lab, "get_tenant_llm_service", lambda: FakeTenantLlmService())
     monkeypatch.setattr(agent_lab, "get_available_chat_model_ids", lambda _policy: ["openai/gpt-5.4"])
     monkeypatch.setattr(agent_lab, "get_model_spec", get_code_model_spec)
-    tool_definition = {
-        "type": "function",
-        "function": {"name": "search", "parameters": {"type": "object"}},
-    }
-    monkeypatch.setattr(
-        agent_lab.ToolService,
-        "list_tools",
-        AsyncMock(
-            return_value=[
-                SimpleNamespace(
-                    id="tool-1",
-                    name="search",
-                    description="Search records",
-                    source="custom",
-                ),
-                SimpleNamespace(
-                    id="tool-2",
-                    name="unassigned",
-                    description="Must not be exposed",
-                    source="custom",
-                ),
-            ]
-        ),
-    )
+    monkeypatch.setattr(agent_lab.ToolService, "list_tools", AsyncMock(return_value=catalog))
     monkeypatch.setattr(
         agent_lab,
         "tool_runtime_from_data",
-        lambda _tool: SimpleNamespace(get_tool_definition=lambda: tool_definition),
+        lambda tool: SimpleNamespace(get_tool_definition=lambda: definitions[tool.name]),
     )
 
-    snapshot = await agent_lab._build_agent_lab_recommendation_evidence(
-        conversation=session,
+
+async def _build_evidence():
+    return await agent_lab._build_agent_lab_recommendation_evidence(
+        conversation=_session_with_seed(),
         feedback=AgentLabFeedback(text="The answer was too vague."),
         current_user=SimpleNamespace(user_id="user-1", tenant_name="tenant-1"),
     )
+
+
+@pytest.mark.asyncio
+async def test_recommendation_evidence_keeps_exact_source_parts_beyond_transcript_window(monkeypatch):
+    source_user = _source_user(seq=151)
+    source_assistant = _source_assistant(seq=152)
+    transcript = [
+        SimpleNamespace(
+            id=f"part-{index}",
+            part_type="user" if index % 2 == 0 else "agent_text",
+            content=f"visible part {index}",
+            seq=index,
+            output_data=None,
+            error_info=None,
+        )
+        for index in range(150)
+    ]
+    trace = {
+        "conversation_id": "source-conversation",
+        "call_count": 3,
+        "calls": [
+            {
+                "call_id": "call-other",
+                "usage": {"success": False},
+                "request_snapshot": {
+                    "messages": [{"role": "user", "content": "A different call"}],
+                    "params": {"model": "openai/gpt-5.4", "temperature": 0.9},
+                },
+            },
+            {
+                "call_id": "call-source",
+                "usage": {"success": False},
+                "request_snapshot": {
+                    "messages": [{"role": "user", "content": "The failed source attempt"}],
+                    "params": {"model": "openai/gpt-5.4", "temperature": 0.8},
+                },
+            },
+            {
+                "call_id": "call-source",
+                "usage": {"success": True},
+                "request_snapshot": {
+                    "messages": [{"role": "user", "content": "The source call"}],
+                    # Large enough to be referenced if repeats were collapsed in evidence that fits.
+                    "system": [{"role": "system", "content": "Follow the operator policy. " * 25}],
+                    "tools": [_TOOL_DEFINITION],
+                    "params": {"model": "openai/gpt-5.4", "temperature": 0.2},
+                },
+            },
+        ],
+    }
+    _install_evidence_sources(
+        monkeypatch,
+        source_user=source_user,
+        source_assistant=source_assistant,
+        transcript=transcript,
+        trace=trace,
+    )
+
+    snapshot = await _build_evidence()
 
     assert snapshot.source_user_part_id == source_user.id
     assert snapshot.source_assistant_part_id == source_assistant.id
@@ -244,7 +273,7 @@ async def test_recommendation_evidence_keeps_exact_source_parts_beyond_transcrip
     assert snapshot.source_trace["execution_metrics"][0]["total_cost"] == 0.02
     assert snapshot.source_trace["execution_metrics"][0]["custom_metrics"]["primary_context_usage_percentage"] == 42.0
     assert snapshot.observed_request_snapshot == snapshot.source_trace["calls"][2]["request_snapshot"]
-    assert snapshot.available_options["tools"][0]["definition"] == tool_definition
+    assert snapshot.available_options["tools"][0]["definition"] == _TOOL_DEFINITION
     assert [tool["id"] for tool in snapshot.available_options["tools"]] == ["tool-1"]
     assert snapshot.available_options["models"] == ["openai/gpt-5.4"]
     assert snapshot.available_options["model_details"]["openai/gpt-5.4"]["supported_reasoning_efforts"] == [
@@ -254,6 +283,255 @@ async def test_recommendation_evidence_keeps_exact_source_parts_beyond_transcrip
         "high",
         "xhigh",
     ]
+
+
+def _assert_truncated_prefix_of(original: str, bounded: str) -> None:
+    marker = _TRUNCATION_MARKER.search(bounded)
+    assert marker is not None
+    kept = bounded[: marker.start()]
+    assert original.startswith(kept)
+    assert int(marker.group(1)) == len(original) - len(kept)
+
+
+@pytest.mark.asyncio
+async def test_recommendation_evidence_fits_the_budget_when_a_large_tool_result_repeats_across_the_trace(
+    monkeypatch,
+):
+    # A ~140K get_url_context result is repeated in the transcript, the trace's tool part,
+    # every later request snapshot (a follow-up call, then a failed and a successful source
+    # attempt), and the observed request. At a 100K per-string cap that is ~600K of evidence.
+    page = "".join(f'Section {index}: "Revenue" rose {index % 7}% year over year.\n' for index in range(2_800))
+    tool_output = {"url": "https://example.com/annual-report", "content": page}
+    tool_text = json.dumps(tool_output, ensure_ascii=False)
+    source_user = _source_user(seq=1)
+    source_assistant = _source_assistant(seq=4)
+    tool_response = SimpleNamespace(
+        id="tool-response-1",
+        part_type="tool_response",
+        content=None,
+        seq=2,
+        output_data=tool_output,
+        error_info=None,
+    )
+    user_message = {"role": "user", "content": source_user.content}
+    tool_call = {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {
+                "id": "tool-call-1",
+                "type": "function",
+                "function": {"name": "get_url_context", "arguments": '{"url": "https://example.com/annual-report"}'},
+            }
+        ],
+    }
+    tool_message = {"role": "tool", "tool_call_id": "tool-call-1", "content": tool_text}
+    follow_up = {"role": "assistant", "content": "Checking the revenue figures."}
+
+    def request_snapshot(messages):
+        return {"messages": messages, "params": {"model": "openai/gpt-5.4", "temperature": 0.2}}
+
+    source_request = request_snapshot([user_message, tool_call, tool_message, follow_up])
+    trace = {
+        "conversation_id": "source-conversation",
+        "call_count": 4,
+        "calls": [
+            {
+                "call_id": "call-tool",
+                "usage": {"success": True},
+                "request_snapshot": request_snapshot([user_message]),
+                "child_parts": [{"id": tool_response.id, "part_type": "tool_response", "output_data": tool_output}],
+            },
+            {
+                "call_id": "call-follow-up",
+                "usage": {"success": True},
+                "request_snapshot": request_snapshot([user_message, tool_call, tool_message]),
+            },
+            {"call_id": "call-source", "usage": {"success": False}, "request_snapshot": source_request},
+            {"call_id": "call-source", "usage": {"success": True}, "request_snapshot": source_request},
+        ],
+    }
+    _install_evidence_sources(
+        monkeypatch,
+        source_user=source_user,
+        source_assistant=source_assistant,
+        transcript=[source_user, tool_response, source_assistant],
+        trace=trace,
+    )
+
+    snapshot = await _build_evidence()
+
+    assert len(snapshot.model_dump_json()) <= MAX_RECOMMENDATION_EVIDENCE_CHARS
+    assert [(message.role, message.part_id) for message in snapshot.messages] == [
+        ("user", source_user.id),
+        ("tool", tool_response.id),
+        ("assistant", source_assistant.id),
+    ]
+    assert snapshot.messages[0].content == source_user.content
+    assert snapshot.messages[2].content == source_assistant.content
+    _assert_truncated_prefix_of(tool_text, snapshot.messages[1].content)
+    _assert_truncated_prefix_of(tool_text, snapshot.observed_request_snapshot["messages"][2]["content"])
+    _assert_truncated_prefix_of(page, snapshot.source_trace["calls"][0]["child_parts"][0]["output_data"]["content"])
+
+
+@pytest.mark.asyncio
+async def test_recommendation_evidence_references_repeated_request_snapshot_values_to_fit_the_budget(monkeypatch):
+    # Shaped like a real MainAgent trace: every request snapshot carries the agent's 52 tool
+    # definitions (in tools, provider_request, and params.provider_request), its system prompt,
+    # and the prior messages; a tool call is logged as two usage events that share child parts;
+    # the observed request is the last snapshot. Even at the smallest string cap the repeated
+    # definitions overflow the budget, while each value is only ever needed once.
+    tool_definitions = [
+        {
+            "type": "function",
+            "function": {
+                "name": f"tool_{index}",
+                "description": f"Tool {index} " + "does one bounded job for the agent. " * 16,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        f"field_{field}": {"type": "string", "description": f"Field {field} of tool {index}."}
+                        for field in range(8)
+                    },
+                    "required": ["field_0"],
+                },
+            },
+        }
+        for index in range(52)
+    ]
+    provider_tools = [{"type": "function", **definition["function"]} for definition in tool_definitions]
+    system_prompt = "".join(f"Rule {index}: follow the operator policy for this case.\n" for index in range(500))
+    pages = {f"https://example.com/page-{index}": f"Page {index} body. " * 900 for index in range(10)}
+    tool_text = json.dumps(pages, ensure_ascii=False)
+    first_user = SimpleNamespace(id="user-1", part_type="user", content="Read these pages.", seq=1)
+    tool_response = SimpleNamespace(
+        id="tool-response-1",
+        part_type="tool_response",
+        content=None,
+        seq=2,
+        output_data=pages,
+        error_info=None,
+    )
+    first_answer = SimpleNamespace(id="assistant-1", part_type="agent_text", content="Summary of the pages.", seq=3)
+    source_user = _source_user(seq=4)
+    source_assistant = _source_assistant(seq=5)
+    tool_call = {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [{"id": "call-1", "type": "function", "function": {"name": "tool_0", "arguments": "{}"}}],
+    }
+
+    def request_snapshot(messages):
+        system = [{"role": "system", "content": system_prompt}]
+        provider_request = {"model": "openai/gpt-5.4", "input": messages, "tools": provider_tools}
+        return {
+            "params": {"model": "openai/gpt-5.4", "temperature": 0.2, "provider_request": provider_request},
+            "system": system,
+            "tools": tool_definitions,
+            "request_messages": [*system, *messages],
+            "reconstructed_messages": [*system, *messages],
+            "provider_request": provider_request,
+        }
+
+    history = [
+        {"role": "user", "content": first_user.content},
+        tool_call,
+        {"role": "tool", "tool_call_id": "call-1", "content": tool_text},
+    ]
+    tool_parts = [{"id": tool_response.id, "part_type": "tool_response", "output_data": pages}]
+    source_request = request_snapshot(
+        [
+            *history,
+            {"role": "assistant", "content": first_answer.content},
+            {"role": "user", "content": source_user.content},
+        ]
+    )
+    trace = {
+        "conversation_id": "source-conversation",
+        "call_count": 3,
+        "calls": [
+            {
+                "call_id": "call-tool",
+                "usage": {"success": True},
+                "request_snapshot": request_snapshot(history[:1]),
+                "child_parts": tool_parts,
+            },
+            {
+                "call_id": "call-tool",
+                "usage": {"success": True},
+                "request_snapshot": request_snapshot(history),
+                "child_parts": tool_parts,
+            },
+            {"call_id": "call-source", "usage": {"success": True}, "request_snapshot": source_request},
+        ],
+    }
+    _install_evidence_sources(
+        monkeypatch,
+        source_user=source_user,
+        source_assistant=source_assistant,
+        transcript=[first_user, tool_response, first_answer, source_user, source_assistant],
+        trace=trace,
+        assigned_tool_definitions=tool_definitions,
+    )
+
+    snapshot = await _build_evidence()
+
+    assert len(snapshot.model_dump_json()) <= MAX_RECOMMENDATION_EVIDENCE_CHARS
+    observed = snapshot.observed_request_snapshot
+    assert observed["tools"] == tool_definitions
+    assert observed["params"]["provider_request"] == "<same as observed_request_snapshot.provider_request>"
+    calls = snapshot.source_trace["calls"]
+    assert calls[2]["request_snapshot"] == "<same as observed_request_snapshot>"
+    assert calls[0]["request_snapshot"]["tools"] == "<same as observed_request_snapshot.tools>"
+    assert calls[1]["request_snapshot"]["system"] == "<same as observed_request_snapshot.system>"
+    assert calls[1]["child_parts"] == "<same as source_trace.calls[0].child_parts>"
+    assert [tool["definition"] for tool in snapshot.available_options["tools"]] == [
+        f"<same as observed_request_snapshot.tools[{index}]>" for index in range(52)
+    ]
+    assert [message.content for message in snapshot.messages if message.focus] == [
+        source_user.content,
+        source_assistant.content,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_recommendation_evidence_too_large_at_every_cap_is_unprocessable(monkeypatch):
+    # 300 messages still exceed the evidence budget when each is cut to the smallest string cap.
+    transcript = [
+        SimpleNamespace(
+            id=f"part-{index}",
+            part_type="user" if index % 2 == 0 else "agent_text",
+            content="x" * 5_000,
+            seq=index,
+            output_data=None,
+            error_info=None,
+        )
+        for index in range(300)
+    ]
+    trace = {
+        "conversation_id": "source-conversation",
+        "call_count": 1,
+        "calls": [
+            {
+                "call_id": "call-source",
+                "usage": {"success": True},
+                "request_snapshot": {"messages": [], "params": {"model": "openai/gpt-5.4"}},
+            }
+        ],
+    }
+    _install_evidence_sources(
+        monkeypatch,
+        source_user=_source_user(seq=300),
+        source_assistant=_source_assistant(seq=301),
+        transcript=transcript,
+        trace=trace,
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _build_evidence()
+
+    assert exc_info.value.status_code == 422
+    assert exc_info.value.detail == "The observable conversation is too large to analyze automatically"
 
 
 @pytest.mark.asyncio

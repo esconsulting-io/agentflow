@@ -975,3 +975,8 @@ def test_join_completion_text_counts_tool_call_name_once_and_arguments():
 
     assert text == 'answer reasoningsearch_web{"q":"hi"}'
     assert text.count("search_web") == 1
+
+
+@pytest.fixture(autouse=True)
+def _isolate_accounting_admission_for_provider_protocol(monkeypatch):
+    monkeypatch.setattr("framework.llm.litellm_service.require_provider_execution_accounting", lambda **_kwargs: None)

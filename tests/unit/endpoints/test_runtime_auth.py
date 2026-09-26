@@ -28,6 +28,7 @@ from framework.extensions.budget_context import restore_budget_contributions, sn
 from framework.identity.principal import PrincipalRef
 from framework.plugins.contracts import AuthPrincipal, ScopeOption, ScopePath, ScopeRef, TenantMapping
 from framework.plugins.registry import plugin_registry
+from framework.services import runtime_session_service as runtime_sessions
 from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition, policy_digest
 from framework.services.scoped_config_effective_service import (
     EffectiveConfigSource,
@@ -310,7 +311,7 @@ def configured_runtime(monkeypatch: pytest.MonkeyPatch, registry_snapshot):
     plugin_registry.register_scope_resolver("fake", _FakeScopeResolver(), replace=True)
     snapshot_service = _FakeSnapshotService()
     auth_provider.snapshot_service = snapshot_service
-    monkeypatch.setattr(runtime_auth, "_persist_runtime_snapshot", snapshot_service.persist)
+    monkeypatch.setattr(runtime_sessions, "_persist_runtime_snapshot", snapshot_service.persist)
     monkeypatch.setattr(auth0_middleware, "_load_runtime_snapshot", snapshot_service.load)
     return auth_provider
 
@@ -352,7 +353,11 @@ def _test_app(
 
 
 @pytest.mark.asyncio
-async def test_runtime_exchange_issues_scoped_session_for_existing_principal(configured_runtime):
+@pytest.mark.parametrize("partition_enabled", [True, False])
+async def test_runtime_exchange_issues_scoped_session_for_existing_principal(
+    configured_runtime, monkeypatch, partition_enabled
+):
+    monkeypatch.setattr(config_settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", partition_enabled)
     budget_tenant_contexts: list[str | None] = []
     budget_contribution_snapshot = snapshot_budget_contributions()
 
@@ -433,7 +438,7 @@ async def test_runtime_exchange_issues_scoped_session_for_existing_principal(con
     assert persisted_snapshot.canonical_partition_key == canonical_scope_partition(
         "runtime_tenant", persisted_runtime["scopePath"]
     )
-    assert persisted_runtime["scopePartitionEnforced"] is True
+    assert persisted_runtime["scopePartitionEnforced"] is partition_enabled
     assert persisted_snapshot.policy_digest == policy_digest(persisted_runtime)
     # MCP's metadata allowlist still governs what the session records.
     assert "source_token" not in persisted_runtime["metadata"]
@@ -958,16 +963,188 @@ class TestRuntimePrincipalMetadataIsProviderOwned:
         return AuthPrincipal(**defaults)  # type: ignore[arg-type]
 
     def test_forwards_only_the_keys_the_provider_declares(self) -> None:
-        result = runtime_auth._runtime_principal_metadata(self._principal())
+        result = runtime_sessions._runtime_principal_metadata(self._principal())
 
         assert result == {"alpha": "a", "beta": "b"}
 
     def test_a_provider_declaring_nothing_exposes_nothing(self) -> None:
-        result = runtime_auth._runtime_principal_metadata(self._principal(public_metadata_keys=()))
+        result = runtime_sessions._runtime_principal_metadata(self._principal(public_metadata_keys=()))
 
         assert result == {}
 
     def test_declared_but_absent_keys_are_skipped(self) -> None:
-        result = runtime_auth._runtime_principal_metadata(self._principal(public_metadata_keys=("alpha", "never_set")))
+        result = runtime_sessions._runtime_principal_metadata(
+            self._principal(public_metadata_keys=("alpha", "never_set"))
+        )
 
         assert result == {"alpha": "a"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grants", [("agentflow:conversations",), ()])
+async def test_machine_exchange_preserves_grants_and_forbids_refresh(configured_runtime, monkeypatch, grants):
+    original = configured_runtime.authenticate
+
+    async def authenticate(**kwargs):
+        principal = await original(**kwargs)
+        return principal.model_copy(update={"principal_type": "service", "scopes": grants})
+
+    monkeypatch.setattr(configured_runtime, "authenticate", authenticate)
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_RUNTIME_SESSION_SCOPES", "agentflow:*")
+    app = _test_app(_FakeEffectiveConfigService())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        if not grants:
+            assert exchanged.status_code == 403
+            assert exchanged.json() == {
+                "detail": "Machine sessions require explicit nonempty capability grants without whitespace."
+            }
+            assert len(configured_runtime.snapshot_service.snapshots) == 0
+            return
+        assert exchanged.status_code == 200, exchanged.text
+        payload = exchanged.json()
+        assert payload["scope"] == "agentflow:conversations"
+        assert payload["capabilities"] == {
+            "canManageTenant": False,
+            "canManageBranding": False,
+            "canManageAgentIdentity": False,
+            "canChat": False,
+            "canUseConversations": True,
+        }
+        claims = jwt.decode(payload["accessToken"], options={"verify_signature": False})
+        assert claims["exp"] - claims["iat"] == 300
+        headers = {"Authorization": f"Bearer {payload['accessToken']}"}
+        probe = await client.get("/api/v1/probe", headers=headers)
+        assert probe.status_code == 200
+        refreshed = await client.post("/api/v1/auth/runtime/refresh", headers=headers)
+        assert refreshed.status_code == 403
+        assert refreshed.json() == {"detail": "Machine runtime sessions require external re-exchange."}
+        assert len(configured_runtime.snapshot_service.snapshots) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("principal_type", ["machine", "service"])
+async def test_machine_exchange_requires_active_partitioning(configured_runtime, monkeypatch, principal_type):
+    from unittest.mock import Mock
+
+    original = configured_runtime.authenticate
+
+    async def authenticate(**kwargs):
+        principal = await original(**kwargs)
+        return principal.model_copy(update={"principal_type": principal_type, "scopes": ("agentflow:agent:chat",)})
+
+    monkeypatch.setattr(configured_runtime, "authenticate", authenticate)
+    monkeypatch.setattr(config_settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", False)
+    encode = Mock(side_effect=AssertionError("must not sign"))
+    monkeypatch.setattr(runtime_sessions.jwt, "encode", encode)
+    async with AsyncClient(
+        transport=ASGITransport(app=_test_app(_FakeEffectiveConfigService())), base_url="http://test"
+    ) as client:
+        response = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Machine sessions require active scope partition enforcement."}
+    assert configured_runtime.snapshot_service.snapshots == {}
+    encode.assert_not_called()
+
+
+def test_session_serialization_and_browser_adapter_exclude_server_authority():
+    import json
+
+    from framework.extensions import RuntimeSessionResult
+
+    public = {"tenant": "runtime_tenant", "scopePath": [], "effectiveConfig": {}, "warnings": []}
+    private = {key: {"secret": "server-only"} for key in ("principal", "budgetContext", "tenantMapping", "metadata")}
+    result = RuntimeSessionResult(
+        accessToken="issued-token",
+        expiresAt=123,
+        scope="agentflow:conversations",
+        tenant="runtime_tenant",
+        accountId=None,
+        server_scoped_context={**public, **private},
+        sessionFamily=uuid.uuid4(),
+    )
+    assert result.server_scoped_context == {**public, **private}
+    serialized = result.model_dump(mode="json")
+    assert serialized["scopedContext"] == public
+    assert "server_scoped_context" not in serialized
+    assert json.loads(result.model_dump_json()) == serialized
+    response = runtime_auth._exchange_response(result).model_dump(mode="json")
+    assert response == {
+        **serialized,
+        "authenticated": True,
+        "tokenType": "Bearer",
+        "capabilities": {
+            "canManageTenant": False,
+            "canManageBranding": False,
+            "canManageAgentIdentity": False,
+            "canChat": False,
+            "canUseConversations": True,
+        },
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grants", [("agentflow:agent:chat",), ("agentflow:conversations",)])
+async def test_machine_chat_approval_authority_matches_legacy(configured_runtime, monkeypatch, grants):
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    from app.endpoints.execution import _bind_tool_approval_policies
+    from app.endpoints.principal_guards import require_user_or_scoped_machine_principal_any
+    from framework.context.tool_context import apply_tool_approval_policy, set_tool_approval_policies
+    from framework.models.approval_models import ApprovalConfig
+
+    original = configured_runtime.authenticate
+
+    async def authenticate(**kwargs):
+        principal = await original(**kwargs)
+        return principal.model_copy(update={"principal_type": "machine", "scopes": grants})
+
+    monkeypatch.setattr(configured_runtime, "authenticate", authenticate)
+    async with AsyncClient(
+        transport=ASGITransport(app=_test_app(_FakeEffectiveConfigService())), base_url="http://test"
+    ) as client:
+        response = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+    assert response.status_code == 200
+    token = response.json()["accessToken"]
+    runtime = await auth0_middleware._build_runtime_session_principal(
+        await auth0_middleware._verify_runtime_session_token(token),
+        raw_token=token,
+    )
+    legacy = await auth0_middleware._get_machine_principal(
+        Request({"type": "http", "headers": []}),
+        "verified-token",
+        claims={
+            "sub": "client@clients",
+            "iss": "https://issuer.example",
+            "tenant": "runtime_tenant",
+            "scope": " ".join(grants),
+        },
+    )
+    try:
+        for principal in (legacy, runtime):
+            set_tool_approval_policies(None)
+            if grants == ("agentflow:conversations",):
+                with pytest.raises(HTTPException) as caught:
+                    require_user_or_scoped_machine_principal_any(
+                        principal, required_scopes=("agentflow:agent:chat",), detail="chat denied"
+                    )
+                assert caught.value.status_code == 403
+                assert caught.value.detail == "chat denied"
+                continue
+            require_user_or_scoped_machine_principal_any(
+                principal, required_scopes=("agentflow:agent:chat",), detail="chat denied"
+            )
+            # String policy does not consult the catalog; this is the existing consumer contract.
+            assert (
+                _bind_tool_approval_policies(
+                    None,
+                    BaseAgentRequest(message="Run tool", message_id=str(uuid.uuid4()), tool_approval_policies="never"),
+                    principal,
+                    set(),
+                )
+                == "never"
+            )
+            assert apply_tool_approval_policy("enabled_tool", ApprovalConfig(enabled=True)) is None
+    finally:
+        set_tool_approval_policies(None)

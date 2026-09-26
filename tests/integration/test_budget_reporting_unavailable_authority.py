@@ -66,14 +66,15 @@ async def test_tenant_reporting_survives_unenrolled_authority(processing_tenant,
         assert await session.scalar(sa.text("SELECT count(*) FROM funder_authorities")) == 0
 
         # An existing rebuilding authority is NOT an absent enrollment. It must
-        # retain the recovery error even though reporting remains readable.
+        # distinguish first-use initialization from later recovery while keeping
+        # reporting readable in both states.
         await session.execute(
             sa.text("""
                 INSERT INTO funder_authorities
                     (subject_key, period_start, tenant_name, environment, shard_key,
-                     generation, policy_digest, cap_usd, status)
+                     generation, policy_digest, cap_usd, status, epoch, lease_until)
                 VALUES (:subject, :period, :tenant, 'local', :digest,
-                        :generation, :digest, 100, 'rebuilding')
+                        :generation, :digest, 100, 'rebuilding', 0, now()+interval '15 seconds')
             """),
             {
                 "subject": canonical_budget_subject_key(budget.tenant_budget_context(processing_tenant)),
@@ -82,6 +83,21 @@ async def test_tenant_reporting_survives_unenrolled_authority(processing_tenant,
                 "digest": "a" * 64,
                 "generation": uuid.uuid4(),
             },
+        )
+        await session.commit()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        recovering = await client.get("/admin/budget/usage")
+        blocked = await client.get("/admin/budget")
+    assert recovering.status_code == 200
+    assert recovering.json()["primary_budget"]["authority_status"] == "unavailable"
+    assert blocked.status_code == 503
+    assert blocked.json()["detail"] == "Budget first-use initialization is pending"
+    assert blocked.headers["retry-after"] == "30"
+
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text("UPDATE funder_authorities SET legacy_dirty = true WHERE subject_key = :subject"),
+            {"subject": canonical_budget_subject_key(budget.tenant_budget_context(processing_tenant))},
         )
         await session.commit()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:

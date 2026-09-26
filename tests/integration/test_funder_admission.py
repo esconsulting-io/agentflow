@@ -62,7 +62,7 @@ async def prepared(context, *, ceiling=Decimal("1"), conservative=True, dispatch
             "provider": snapshot.provider,
             "model_name": snapshot.model_name,
             "operation": snapshot.operation,
-            "installation_id": "local-development",
+            "installation_id": None,
             "billing_scope_id": "local-development",
             "credential_version_id": "local-development",
             "principal_type": "human",

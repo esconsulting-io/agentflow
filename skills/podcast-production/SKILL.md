@@ -30,10 +30,9 @@ Before calling the tool, gather only the context needed for a focused episode.
 - `title`: optional, short, human-readable.
 - `duration_minutes`: 2-10 minutes. Prefer 2-4 minutes unless the user asks for depth.
 - `style_instruction`: optional tone, e.g. executive briefing, customer-friendly recap, analytical explainer.
-- `script_model`: optional supported model id. Leave blank unless the user asks for a specific model.
 - `voice_a_id` / `voice_b_id`: optional xAI voices for each host (see Choosing Voices).
 
-Default script model is `xai/grok-4.3`, but the tool can use any supported tenant-available text model for script generation. Audio generation is always xAI TTS in v1.
+The script is written by `xai/grok-4.3` (tenant model policy may remap it); the tool does not take a script model, so do not offer the user a choice of model. Audio generation is always xAI TTS in v1.
 
 ## Choosing Voices
 
