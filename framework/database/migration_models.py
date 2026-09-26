@@ -628,6 +628,7 @@ class ConversationMaintenanceProgress(Base):
     completed_seq = Column(BigInteger, nullable=False, server_default="-1")
     claim_token = Column(postgresql.UUID(as_uuid=True))
     claimed_through_seq = Column(BigInteger)
+    claim_scope_partition_key = Column(Text)
     review_digest = Column(String(64))
     application_outcome = Column(Text)
     last_outcome = Column(Text)
@@ -639,6 +640,10 @@ class ConversationMaintenanceProgress(Base):
         CheckConstraint("operation IN ('memory', 'wiki')", name="maintenance_operation_check"),
         CheckConstraint("completed_seq >= -1", name="maintenance_completed_seq_check"),
         CheckConstraint("(claim_token IS NULL) = (claimed_through_seq IS NULL)", name="maintenance_claim_pair_check"),
+        CheckConstraint(
+            "claim_token IS NOT NULL OR claim_scope_partition_key IS NULL",
+            name="maintenance_claim_scope_check",
+        ),
         CheckConstraint(
             "claimed_through_seq IS NULL OR claimed_through_seq > completed_seq", name="maintenance_claim_range_check"
         ),

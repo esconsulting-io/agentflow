@@ -45,9 +45,27 @@ MAX_MEMORY_OPERATIONS = 20
 ARCHIVAL_DEDUP_COSINE_THRESHOLD = 0.92
 
 
-def _runtime_partition_kwargs() -> dict[str, str]:
+def _runtime_partition_kwargs() -> dict[str, str | None]:
     partition = current_runtime_scope_partition()
     return {"scope_partition_key": partition} if partition is not None else {}
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryScopePartition:
+    """An explicit Memory partition for work that outlives request context."""
+
+    scope_partition_key: str | None
+
+    def __post_init__(self) -> None:
+        value = self.scope_partition_key
+        if value is not None and (not isinstance(value, str) or not value or value != value.strip()):
+            raise ValueError("scope_partition_key must be a non-empty exact string or null")
+
+
+def _resolved_partition_kwargs(partition: MemoryScopePartition | None) -> dict[str, str | None]:
+    if partition is None:
+        return _runtime_partition_kwargs()
+    return {"scope_partition_key": partition.scope_partition_key}
 
 
 @dataclass(kw_only=True)
@@ -300,6 +318,7 @@ async def list_memories(
     kind: MemoryKind | None = None,
     limit: int | None = None,
     offset: int = 0,
+    partition: MemoryScopePartition | None = None,
 ) -> list[MemoryData]:
     """List active memories visible under a user, agent, or all owned scopes."""
     db_scope, checked_kind = _resolve_list_filters(scope=scope, agent_id=agent_id, kind=kind)
@@ -311,7 +330,7 @@ async def list_memories(
         kind=checked_kind,
         limit=limit,
         offset=offset,
-        **_runtime_partition_kwargs(),
+        **_resolved_partition_kwargs(partition),
     )
 
 
@@ -339,8 +358,9 @@ async def list_core_memories(
     *,
     scope: Scope = "user",
     agent_id: str | None = None,
+    partition: MemoryScopePartition | None = None,
 ) -> list[MemoryData]:
-    return await list_memories(user_id, scope=scope, agent_id=agent_id, kind="core")
+    return await list_memories(user_id, scope=scope, agent_id=agent_id, kind="core", partition=partition)
 
 
 async def select_archival_candidates(
@@ -350,6 +370,7 @@ async def select_archival_candidates(
     scope: Scope = "user",
     agent_id: str | None = None,
     limit: int,
+    partition: MemoryScopePartition | None = None,
 ) -> list[MemoryData]:
     """Return the ``limit`` archival rows in one scope nearest ``query_embedding``.
 
@@ -366,7 +387,7 @@ async def select_archival_candidates(
         query_embedding=query_embedding,
         query_embedding_model=MEMORY_EMBEDDING_MODEL,
         limit=limit,
-        **_runtime_partition_kwargs(),
+        **_resolved_partition_kwargs(partition),
     )
 
 
@@ -408,6 +429,7 @@ async def apply_memory_operations(
     *,
     source_conversation_id: str | None = None,
     maintenance_claim: "MaintenanceClaim | None" = None,
+    partition: MemoryScopePartition | None = None,
 ) -> list[MemoryData]:
     """Validate and atomically apply one bounded sleep-time memory batch."""
     if len(operations) > MAX_MEMORY_OPERATIONS:
@@ -429,9 +451,8 @@ async def apply_memory_operations(
         canonical_ids.append(checked_operation_id)
 
     db = await get_database()
-    existing_rows = (
-        await db.get_memories(user_id, sorted(touched_ids), **_runtime_partition_kwargs()) if touched_ids else []
-    )
+    partition_kwargs = _resolved_partition_kwargs(partition)
+    existing_rows = await db.get_memories(user_id, sorted(touched_ids), **partition_kwargs) if touched_ids else []
     existing_by_id = {memory.id: memory for memory in existing_rows}
 
     # Validate every target against the single bulk-loaded snapshot and collect
@@ -507,7 +528,7 @@ async def apply_memory_operations(
         mutations,
         archival_dedup_threshold=ARCHIVAL_DEDUP_COSINE_THRESHOLD,
         maintenance_claim=maintenance_claim,
-        **_runtime_partition_kwargs(),
+        **partition_kwargs,
     )
     _invalidate_memory_prompt_cache(user_id)
     return operation_results

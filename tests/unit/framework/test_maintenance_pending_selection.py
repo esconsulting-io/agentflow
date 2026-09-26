@@ -101,6 +101,7 @@ async def test_pending_selection_costs_one_statement_regardless_of_how_much_work
         "delay": 30,
         "limit": 100,
         "max_streak": maintenance_progress.MAX_NO_PROGRESS_STREAK,
+        "scoped_maintenance_enabled": False,
     }
     assert len(pending) == pending_count
     assert all(isinstance(item, PendingMaintenance) and item.agent_id is None for item in pending)

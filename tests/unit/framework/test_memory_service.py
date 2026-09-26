@@ -130,6 +130,37 @@ async def test_scoped_runtime_memory_writes_direct_reads_and_agent_deletes_use_c
     assert deleted is False
 
 
+async def test_explicit_unpartitioned_memory_scope_overrides_ambient_partition():
+    mock_db = AsyncMock()
+    mock_db.list_memories = AsyncMock(return_value=[])
+    mock_db.apply_memory_operations = AsyncMock(return_value=[_make_memory(content="legacy")])
+    partition = memory_service.MemoryScopePartition(None)
+
+    with (
+        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "current_runtime_scope_partition", return_value="external:account:athens"),
+        patch.object(memory_service, "invalidate_user_prompt_block_cache"),
+    ):
+        await memory_service.list_memories("u1", partition=partition)
+        await memory_service.apply_memory_operations(
+            "u1",
+            [MemoryOperation(action="add", kind="core", content="legacy")],
+            partition=partition,
+        )
+
+    mock_db.list_memories.assert_awaited_once_with(
+        "u1",
+        scope="user",
+        agent_id=None,
+        kind=None,
+        limit=None,
+        offset=0,
+        scope_partition_key=None,
+    )
+    mock_db.apply_memory_operations.assert_awaited_once()
+    assert mock_db.apply_memory_operations.await_args.kwargs["scope_partition_key"] is None
+
+
 async def test_create_archival_memory_stamps_source_and_stores_valid_until_as_utc():
     mock_db = AsyncMock()
     mock_db.create_memory = AsyncMock(return_value=_make_memory(content="launch", kind="archival"))

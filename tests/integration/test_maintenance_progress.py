@@ -67,7 +67,7 @@ async def _rows(db, identity):
     async with db.async_session_factory() as session:
         result = await session.execute(
             sa.text("""
-            SELECT operation, completed_seq, claim_token, last_outcome
+            SELECT operation, completed_seq, claim_token, claim_scope_partition_key, last_outcome
             FROM conversation_maintenance_progress WHERE conversation_id = :id ORDER BY operation
         """),
             {"id": identity},
@@ -171,6 +171,38 @@ async def test_wrong_owner_conversations_are_never_enrolled(conversation):
     db, identity, _user = conversation
     assert await progress.claim_maintenance(identity, canonical_test_user_id("other-owner"), "memory") is None
     assert await _rows(db, identity) == []
+
+
+async def test_scoped_claim_retains_and_fences_the_exact_partition(conversation, monkeypatch):
+    db, identity, user = conversation
+    downtown = "scope:v1:sha256:" + "a" * 64
+    airport = "scope:v1:sha256:" + "b" * 64
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text("UPDATE conversations SET scope_partition_key = :partition WHERE id = :id"),
+            {"id": identity, "partition": downtown},
+        )
+        await session.commit()
+
+    # The production gate remains fail closed in this preparation PR.
+    assert await progress.claim_maintenance(identity, user, "wiki") is None
+    assert await _rows(db, identity) == []
+
+    monkeypatch.setattr(progress, "scoped_maintenance_enabled", lambda: True)
+    claim = await progress.claim_maintenance(identity, user, "wiki")
+    assert claim is not None
+    assert claim.scope_partition_key == downtown
+    assert (await _rows(db, identity))[0]["claim_scope_partition_key"] == downtown
+
+    claim = await _prepare(db, claim)
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text("UPDATE conversations SET scope_partition_key = :partition WHERE id = :id"),
+            {"id": identity, "partition": airport},
+        )
+        await session.commit()
+
+    assert not await progress.finish_maintenance(claim, completed_seq=claim.through_seq, outcome="wiki_unchanged")
 
 
 async def test_pre_epoch_history_enrolls_at_the_boundary_without_replaying_it(conversation):

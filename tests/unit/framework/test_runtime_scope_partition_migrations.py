@@ -249,6 +249,106 @@ def test_personal_wiki_partition_upgrade_is_idempotent_after_constraint_swap(mon
     assert all(call[0] != "drop_constraint" for call in fake_op.ddl_calls)
 
 
+class _MaintenanceClaimScopeMigrationOp:
+    def __init__(self, *, scoped_claim_exists: bool) -> None:
+        self.scoped_claim_exists = scoped_claim_exists
+        self.ddl_calls: list[str] = []
+
+    def get_bind(self):
+        return self
+
+    def scalar(self, _statement):
+        self.ddl_calls.append("active_claim_check")
+        return self.scoped_claim_exists
+
+    def execute(self, statement) -> None:
+        self.ddl_calls.append(str(statement))
+
+    def add_column(self, *_args, **_kwargs) -> None:
+        self.ddl_calls.append("add_column")
+
+    def drop_constraint(self, *_args, **_kwargs) -> None:
+        self.ddl_calls.append("drop_constraint")
+
+    def drop_column(self, *_args, **_kwargs) -> None:
+        self.ddl_calls.append("drop_column")
+
+    def get_context(self):
+        migration_op = self
+
+        class _Context:
+            @staticmethod
+            def autocommit_block():
+                class _AutocommitBlock:
+                    def __enter__(self):
+                        migration_op.ddl_calls.append("autocommit_enter")
+
+                    def __exit__(self, *_args):
+                        migration_op.ddl_calls.append("autocommit_exit")
+
+                return _AutocommitBlock()
+
+        return _Context()
+
+
+def test_maintenance_claim_scope_upgrade_bounds_lock_time_and_validates_safely(monkeypatch) -> None:
+    migration = reload(import_module("migrations.versions.0244_maintenance_claim_scope_partition"))
+    fake_op = _MaintenanceClaimScopeMigrationOp(scoped_claim_exists=False)
+    monkeypatch.setattr(migration, "op", fake_op)
+
+    migration.upgrade()
+
+    assert migration.revision == "0244_maintenance_claim_scope_partition"
+    assert migration.down_revision == "0243_personal_wiki_scope_partition"
+    sql = "\n".join(fake_op.ddl_calls)
+    assert "SET LOCAL lock_timeout = '5s'" in sql
+    assert "SET LOCAL statement_timeout = '30s'" in sql
+    assert "ADD COLUMN IF NOT EXISTS claim_scope_partition_key TEXT" in sql
+    assert "maintenance_claim_scope_check" in sql
+    assert "NOT VALID" in sql
+    assert "VALIDATE CONSTRAINT maintenance_claim_scope_check" in sql
+    validate_index = next(index for index, call in enumerate(fake_op.ddl_calls) if "VALIDATE CONSTRAINT" in call)
+    assert fake_op.ddl_calls.index("autocommit_enter") < validate_index
+    assert validate_index < fake_op.ddl_calls.index("autocommit_exit")
+    assert "SET lock_timeout = DEFAULT" in fake_op.ddl_calls
+    assert "SET statement_timeout = DEFAULT" in fake_op.ddl_calls
+
+
+def test_maintenance_claim_scope_downgrade_refuses_an_active_scoped_claim(monkeypatch) -> None:
+    migration = reload(import_module("migrations.versions.0244_maintenance_claim_scope_partition"))
+    fake_op = _MaintenanceClaimScopeMigrationOp(scoped_claim_exists=True)
+    monkeypatch.setattr(migration, "op", fake_op)
+
+    with pytest.raises(RuntimeError, match="while a scoped claim is active"):
+        migration.downgrade()
+
+    assert fake_op.ddl_calls == [
+        "SET LOCAL lock_timeout = '5s'",
+        "SET LOCAL statement_timeout = '30s'",
+        "LOCK TABLE conversation_maintenance_progress IN ACCESS EXCLUSIVE MODE",
+        "active_claim_check",
+    ]
+
+
+def test_maintenance_claim_scope_downgrade_allows_no_scoped_claims(monkeypatch) -> None:
+    migration = reload(import_module("migrations.versions.0244_maintenance_claim_scope_partition"))
+    fake_op = _MaintenanceClaimScopeMigrationOp(scoped_claim_exists=False)
+    monkeypatch.setattr(migration, "op", fake_op)
+
+    migration.downgrade()
+
+    assert fake_op.ddl_calls == [
+        "SET LOCAL lock_timeout = '5s'",
+        "SET LOCAL statement_timeout = '30s'",
+        "LOCK TABLE conversation_maintenance_progress IN ACCESS EXCLUSIVE MODE",
+        "active_claim_check",
+        "drop_constraint",
+        "drop_column",
+        "SET LOCAL lock_timeout = DEFAULT",
+        "SET LOCAL statement_timeout = DEFAULT",
+    ]
+
+
 def test_conversation_scope_index_downgrade_duplicate_check_matches_legacy_null_semantics(monkeypatch) -> None:
     migration = reload(import_module("migrations.versions.0192a_conversation_scope_indexes"))
     fake_op = _FakeOp(duplicate_count=0)
