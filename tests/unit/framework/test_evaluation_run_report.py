@@ -113,69 +113,6 @@ def test_report_uses_original_slots_and_latest_rerun_verdicts() -> None:
     assert candidate.scoring_coverage.value == 1
 
 
-def test_report_does_not_score_judge_or_candidate_failures_as_wrong_answers() -> None:
-    run = SimpleNamespace(
-        id="run-1",
-        status="completed",
-        questions=[
-            SimpleNamespace(
-                id="question-1",
-                position=0,
-                candidate_attempts=[
-                    _attempt(
-                        attempt_id="candidate-judge-failed",
-                        question_id="question-1",
-                        number=1,
-                        status="completed",
-                        conversation_id="conversation-1",
-                        judges=[_judge(number=1, status="failed")],
-                    )
-                ],
-            ),
-            SimpleNamespace(
-                id="question-2",
-                position=1,
-                candidate_attempts=[
-                    _attempt(
-                        attempt_id="candidate-not-run",
-                        question_id="question-2",
-                        number=1,
-                        status="not_run",
-                        conversation_id=None,
-                        judges=[_judge(number=1, status="not_run")],
-                    )
-                ],
-            ),
-            SimpleNamespace(
-                id="question-3",
-                position=2,
-                candidate_attempts=[
-                    _attempt(
-                        attempt_id="candidate-unknown",
-                        question_id="question-3",
-                        number=1,
-                        status="unknown",
-                        conversation_id=None,
-                        judges=[_judge(number=1, status="not_run")],
-                    )
-                ],
-            ),
-        ],
-    )
-
-    candidate = build_evaluation_run_report(run, {}).candidates[0]
-
-    assert candidate.eligible_attempts == 1
-    assert candidate.scored_attempts == 0
-    assert candidate.passed_attempts == 0
-    assert candidate.failed_attempts == 0
-    assert candidate.planned_task_success.status == "incomplete"
-    assert candidate.planned_task_success.value is None
-    assert candidate.conditional_accuracy.status == "unavailable"
-    assert candidate.conditional_accuracy.value is None
-    assert candidate.scoring_coverage.value == 0
-
-
 @pytest.mark.parametrize("failure_stage", ["candidate", "judge"])
 def test_failed_rerun_does_not_erase_last_eligible_verdict(failure_stage: str) -> None:
     original = _attempt(
@@ -289,64 +226,6 @@ def test_report_ignores_failed_call_duration_but_counts_its_spend() -> None:
     assert candidate.tokens.unit == "tokens_per_candidate_execution"
     assert candidate.latency.value == pytest.approx(2)
     assert candidate.latency.denominator == 1
-
-
-def test_unknown_candidate_spend_makes_cost_and_tokens_incomplete() -> None:
-    run = SimpleNamespace(
-        id="run-1",
-        status="completed",
-        questions=[
-            SimpleNamespace(
-                id="question-1",
-                position=0,
-                candidate_attempts=[
-                    _attempt(
-                        attempt_id="known-attempt",
-                        question_id="question-1",
-                        number=1,
-                        status="completed",
-                        conversation_id="known-conversation",
-                        judges=[_judge(number=1, status="completed", verdict="pass")],
-                    )
-                ],
-            ),
-            SimpleNamespace(
-                id="question-2",
-                position=1,
-                candidate_attempts=[
-                    _attempt(
-                        attempt_id="unknown-attempt",
-                        question_id="question-2",
-                        number=1,
-                        status="unknown",
-                        conversation_id=None,
-                        judges=[_judge(number=1, status="not_run")],
-                    )
-                ],
-            ),
-        ],
-    )
-
-    candidate = build_evaluation_run_report(
-        run,
-        {
-            "known-conversation": _ExecutionMetricAggregate(
-                total_cost=0.2,
-                total_tokens=100,
-                root_duration_ms=2_000,
-                successful_root_duration_rows=1,
-                execution_duration_ms=2_000,
-                execution_duration_rows=1,
-            )
-        },
-    ).candidates[0]
-
-    assert candidate.conditional_accuracy.value == 1
-    assert candidate.scoring_coverage.value == 0.5
-    assert candidate.cost.status == "incomplete"
-    assert candidate.cost.value is None
-    assert candidate.tokens.status == "incomplete"
-    assert candidate.tokens.value is None
 
 
 def test_total_spend_and_time_include_judges_questions_and_preserved_reruns() -> None:

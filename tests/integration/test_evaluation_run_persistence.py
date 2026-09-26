@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
+from decimal import Decimal
 import os
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+from fastapi import FastAPI, HTTPException
+from httpx import ASGITransport, AsyncClient
+import litellm
 import pytest
 from sqlalchemy import delete, event, text
 
 from app.endpoints import evals as evals_endpoint
+from app.endpoints.execution import _error_info
+from config import settings as config_settings
 from framework.batch import job_store
 from framework.batch.job_store import (
     BatchJobClaimLost,
@@ -18,10 +25,14 @@ from framework.batch.job_store import (
     recover_stale_async_jobs,
     save_results,
 )
-from framework.database.connection import parse_database_url
-from framework.database.migration_models import Conversation, ConversationRun, ExecutionMetric
+from framework.budget import funder_runtime
+from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
+from framework.database.connection import get_database, parse_database_url
+from framework.database.migration_models import Conversation, ConversationPart, ConversationRun, ExecutionMetric
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.llm import litellm_service as llm
 from framework.llm.model_registry import ReasoningConfig
+from framework.observability.usage_context import LLMUsageContext
 from framework.services import evaluation_run_service
 from framework.services.evaluation_run_service import (
     EvaluationCandidateAttemptUpdate,
@@ -32,6 +43,7 @@ from framework.services.evaluation_run_service import (
     EvaluationRunService,
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
 
 pytestmark = [
     pytest.mark.integration,
@@ -290,7 +302,6 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
         completed_run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
         assert completed_run is not None and completed_run.status == "completed"
         assert completed_run.questions[0].candidate_attempts[1].judge_attempts[0].status == "not_run"
-        assert completed_run.questions[1].candidate_attempts[0].error_category == "tenant_budget"
         await save_results(
             ownership,
             [{"index": index, "success": True, "result": None, "error": None} for index in range(4)],
@@ -410,8 +421,6 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
         assert final is not None and final.status == "completed"
         assert len(final.questions[0].candidate_attempts) == 3
         assert len(final.questions[0].candidate_attempts[0].judge_attempts) == 2
-        assert final.questions[0].candidate_attempts[2].status == "failed"
-        assert final.questions[0].candidate_attempts[2].error_category == "provider_rate_limit"
 
         root_call_id = f"root_{uuid4().hex}"
         child_call_id = f"child_{uuid4().hex}"
@@ -531,42 +540,6 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
                 text("UPDATE evaluation_judge_attempts SET status = 'completed' WHERE id = :judge_id"),
                 {"judge_id": judge_rerun_id},
             )
-
-        question_rerun_args = {
-            "run_id": run_id,
-            "owner_user_id": owner_user_id,
-            "question_id": final.questions[0].id,
-            "execution_principal": principal,
-            "idempotency_key": "question-rerun-once",
-        }
-        original_question_attempt_ids = {attempt.id for attempt in final.questions[0].candidate_attempts}
-        await EvaluationRunService.rerun_question(**question_rerun_args)
-        await EvaluationRunService.rerun_question(**question_rerun_args)
-        question_rerun_run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
-        assert question_rerun_run is not None and question_rerun_run.status == "queued"
-        assert question_rerun_run.active_job_id
-        job_ids.add(question_rerun_run.active_job_id)
-        question_rerun_attempts = question_rerun_run.questions[0].candidate_attempts
-        new_question_attempts = [
-            attempt for attempt in question_rerun_attempts if attempt.id not in original_question_attempt_ids
-        ]
-        assert [(attempt.model_id, attempt.attempt_number) for attempt in new_question_attempts] == [
-            ("openai/gpt-5.4-mini", 2),
-            ("openai/gpt-5.4", 3),
-        ]
-        assert all(
-            attempt.status == "pending" and len(attempt.judge_attempts) == 1 for attempt in new_question_attempts
-        )
-        assert next(
-            attempt for attempt in question_rerun_attempts if attempt.id == successful_candidate.id
-        ).candidate_answer == ("The release added evaluation runs.")
-        assert next(attempt for attempt in question_rerun_attempts if attempt.id == rerun_source.id).status == "unknown"
-        async with database.async_session_factory() as session:
-            item_count = await session.scalar(
-                text("SELECT count(*) FROM batch_job_items WHERE job_id = :job_id"),
-                {"job_id": question_rerun_run.active_job_id},
-            )
-        assert item_count == len(new_question_attempts) == 2
 
         cancellation_run_id = await EvaluationRunService.create_run(
             owner_user_id=owner_user_id,
@@ -1207,3 +1180,345 @@ async def test_recovered_run_marks_interrupted_judge_unknown_without_redispatch(
                     {"question_set_id": question_set_id},
                 )
         await database.close()
+
+
+async def test_controlled_failures_stay_distinct_through_api_worker_report_and_reruns(
+    processing_tenant: str,
+    funded_processing_tenant,
+    monkeypatch,
+) -> None:
+    """One small run crosses the API, the durable worker, PostgreSQL, and the report.
+
+    Catches a failure in one question/model slot being collapsed into a generic
+    failure, reported as known zero cost, stopping its siblings, or counted as a
+    wrong answer; and a rerun rewriting earlier attempts instead of appending one.
+    Only the ordinary chat call is scripted. Its terminal state is persisted with
+    the production ``_error_info`` shape, and both budget failures come from the
+    real funder admission call: a zero cap, then an absent budget authority.
+    """
+    budget_context, fence, authority = funded_processing_tenant
+    database = await get_database()
+    async with database.async_session_factory() as session:
+        change = await prepare_funder_policy_change_in_session(
+            session, previous=fence, cap_usd=Decimal("0"), actor="qa", reason="deny evaluation dispatch"
+        )
+        await session.commit()
+    await deliver_funder_policy_change(database.async_session_factory, authority, change_id=change)
+    monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    monkeypatch.setattr(config_settings, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    principal = authenticated_principal_fixture(
+        user_id=canonical_test_user_id(f"eval-isolation-{uuid4().hex}"),
+        tenant_name=processing_tenant,
+        runtime_budget_context=budget_context,
+    )
+    monkeypatch.setattr(evals_endpoint, "get_execution_principal", AsyncMock(return_value=principal))
+    monkeypatch.setattr(evals_endpoint, "_validate_run_agent", AsyncMock())
+    monkeypatch.setattr(
+        evals_endpoint, "_evaluation_judge_config", AsyncMock(return_value=("judge-agent", "openai/gpt-5.4-mini"))
+    )
+    app = FastAPI()
+    app.include_router(evals_endpoint.router, prefix="/api/v1")
+    app.dependency_overrides[evals_endpoint.get_current_principal] = lambda: principal
+
+    outcomes: dict[str, tuple] = {}
+    budget_admission = asyncio.Lock()
+
+    async def budget_denial(*, authority_available: bool) -> Exception:
+        async with budget_admission:
+            if not authority_available:
+                monkeypatch.setattr(funder_runtime, "_authority", None)
+            try:
+                await llm.arm_provider_dispatch_accounting(
+                    tenant_id=processing_tenant,
+                    model="openai/gpt-5.4-mini",
+                    usage_event_key=uuid4().hex,
+                    budget_reservations=None,
+                    price_snapshot=_price_snapshot(),
+                    request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": 100},
+                    context=LLMUsageContext(budget_context=budget_context),
+                )
+            except (llm.BudgetLimitReached, llm.BudgetEnforcementUnavailable) as exc:
+                return exc
+            finally:
+                monkeypatch.setattr(funder_runtime, "_authority", authority)
+        raise AssertionError("budget admission unexpectedly allowed the dispatch")
+
+    async def scripted_chat(*, request, current_user, experiment_id, **_kwargs):
+        kind, value, cost = outcomes[experiment_id]
+        if kind == "raise":
+            raise value
+        if kind == "budget_limit":
+            value = await budget_denial(authority_available=True)
+        elif kind == "budget_unavailable":
+            value = await budget_denial(authority_available=False)
+        conversation_id = f"conv_{uuid4().hex[:12]}"
+        root_call_id = f"call_{uuid4().hex[:12]}"
+        answered = kind == "answer"
+        async with database.async_session_factory() as session, session.begin():
+            session.add(
+                Conversation(
+                    id=conversation_id,
+                    owner_user_id=current_user.user_id,
+                    title="Evaluation",
+                    extra_metadata={},
+                    origin_type="experiment",
+                    origin_id=experiment_id,
+                )
+            )
+            await session.flush()
+            session.add_all(
+                [
+                    ConversationPart(id=request.message_id, conversation_id=conversation_id, part_type="user", seq=1),
+                    ConversationRun(
+                        id=f"run_{uuid4().hex}",
+                        conversation_id=conversation_id,
+                        message_id=request.message_id,
+                        root_call_id=root_call_id,
+                        user_id=current_user.user_id,
+                        status="completed" if answered else "failed",
+                        error_info=None if answered else _error_info(value, root_call_id),
+                    ),
+                    ExecutionMetric(
+                        id=f"metric_{uuid4().hex}",
+                        call_id=root_call_id,
+                        conversation_id=conversation_id,
+                        execution_type="agent",
+                        total_cost=cost,
+                        total_tokens=100,
+                        duration_ms=1_000,
+                        success=answered,
+                    ),
+                ]
+            )
+            if answered:
+                session.add(
+                    ConversationPart(
+                        id=f"part_{uuid4().hex}",
+                        conversation_id=conversation_id,
+                        part_type="agent_text",
+                        seq=2,
+                        content=value,
+                        call_id=root_call_id,
+                        root_call_id=root_call_id,
+                    )
+                )
+        return {"conversation_id": conversation_id, "message_id": request.message_id, "in_progress": True}
+
+    monkeypatch.setattr(evals_endpoint, "_chat_with_agent_impl", scripted_chat)
+    pass_verdict = '{"verdict":"pass","reason":"Matches the expected answer."}'
+    fail_verdict = '{"verdict":"fail","reason":"Contradicts the expected answer."}'
+
+    async def run_queued_job(run: dict) -> dict:
+        async with database.async_session_factory() as session:
+            job = (
+                await session.execute(
+                    text(
+                        "SELECT batch_jobs.id, metadata, created_by_user_id FROM batch_jobs "
+                        "JOIN evaluation_runs ON evaluation_runs.active_job_id = batch_jobs.id "
+                        "WHERE evaluation_runs.id = :run_id"
+                    ),
+                    {"run_id": run["id"]},
+                )
+            ).one()
+        await evals_endpoint.process_evaluation_run_job(
+            job_id=job.id,
+            request_payload=job.metadata["config"],
+            budget_context=job.metadata["budget_context"],
+            tenant_id=processing_tenant,
+            user_id=job.created_by_user_id,
+        )
+        response = await client.get(f"/api/v1/evals/runs/{run['id']}")
+        assert response.status_code == 200
+        return response.json()
+
+    def slots(run: dict) -> dict[tuple[int, int, int], dict]:
+        return {
+            (question["position"], attempt["candidate_position"], attempt["attempt_number"]): attempt
+            for question in run["questions"]
+            for attempt in question["candidate_attempts"]
+        }
+
+    def outcome(attempt: dict) -> tuple:
+        judges = [(judge["status"], judge["error_category"]) for judge in attempt["judge_attempts"]]
+        return attempt["status"], attempt["error_category"], attempt["conversation_id"] is not None, judges
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        question_set = await client.post(
+            "/api/v1/evals/question-sets",
+            json={
+                "name": "Failure isolation",
+                "questions": [
+                    {"question": "What changed?", "expected_answer": "The release changed."},
+                    {"question": "What is next?", "expected_answer": "Review the new flow."},
+                ],
+            },
+        )
+        assert question_set.status_code == 201, question_set.text
+        created = await client.post(
+            "/api/v1/evals/runs",
+            headers={"Idempotency-Key": "failure-isolation"},
+            json={
+                "question_set_ids": [question_set.json()["id"]],
+                "agent_id": "agent-a",
+                "candidates": [
+                    {"model_id": model_id, "reasoning": {"mode": "omitted"}}
+                    for model_id in (
+                        "openai/gpt-5.4-mini",
+                        "anthropic/claude-sonnet-4-6",
+                        "openai/gpt-5.4-nano",
+                        "xai/grok-4",
+                    )
+                ],
+            },
+        )
+        assert created.status_code == 202, created.text
+        run = created.json()
+        planned = slots(run)
+        scripts = {
+            (0, 0): ("answer", "The release changed.", 0.10),
+            (0, 1): ("raise", HTTPException(status_code=404, detail="Agent with ID 'agent-a' not found"), 0),
+            (0, 2): ("budget_limit", None, 0.0),
+            (0, 3): ("answer", "The release changed.", 0.30),
+            (1, 0): ("answer", "Nothing is next.", 0.20),
+            (1, 1): (
+                "failed",
+                litellm.ServiceUnavailableError(
+                    message="overloaded", llm_provider="anthropic", model="anthropic/claude-sonnet-4-6"
+                ),
+                0.0,
+            ),
+            (1, 2): ("budget_unavailable", None, 0.0),
+            (1, 3): ("raise", ConnectionResetError("connection reset after request handoff"), 0),
+        }
+        judge_scripts = {
+            (0, 0): ("answer", pass_verdict, 0.01),
+            (0, 3): ("answer", "The candidate looks right to me.", 0.03),
+            (1, 0): ("answer", fail_verdict, 0.02),
+        }
+        for (question, position), script in scripts.items():
+            attempt = planned[(question, position, 1)]
+            outcomes[attempt["id"]] = script
+            if (question, position) in judge_scripts:
+                outcomes[attempt["judge_attempts"][0]["id"]] = judge_scripts[(question, position)]
+
+        run = await run_queued_job(run)
+
+        assert run["status"] == "completed"
+        first_pass = slots(run)
+        assert {slot: outcome(attempt) for slot, attempt in first_pass.items()} == {
+            (0, 0, 1): ("completed", None, True, [("completed", None)]),
+            (0, 1, 1): ("failed", "not_found", False, [("not_run", None)]),
+            (0, 2, 1): ("failed", "tenant_budget", True, [("not_run", None)]),
+            (0, 3, 1): ("completed", None, True, [("failed", "invalid_judge_verdict")]),
+            (1, 0, 1): ("completed", None, True, [("completed", None)]),
+            (1, 1, 1): ("unknown", "provider_unavailable", True, [("not_run", None)]),
+            (1, 2, 1): ("unknown", "budget_unavailable", True, [("not_run", None)]),
+            (1, 3, 1): ("unknown", "network", False, [("not_run", None)]),
+        }
+        assert "Agent with ID 'agent-a' not found" in first_pass[(0, 1, 1)]["error"]
+        assert "The monthly AI budget has been reached" in first_pass[(0, 2, 1)]["error"]
+        assert "overloaded" in first_pass[(1, 1, 1)]["error"]
+        assert first_pass[(0, 3, 1)]["candidate_answer"] == "The release changed."
+
+        report = (await client.get(f"/api/v1/evals/runs/{run['id']}/report")).json()
+        quality = {
+            candidate["candidate_position"]: (
+                candidate["scored_attempts"],
+                candidate["planned_task_success"]["status"],
+                candidate["conditional_accuracy"]["value"],
+                candidate["scoring_coverage"]["value"],
+                candidate["cost"]["status"],
+                candidate["cost"]["value"],
+            )
+            for candidate in report["candidates"]
+        }
+        assert quality == {
+            0: (2, "available", 0.5, 1.0, "available", pytest.approx(0.15)),
+            1: (0, "incomplete", None, 0.0, "incomplete", None),
+            2: (0, "incomplete", None, 0.0, "incomplete", None),
+            3: (0, "incomplete", None, 0.0, "incomplete", None),
+        }
+        assert [
+            (question["total_cost"]["status"], question["total_cost"]["value"]) for question in report["questions"]
+        ] == [
+            ("available", pytest.approx(0.44)),
+            ("incomplete", None),
+        ]
+        assert (report["total_cost"]["status"], report["total_cost"]["value"]) == ("incomplete", None)
+
+        candidate_source = first_pass[(0, 1, 1)]
+        for _ in range(2):
+            rerun = await client.post(
+                f"/api/v1/evals/runs/{run['id']}/candidate-attempts/{candidate_source['id']}/rerun",
+                headers={"Idempotency-Key": "rerun-rejected-candidate"},
+            )
+            assert rerun.status_code == 202, rerun.text
+        candidate_rerun = slots(rerun.json())[(0, 1, 2)]
+        outcomes[candidate_rerun["id"]] = ("answer", "The release changed.", 0.05)
+        outcomes[candidate_rerun["judge_attempts"][0]["id"]] = ("answer", pass_verdict, 0.01)
+        run = await run_queued_job(rerun.json())
+
+        judge_source = first_pass[(0, 3, 1)]["judge_attempts"][0]
+        rerun = await client.post(
+            f"/api/v1/evals/runs/{run['id']}/judge-attempts/{judge_source['id']}/rerun",
+            headers={"Idempotency-Key": "rerun-malformed-judge"},
+        )
+        assert rerun.status_code == 202, rerun.text
+        judge_rerun = next(
+            judge for judge in slots(rerun.json())[(0, 3, 1)]["judge_attempts"] if judge["attempt_number"] == 2
+        )
+        outcomes[judge_rerun["id"]] = ("answer", fail_verdict, 0.03)
+        run = await run_queued_job(rerun.json())
+
+        question_rerun = await client.post(
+            f"/api/v1/evals/runs/{run['id']}/questions/{run['questions'][1]['id']}/rerun",
+            headers={"Idempotency-Key": "rerun-second-question"},
+        )
+        assert question_rerun.status_code == 202, question_rerun.text
+        question_scripts = {
+            0: (
+                "failed",
+                litellm.ServiceUnavailableError(
+                    message="overloaded", llm_provider="openai", model="openai/gpt-5.4-mini"
+                ),
+                0,
+            ),
+            1: ("answer", "Review the new flow.", 0.20),
+            2: ("answer", "Review the new flow.", 0.20),
+            3: ("answer", "Review the new flow.", 0.20),
+        }
+        question_judges = {1: pass_verdict, 2: "not a verdict", 3: pass_verdict}
+        for position, script in question_scripts.items():
+            attempt = slots(question_rerun.json())[(1, position, 2)]
+            outcomes[attempt["id"]] = script
+            if position in question_judges:
+                outcomes[attempt["judge_attempts"][0]["id"]] = ("answer", question_judges[position], 0.01)
+        run = await run_queued_job(question_rerun.json())
+
+        final = slots(run)
+        assert sorted(final) == sorted([*first_pass, (0, 1, 2), (1, 0, 2), (1, 1, 2), (1, 2, 2), (1, 3, 2)])
+        for slot, original in first_pass.items():
+            preserved = final[slot]
+            assert (preserved["status"], preserved["error"], preserved["error_category"]) == (
+                original["status"],
+                original["error"],
+                original["error_category"],
+            )
+            assert preserved["conversation_id"] == original["conversation_id"]
+            assert preserved["judge_attempts"][0] == original["judge_attempts"][0]
+        assert [
+            (judge["attempt_number"], judge["status"], judge["verdict"]["verdict"] if judge["verdict"] else None)
+            for judge in final[(0, 3, 1)]["judge_attempts"]
+        ] == [(1, "failed", None), (2, "completed", "fail")]
+        assert outcome(final[(1, 0, 2)]) == ("unknown", "provider_unavailable", True, [("not_run", None)])
+        assert outcome(final[(1, 2, 2)]) == ("completed", None, True, [("failed", "invalid_judge_verdict")])
+
+        report = (await client.get(f"/api/v1/evals/runs/{run['id']}/report")).json()
+        assert {
+            candidate["candidate_position"]: (
+                candidate["scored_attempts"],
+                candidate["conditional_accuracy"]["value"],
+                candidate["scoring_coverage"]["value"],
+            )
+            for candidate in report["candidates"]
+        } == {0: (2, 0.5, 1.0), 1: (2, 1.0, 1.0), 2: (0, None, 0.0), 3: (2, 0.5, 1.0)}
