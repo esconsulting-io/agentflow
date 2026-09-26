@@ -48,7 +48,7 @@ from framework.batch.job_store import (
     save_results,
 )
 from framework.budget.context import BudgetContext
-from framework.context.tool_context import clear_context
+from framework.context.tool_context import EVALUATION_SERVICE_IDENTITY, clear_context
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.database.migration_models import EvaluationQuestionSet
 from framework.evals.builtin_environments import register_builtin_eval_environments
@@ -1470,6 +1470,7 @@ async def list_evaluation_conversations(
         ConversationService.list_conversations(
             user_id=current_user.user_id,
             viewer_user_id=current_user.user_id,
+            owner_user_id=EVALUATION_SERVICE_IDENTITY.user_id,
             origin_type=EXPERIMENT_ORIGIN_TYPE,
             limit=limit,
             offset=offset,
@@ -1477,6 +1478,7 @@ async def list_evaluation_conversations(
         ConversationService.count_conversations(
             user_id=current_user.user_id,
             viewer_user_id=current_user.user_id,
+            owner_user_id=EVALUATION_SERVICE_IDENTITY.user_id,
             origin_type=EXPERIMENT_ORIGIN_TYPE,
         ),
     )

@@ -66,6 +66,8 @@ from app.endpoints.shared import (
     ERROR_CODE_TURN_IN_FLIGHT,
     BaseAgentRequest,
     ChatResponseVariant,
+    ConversationAccessPolicy,
+    ConversationAccessShare,
     _agent_text_response_payload,
     _existing_chat_response_payload,
     _existing_chat_stream_event,
@@ -96,6 +98,7 @@ from framework.agents.conversation_memory import (
 from framework.budget import BudgetContext
 from framework.cancellation import cancel_call, deregister_call, is_call_active, register_call
 from framework.context.tool_context import (
+    EVALUATION_SERVICE_IDENTITY,
     ensure_request_cache,
     get_auth_principal,
     get_tenant_id,
@@ -745,6 +748,7 @@ async def _sync_existing_origin_conversation(
 async def _resolve_origin_conversation_before_sync(
     *,
     current_user: AuthenticatedPrincipal,
+    owner_user_id: str,
     agent_id: str,
     title: str,
     metadata: dict[str, Any] | None,
@@ -760,7 +764,7 @@ async def _resolve_origin_conversation_before_sync(
     if origin_type == AGENT_LAB_ORIGIN_TYPE:
         raise HTTPException(status_code=400, detail="Agent Lab conversations must be created through Agent Lab")
     existing = await ConversationService.find_conversation_by_origin(
-        owner_user_id=current_user.user_id,
+        owner_user_id=owner_user_id,
         origin_type=origin_type,
         origin_id=origin_id,
     )
@@ -776,7 +780,7 @@ async def _resolve_origin_conversation_before_sync(
     if before_origin_create is not None:
         await before_origin_create()
     conversation, was_created = await ConversationService.get_or_create_conversation_by_origin(
-        owner_user_id=current_user.user_id,
+        owner_user_id=owner_user_id,
         origin_type=origin_type,
         origin_id=origin_id,
         title=title,
@@ -1967,6 +1971,7 @@ async def _resolve_chat_conversation(
     *,
     requested_conversation_id: str | None,
     current_user: Any,
+    owner_user_id: str,
     agent: Any,
     agent_db_id: Any,
     request: BaseAgentRequest,
@@ -1992,6 +1997,7 @@ async def _resolve_chat_conversation(
     if requested_conversation_id is None and origin_id is not None:
         resolve_result = await _resolve_origin_conversation_before_sync(
             current_user=current_user,
+            owner_user_id=owner_user_id,
             agent_id=agent_db_id,
             title=request.title or "New Conversation",
             metadata=conv_metadata,
@@ -2026,6 +2032,29 @@ async def _resolve_chat_conversation(
         allow_root_agent_switch=allow_root_agent_switch,
     )
     return resolve_result, False
+
+
+def _conversation_owner_for_turn(
+    request: BaseAgentRequest,
+    *,
+    current_user: AuthenticatedPrincipal,
+    experiment_id: str | None,
+) -> str:
+    """Return who owns a conversation this turn creates.
+
+    Experiment (evaluation) conversations belong to the evaluation service. The principal running the turn — the run
+    owner, or an eval environment's persona — gets the same viewer share as every human reviewer, which its tools'
+    conversation access checks need.
+    """
+    if experiment_id is None:
+        return current_user.user_id
+    policy = request.conversation_access or ConversationAccessPolicy()
+    request.conversation_access = policy.model_copy(
+        update={
+            "shares": [*policy.shares, ConversationAccessShare(user_id=current_user.user_id, access_level="viewer")]
+        }
+    )
+    return EVALUATION_SERVICE_IDENTITY.user_id
 
 
 def _require_experiment_conversation_origin(
@@ -2752,6 +2781,11 @@ async def _chat_with_agent_impl(
         # resolution and prompt-context assembly, so it runs in parallel and
         # is awaited before the agent stream can be consumed.
 
+        conversation_owner_user_id = _conversation_owner_for_turn(
+            request,
+            current_user=current_user,
+            experiment_id=experiment_id,
+        )
         (
             conv_metadata,
             origin_type,
@@ -2795,6 +2829,7 @@ async def _chat_with_agent_impl(
         resolve_result, origin_sync_pending = await _resolve_chat_conversation(
             requested_conversation_id=requested_conversation_id,
             current_user=current_user,
+            owner_user_id=conversation_owner_user_id,
             agent=agent,
             agent_db_id=agent_db_id,
             request=request,

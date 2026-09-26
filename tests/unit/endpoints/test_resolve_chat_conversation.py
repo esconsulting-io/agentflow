@@ -21,6 +21,7 @@ def _kwargs(**overrides):
     base = {
         "requested_conversation_id": None,
         "current_user": SimpleNamespace(user_id="user_1", tenant_name="acme"),
+        "owner_user_id": "user_1",
         "agent": SimpleNamespace(name="MainAgent"),
         "agent_db_id": "agent_1",
         "request": SimpleNamespace(title="New Conversation"),

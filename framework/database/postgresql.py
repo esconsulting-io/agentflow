@@ -27,6 +27,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.specs import normalize_artifact_state
+from framework.context.tool_context import EVALUATION_SERVICE_IDENTITY
 from framework.database._agent_catalog_mixin import _AgentCatalogMixin
 from framework.database._catalog_mixin import _ContentCatalogMixin
 from framework.database._conversation_parts_mixin import _ConversationPartsMixin
@@ -399,9 +400,18 @@ class PostgreSQLDatabase(
         unread: bool | None = None,
         viewer_user_id: str | None = None,
         scope_partition_key: str | None = None,
+        conversation_id: str | None = None,
     ) -> list[Any]:
-        """Shared filters for list/count conversation queries."""
+        """Shared filters for list/count conversation queries.
+
+        Evaluation conversations stay out of every list unless the query names them: by the evaluation owner (the
+        evals route) or by exact conversation id (the running turn searching its own conversation).
+        """
         filters: list[Any] = [Conversation.is_active]
+        if conversation_id is not None:
+            filters.append(Conversation.id == conversation_id)
+        elif owner_user_id != EVALUATION_SERVICE_IDENTITY.user_id:
+            filters.append(Conversation.owner_user_id.is_distinct_from(EVALUATION_SERVICE_IDENTITY.user_id))
         if scope_partition_key is not None:
             filters.append(Conversation.scope_partition_key == scope_partition_key)
         included_origin_types = validate_conversation_origin_type_filter(origin_type)

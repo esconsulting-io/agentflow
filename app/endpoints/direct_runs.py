@@ -792,6 +792,7 @@ async def run_sub_agent_directly(
         if requested_conversation_id is None and origin_id is not None:
             resolve_result = await _resolve_origin_conversation_before_sync(
                 current_user=current_user,
+                owner_user_id=current_user.user_id,
                 agent_id=sub_agent_db_id,
                 title="New Conversation",
                 metadata=conv_metadata,
