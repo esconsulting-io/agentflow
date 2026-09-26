@@ -244,17 +244,6 @@ def test_chat_estimate_rejects_missing_or_invalid_token_counts(input_tokens):
         estimate_chat_reservation(_price_snapshot(), input_tokens=input_tokens, request_params={"max_tokens": 100})
 
 
-def test_cache_write_prices_do_not_inflate_estimate_but_remain_captured_for_settlement():
-    from framework.billing.request_price_ceiling import estimate_chat_reservation
-
-    snapshot = _price_snapshot()
-    cache_rate = replace(snapshot.rates[0], meter="cache_write_input_tokens", unit_price=Decimal("100"))
-    snapshot = replace(snapshot, rates=(*snapshot.rates, cache_rate))
-    estimate = estimate_chat_reservation(snapshot, input_tokens=1000, request_params={"max_tokens": 100})
-    assert estimate.ceiling_usd == Decimal("0.00045")
-    assert estimate.rates == snapshot.rates
-
-
 @pytest.mark.parametrize("inputs,count", [("hello", 1), (["hello", "world"], 2), ([1, 2, 3], 1), ([[1, 2], [3]], 2)])
 def test_embedding_bound_covers_each_input_at_model_context_capacity(inputs, count):
     from framework.billing.request_price_ceiling import price_request_reservation

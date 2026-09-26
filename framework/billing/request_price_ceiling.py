@@ -169,8 +169,7 @@ def estimate_chat_reservation(
         tier = rate.dimensions.get("long_context_tier")
         if tier is not None and tier != selected_tier:
             continue
-        # Prefer an explicit tier over its unqualified base price. Cache prices
-        # stay captured for settlement but do not inflate the input estimate.
+        # Prefer an explicit tier over its unqualified base price.
         candidate = (len(rate.dimensions), rate.unit_price / rate.unit_size)
         existing = rates.get(rate.meter)
         if (
@@ -183,7 +182,14 @@ def estimate_chat_reservation(
         rates[rate.meter] = max(existing, candidate) if existing is not None else candidate
     if "input_tokens" not in rates or "output_tokens" not in rates:
         raise AuthorityUnavailable("Admission requires captured input and output prices")
-    ceiling = (input_tokens * rates["input_tokens"][1] + output_tokens * rates["output_tokens"][1]).quantize(
+    # Every input token may be billed as a cache write (a 1h Anthropic write is
+    # 2x input), so bound input at the priciest input-side meter captured.
+    input_price = max(
+        price
+        for meter, (_, price) in rates.items()
+        if meter in {"input_tokens", "cached_input_tokens", "cache_write_input_tokens"}
+    )
+    ceiling = (input_tokens * input_price + output_tokens * rates["output_tokens"][1]).quantize(
         Decimal("0.00000001"), rounding=ROUND_CEILING
     )
     usd_units(ceiling)

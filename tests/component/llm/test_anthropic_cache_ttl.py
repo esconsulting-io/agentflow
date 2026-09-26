@@ -134,19 +134,19 @@ def test_cache_write_quantities_without_a_breakdown_use_the_requested_ttl(model,
     ) == {requested_ttl: 1024}
 
 
-def test_mixed_ttl_request_attributes_an_unsplit_aggregate_to_the_pricier_ttl():
-    """A 1h write costs 2x input against a 5m write's 1.25x, so 1h cannot under-bill."""
+def test_mixed_ttl_request_without_a_provider_split_has_no_exact_cache_write_price():
+    """B1: guessing the pricier TTL recorded an overcharge as an exact rate-card charge; it must stay unknown."""
     ttls = AnthropicCacheTtls(static="1h", history="5m")
 
-    assert ttls.most_expensive == "1h"
-    assert _cache_write_quantities_for_pricing(
-        "anthropic/claude-sonnet-4-5-20250929",
-        cache_write_tokens=1024,
-        cache_write_5m_tokens=0,
-        cache_write_1h_tokens=0,
-        ttl_breakdown_present=False,
-        requested_ttl=ttls.most_expensive,
-    ) == {"1h": 1024}
+    with pytest.raises(ValueError, match="without a per-TTL split"):
+        _cache_write_quantities_for_pricing(
+            "anthropic/claude-sonnet-4-5-20250929",
+            cache_write_tokens=1024,
+            cache_write_5m_tokens=0,
+            cache_write_1h_tokens=0,
+            ttl_breakdown_present=False,
+            requested_ttl=ttls.unsplit_write_ttl,
+        )
 
 
 def test_cache_write_quantities_allow_zero_anthropic_writes_without_breakdown():
