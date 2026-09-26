@@ -4,6 +4,7 @@
 - [Recommended next work](Evals-Next-Work-Plan.md) — a staged, testable route from the current MVP to a dependable evaluation workflow, with unresolved product decisions called out.
 - [Cumulative PR execution plan](Evals-Rebuild-Execution-Stack.md) — accepted architecture vocabulary, earlier acceptance records, known risks, and the first run-matrix contract.
 - [Rebuild baseline](Evals-Rebuild-01-Baseline.md) — the first database-backed turn and its verification record.
+- [Budget accounting under load](Budget-Accounting-Load-Verification.md) — the admission-to-report money path, a three-tenant-type matrix, load/crash/rate-limit results on this branch and on main, and the findings they produced.
 
 The original September 2026 requirements and Phase 0 plan are preserved on the checkpoint commit [d18705a8d](https://github.com/esconsulting-io/agentflow/tree/d18705a8d7edb20e276c9dc9b6118cac3d64c727): [PRD](https://github.com/esconsulting-io/agentflow/blob/d18705a8d7edb20e276c9dc9b6118cac3d64c727/docs/plans/AgentFlow-Evals-PRD.md), [Phase 0 plan](https://github.com/esconsulting-io/agentflow/blob/d18705a8d7edb20e276c9dc9b6118cac3d64c727/docs/plans/Evals-Phase-0-Plan.md), and [original index](https://github.com/esconsulting-io/agentflow/blob/d18705a8d7edb20e276c9dc9b6118cac3d64c727/docs/plans/README.md). The current-state audit explains which proposals were intentionally changed, which remain future work, and which are not yet proven.
 
