@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from framework.budget.funder_authority import AuthorityUnavailable, FunderRedisAuthority
-from framework.budget.funder_delivery import deliver_funder_events, recover_funder_reservations
+from framework.budget.funder_delivery import deliver_funder_events, expire_unknown_holds, recover_funder_reservations
 from framework.budget.funder_enrollment import reconcile_missing_tenant_budget, resolve_tenant_budget_context
 from framework.budget.funder_enrollment_requests import reconcile_requested_funders
 from framework.budget.funder_policy_changes import deliver_due_policy_changes
@@ -16,6 +16,7 @@ from framework.budget.funder_reconciliation import reconcile_due_funders
 from framework.budget.funder_rollover import roll_over_due_funders
 from framework.budget.initialization_status import inspect_budget_initialization
 from framework.budget.policy_initialization import BudgetPolicyInitializationConflict
+from framework.budget.unknown_holds import settle_unknown_from_openrouter
 from framework.database.connection import get_async_session
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
@@ -28,9 +29,20 @@ _authority: ContextVar[FunderRedisAuthority] = ContextVar("funder_recovery_autho
 
 
 async def _recover(tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
+    from config import settings as config
+
     count = await recover_funder_reservations(get_async_session, tenant_id=tenant_id)
+    resolved = await settle_unknown_from_openrouter(get_async_session, _authority.get().redis, tenant_id=tenant_id)
+    expired = await expire_unknown_holds(
+        get_async_session, tenant_id=tenant_id, hold_seconds=config.AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS * 3600
+    )
     policies = await deliver_due_policy_changes(get_async_session, _authority.get())
-    return {"unknown_retained": count, "policy_changes": policies}
+    return {
+        "unknown_retained": count,
+        "unknown_settled_from_provider": resolved,
+        "unknown_holds_expired": expired,
+        "policy_changes": policies,
+    }
 
 
 async def _deliver(tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
@@ -31,6 +31,12 @@ class ProviderDispatchAttempt:
     usage_event_key: str
     price_snapshot: AttemptPriceSnapshot | None = None
     funding: AttemptFundingEvidence | None = None
+    # Learned only after dispatch; kept with an unknown outcome so reconciliation
+    # can ask the provider for this generation's exact charge.
+    provider_generation_id: str | None = field(default=None, compare=False)
+
+    def observe_provider_generation(self, generation_id: str) -> None:
+        object.__setattr__(self, "provider_generation_id", require_non_empty_str(generation_id, "generation_id"))
 
 
 def _decode_payload(
@@ -227,6 +233,9 @@ async def prepare_provider_dispatch_finalization_in_session(
 
 async def record_provider_dispatch_unknown(attempt: ProviderDispatchAttempt, *, reason: str) -> None:
     """Keep uncertain exposure durable, without manufacturing a usage charge."""
+    payload = {"reason": reason}
+    if attempt.provider_generation_id is not None:
+        payload["provider_generation_id"] = attempt.provider_generation_id
     async with tenant_context(attempt.tenant_id):
         database = await get_database()
         async with database.async_session_factory() as session:
@@ -236,7 +245,7 @@ async def record_provider_dispatch_unknown(attempt: ProviderDispatchAttempt, *, 
                 tenant_id=attempt.tenant_id,
                 usage_event_key=attempt.usage_event_key,
                 phase="unknown",
-                payload={"reason": reason},
+                payload=payload,
             )
             await session.commit()
 

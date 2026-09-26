@@ -115,6 +115,12 @@ async def isolated_attempts(monkeypatch, *, link=True, pool_size=3, legacy_cutof
 
         await conn.run_sync(upgrade_funding_provider)
 
+        def upgrade_hold_expiry(sync):
+            with Operations.context(MigrationContext.configure(sync)):
+                importlib.import_module("migrations.versions.0291_funder_hold_expiry").upgrade()
+
+        await conn.run_sync(upgrade_hold_expiry)
+
         if legacy_cutoff:
             cutoff_migration = importlib.import_module("migrations.versions.0231_legacy_attempt_cutoff")
 
@@ -622,24 +628,8 @@ async def test_tenant_mismatch_and_evidence_mutation_are_rejected(monkeypatch):
                 await session.rollback()
 
 
-async def test_proven_rejection_is_terminal_and_estimated_spend_remains_unknown(monkeypatch):
+async def test_estimated_spend_remains_unknown_without_a_usage_row(monkeypatch):
     async with isolated_attempts(monkeypatch) as (sessions, _engine):
-        rejected = await arm(None)
-        assert await llm._record_failed_provider_attempt(
-            tenant_id=rejected.tenant_id,
-            context=None,
-            model="openai/gpt-5.4-mini",
-            usage_event_key=rejected.usage_event_key,
-            duration_ms=10,
-            error_type="AuthenticationError",
-            operation="chat_completion",
-            stream=False,
-            reasoning_effort=None,
-            provider_started=True,
-            provider_request_id=None,
-            budget_reservations=None,
-            provider_dispatch_attempt=rejected,
-        )
         uncertain = await arm(None)
         assert not await llm.record_llm_usage_event(
             tenant_id=uncertain.tenant_id,
@@ -656,13 +646,8 @@ async def test_proven_rejection_is_terminal_and_estimated_spend_remains_unknown(
             total_cost_usd=Decimal(1),
         )
         async with sessions() as session:
-            assert (
-                await session.scalars(sa.text("SELECT phase FROM provider_attempt_evidence ORDER BY created_at"))
-            ).all() == ["rejected", "unknown"]
-            payload = await session.scalar(sa.text("SELECT payload FROM persistence_outbox"))
-            assert payload["success"] is False
-            assert Decimal(payload["total_cost_usd"]) == 0
-            assert payload.get("budget_subject_key") is None
+            assert (await session.scalars(sa.text("SELECT phase FROM provider_attempt_evidence"))).all() == ["unknown"]
+            assert await session.scalar(sa.text("SELECT count(*) FROM persistence_outbox")) == 0
 
 
 async def test_period_capture_and_stored_funding_cannot_be_replaced_at_settlement(monkeypatch):

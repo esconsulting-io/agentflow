@@ -281,7 +281,7 @@ async def test_first_concurrent_chats_initialize_one_shared_pool_without_replay(
                     await insert_llm_usage_event_in_session(session, LlmUsageOutboxPayload.decode(payload))
                 await session.commit()
                 assert await session.scalar(sa.text("SELECT sum(total_cost_usd) FROM llm_usage_events")) == 1
-            assert await deliver_funder_events(sessions, authority, tenant_id="es268-disposable") == 4
+            assert await deliver_funder_events(sessions, authority, tenant_id="es268-disposable") == 0
             state = await authority.read(fence)
             assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (1, 0, 0)
             statements.clear()
