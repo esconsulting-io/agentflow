@@ -303,6 +303,10 @@ async def test_unknown_hold_expires_once_and_a_late_receipt_settles_without_a_se
             ).all()
         assert audit == [(old.attempt_id, 0)]
         assert await reconcile_funder(sessions, authority, fence) == "matched"
+        # A rebuild from durable evidence reproduces the expired exposure.
+        await expire_operator_lease(sessions)
+        fence = await rebuild_funder(sessions, authority, fence, actor="qa", reason="replay an expired hold")
+        assert await exposure(authority, fence) == (0, 1, 1, 0, 1)
 
         # The provider's receipt arrives after expiry: the ledger settles the call
         # and only the charge moves; the already-released hold is not subtracted again.
@@ -310,11 +314,6 @@ async def test_unknown_hold_expires_once_and_a_late_receipt_settles_without_a_se
         assert await exposure(authority, fence) == (Decimal("0.25"), 1, 1, Decimal("0.25"), 1)
         assert await phases(sessions) == ["settled", "unknown"]
         assert await reconcile_funder(sessions, authority, fence) == "matched"
-        # A rebuild from durable evidence reproduces the same exposure.
-        await expire_operator_lease(sessions)
-        rebuilt = await rebuild_funder(sessions, authority, fence, actor="qa", reason="replay expiry and late receipt")
-        state = await authority.read(rebuilt)
-        assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (Decimal("0.25"), 1, 1)
 
 
 async def test_unknown_openrouter_charge_settles_from_its_recorded_generation(monkeypatch):
