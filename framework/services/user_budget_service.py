@@ -9,6 +9,8 @@ entry immediately.
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 from sqlalchemy import bindparam, text as sa_text
 
 from framework.budget.audit import audit_budget_change
@@ -144,7 +146,7 @@ async def list_user_monthly_budgets(
 
 async def set_user_monthly_budget(
     user_id: str,
-    value: float | None,
+    value: Decimal | None,
     *,
     updated_by: str,
     request_id: str | None = None,

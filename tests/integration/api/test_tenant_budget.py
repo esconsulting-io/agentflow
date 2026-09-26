@@ -302,25 +302,20 @@ async def test_lowering_cap_below_authorized_cost_reports_immediate_hard_stop(au
     assert primary["over_limit"] is True
 
 
-async def test_put_rounds_budget_values_consistently(authed_client):
+async def test_put_stores_caps_exactly_to_their_stored_precision(authed_client):
+    """F8: caps were silently rounded to cents; the tenant cap now keeps eight places, user caps two."""
+    alice = canonical_test_user_id("auth0|alice")
     async with authed_client as client:
         tenant_put = await client.put("/api/v1/admin/budget", json={"tenant_cap_usd": 12.345})
-        user_put = await client.put(
-            "/api/v1/admin/budget/users",
-            json={"user_id": canonical_test_user_id("auth0|alice"), "user_cap_usd": 12.345},
-        )
         tenant_get = await client.get("/api/v1/admin/budget")
-        user_get = await client.get(
-            "/api/v1/admin/budget/users", params={"user_id": canonical_test_user_id("auth0|alice")}
-        )
+        user_too_fine = await client.put("/api/v1/admin/budget/users", json={"user_id": alice, "user_cap_usd": 12.345})
+        user_put = await client.put("/api/v1/admin/budget/users", json={"user_id": alice, "user_cap_usd": 12.34})
 
     assert tenant_put.status_code == 200, tenant_put.text
+    assert tenant_get.json()["tenant_cap_usd_exact"] == "12.345"
+    assert user_too_fine.status_code == 422, user_too_fine.text
     assert user_put.status_code == 200, user_put.text
-    assert tenant_put.json()["tenant_cap_usd"] == pytest.approx(12.35)
-    assert user_put.json()["user_cap_usd"] == pytest.approx(12.35)
-    assert tenant_get.json()["tenant_cap_usd"] == pytest.approx(12.35)
-    assert user_get.json()["users"][0]["user_cap_usd"] == pytest.approx(12.35)
-    assert await get_user_monthly_budget(canonical_test_user_id("auth0|alice")) == pytest.approx(12.35)
+    assert await get_user_monthly_budget(alice) == pytest.approx(12.34)
 
 
 async def test_put_null_clears_override(authed_client):
@@ -333,11 +328,11 @@ async def test_put_null_clears_override(authed_client):
     assert body["tenant_cap_usd"] == pytest.approx(LLM_BUDGET_PER_TENANT)
 
 
-@pytest.mark.parametrize("bad_value", [0, 0.0, 0.001, -1, -0.01])
-async def test_put_invalid_precision_or_non_positive_is_400(authed_client, bad_value):
+@pytest.mark.parametrize("bad_value", [0, 0.0, 0.000000001, -1, "twelve"])
+async def test_put_invalid_precision_or_non_positive_is_422(authed_client, bad_value):
     async with authed_client as client:
         resp = await client.put("/api/v1/admin/budget", json={"tenant_cap_usd": bad_value})
-    assert resp.status_code == 400, resp.text
+    assert resp.status_code == 422, resp.text
 
 
 async def test_put_machine_principal_is_403(machine_client):
@@ -422,13 +417,13 @@ async def test_put_user_budget_sets_value_and_get_reflects(authed_client):
 
 
 @pytest.mark.parametrize("bad_value", [0, 0.001, -0.01])
-async def test_put_user_budget_invalid_precision_or_non_positive_is_400(authed_client, bad_value):
+async def test_put_user_budget_invalid_precision_or_non_positive_is_422(authed_client, bad_value):
     async with authed_client as client:
         resp = await client.put(
             "/api/v1/admin/budget/users",
             json={"user_id": canonical_test_user_id("auth0|alice"), "user_cap_usd": bad_value},
         )
-    assert resp.status_code == 400, resp.text
+    assert resp.status_code == 422, resp.text
 
 
 async def test_list_user_budgets_blank_user_id_is_400(authed_client):
