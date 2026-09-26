@@ -74,12 +74,13 @@ async def settle_unknown_from_openrouter(sessions: SessionFactory, redis: Any, *
             generation = await _openrouter_generation(tenant_id, row["dispatch"], row["generation_id"])
             if generation is not None:
                 settled += await _settle(tenant_id, row, generation)
-        except (httpx.HTTPError, ValueError, KeyError) as exc:
-            # One unreadable record must not stop the rest; the hold stays.
-            logger.warning(
+        except Exception:  # noqa: BLE001 - one unsettleable call must not block the others
+            # The call stays unknown with its hold (or expiry); retried after backoff.
+            logger.error(
                 "OpenRouter generation lookup could not settle an unknown charge",
                 event="budget_unknown_generation_lookup_failed",
-                data={"tenant_id": tenant_id, "attempt_id": str(row["attempt_id"]), "error": type(exc).__name__},
+                data={"tenant_id": tenant_id, "attempt_id": str(row["attempt_id"])},
+                exc_info=True,
             )
     return settled
 

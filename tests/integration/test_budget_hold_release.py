@@ -31,6 +31,7 @@ from framework.budget.funder_rebuild import rebuild_funder
 from framework.budget.funder_reconciliation import reconcile_funder
 from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.llm import litellm_service as llm
+from framework.workers import funder_recovery_worker as worker
 from tests.integration.test_durable_attempt_evidence import record
 from tests.integration.test_funder_recovery import expire_operator_lease, recovery_stack
 
@@ -285,10 +286,10 @@ async def test_unknown_hold_expires_once_and_a_late_receipt_settles_without_a_se
             await record_provider_dispatch_unknown(attempt, reason="APIConnectionError")
         assert await exposure(authority, fence) == (0, 2, 2, 0, 2)
 
-        expired = await asyncio.gather(
-            *(expire_unknown_holds(sessions, tenant_id="es268-disposable", hold_seconds=DAY) for _ in range(3))
-        )
-        assert sum(expired) == 1
+        # Competing recovery-lane runs with the configured 24 h window expire it once.
+        worker._authority.set(authority)
+        runs = await asyncio.gather(*(worker._recover("es268-disposable", {}) for _ in range(3)))
+        assert sum(run["unknown_holds_expired"] for run in runs) == 1
         assert await deliver_funder_events(sessions, authority, tenant_id="es268-disposable") == 1
         assert await expire_unknown_holds(sessions, tenant_id="es268-disposable", hold_seconds=DAY) == 0
         assert await deliver_funder_events(sessions, authority, tenant_id="es268-disposable") == 0
