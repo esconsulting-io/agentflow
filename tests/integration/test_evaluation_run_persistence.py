@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 import os
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import delete, event, text
 
@@ -18,9 +21,11 @@ from framework.batch.job_store import (
     recover_stale_async_jobs,
     save_results,
 )
-from framework.database.connection import parse_database_url
+from framework.budget.user_redis import UserCounter, UserRedisCounter
+from framework.database.connection import get_current_tenant, get_database, parse_database_url
 from framework.database.migration_models import Conversation, ConversationRun, ExecutionMetric
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.evals.question_sets import packaged_question_set_page
 from framework.llm.model_registry import ReasoningConfig
 from framework.services import evaluation_run_service
 from framework.services.evaluation_run_service import (
@@ -1207,3 +1212,70 @@ async def test_recovered_run_marks_interrupted_judge_unknown_without_redispatch(
                     {"question_set_id": question_set_id},
                 )
         await database.close()
+
+
+async def test_run_preflight_reports_planned_slots_and_live_admission_headroom(
+    funded_processing_tenant, monkeypatch
+) -> None:
+    """Fails when the run form's pre-dispatch view disagrees with the limits admission enforces.
+
+    The shared cap and remaining headroom must be the enrolled Redis authority's
+    values (including another call's in-flight hold), and preflight must queue nothing.
+    """
+    context, fence, authority = funded_processing_tenant
+    monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    owner_user_id = canonical_test_user_id(f"eval-preflight-{uuid4().hex}")
+    principal = authenticated_principal_fixture(
+        user_id=owner_user_id, tenant_name=get_current_tenant(), runtime_budget_context=context
+    )
+    question_set_id = await EvaluationRunService.create_question_set(
+        owner_user_id=owner_user_id,
+        question_set=EvaluationQuestionSetInput(
+            name="Preflight",
+            questions=[
+                EvaluationQuestionInput(question="One?", expected_answer="1"),
+                EvaluationQuestionInput(question="Two?", expected_answer="2"),
+            ],
+        ),
+    )
+    packaged = packaged_question_set_page(offset=0, limit=1)[0]
+    # In-flight holds from other provider calls on the shared funder and on this user.
+    assert await authority.reserve(fence, uuid4(), "c" * 64, Decimal("12.5")) == "applied"
+    user_counter = UserCounter(fence.shard, fence.period_start, owner_user_id)
+    assert (
+        await UserRedisCounter(authority.redis).reserve(
+            user_counter, uuid4(), "d" * 64, Decimal("2.25"), Decimal("100")
+        )
+        == "applied"
+    )
+
+    app = FastAPI()
+    app.include_router(evals_endpoint.router)
+    app.dependency_overrides[evals_endpoint.get_current_principal] = lambda: principal
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/evals/runs/preflight",
+            json={
+                "question_set_ids": [question_set_id, packaged.id],
+                "agent_id": "agent-a",
+                "candidates": [
+                    {"model_id": "openai/gpt-5.4-mini", "reasoning": {"mode": "omitted"}},
+                    {"model_id": "anthropic/claude-sonnet-4-6", "reasoning": {"mode": "omitted"}},
+                ],
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    planned_slots = (2 + len(packaged.questions)) * 2
+    assert (body["candidate_slots"], body["judge_slots"]) == (planned_slots, planned_slots)
+    assert (body["budget_status"], body["budget_unavailable_reason"]) == ("available", None)
+    assert Decimal(body["shared_budget"]["cap_usd"]) == fence.cap_usd == Decimal("1000")
+    assert Decimal(body["shared_budget"]["remaining_usd"]) == Decimal("987.5")
+    # The provisioned default policy enforces a $100 monthly per-user cap.
+    assert Decimal(body["user_budget"]["cap_usd"]) == Decimal("100")
+    assert Decimal(body["user_budget"]["remaining_usd"]) == Decimal("97.75")
+    database = await get_database()
+    async with database.async_session_factory() as session:
+        assert await session.scalar(text("SELECT count(*) FROM evaluation_runs")) == 0
+        assert await session.scalar(text("SELECT count(*) FROM batch_jobs")) == 0

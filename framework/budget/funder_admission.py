@@ -1,6 +1,7 @@
 """One provider permission per prepared attempt, with no SQL lease during Redis I/O."""
 
 import asyncio
+from dataclasses import dataclass
 from decimal import Decimal
 import uuid
 
@@ -23,6 +24,7 @@ from framework.budget.funder_delivery import (
     enroll_funder_attempt_in_session,
     require_tenant,
 )
+from framework.budget.funder_runtime import load_runtime_fence
 from framework.budget.user_admission import lock_user_policy_in_session, user_cap_in_session
 from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.logging.enhanced_logger import get_logger
@@ -58,6 +60,46 @@ def log_unenforced_budget(
             "chat_budget_enforcement_enabled": False,
             "accounting_available": accounting_available,
         },
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class AdmissionLimit:
+    cap_usd: Decimal
+    remaining_usd: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class AdmissionHeadroom:
+    """The limits every provider call is admitted against, read without reserving."""
+
+    funder: AdmissionLimit
+    user: AdmissionLimit | None
+
+
+async def read_admission_headroom(
+    sessions: SessionFactory, authority: FunderRedisAuthority, *, funding: AttemptFundingEvidence
+) -> AdmissionHeadroom:
+    """Read the funder and user limits admission would apply to this principal now.
+
+    Uses the same fence, user-cap resolution and Redis counters as
+    ``_admit_prepared_attempt``. Raises ``AuthorityUnavailable`` wherever
+    admission would refuse dispatch for an unavailable authority.
+    """
+    if funding.context is None:
+        raise AuthorityUnavailable("Budget headroom requires a trusted funding context")
+    fence = await load_runtime_fence(sessions, context=funding.context, instant=funding.captured_at)
+    async with bounded_session(sessions) as session:
+        user_cap = await user_cap_in_session(session, funding=funding)
+    funder = await authority.read(fence)
+    user = None
+    if user_cap is not None and funding.user_id is not None:
+        _, settled, reserved = await UserRedisCounter(authority.redis).read(
+            UserCounter(fence.shard, fence.period_start, funding.user_id)
+        )
+        user = AdmissionLimit(cap_usd=user_cap, remaining_usd=max(Decimal(0), user_cap - settled - reserved))
+    return AdmissionHeadroom(
+        funder=AdmissionLimit(cap_usd=fence.cap_usd, remaining_usd=funder.available_usd), user=user
     )
 
 

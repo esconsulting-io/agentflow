@@ -674,6 +674,37 @@ class EvaluationRunService:
         run.updated_at = utc_now_naive()
 
     @staticmethod
+    async def count_questions(*, owner_user_id: str, question_set_ids: Sequence[str]) -> int:
+        """Count the questions a run over these sets would snapshot, without creating it."""
+        count = 0
+        database_question_set_ids = []
+        for question_set_id in question_set_ids:
+            packaged = find_packaged_question_set(question_set_id)
+            if packaged is not None:
+                count += len(packaged.questions)
+            else:
+                database_question_set_ids.append(question_set_id)
+        if not database_question_set_ids:
+            return count
+        async with (await get_database()).async_session_factory() as session:
+            rows = (
+                await session.execute(
+                    select(EvaluationQuestionSet.id, func.count(EvaluationQuestionSetItem.id))
+                    .outerjoin(EvaluationQuestionSetItem)
+                    .where(
+                        EvaluationQuestionSet.id.in_(database_question_set_ids),
+                        EvaluationQuestionSet.owner_user_id == owner_user_id,
+                    )
+                    .group_by(EvaluationQuestionSet.id)
+                )
+            ).all()
+        counts = dict(rows)
+        missing = next((item for item in database_question_set_ids if item not in counts), None)
+        if missing is not None:
+            raise EvaluationQuestionSetNotFoundError(missing)
+        return count + sum(counts.values())
+
+    @staticmethod
     async def create_run(
         *,
         owner_user_id: str,
