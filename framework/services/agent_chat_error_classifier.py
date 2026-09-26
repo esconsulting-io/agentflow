@@ -88,7 +88,24 @@ _PROVIDER_RATE_LIMIT_TYPES = {
 _PROVIDER_TIMEOUT_TYPES = {
     "Timeout",
     "StreamIdleTimeout",
+    "ConnectTimeout",
+    "ReadTimeout",
+    "WriteTimeout",
+    "PoolTimeout",
+    "LiteLLMTimeout",
     "provider_timeout",
+}
+_NETWORK_ERROR_TYPES = {
+    "ConnectionError",
+    "ConnectionResetError",
+    "BrokenPipeError",
+    "NetworkError",
+    "ConnectError",
+    "ReadError",
+    "WriteError",
+    "RemoteProtocolError",
+    "LiteLLMAPIConnectionError",
+    "network",
 }
 _PROVIDER_UNAVAILABLE_TYPES = {
     "APIConnectionError",
@@ -194,6 +211,8 @@ def _default_retryable(category: str) -> bool:
         "provider_rate_limit",
         "provider_timeout",
         "provider_unavailable",
+        "request_timeout",
+        "budget_unavailable",
         "agent_rate_limit",
         "tool_rate_limit",
         "tool_failure",
@@ -212,10 +231,14 @@ def _category_from_status(status_code: int | None) -> str | None:
         return "access_denied"
     if status_code == 404:
         return "not_found"
+    if status_code == 408:
+        return "request_timeout"
     if status_code == 413:
         return "request_too_large"
     if status_code == 429:
         return "agent_rate_limit"
+    if status_code is not None and 400 <= status_code < 500:
+        return "request_rejected"
     if status_code is not None and status_code >= 500:
         return "internal_error"
     return None
@@ -244,6 +267,18 @@ def _category_from_error(
         return "tenant_budget"
     if error_type in {"UserBudgetExceeded", "user_budget_exceeded"}:
         return "user_budget"
+    if error_type in {"BudgetAdmissionDenied", "ReservationDenied"}:
+        return "budget_limit"
+    if error_type in {
+        "BudgetAdmissionUnavailable",
+        "BudgetEnforcementUnavailable",
+        "BudgetCounterAuthorityMissing",
+        "BudgetCounterFenceChanged",
+        "BudgetRedisUnavailable",
+        "AuthorityUnavailable",
+        "AuthorityConflict",
+    }:
+        return "budget_unavailable"
     if error_type in {"LLMRateLimitExceeded", "llm_rate_limit_exceeded"}:
         return "agent_rate_limit"
     if (
@@ -261,6 +296,9 @@ def _category_from_error(
         return "tool_approval"
     if error_type in {"VALIDATION_ERROR", "ToolValidationError"}:
         return "validation_error"
+
+    if error_type in _NETWORK_ERROR_TYPES:
+        return "network"
 
     if error_type in _PROVIDER_RATE_LIMIT_TYPES:
         return "provider_rate_limit"

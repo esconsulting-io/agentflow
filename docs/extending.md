@@ -11,6 +11,7 @@ prompts/dynamic/<name>/PROMPT.py     # dynamic prompt block (@prompt_block async
 artifacts/<type>/ARTIFACT.py         # structured output the LLM emits (@artifact fn)
 skills/<name>/SKILL.md               # on-demand playbook loaded by the agent
 knowledge_bases/<name>/KB.yaml       # code-managed KB template or seed recipe
+eval_question_sets/<name>.json       # read-only, extension-shipped eval questions and expected answers
 ```
 
 Folder name = canonical identifier. Template folders (`prompts/static/_template/`,
@@ -130,6 +131,18 @@ What stays manual (by design — domain business logic):
 - HTTP handler implementation for user-initiated actions remains code-owned; `backend_action_routes` only publishes the route metadata clients use.
 - Export formats may be declared only when the core attachment tool already has a materializer for that artifact shape; the declaration is policy, not an arbitrary file-conversion hook.
 - Frontend UI rendering.
+
+## Publishing a shared evaluation question set
+
+Put scenario JSON under `content/eval_question_sets/` and declare each set in the extension descriptor with an
+explicit name and optional eval environment. These sets are shared read-only defaults; user-created sets remain
+private to their owner in the tenant database. The environment controls which tools are mocked. Tools not defined
+there execute their real implementation.
+
+Only standalone questions with expected answers are imported. Multi-turn scenarios are not flattened into unrelated
+questions. At run creation, question text, expected answers, and the environment binding are copied into the run's
+question rows, so later changes to packaged data do not rewrite existing results. Do not include tenant data in
+extension content.
 
 ## Adding a skill
 
@@ -595,22 +608,18 @@ optional when the dashboard remains the scenario source. Eval-environment names 
 dataset ids are globally unique, and duplicates fail deterministically.
 
 Customer-specific packs may additionally provide typed hooks for environment-key
-resolution, reference clock/prompt guidance, live-versus-environment tool policy,
-and provider-neutral external-tool-call dispatch. Hooks run in the eval process
-only, must be deterministic and bounded, and must not perform remote I/O. The
-external-tool-call hook returns `None` when it does not own a call. Keep
-the descriptor module side-effect-free: migration discovery imports descriptors
-but never invokes `register()`, so it cannot install eval environments or execute
-their hooks.
+resolution and reference clock/prompt guidance. Keep these hooks deterministic
+and bounded. The descriptor module must remain side-effect-free: migration
+discovery imports descriptors but never invokes `register()`, so it cannot
+install eval environments or execute their hooks.
 
-Eval-backed tool calls fail closed when an eval environment does not define the requested
-tool; they never fall through to the concrete implementation. This matters for
-conversation tools: `read_conversation` reads an authorized production
-conversation by ID, while eval environments may return synthetic IDs from
-`search_past_conversations`. Do not classify `read_conversation` as an
-always-live eval tool. An eval environment that needs deterministic drill-down
-must add an explicit `read_conversation` interaction with synthetic content;
-otherwise the unknown-tool error is the intended contract.
+An environment interaction mocks only the exact tool name it declares. Every
+other registered tool follows its ordinary AgentFlow implementation, including
+its usual credentials, permissions, approvals, provider calls, and side effects.
+This is intentionally not an egress sandbox: an eval that calls a real tool may
+make paid provider requests or change external data. Add an interaction for a
+tool only when the eval should replace that tool's real implementation with
+controlled environment data.
 
 ### Extension database migrations
 

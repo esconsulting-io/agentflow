@@ -392,11 +392,14 @@ class EvaluationCandidateAttempt(Base):
     question_id = Column(String(255), ForeignKey("evaluation_questions.id", ondelete="CASCADE"), nullable=False)
     agent_id = Column(String(255), nullable=False)
     model_id = Column(String(255), nullable=True)
+    reasoning = Column(JSONB, nullable=False, server_default=sa.text('\'{"mode": "omitted"}\'::jsonb'))
     candidate_position = Column(Integer, nullable=False)
     attempt_number = Column(Integer, nullable=False, server_default="1")
     conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True)
+    candidate_answer = Column(Text, nullable=True)
     status = Column(String(32), nullable=False, server_default="pending")
     error = Column(Text, nullable=True)
+    error_category = Column(String(64), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
 
@@ -442,6 +445,7 @@ class EvaluationJudgeAttempt(Base):
     status = Column(String(32), nullable=False, server_default="pending")
     verdict = Column(JSONB, nullable=True)
     error = Column(Text, nullable=True)
+    error_category = Column(String(64), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
 
@@ -461,6 +465,31 @@ class EvaluationJudgeAttempt(Base):
             name="uq_evaluation_judge_attempt_candidate_agent_model_number",
         ),
         Index("idx_evaluation_judge_attempts_candidate", "candidate_attempt_id", "attempt_number"),
+    )
+
+
+class EvaluationEnvironmentSession(Base):
+    """Sparse mutable state for one tenant-local evaluation conversation."""
+
+    __tablename__ = "evaluation_environment_sessions"
+
+    conversation_id = Column(
+        String(255),
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    eval_environment = Column(String(255), nullable=False)
+    environment_fingerprint = Column(String(64), nullable=False)
+    next_interaction = Column(Integer, nullable=False, server_default="0")
+    state_updates = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("next_interaction >= 0", name="check_evaluation_environment_next_interaction"),
+        CheckConstraint(
+            "jsonb_typeof(state_updates) = 'object'",
+            name="check_evaluation_environment_state_updates_object",
+        ),
     )
 
 

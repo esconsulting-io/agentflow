@@ -643,6 +643,7 @@ class SingleBatchJobWorker(TenantWorker):
     Usage:
         export TENANT=acme-corp
         export JOB_ID=job-12345
+        export WORKER_MODE=web
         uv run python -m framework.workers.batch_worker --single
     """
 
@@ -692,6 +693,15 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
+async def _run_single_batch_job(worker: SingleBatchJobWorker) -> None:
+    """Run a one-shot job with the same runtime initialization as the API."""
+    from app.asgi import app
+    from framework.database.connection import tenant_context
+
+    async with app.router.lifespan_context(app), tenant_context(worker.tenant):
+        await worker.start()
+
+
 # CLI entry point
 if __name__ == "__main__":
     parser = _build_arg_parser()
@@ -699,12 +709,11 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     if args.single:
-        worker = SingleBatchJobWorker()
+        asyncio.run(_run_single_batch_job(SingleBatchJobWorker()))
     else:
         worker = BatchJobWorker()
         if args.max_iterations:
             worker.max_iterations = args.max_iterations
         if args.poll_interval:
             worker.poll_interval = args.poll_interval
-
-    worker.run_sync()
+        worker.run_sync()

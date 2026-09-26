@@ -1,6 +1,8 @@
 from datetime import datetime, timezone
 from decimal import Decimal
+import json
 from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 
@@ -22,6 +24,7 @@ async def test_conversation_trace_joins_usage_snapshot_phases_and_child_parts(mo
                 "usage_event_key": "usage_1",
                 "conversation_id": "conv_1",
                 "call_id": "call_1",
+                "user_id": UUID("32be4142-f8e0-46c9-8e03-a1326a73d7f7"),
                 "provider": "openai",
                 "model_name": "gpt-test",
                 "input_tokens": 10,
@@ -97,9 +100,79 @@ async def test_conversation_trace_joins_usage_snapshot_phases_and_child_parts(mo
     assert call["request_snapshot"]["system"] == [{"role": "system", "content": "Be useful"}]
     assert call["request_snapshot"]["tools"][0]["function"]["name"] == "search"
     assert call["usage"]["usage_event_key"] == "usage_1"
+    assert call["usage"]["user_id"] == "32be4142-f8e0-46c9-8e03-a1326a73d7f7"
     assert call["phase_timings"][0]["tool_name"] == "open_provider_stream"
     assert call["phase_timings"][0]["output_data"] == {"result": {"input_tokens": 10}}
     assert call["child_parts"][0]["id"] == "tool_1"
+    json.dumps(trace)
+
+
+async def test_conversation_trace_emits_turn_parts_once_for_multiple_usage_events(monkeypatch):
+    created_at = datetime(2026, 7, 6, 12, 0, tzinfo=timezone.utc)
+
+    async def _usage_events(_conversation_id):
+        return [
+            {
+                "id": index,
+                "created_at": created_at.isoformat(),
+                "usage_event_key": f"usage_{index}",
+                "conversation_id": "conv_1",
+                "call_id": "agent_call_1",
+            }
+            for index in (1, 2)
+        ]
+
+    async def _parts(_conversation_id, part_types=None):
+        return [
+            ConversationPartData(
+                id="tool_request_1",
+                conversation_id="conv_1",
+                part_type="tool_request",
+                seq=1,
+                call_id="tool_call_1",
+                parent_call_id="agent_call_1",
+                root_call_id="agent_call_1",
+                tool_name="calculator",
+            ),
+            ConversationPartData(
+                id="tool_response_1",
+                conversation_id="conv_1",
+                part_type="tool_response",
+                seq=2,
+                call_id="tool_call_1",
+                parent_call_id="agent_call_1",
+                root_call_id="agent_call_1",
+                tool_name="calculator",
+            ),
+            ConversationPartData(
+                id="phase_1",
+                conversation_id="conv_1",
+                part_type="phase_request",
+                seq=3,
+                call_id="phase_1",
+                parent_call_id="agent_call_1",
+                root_call_id="agent_call_1",
+                tool_name="open_provider_stream",
+            ),
+        ]
+
+    async def _snapshots(usage_event_keys):
+        assert set(usage_event_keys) == {"usage_1", "usage_2"}
+        return {}
+
+    monkeypatch.setattr(conversation_trace_service, "_load_usage_events", _usage_events)
+    monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
+    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
+
+    trace = await conversation_trace_service.get_conversation_trace("conv_1")
+
+    assert trace["call_count"] == 2
+    assert [call["usage_event_key"] for call in trace["calls"]] == ["usage_1", "usage_2"]
+    assert [part["id"] for call in trace["calls"] for part in call["child_parts"]] == [
+        "tool_request_1",
+        "tool_response_1",
+    ]
+    assert [part["id"] for call in trace["calls"] for part in call["phase_timings"]] == ["phase_1"]
 
 
 async def test_conversation_trace_omits_snapshot_from_other_conversation(monkeypatch):

@@ -6,7 +6,6 @@ import json
 import re
 from typing import Any
 
-from framework.evals.live_tools import EVAL_LIVE_EXTERNAL_TOOLS
 from scripts.eval.models import DimensionScores
 
 PROVIDER_UNAVAILABLE_FAILURE = "provider_unavailable"
@@ -109,10 +108,7 @@ def _reasonable_tool_attempt(expected_tools: list[str], actual_tool_log: list[st
         if alternatives and actual & alternatives:
             return True
 
-    return bool(
-        expected & {"ResearchAgent", "search_web", "company_news", "get_company_news_newsapi"}
-        and (actual & set(EVAL_LIVE_EXTERNAL_TOOLS) or "ResearchAgent" in actual)
-    )
+    return False
 
 
 def detect_provider_unavailable(

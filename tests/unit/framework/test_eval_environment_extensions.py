@@ -20,6 +20,7 @@ from framework.extensions import (
     EvalEnvironmentError,
     EvalEnvironmentReferenceGuidance,
     EvalEnvironmentRegistry,
+    ExtensionLoadError,
     ExtensionRegistry,
     discover_extensions,
     load_extensions,
@@ -28,6 +29,7 @@ from framework.extensions import (
 from framework.extensions.eval_environments import eval_environment_registry
 from framework.extensions.migrations import build_migration_plan
 from scripts.eval import local_runner
+from tests.unit.framework.eval_environment_test_support import install_in_memory_eval_environment_dispatcher
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -64,9 +66,10 @@ def _packaged_eval_environment(tmp_path: Path, name: str = "customer") -> EvalEn
 
 
 @pytest.fixture(autouse=True)
-def _restore_environment_registry():
+def _restore_environment_registry(monkeypatch: pytest.MonkeyPatch):
     snapshot = eval_environment_registry.snapshot()
     dispatcher.reset_eval_environment_runtime_for_testing()
+    install_in_memory_eval_environment_dispatcher(monkeypatch)
     local_runner._load_registered_eval_environments.cache_clear()
     try:
         yield
@@ -219,5 +222,24 @@ def test_migration_descriptor_discovery_does_not_register_eval_environments(tmp_
         load_extensions([module_name], registry=ExtensionRegistry())
         assert callback_calls == 1
         assert eval_environment_registry.get("customer") == contribution
+    finally:
+        sys.modules.pop(module_name, None)
+
+
+def test_failed_extension_registration_rolls_back_eval_environment(tmp_path: Path) -> None:
+    contribution = _packaged_eval_environment(tmp_path)
+    module_name = "failed_customer_eval_environment_extension"
+    module = ModuleType(module_name)
+
+    def register() -> None:
+        register_eval_environment(contribution)
+        raise RuntimeError("registration failed")
+
+    module.extension = AgentFlowExtension(id="failed-customer-evals", version="1.0.0", register=register)
+    sys.modules[module_name] = module
+    try:
+        with pytest.raises(ExtensionLoadError, match="registration failed"):
+            load_extensions([module_name], registry=ExtensionRegistry())
+        assert eval_environment_registry.get("customer") is None
     finally:
         sys.modules.pop(module_name, None)

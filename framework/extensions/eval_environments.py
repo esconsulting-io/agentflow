@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -27,16 +27,24 @@ class EvalEnvironmentArgumentPhase(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class EvalEnvironmentDataset:
-    """One dashboard dataset alias owned by an eval environment."""
+    """One local runner alias or shared question set owned by an eval environment."""
 
     id: str
     scenario_file: Path | None = None
+    question_set_name: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not _DATASET_ID_RE.fullmatch(self.id):
             raise EvalEnvironmentError("eval environment dataset id must be lowercase snake_case")
         if self.scenario_file is not None and not isinstance(self.scenario_file, Path):
             raise EvalEnvironmentError("eval environment dataset scenario_file must be a pathlib.Path")
+        if self.question_set_name is not None:
+            if not isinstance(self.question_set_name, str) or not self.question_set_name.strip():
+                raise EvalEnvironmentError("eval environment question_set_name must be a non-empty string")
+            if self.question_set_name != self.question_set_name.strip():
+                raise EvalEnvironmentError("eval environment question_set_name must not have surrounding whitespace")
+            if self.scenario_file is None:
+                raise EvalEnvironmentError("a shared question set requires a scenario_file")
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,23 +74,8 @@ class EvalEnvironmentReferenceGuidance:
             raise EvalEnvironmentError("eval environment prompt_guidance must be a non-empty exact string")
 
 
-@dataclass(frozen=True, slots=True)
-class EvalEnvironmentExternalToolCallRequest:
-    """Provider-neutral external tool call offered to an eval environment."""
-
-    eval_environment: str
-    transport: str
-    operation_name: str
-    payload: Mapping[str, object] | None
-    tool_name: str
-
-
 EvalEnvironmentKeyResolver = Callable[[EvalEnvironmentArgumentRequest], Mapping[str, object]]
 EvalEnvironmentReferenceGuidanceProvider = Callable[[], EvalEnvironmentReferenceGuidance | None]
-EvalEnvironmentExternalToolCallDispatcher = Callable[
-    [EvalEnvironmentExternalToolCallRequest],
-    Awaitable[Mapping[str, object] | None],
-]
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,7 +87,6 @@ class EvalEnvironmentContribution:
     datasets: tuple[EvalEnvironmentDataset, ...] = ()
     key_resolver: EvalEnvironmentKeyResolver | None = None
     reference_guidance: EvalEnvironmentReferenceGuidanceProvider | None = None
-    external_tool_call_dispatcher: EvalEnvironmentExternalToolCallDispatcher | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not _EVAL_ENVIRONMENT_RE.fullmatch(self.name):
@@ -111,7 +103,6 @@ class EvalEnvironmentContribution:
         for hook_name in (
             "key_resolver",
             "reference_guidance",
-            "external_tool_call_dispatcher",
         ):
             hook = getattr(self, hook_name)
             if hook is not None and not callable(hook):
@@ -180,6 +171,21 @@ class EvalEnvironmentRegistry:
         with self._lock:
             return self._datasets.get(dataset_id)
 
+    def question_set_datasets(self) -> tuple[tuple[str, EvalEnvironmentDataset], ...]:
+        """Return explicitly published, read-only packaged question sets."""
+        with self._lock:
+            return tuple(
+                sorted(
+                    (
+                        (environment.name, dataset)
+                        for environment in self._environments.values()
+                        for dataset in environment.datasets
+                        if dataset.question_set_name is not None
+                    ),
+                    key=lambda item: (item[0], item[1].question_set_name, item[1].id),
+                )
+            )
+
     def names(self) -> tuple[str, ...]:
         with self._lock:
             return tuple(sorted(self._environments))
@@ -210,8 +216,6 @@ __all__ = [
     "EvalEnvironmentArgumentPhase",
     "EvalEnvironmentArgumentRequest",
     "EvalEnvironmentDataset",
-    "EvalEnvironmentExternalToolCallDispatcher",
-    "EvalEnvironmentExternalToolCallRequest",
     "EvalEnvironmentKeyResolver",
     "EvalEnvironmentReferenceGuidance",
     "EvalEnvironmentReferenceGuidanceProvider",

@@ -9,17 +9,8 @@ from unittest.mock import AsyncMock
 from pydantic import ValidationError
 import pytest
 
-from framework.evals.context import eval_environment_scope
-from framework.evals.graphql_bridge import maybe_serve_eval_environment_graphql
 from framework.exceptions import ToolError, ToolValidationError
-from framework.extensions.workflow_events import (
-    WorkflowEventWaitCancellation,
-    WorkflowEventWaitHandle,
-    WorkflowEventWaitRequest,
-    workflow_event_provider_registry,
-)
 from framework.goals.models import GoalContinuationData, GoalRunData, GoalSnapshot
-from framework.services import workflow_event_catalog_api_client
 from framework.services.goal_workflow_primitives import GoalWorkflowPrimitiveResult
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from tools.goals import primitives
@@ -276,59 +267,6 @@ async def test_list_goal_wait_events_returns_api_owned_catalog(monkeypatch: pyte
     assert "meeting_id" in result["event_filter_contract"]
     assert "Filter values must be literal" in result["event_filter_contract"]
     assert "operators published for the chosen field" in result["event_filter_contract"]
-
-
-async def test_list_goal_wait_events_uses_eval_boundary_without_polluting_live_cache(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    live_response = primitives.fetch_workflow_event_catalog.return_value
-
-    class _Provider:
-        def __init__(self) -> None:
-            self.live_catalog_calls = 0
-
-        async def fetch_event_catalog(self, *, tool_name: str) -> dict[str, object]:
-            environment_payload = await maybe_serve_eval_environment_graphql(
-                "WorkflowEventCatalog", None, tool_name=tool_name
-            )
-            if environment_payload is not None:
-                return environment_payload
-            self.live_catalog_calls += 1
-            return live_response
-
-        async def start_external_wait(self, request: WorkflowEventWaitRequest) -> WorkflowEventWaitHandle:
-            raise NotImplementedError("catalog tests do not start external waits")
-
-        async def cancel_external_wait(self, request: WorkflowEventWaitCancellation) -> None:
-            raise NotImplementedError("catalog tests do not cancel external waits")
-
-    provider = _Provider()
-    snapshot = workflow_event_provider_registry.snapshot()
-    workflow_event_provider_registry.restore(provider)
-    monkeypatch.setattr(
-        primitives,
-        "fetch_workflow_event_catalog",
-        workflow_event_catalog_api_client.fetch_workflow_event_catalog,
-    )
-    try:
-        with eval_environment_scope("core"):
-            fixture_result = await list_goal_wait_events()
-
-        assert fixture_result["event_ids"] == ["mail.email_received"]
-        fixture_result["sources"][0]["events"][0]["object_types"].append("polluted")
-
-        live_result = await list_goal_wait_events()
-
-        assert "calendar.event_updated" in live_result["event_ids"]
-
-        with eval_environment_scope("core"):
-            fixture_result_after_live_cache = await list_goal_wait_events()
-    finally:
-        workflow_event_provider_registry.restore(snapshot)
-
-    assert fixture_result_after_live_cache["event_ids"] == ["mail.email_received"]
-    assert fixture_result_after_live_cache["sources"][0]["events"][0]["object_types"] == ["emails"]
-    assert provider.live_catalog_calls == 1
 
 
 async def test_goal_wait_event_catalog_cache_single_flights_and_expires(

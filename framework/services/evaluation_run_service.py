@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 import hashlib
 import json
 from typing import Any, Literal, cast
 import uuid
 
-from sqlalchemy import and_, case, func, or_, select, text, update
+from sqlalchemy import and_, case, func, or_, select, text, union, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
@@ -34,7 +35,9 @@ from framework.database.migration_models import (
     EvaluationRun,
     ExecutionMetric,
 )
+from framework.evals.question_sets import find_packaged_question_set
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.llm.model_registry import ReasoningConfig
 from framework.models.enums import ExecutionType
 from framework.utils.datetime_utils import utc_now_naive
 
@@ -46,7 +49,9 @@ class EvaluationCandidateAttemptUpdate:
     attempt_id: str
     status: Literal["completed", "failed", "unknown"]
     conversation_id: str | None = None
+    candidate_answer: str | None = None
     error: str | None = None
+    error_category: str | None = None
 
 
 @dataclass(frozen=True)
@@ -58,6 +63,7 @@ class EvaluationJudgeAttemptUpdate:
     conversation_id: str | None = None
     verdict: dict[str, str] | None = None
     error: str | None = None
+    error_category: str | None = None
 
 
 @dataclass(frozen=True)
@@ -77,14 +83,24 @@ class EvaluationQuestionSetInput:
     eval_environment: str | None = None
 
 
+@dataclass(frozen=True)
+class EvaluationCandidateConfig:
+    """One selected model and its exact reasoning configuration."""
+
+    model_id: str
+    reasoning: ReasoningConfig
+
+
 EvaluationRunStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 EvaluationReportMetricStatus = Literal["available", "incomplete", "unavailable"]
 EvaluationReportMetricProvenance = Literal["judge_verdicts", "execution_metrics"]
 EvaluationReportMetricUnit = Literal[
     "ratio",
-    "usd_per_eligible_attempt",
+    "usd_total",
+    "usd_per_candidate_execution",
+    "seconds_total",
     "seconds_per_completed_attempt",
-    "tokens_per_eligible_attempt",
+    "tokens_per_candidate_execution",
 ]
 
 
@@ -108,6 +124,7 @@ class EvaluationCandidateReport:
     candidate_position: int
     agent_id: str
     model_id: str | None
+    reasoning: ReasoningConfig
     planned_attempts: int
     eligible_attempts: int
     scored_attempts: int
@@ -122,6 +139,16 @@ class EvaluationCandidateReport:
 
 
 @dataclass(frozen=True)
+class EvaluationQuestionReport:
+    """Recorded spend and execution time across every attempt for one question."""
+
+    question_id: str
+    position: int
+    total_cost: EvaluationReportMetric
+    total_execution_time: EvaluationReportMetric
+
+
+@dataclass(frozen=True)
 class EvaluationRunReport:
     """Authoritative report payload derived from one persisted run."""
 
@@ -129,17 +156,80 @@ class EvaluationRunReport:
     status: EvaluationRunStatus
     planned_attempts: int
     eligible_attempts: int
+    total_cost: EvaluationReportMetric
+    total_execution_time: EvaluationReportMetric
+    questions: Sequence[EvaluationQuestionReport]
     candidates: Sequence[EvaluationCandidateReport]
 
 
 @dataclass(frozen=True)
+class EvaluationRunListItem:
+    """Bounded summary for one row in the Runs table."""
+
+    id: str
+    status: EvaluationRunStatus
+    created_at: datetime
+    updated_at: datetime
+    question_set_ids: list[str]
+    first_question: str | None
+    question_count: int
+    candidate_attempt_count: int
+    total_cost: EvaluationReportMetric
+    total_execution_time: EvaluationReportMetric
+
+
+@dataclass(frozen=True)
 class _ExecutionMetricAggregate:
-    """The bounded aggregate read used to populate candidate metrics."""
+    """Per-conversation aggregates from the bounded execution-metrics query."""
 
     total_cost: float
     total_tokens: int
     root_duration_ms: int
     successful_root_duration_rows: int
+    execution_duration_ms: int
+    execution_duration_rows: int
+
+
+def _total_execution_metric(
+    conversation_ids: Sequence[str],
+    execution_metrics: dict[str, _ExecutionMetricAggregate],
+    *,
+    incomplete: bool,
+    unit: Literal["usd_total", "seconds_total"],
+) -> EvaluationReportMetric:
+    metrics = [
+        execution_metrics[conversation_id]
+        for conversation_id in conversation_ids
+        if conversation_id in execution_metrics
+    ]
+    missing_metrics = len(metrics) != len(conversation_ids)
+    if unit == "usd_total":
+        numerator = sum(metric.total_cost for metric in metrics)
+        missing_measurement = False
+    else:
+        numerator = sum(metric.execution_duration_ms for metric in metrics) / 1000
+        missing_measurement = any(metric.execution_duration_rows == 0 for metric in metrics)
+
+    metric_incomplete = incomplete or missing_metrics or missing_measurement
+    reason = (
+        "Execution metrics are not available for every recorded conversation."
+        if missing_metrics
+        else "Execution time is not available for every recorded conversation."
+        if missing_measurement
+        else "Some evaluation attempts are still running or have an uncertain outcome."
+        if incomplete
+        else None
+    )
+    status: EvaluationReportMetricStatus = "incomplete" if metric_incomplete else "available"
+    return EvaluationReportMetric(
+        value=None if metric_incomplete else numerator,
+        unit=unit,
+        status=status,
+        provenance="execution_metrics",
+        numerator=None if metric_incomplete else numerator,
+        denominator=len(conversation_ids),
+        reason=reason,
+    )
 
 
 def build_evaluation_run_report(
@@ -149,10 +239,49 @@ def build_evaluation_run_report(
     """Report quality per original question/model slot and spend per actual call."""
     attempts_by_slot: dict[tuple[int, str], list[EvaluationCandidateAttempt]] = {}
     attempts_by_position: dict[int, list[EvaluationCandidateAttempt]] = {}
+    question_reports: list[EvaluationQuestionReport] = []
+    run_conversation_ids: list[str] = []
+    run_metrics_incomplete = run.status in {"queued", "running"}
     for question in run.questions:
+        question_conversation_ids: list[str] = []
+        question_metrics_incomplete = run.status in {"queued", "running"}
         for attempt in question.candidate_attempts:
             attempts_by_slot.setdefault((attempt.candidate_position, question.id), []).append(attempt)
             attempts_by_position.setdefault(attempt.candidate_position, []).append(attempt)
+            if attempt.conversation_id is not None:
+                question_conversation_ids.append(attempt.conversation_id)
+            elif attempt.status in {"running", "completed", "unknown"}:
+                question_metrics_incomplete = True
+            if attempt.status in {"pending", "running", "unknown"}:
+                question_metrics_incomplete = True
+            for judge in attempt.judge_attempts:
+                if judge.conversation_id is not None:
+                    question_conversation_ids.append(judge.conversation_id)
+                elif judge.status in {"running", "completed", "unknown"}:
+                    question_metrics_incomplete = True
+                if judge.status in {"pending", "running", "unknown"}:
+                    question_metrics_incomplete = True
+        question_conversation_ids = list(dict.fromkeys(question_conversation_ids))
+        run_conversation_ids.extend(question_conversation_ids)
+        run_metrics_incomplete |= question_metrics_incomplete
+        question_reports.append(
+            EvaluationQuestionReport(
+                question_id=question.id,
+                position=question.position,
+                total_cost=_total_execution_metric(
+                    question_conversation_ids,
+                    execution_metrics,
+                    incomplete=question_metrics_incomplete,
+                    unit="usd_total",
+                ),
+                total_execution_time=_total_execution_metric(
+                    question_conversation_ids,
+                    execution_metrics,
+                    incomplete=question_metrics_incomplete,
+                    unit="seconds_total",
+                ),
+            )
+        )
 
     planned_attempts = 0
     eligible_attempts = 0
@@ -168,13 +297,24 @@ def build_evaluation_run_report(
             continue
 
         scored: list[tuple[EvaluationCandidateAttempt, str]] = []
-        for _, attempt in slots:
-            if attempt.status != "completed" or not attempt.judge_attempts:
-                continue
-            judge = max(attempt.judge_attempts, key=lambda item: item.attempt_number)
-            verdict = judge.verdict.get("verdict") if judge.status == "completed" and judge.verdict else None
-            if verdict in {"pass", "fail"}:
-                scored.append((attempt, verdict))
+        for question, _latest_attempt in slots:
+            eligible_verdicts = (
+                (attempt, judge)
+                for attempt in attempts_by_slot[(candidate_position, question.id)]
+                if cast(str, attempt.status) == "completed"
+                for judge in attempt.judge_attempts
+                if cast(str, judge.status) == "completed"
+                and judge.verdict
+                and judge.verdict.get("verdict") in {"pass", "fail"}
+            )
+            latest_eligible = max(
+                eligible_verdicts,
+                key=lambda pair: (pair[0].attempt_number, pair[1].attempt_number),
+                default=None,
+            )
+            if latest_eligible is not None:
+                attempt, judge = latest_eligible
+                scored.append((attempt, judge.verdict["verdict"]))
 
         passed_count = sum(verdict == "pass" for _, verdict in scored)
         failed_count = sum(verdict == "fail" for _, verdict in scored)
@@ -182,7 +322,7 @@ def build_evaluation_run_report(
         has_active_attempts = any(
             attempt.status in {"pending", "running"}
             or any(judge.status in {"pending", "running"} for judge in attempt.judge_attempts)
-            for _, attempt in slots
+            for attempt in attempts_by_position[candidate_position]
         )
         quality_complete = scored_count == planned_count and not has_active_attempts
         planned_success = EvaluationReportMetric(
@@ -225,7 +365,10 @@ def build_evaluation_run_report(
             attempt.conversation_id is not None and attempt.conversation_id not in execution_metrics
             for attempt in all_attempts
         )
-        metrics_incomplete = run.status in {"queued", "running"} or has_unreported_conversation
+        has_unknown_spend = any(
+            attempt.status == "unknown" and attempt.conversation_id is None for attempt in all_attempts
+        )
+        metrics_incomplete = run.status in {"queued", "running"} or has_unreported_conversation or has_unknown_spend
         cost_numerator = sum(metric.total_cost for metric in metric_values)
         token_numerator = sum(metric.total_tokens for metric in metric_values)
         successful_root_duration_rows = sum(metric.successful_root_duration_rows for metric in metric_values)
@@ -235,7 +378,7 @@ def build_evaluation_run_report(
             "incomplete" if metrics_incomplete else "available" if call_count else "unavailable"
         )
         metrics_reason = (
-            "Execution metrics are not available for every recorded candidate conversation."
+            "Unknown candidate spend or missing execution metrics."
             if metrics_incomplete
             else "No candidate execution metrics are available."
             if not call_count
@@ -243,7 +386,7 @@ def build_evaluation_run_report(
         )
         cost = EvaluationReportMetric(
             value=cost_numerator / call_count if call_count and not metrics_incomplete else None,
-            unit="usd_per_eligible_attempt",
+            unit="usd_per_candidate_execution",
             status=metric_status,
             numerator=cost_numerator if call_count and not metrics_incomplete else None,
             denominator=call_count or None,
@@ -252,7 +395,7 @@ def build_evaluation_run_report(
         )
         tokens = EvaluationReportMetric(
             value=token_numerator / call_count if call_count and not metrics_incomplete else None,
-            unit="tokens_per_eligible_attempt",
+            unit="tokens_per_candidate_execution",
             status=metric_status,
             numerator=float(token_numerator) if call_count and not metrics_incomplete else None,
             denominator=call_count or None,
@@ -282,6 +425,7 @@ def build_evaluation_run_report(
                 candidate_position=candidate_position,
                 agent_id=first_attempt.agent_id,
                 model_id=first_attempt.model_id,
+                reasoning=ReasoningConfig.model_validate(first_attempt.reasoning),
                 planned_attempts=planned_count,
                 eligible_attempts=candidate_eligible,
                 scored_attempts=scored_count,
@@ -303,6 +447,19 @@ def build_evaluation_run_report(
         status=run.status,
         planned_attempts=planned_attempts,
         eligible_attempts=eligible_attempts,
+        total_cost=_total_execution_metric(
+            run_conversation_ids,
+            execution_metrics,
+            incomplete=run_metrics_incomplete,
+            unit="usd_total",
+        ),
+        total_execution_time=_total_execution_metric(
+            run_conversation_ids,
+            execution_metrics,
+            incomplete=run_metrics_incomplete,
+            unit="seconds_total",
+        ),
+        questions=question_reports,
         candidates=candidates,
     )
 
@@ -522,7 +679,7 @@ class EvaluationRunService:
         owner_user_id: str,
         question_set_ids: Sequence[str],
         agent_id: str,
-        model_ids: Sequence[str],
+        candidates: Sequence[EvaluationCandidateConfig],
         judge_agent_id: str,
         judge_model_id: str,
         execution_principal: AuthenticatedPrincipal,
@@ -532,7 +689,7 @@ class EvaluationRunService:
         if (
             not question_set_ids
             or not agent_id
-            or not model_ids
+            or not candidates
             or not judge_agent_id
             or not judge_model_id
             or execution_principal.user_id != owner_user_id
@@ -542,6 +699,15 @@ class EvaluationRunService:
         if len(set(question_set_ids)) != len(question_set_ids):
             raise ValueError("Evaluation run question sets must not contain duplicates")
 
+        packaged_question_sets = {
+            question_set_id: question_set
+            for question_set_id in question_set_ids
+            if (question_set := find_packaged_question_set(question_set_id)) is not None
+        }
+        database_question_set_ids = [
+            question_set_id for question_set_id in question_set_ids if not question_set_id.startswith("packaged:")
+        ]
+
         now = utc_now_naive()
         run_id = EvaluationRunService._new_id("eval")
         job_id = EvaluationRunService._new_id("evaljob")
@@ -550,7 +716,10 @@ class EvaluationRunService:
             {
                 "question_set_ids": list(question_set_ids),
                 "agent_id": agent_id,
-                "model_ids": list(model_ids),
+                "candidates": [
+                    {"model_id": candidate.model_id, "reasoning": candidate.reasoning.model_dump(mode="json")}
+                    for candidate in candidates
+                ],
                 "judge_agent_id": judge_agent_id,
                 "judge_model_id": judge_model_id,
             }
@@ -569,29 +738,32 @@ class EvaluationRunService:
 
         try:
             async with (await get_database()).async_session_factory() as session, session.begin():
-                question_sets = list(
-                    await session.scalars(
-                        select(EvaluationQuestionSet)
-                        .where(
-                            EvaluationQuestionSet.id.in_(question_set_ids),
-                            EvaluationQuestionSet.owner_user_id == owner_user_id,
+                question_sets = (
+                    list(
+                        await session.scalars(
+                            select(EvaluationQuestionSet)
+                            .where(
+                                EvaluationQuestionSet.id.in_(database_question_set_ids),
+                                EvaluationQuestionSet.owner_user_id == owner_user_id,
+                            )
+                            .options(selectinload(EvaluationQuestionSet.questions))
+                            .with_for_update()
                         )
-                        .options(selectinload(EvaluationQuestionSet.questions))
-                        .with_for_update()
                     )
+                    if database_question_set_ids
+                    else []
                 )
                 question_sets_by_id = {question_set.id: question_set for question_set in question_sets}
                 missing_question_set_id = next(
                     (
                         question_set_id
                         for question_set_id in question_set_ids
-                        if question_set_id not in question_sets_by_id
+                        if question_set_id not in question_sets_by_id and question_set_id not in packaged_question_sets
                     ),
                     None,
                 )
                 if missing_question_set_id is not None:
                     raise EvaluationQuestionSetNotFoundError(missing_question_set_id)
-                ordered_question_sets = [question_sets_by_id[question_set_id] for question_set_id in question_set_ids]
                 run = EvaluationRun(
                     id=run_id,
                     owner_user_id=owner_user_id,
@@ -603,21 +775,27 @@ class EvaluationRunService:
                 )
                 session.add(run)
 
-                question_rows = [
-                    EvaluationQuestion(
-                        id=EvaluationRunService._new_id("question"),
-                        run_id=run_id,
-                        position=position,
-                        question=item.question,
-                        expected_answer=item.expected_answer,
-                        eval_environment=question_set.eval_environment,
-                    )
-                    for position, (question_set, item) in enumerate(
-                        (question_set, item)
-                        for question_set in ordered_question_sets
-                        for item in question_set.questions
-                    )
-                ]
+                question_rows = []
+                for question_set_id in question_set_ids:
+                    packaged = packaged_question_sets.get(question_set_id)
+                    if packaged is not None:
+                        eval_environment = packaged.eval_environment
+                        question_answers = packaged.questions
+                    else:
+                        question_set = question_sets_by_id[question_set_id]
+                        eval_environment = question_set.eval_environment
+                        question_answers = [(item.question, item.expected_answer) for item in question_set.questions]
+                    for question, expected_answer in question_answers:
+                        question_rows.append(
+                            EvaluationQuestion(
+                                id=EvaluationRunService._new_id("question"),
+                                run_id=run_id,
+                                position=len(question_rows),
+                                question=question,
+                                expected_answer=expected_answer,
+                                eval_environment=eval_environment,
+                            )
+                        )
                 if not question_rows:
                     raise ValueError("Selected question sets contain no questions")
                 session.add_all(question_rows)
@@ -628,7 +806,8 @@ class EvaluationRunService:
                         id=EvaluationRunService._new_id("attempt"),
                         question_id=question.id,
                         agent_id=agent_id,
-                        model_id=model_id,
+                        model_id=candidate.model_id,
+                        reasoning=candidate.reasoning.model_dump(mode="json"),
                         candidate_position=candidate_position,
                         attempt_number=1,
                         status="pending",
@@ -636,7 +815,7 @@ class EvaluationRunService:
                         updated_at=now,
                     )
                     for question in question_rows
-                    for candidate_position, model_id in enumerate(model_ids)
+                    for candidate_position, candidate in enumerate(candidates)
                 ]
                 session.add_all(candidate_rows)
                 await session.flush()
@@ -831,6 +1010,7 @@ class EvaluationRunService:
                 if attempt_status == "running":
                     attempt.status = "unknown"
                     attempt.error = "Worker restarted after candidate execution may have reached the provider."
+                    attempt.error_category = "unknown_outcome"
                     attempt.updated_at = now
                     await session.execute(
                         update(EvaluationJudgeAttempt)
@@ -841,6 +1021,7 @@ class EvaluationRunService:
                         .values(
                             status="not_run",
                             error="Candidate outcome is unknown; the judge was not run.",
+                            error_category=None,
                             updated_at=now,
                         )
                     )
@@ -848,6 +1029,7 @@ class EvaluationRunService:
                 return False
             attempt.status = "running"
             attempt.error = None
+            attempt.error_category = None
             attempt.updated_at = now
             run.status = "running"
             run.updated_at = now
@@ -871,11 +1053,15 @@ class EvaluationRunService:
             )
             if cast(str, attempt.status) != "running":
                 raise ValueError(f"Evaluation candidate attempt '{outcome.attempt_id}' is not running")
-            if outcome.status == "completed" and outcome.conversation_id is None:
-                raise ValueError("Completed candidate attempts require a conversation")
+            if outcome.status == "completed" and (outcome.conversation_id is None or not outcome.candidate_answer):
+                raise ValueError("Completed candidate attempts require a conversation and candidate answer")
+            if outcome.status != "completed" and outcome.candidate_answer is not None:
+                raise ValueError("Non-completed candidate attempts cannot have a candidate answer")
             attempt.status = outcome.status
             attempt.conversation_id = outcome.conversation_id
+            attempt.candidate_answer = outcome.candidate_answer
             attempt.error = outcome.error
+            attempt.error_category = outcome.error_category
             attempt.updated_at = now
             if outcome.status != "completed":
                 await session.execute(
@@ -885,7 +1071,10 @@ class EvaluationRunService:
                         EvaluationJudgeAttempt.status == "pending",
                     )
                     .values(
-                        status="not_run", error="Candidate did not complete; the judge was not run.", updated_at=now
+                        status="not_run",
+                        error="Candidate did not complete; the judge was not run.",
+                        error_category=None,
+                        updated_at=now,
                     )
                 )
             await EvaluationRunService._refresh_run_status(session, run)
@@ -922,11 +1111,13 @@ class EvaluationRunService:
                 if judge_status == "running":
                     judge.status = "unknown"
                     judge.error = "Worker restarted after judge execution may have reached the provider."
+                    judge.error_category = "unknown_outcome"
                     judge.updated_at = now
                     await EvaluationRunService._refresh_run_status(session, run)
                 return False
             judge.status = "running"
             judge.error = None
+            judge.error_category = None
             judge.updated_at = now
             run.status = "running"
             run.updated_at = now
@@ -956,6 +1147,7 @@ class EvaluationRunService:
             judge.conversation_id = outcome.conversation_id
             judge.verdict = outcome.verdict
             judge.error = outcome.error
+            judge.error_category = outcome.error_category
             judge.updated_at = now
             await EvaluationRunService._refresh_run_status(session, run)
 
@@ -1017,6 +1209,7 @@ class EvaluationRunService:
                 .values(
                     status="unknown",
                     error="Worker stopped after candidate execution may have reached the provider.",
+                    error_category="unknown_outcome",
                     updated_at=now,
                 )
             )
@@ -1029,6 +1222,7 @@ class EvaluationRunService:
                 .values(
                     status="unknown",
                     error="Worker stopped after judge execution may have reached the provider.",
+                    error_category="unknown_outcome",
                     updated_at=now,
                 )
             )
@@ -1038,7 +1232,7 @@ class EvaluationRunService:
                     EvaluationCandidateAttempt.question_id.in_(question_ids),
                     EvaluationCandidateAttempt.status == "pending",
                 )
-                .values(status="not_run", error=error, updated_at=now)
+                .values(status="not_run", error=error, error_category=None, updated_at=now)
             )
             await session.execute(
                 update(EvaluationJudgeAttempt)
@@ -1046,7 +1240,7 @@ class EvaluationRunService:
                     EvaluationJudgeAttempt.candidate_attempt_id.in_(candidate_ids),
                     EvaluationJudgeAttempt.status == "pending",
                 )
-                .values(status="not_run", error=error, updated_at=now)
+                .values(status="not_run", error=error, error_category=None, updated_at=now)
             )
             run.status = "failed"
             run.active_job_id = None
@@ -1089,7 +1283,12 @@ class EvaluationRunService:
                     EvaluationCandidateAttempt.question_id.in_(question_ids),
                     EvaluationCandidateAttempt.status == "running",
                 )
-                .values(status="unknown", error="Run cancelled during candidate execution.", updated_at=now)
+                .values(
+                    status="unknown",
+                    error="Run cancelled during candidate execution.",
+                    error_category="unknown_outcome",
+                    updated_at=now,
+                )
             )
             await session.execute(
                 update(EvaluationCandidateAttempt)
@@ -1097,7 +1296,12 @@ class EvaluationRunService:
                     EvaluationCandidateAttempt.question_id.in_(question_ids),
                     EvaluationCandidateAttempt.status == "pending",
                 )
-                .values(status="not_run", error="Run cancelled before candidate execution.", updated_at=now)
+                .values(
+                    status="not_run",
+                    error="Run cancelled before candidate execution.",
+                    error_category=None,
+                    updated_at=now,
+                )
             )
             await session.execute(
                 update(EvaluationJudgeAttempt)
@@ -1105,7 +1309,12 @@ class EvaluationRunService:
                     EvaluationJudgeAttempt.candidate_attempt_id.in_(candidate_ids),
                     EvaluationJudgeAttempt.status == "running",
                 )
-                .values(status="unknown", error="Run cancelled during judge execution.", updated_at=now)
+                .values(
+                    status="unknown",
+                    error="Run cancelled during judge execution.",
+                    error_category="unknown_outcome",
+                    updated_at=now,
+                )
             )
             await session.execute(
                 update(EvaluationJudgeAttempt)
@@ -1113,7 +1322,12 @@ class EvaluationRunService:
                     EvaluationJudgeAttempt.candidate_attempt_id.in_(candidate_ids),
                     EvaluationJudgeAttempt.status == "pending",
                 )
-                .values(status="not_run", error="Run cancelled before judge execution.", updated_at=now)
+                .values(
+                    status="not_run",
+                    error="Run cancelled before judge execution.",
+                    error_category=None,
+                    updated_at=now,
+                )
             )
             run.status = "cancelled"
             run.active_job_id = None
@@ -1167,6 +1381,8 @@ class EvaluationRunService:
                 )
                 if judge_template is None:
                     raise ValueError("Evaluation candidate has no judge configuration")
+                if cast(str, judge_template.status) in {"pending", "running"}:
+                    raise ValueError("A candidate can only be rerun after its judge attempt is terminal")
                 next_number = await session.scalar(
                     select(func.max(EvaluationCandidateAttempt.attempt_number)).where(
                         EvaluationCandidateAttempt.question_id == source.question_id,
@@ -1178,6 +1394,7 @@ class EvaluationRunService:
                     question_id=source.question_id,
                     agent_id=source.agent_id,
                     model_id=source.model_id,
+                    reasoning=source.reasoning,
                     candidate_position=source.candidate_position,
                     attempt_number=int(next_number or 0) + 1,
                     status="pending",
@@ -1223,6 +1440,138 @@ class EvaluationRunService:
                 return existing_id
             raise
         return new_attempt_id
+
+    @staticmethod
+    async def rerun_question(
+        *,
+        run_id: str,
+        owner_user_id: str,
+        question_id: str,
+        execution_principal: AuthenticatedPrincipal,
+        idempotency_key: str,
+    ) -> None:
+        if execution_principal.user_id != owner_user_id or execution_principal.runtime_budget_context is None:
+            raise ValueError("Evaluation reruns require the owning user's budget context")
+        job_key = f"evaluation:question-rerun:{run_id}:{question_id}:{idempotency_key}"
+        fingerprint = EvaluationRunService._fingerprint({"run_id": run_id, "question_id": question_id})
+        existing = await EvaluationRunService._existing_job_config(
+            owner_user_id=owner_user_id,
+            tenant_id=execution_principal.tenant_name,
+            idempotency_key=job_key,
+            request_fingerprint=fingerprint,
+        )
+        if existing is not None:
+            return
+
+        now = utc_now_naive()
+        job_id = EvaluationRunService._new_id("evaljob")
+        database = await get_database()
+        try:
+            async with database.async_session_factory() as session, session.begin():
+                run = await EvaluationRunService._owned_run(session, run_id=run_id, owner_user_id=owner_user_id)
+                if cast(str, run.status) in {"queued", "running"}:
+                    raise ValueError("An evaluation rerun cannot be queued while its run is active")
+                question = await session.scalar(
+                    select(EvaluationQuestion)
+                    .where(EvaluationQuestion.id == question_id, EvaluationQuestion.run_id == run_id)
+                    .with_for_update()
+                )
+                if question is None:
+                    raise ValueError(f"Evaluation question '{question_id}' was not found in run '{run_id}'")
+
+                sources = list(
+                    await session.scalars(
+                        select(EvaluationCandidateAttempt)
+                        .options(selectinload(EvaluationCandidateAttempt.judge_attempts))
+                        .where(
+                            EvaluationCandidateAttempt.question_id == question_id,
+                            EvaluationCandidateAttempt.attempt_number == 1,
+                        )
+                        .order_by(EvaluationCandidateAttempt.candidate_position)
+                    )
+                )
+                if not sources:
+                    raise ValueError("Evaluation question has no original candidate attempts to rerun")
+                if any(
+                    cast(str, source.status) in {"pending", "running"}
+                    or any(cast(str, judge.status) in {"pending", "running"} for judge in source.judge_attempts)
+                    for source in sources
+                ):
+                    raise ValueError("A question can only be rerun after its original candidate attempts are terminal")
+                if any(not source.judge_attempts for source in sources):
+                    raise ValueError("Evaluation candidate has no judge configuration")
+
+                max_attempt_numbers = dict(
+                    (
+                        await session.execute(
+                            select(
+                                EvaluationCandidateAttempt.model_id,
+                                func.max(EvaluationCandidateAttempt.attempt_number),
+                            )
+                            .where(
+                                EvaluationCandidateAttempt.question_id == question_id,
+                                EvaluationCandidateAttempt.model_id.in_([source.model_id for source in sources]),
+                            )
+                            .group_by(EvaluationCandidateAttempt.model_id)
+                        )
+                    ).all()
+                )
+
+                work_items: list[dict[str, str]] = []
+                for source in sources:
+                    if source.model_id is None:
+                        raise ValueError("Evaluation candidate has no model configuration")
+                    judge_template = max(source.judge_attempts, key=lambda item: item.attempt_number)
+                    attempt = EvaluationCandidateAttempt(
+                        id=EvaluationRunService._new_id("attempt"),
+                        question_id=question_id,
+                        agent_id=source.agent_id,
+                        model_id=source.model_id,
+                        reasoning=source.reasoning,
+                        candidate_position=source.candidate_position,
+                        attempt_number=int(max_attempt_numbers[source.model_id]) + 1,
+                        status="pending",
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    session.add(attempt)
+                    session.add(
+                        EvaluationJudgeAttempt(
+                            id=EvaluationRunService._new_id("judge"),
+                            candidate_attempt_id=attempt.id,
+                            judge_agent_id=judge_template.judge_agent_id,
+                            model_id=judge_template.model_id,
+                            attempt_number=1,
+                            status="pending",
+                            created_at=now,
+                            updated_at=now,
+                        )
+                    )
+                    work_items.append({"candidate_attempt_id": attempt.id})
+
+                run.status = "queued"
+                run.active_job_id = job_id
+                run.updated_at = now
+                await EvaluationRunService._enqueue_work(
+                    session,
+                    job_id=job_id,
+                    run_id=run_id,
+                    owner_user_id=owner_user_id,
+                    execution_principal=execution_principal,
+                    work_items=work_items,
+                    idempotency_key=job_key,
+                    request_fingerprint=fingerprint,
+                )
+        except (ValueError, IntegrityError):
+            existing = await EvaluationRunService._existing_job_config(
+                owner_user_id=owner_user_id,
+                tenant_id=execution_principal.tenant_name,
+                idempotency_key=job_key,
+                request_fingerprint=fingerprint,
+            )
+            if existing is not None:
+                return
+            raise
 
     @staticmethod
     async def rerun_judge_attempt(
@@ -1423,13 +1772,24 @@ class EvaluationRunService:
         run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
         if run is None:
             return None
+        return (await EvaluationRunService.get_reports([run]))[run.id]
 
-        conversation_ids = [
-            attempt.conversation_id
-            for question in run.questions
-            for attempt in question.candidate_attempts
-            if attempt.conversation_id is not None
-        ]
+    @staticmethod
+    async def get_reports(runs: Sequence[EvaluationRun]) -> dict[str, EvaluationRunReport]:
+        """Build reports for loaded runs with one aggregate query for the whole page."""
+        conversation_ids = list(
+            dict.fromkeys(
+                conversation_id
+                for run in runs
+                for question in run.questions
+                for attempt in question.candidate_attempts
+                for conversation_id in [
+                    attempt.conversation_id,
+                    *(judge.conversation_id for judge in attempt.judge_attempts),
+                ]
+                if conversation_id is not None
+            )
+        )
         execution_metrics: dict[str, _ExecutionMetricAggregate] = {}
         if conversation_ids:
             database = await get_database()
@@ -1438,6 +1798,10 @@ class EvaluationRunService:
                     ConversationRun.id.is_not(None),
                     ConversationRun.status == "completed",
                     ExecutionMetric.success.is_(True),
+                    ExecutionMetric.duration_ms.is_not(None),
+                )
+                root_execution_duration = and_(
+                    ConversationRun.id.is_not(None),
                     ExecutionMetric.duration_ms.is_not(None),
                 )
                 result = await session.execute(
@@ -1469,6 +1833,19 @@ class EvaluationRunService:
                             ),
                             0,
                         ).label("successful_root_duration_rows"),
+                        func.coalesce(
+                            func.sum(
+                                case(
+                                    (root_execution_duration, ExecutionMetric.duration_ms),
+                                    else_=0,
+                                )
+                            ),
+                            0,
+                        ).label("execution_duration_ms"),
+                        func.coalesce(
+                            func.sum(case((root_execution_duration, 1), else_=0)),
+                            0,
+                        ).label("execution_duration_rows"),
                     )
                     .outerjoin(
                         ConversationRun,
@@ -1489,9 +1866,182 @@ class EvaluationRunService:
                         total_tokens=int(row.total_tokens),
                         root_duration_ms=int(row.root_duration_ms),
                         successful_root_duration_rows=int(row.successful_root_duration_rows),
+                        execution_duration_ms=int(row.execution_duration_ms),
+                        execution_duration_rows=int(row.execution_duration_rows),
                     )
 
-        return build_evaluation_run_report(run, execution_metrics)
+        return {cast(str, run.id): build_evaluation_run_report(run, execution_metrics) for run in runs}
+
+    @staticmethod
+    async def _run_list_totals(
+        run_ids: Sequence[str],
+    ) -> dict[str, tuple[EvaluationReportMetric, EvaluationReportMetric]]:
+        """Aggregate run-table totals in SQL without loading every attempt row."""
+        if not run_ids:
+            return {}
+
+        database = await get_database()
+        async with database.async_session_factory() as session:
+            run_scope = (
+                select(EvaluationRun.id, EvaluationRun.status)
+                .where(EvaluationRun.id.in_(run_ids))
+                .cte("evaluation_run_scope")
+            )
+            run_conversations = union(
+                select(
+                    EvaluationQuestion.run_id.label("run_id"),
+                    EvaluationCandidateAttempt.conversation_id.label("conversation_id"),
+                )
+                .join(EvaluationQuestion, EvaluationQuestion.id == EvaluationCandidateAttempt.question_id)
+                .join(run_scope, run_scope.c.id == EvaluationQuestion.run_id)
+                .where(EvaluationCandidateAttempt.conversation_id.is_not(None)),
+                select(
+                    EvaluationQuestion.run_id.label("run_id"),
+                    EvaluationJudgeAttempt.conversation_id.label("conversation_id"),
+                )
+                .join(
+                    EvaluationCandidateAttempt,
+                    EvaluationCandidateAttempt.question_id == EvaluationQuestion.id,
+                )
+                .join(
+                    EvaluationJudgeAttempt,
+                    EvaluationJudgeAttempt.candidate_attempt_id == EvaluationCandidateAttempt.id,
+                )
+                .join(run_scope, run_scope.c.id == EvaluationQuestion.run_id)
+                .where(EvaluationJudgeAttempt.conversation_id.is_not(None)),
+            ).cte("evaluation_run_conversations")
+            root_execution_duration = and_(
+                ConversationRun.id.is_not(None),
+                ExecutionMetric.duration_ms.is_not(None),
+            )
+            conversation_metrics = (
+                select(
+                    run_conversations.c.run_id,
+                    run_conversations.c.conversation_id,
+                    func.count(ExecutionMetric.id).label("metric_rows"),
+                    func.coalesce(func.sum(ExecutionMetric.total_cost), 0).label("total_cost"),
+                    func.coalesce(
+                        func.sum(case((root_execution_duration, ExecutionMetric.duration_ms), else_=0)),
+                        0,
+                    ).label("execution_duration_ms"),
+                    func.coalesce(func.sum(case((root_execution_duration, 1), else_=0)), 0).label(
+                        "execution_duration_rows"
+                    ),
+                )
+                .outerjoin(
+                    ExecutionMetric,
+                    and_(
+                        ExecutionMetric.conversation_id == run_conversations.c.conversation_id,
+                        ExecutionMetric.execution_type == ExecutionType.AGENT.value,
+                    ),
+                )
+                .outerjoin(
+                    ConversationRun,
+                    and_(
+                        ConversationRun.conversation_id == ExecutionMetric.conversation_id,
+                        ConversationRun.root_call_id == ExecutionMetric.call_id,
+                    ),
+                )
+                .group_by(run_conversations.c.run_id, run_conversations.c.conversation_id)
+                .cte("evaluation_run_conversation_metrics")
+            )
+            run_metrics = (
+                select(
+                    conversation_metrics.c.run_id,
+                    func.count(conversation_metrics.c.conversation_id).label("conversation_count"),
+                    func.sum(case((conversation_metrics.c.metric_rows > 0, 1), else_=0)).label("metric_count"),
+                    func.sum(case((conversation_metrics.c.execution_duration_rows > 0, 1), else_=0)).label(
+                        "duration_count"
+                    ),
+                    func.coalesce(func.sum(conversation_metrics.c.total_cost), 0).label("total_cost"),
+                    func.coalesce(func.sum(conversation_metrics.c.execution_duration_ms), 0).label("total_duration_ms"),
+                )
+                .group_by(conversation_metrics.c.run_id)
+                .cte("evaluation_run_metrics")
+            )
+            incomplete_outcome = or_(
+                run_scope.c.status.in_(("queued", "running")),
+                EvaluationCandidateAttempt.status.in_(("pending", "running", "unknown")),
+                and_(
+                    EvaluationCandidateAttempt.status == "completed",
+                    EvaluationCandidateAttempt.conversation_id.is_(None),
+                ),
+                EvaluationJudgeAttempt.status.in_(("pending", "running", "unknown")),
+                and_(
+                    EvaluationJudgeAttempt.status == "completed",
+                    EvaluationJudgeAttempt.conversation_id.is_(None),
+                ),
+            )
+            incomplete_runs = (
+                select(
+                    run_scope.c.id.label("run_id"),
+                    func.max(case((incomplete_outcome, 1), else_=0)).label("incomplete"),
+                )
+                .select_from(run_scope)
+                .outerjoin(EvaluationQuestion, EvaluationQuestion.run_id == run_scope.c.id)
+                .outerjoin(EvaluationCandidateAttempt, EvaluationCandidateAttempt.question_id == EvaluationQuestion.id)
+                .outerjoin(
+                    EvaluationJudgeAttempt,
+                    EvaluationJudgeAttempt.candidate_attempt_id == EvaluationCandidateAttempt.id,
+                )
+                .group_by(run_scope.c.id)
+                .cte("evaluation_run_incomplete")
+            )
+            result = await session.execute(
+                select(
+                    run_scope.c.id,
+                    func.coalesce(run_metrics.c.conversation_count, 0).label("conversation_count"),
+                    func.coalesce(run_metrics.c.metric_count, 0).label("metric_count"),
+                    func.coalesce(run_metrics.c.duration_count, 0).label("duration_count"),
+                    func.coalesce(run_metrics.c.total_cost, 0).label("total_cost"),
+                    func.coalesce(run_metrics.c.total_duration_ms, 0).label("total_duration_ms"),
+                    incomplete_runs.c.incomplete,
+                )
+                .outerjoin(run_metrics, run_metrics.c.run_id == run_scope.c.id)
+                .join(incomplete_runs, incomplete_runs.c.run_id == run_scope.c.id)
+            )
+
+        totals: dict[str, tuple[EvaluationReportMetric, EvaluationReportMetric]] = {}
+        for row in result:
+            conversation_count = int(row.conversation_count)
+            outcomes_incomplete = bool(row.incomplete)
+            cost_incomplete = outcomes_incomplete or int(row.metric_count) != conversation_count
+            duration_incomplete = outcomes_incomplete or int(row.duration_count) != conversation_count
+            cost_reason = (
+                "Execution metrics are not available for every recorded conversation."
+                if int(row.metric_count) != conversation_count
+                else "Some evaluation attempts are still running or have an uncertain outcome."
+                if outcomes_incomplete
+                else None
+            )
+            duration_reason = (
+                "Execution time is not available for every recorded conversation."
+                if int(row.duration_count) != conversation_count
+                else "Some evaluation attempts are still running or have an uncertain outcome."
+                if outcomes_incomplete
+                else None
+            )
+            totals[row.id] = (
+                EvaluationReportMetric(
+                    value=None if cost_incomplete else float(row.total_cost),
+                    unit="usd_total",
+                    status="incomplete" if cost_incomplete else "available",
+                    provenance="execution_metrics",
+                    numerator=None if cost_incomplete else float(row.total_cost),
+                    denominator=conversation_count,
+                    reason=cost_reason,
+                ),
+                EvaluationReportMetric(
+                    value=None if duration_incomplete else int(row.total_duration_ms) / 1000,
+                    unit="seconds_total",
+                    status="incomplete" if duration_incomplete else "available",
+                    provenance="execution_metrics",
+                    numerator=None if duration_incomplete else int(row.total_duration_ms) / 1000,
+                    denominator=conversation_count,
+                    reason=duration_reason,
+                ),
+            )
+        return totals
 
     @staticmethod
     async def list_runs(
@@ -1499,21 +2049,80 @@ class EvaluationRunService:
         owner_user_id: str,
         limit: int,
         offset: int,
-    ) -> tuple[list[EvaluationRun], int]:
+    ) -> tuple[list[EvaluationRunListItem], int]:
         database = await get_database()
         async with database.async_session_factory() as session:
             where_clause = EvaluationRun.owner_user_id == owner_user_id
             total = int(await session.scalar(select(func.count()).select_from(EvaluationRun).where(where_clause)) or 0)
-            result = await session.scalars(
-                select(EvaluationRun)
-                .where(where_clause)
-                .options(
-                    selectinload(EvaluationRun.questions)
-                    .selectinload(EvaluationQuestion.candidate_attempts)
-                    .selectinload(EvaluationCandidateAttempt.judge_attempts)
+            run_page = (
+                select(
+                    EvaluationRun.id,
+                    EvaluationRun.status,
+                    EvaluationRun.created_at,
+                    EvaluationRun.updated_at,
+                    EvaluationRun.question_set_ids,
                 )
+                .where(where_clause)
                 .order_by(EvaluationRun.created_at.desc(), EvaluationRun.id.desc())
                 .limit(limit)
                 .offset(offset)
+                .cte("evaluation_run_page")
             )
-            return list(result), total
+            question_summary = (
+                select(
+                    EvaluationQuestion.run_id,
+                    func.count(EvaluationQuestion.id).label("question_count"),
+                    func.max(
+                        case(
+                            (EvaluationQuestion.position == 0, EvaluationQuestion.question),
+                            else_=None,
+                        )
+                    ).label("first_question"),
+                )
+                .join(run_page, run_page.c.id == EvaluationQuestion.run_id)
+                .group_by(EvaluationQuestion.run_id)
+                .subquery()
+            )
+            attempt_summary = (
+                select(
+                    EvaluationQuestion.run_id,
+                    func.count(EvaluationCandidateAttempt.id).label("candidate_attempt_count"),
+                )
+                .join(EvaluationCandidateAttempt, EvaluationCandidateAttempt.question_id == EvaluationQuestion.id)
+                .join(run_page, run_page.c.id == EvaluationQuestion.run_id)
+                .group_by(EvaluationQuestion.run_id)
+                .subquery()
+            )
+            result = await session.execute(
+                select(
+                    run_page.c.id,
+                    run_page.c.status,
+                    run_page.c.created_at,
+                    run_page.c.updated_at,
+                    run_page.c.question_set_ids,
+                    func.coalesce(question_summary.c.question_count, 0).label("question_count"),
+                    question_summary.c.first_question,
+                    func.coalesce(attempt_summary.c.candidate_attempt_count, 0).label("candidate_attempt_count"),
+                )
+                .outerjoin(question_summary, question_summary.c.run_id == run_page.c.id)
+                .outerjoin(attempt_summary, attempt_summary.c.run_id == run_page.c.id)
+                .order_by(run_page.c.created_at.desc(), run_page.c.id.desc())
+            )
+            page = list(result)
+
+        totals = await EvaluationRunService._run_list_totals([row.id for row in page])
+        return [
+            EvaluationRunListItem(
+                id=row.id,
+                status=row.status,
+                created_at=row.created_at,
+                updated_at=row.updated_at,
+                question_set_ids=row.question_set_ids,
+                first_question=row.first_question,
+                question_count=int(row.question_count),
+                candidate_attempt_count=int(row.candidate_attempt_count),
+                total_cost=totals[row.id][0],
+                total_execution_time=totals[row.id][1],
+            )
+            for row in page
+        ], total

@@ -11,6 +11,7 @@ from dataclasses import asdict
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
+from uuid import UUID
 
 import sqlalchemy as sa
 
@@ -87,6 +88,8 @@ _USAGE_COST_COLUMNS = (
 
 
 def _json_value(value: Any) -> Any:
+    if isinstance(value, UUID):
+        return str(value)
     if isinstance(value, datetime):
         return value.isoformat()
     if isinstance(value, Decimal):
@@ -284,6 +287,7 @@ async def get_conversation_trace(conversation_id: str) -> dict[str, Any]:
     snapshots_by_legacy_call_id = await get_request_snapshots(legacy_call_ids)
 
     calls: list[dict[str, Any]] = []
+    traced_call_ids: set[str] = set()
     for usage_event in usage_events:
         call_id = usage_event.get("call_id")
         usage_event_key = usage_event.get("usage_event_key")
@@ -294,14 +298,17 @@ async def get_conversation_trace(conversation_id: str) -> dict[str, Any]:
         snapshot_payload = None
         if snapshot is not None and snapshot.conversation_id == conversation_id:
             snapshot_payload = _json_value(asdict(snapshot))
+        include_call_trace = isinstance(call_id, str) and call_id not in traced_call_ids
+        if include_call_trace:
+            traced_call_ids.add(call_id)
         calls.append(
             {
                 "call_id": call_id,
                 "usage_event_key": usage_event["usage_event_key"],
                 "request_snapshot": snapshot_payload,
                 "usage": _public_usage_event(usage_event),
-                "phase_timings": phases_by_call_id.get(call_id, []),
-                "child_parts": child_parts_by_call_id.get(call_id, []),
+                "phase_timings": phases_by_call_id.get(call_id, []) if include_call_trace else [],
+                "child_parts": child_parts_by_call_id.get(call_id, []) if include_call_trace else [],
             }
         )
 

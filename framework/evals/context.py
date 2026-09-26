@@ -10,12 +10,9 @@ from framework.exceptions import ToolError
 
 _active_eval_environment: ContextVar[str | None] = ContextVar("active_eval_environment", default=None)
 _active_prompt_eval_environment: ContextVar[str | None] = ContextVar("active_prompt_eval_environment", default=None)
-_active_live_external_tool: ContextVar[str | None] = ContextVar("active_eval_live_external_tool", default=None)
+_active_eval_tool_catalog: ContextVar[str | None] = ContextVar("active_eval_tool_catalog", default=None)
+_active_live_tool: ContextVar[str | None] = ContextVar("active_eval_live_tool", default=None)
 _active_eval_guardrails_enabled: ContextVar[bool | None] = ContextVar("active_eval_guardrails_enabled", default=None)
-_bypass_integration_gating_for_eval_environment: ContextVar[bool] = ContextVar(
-    "bypass_integration_gating_for_eval_environment",
-    default=False,
-)
 
 
 def active_eval_environment() -> str | None:
@@ -27,8 +24,14 @@ def active_prompt_eval_environment() -> str | None:
     return _active_prompt_eval_environment.get()
 
 
-def active_live_external_tool() -> str | None:
-    return _active_live_external_tool.get()
+def active_eval_tool_catalog() -> str | None:
+    """Eval environment whose mocked tools are being added to an agent catalog."""
+    return _active_eval_tool_catalog.get()
+
+
+def active_live_tool() -> str | None:
+    """Real tool currently executing inside an eval environment."""
+    return _active_live_tool.get()
 
 
 def eval_guardrails_enabled() -> bool | None:
@@ -36,21 +39,17 @@ def eval_guardrails_enabled() -> bool | None:
     return _active_eval_guardrails_enabled.get()
 
 
-def bypass_integration_gating_for_eval_environment() -> bool:
-    return _bypass_integration_gating_for_eval_environment.get()
-
-
 @contextmanager
 def eval_environment_tool_catalog_scope(eval_environment: str | None) -> Iterator[None]:
-    """Bypass integration gating only while resolving an eval environment tool catalog."""
+    """Expose only this environment's mocked tools while resolving an agent catalog."""
     if eval_environment is None:
         yield
         return
-    token = _bypass_integration_gating_for_eval_environment.set(True)
+    token = _active_eval_tool_catalog.set(eval_environment)
     try:
         yield
     finally:
-        _bypass_integration_gating_for_eval_environment.reset(token)
+        _active_eval_tool_catalog.reset(token)
 
 
 @contextmanager
@@ -93,30 +92,26 @@ def optional_eval_environment_scope(eval_environment: str | None) -> Iterator[No
 
 
 @contextmanager
-def live_external_tool_scope(tool_name: str) -> Iterator[None]:
-    token = _active_live_external_tool.set(tool_name)
+def live_tool_scope(tool_name: str) -> Iterator[None]:
+    token = _active_live_tool.set(tool_name)
     try:
         yield
     finally:
-        _active_live_external_tool.reset(token)
-
-
-def set_live_external_tool_scope(tool_name: str):
-    """Enter live-external scope in the current task; return token for ``reset_live_external_tool_scope``."""
-    return _active_live_external_tool.set(tool_name)
-
-
-def reset_live_external_tool_scope(token) -> None:
-    """Exit live-external scope using the token from ``set_live_external_tool_scope``."""
-    _active_live_external_tool.reset(token)
+        _active_live_tool.reset(token)
 
 
 def guard_business_egress(*, boundary: str, operation: str | None = None) -> None:
     eval_environment = active_eval_environment()
     if eval_environment is None:
         return
+    live_tool = active_live_tool()
+    if live_tool is not None:
+        from framework.evals.dispatcher import eval_environment_includes_tool
+
+        if not eval_environment_includes_tool(eval_environment, live_tool):
+            return
     raise ToolError(
-        message="Live business-system network access is disabled during eval-environment evaluation.",
+        message="Live business-system network access is allowed only inside an unmocked eval tool.",
         tool_name=boundary,
         details={"eval_environment": eval_environment, "operation": operation},
         is_retryable=False,
@@ -127,16 +122,14 @@ def guard_business_egress(*, boundary: str, operation: str | None = None) -> Non
 __all__ = [
     "active_eval_environment",
     "active_prompt_eval_environment",
-    "active_live_external_tool",
-    "bypass_integration_gating_for_eval_environment",
+    "active_eval_tool_catalog",
+    "active_live_tool",
     "eval_guardrails_enabled",
     "eval_guardrails_scope",
     "eval_environment_tool_catalog_scope",
     "eval_environment_prompt_catalog_scope",
     "eval_environment_scope",
     "guard_business_egress",
-    "live_external_tool_scope",
+    "live_tool_scope",
     "optional_eval_environment_scope",
-    "reset_live_external_tool_scope",
-    "set_live_external_tool_scope",
 ]

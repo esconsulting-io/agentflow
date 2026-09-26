@@ -16,9 +16,12 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.batch.job_store import PendingJobItem
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.identity.principal import PrincipalRef
+from framework.llm.model_registry import ReasoningConfig
 from framework.services.evaluation_run_service import (
+    EvaluationCandidateConfig,
     EvaluationCandidateReport,
     EvaluationJudgeAttemptUpdate,
+    EvaluationQuestionReport,
     EvaluationReportMetric,
     EvaluationRunReport,
 )
@@ -93,11 +96,14 @@ def _candidate_attempt(
         question_id=question_id,
         agent_id="agent-a",
         model_id="openai/gpt-5.4-mini",
+        reasoning={"mode": "omitted"},
         candidate_position=0,
         attempt_number=1,
         status=status,
         conversation_id=conversation_id,
+        candidate_answer=None,
         error=None,
+        error_category=None,
         judge_attempts=[
             SimpleNamespace(
                 id=judge_id,
@@ -109,6 +115,7 @@ def _candidate_attempt(
                 conversation_id=None,
                 verdict=None,
                 error=None,
+                error_category=None,
             )
         ],
     )
@@ -158,6 +165,7 @@ def test_eval_chat_uses_user_auth_and_server_owned_experiment(monkeypatch) -> No
     principal = _user_principal()
     client = TestClient(_build_test_app(principal))
     chat_mock = AsyncMock(return_value={"events": [{"type": "end"}]})
+    monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
 
     response = client.post(
@@ -238,6 +246,7 @@ def test_eval_question_set_create_preserves_ordered_questions_and_large_text(mon
     question_set = SimpleNamespace(
         id="question-set-1",
         name="Launch review",
+        eval_environment=None,
         created_at=created_at,
         updated_at=created_at,
         questions=[
@@ -254,6 +263,7 @@ def test_eval_question_set_create_preserves_ordered_questions_and_large_text(mon
         "/api/v1/evals/question-sets",
         json={
             "name": "Launch review",
+            "eval_environment": "demo",
             "questions": [
                 {"question": large_question, "expected_answer": large_expected_answer},
                 {"question": "What is next?", "expected_answer": "Review candidate conversations."},
@@ -265,12 +275,37 @@ def test_eval_question_set_create_preserves_ordered_questions_and_large_text(mon
     assert [item["question"] for item in response.json()["questions"]] == [large_question, "What is next?"]
     create_mock.assert_awaited_once()
     assert create_mock.await_args.kwargs["owner_user_id"] == principal.user_id
+    assert create_mock.await_args.kwargs["question_set"].eval_environment == "demo"
     assert [item.question for item in create_mock.await_args.kwargs["question_set"].questions] == [
         large_question,
         "What is next?",
     ]
     assert create_mock.await_args.kwargs["question_set"].questions[0].expected_answer == large_expected_answer
     get_mock.assert_awaited_once_with(question_set_id="question-set-1", owner_user_id=principal.user_id)
+
+
+def test_eval_environment_list_exposes_registered_names() -> None:
+    client = TestClient(_build_test_app(_user_principal()))
+
+    response = client.get("/api/v1/evals/environments")
+
+    assert response.status_code == 200
+    assert response.json() == {"eval_environments": ["core", "demo", "misdirection"]}
+
+
+def test_question_set_rejects_unknown_eval_environment() -> None:
+    client = TestClient(_build_test_app(_user_principal()))
+
+    response = client.post(
+        "/api/v1/evals/question-sets",
+        json={
+            "name": "Unknown environment",
+            "eval_environment": "missing",
+            "questions": [{"question": "Question?", "expected_answer": "Answer."}],
+        },
+    )
+
+    assert response.status_code == 422
 
 
 def test_eval_question_set_list_is_owner_scoped(monkeypatch) -> None:
@@ -283,6 +318,7 @@ def test_eval_question_set_list_is_owner_scoped(monkeypatch) -> None:
                 SimpleNamespace(
                     id="question-set-1",
                     name="Launch review",
+                    eval_environment=None,
                     created_at=now,
                     updated_at=now,
                     questions=[SimpleNamespace(question="What changed?", expected_answer="The release changed.")],
@@ -291,6 +327,8 @@ def test_eval_question_set_list_is_owner_scoped(monkeypatch) -> None:
             3,
         )
     )
+    monkeypatch.setattr(evals, "packaged_question_set_count", lambda: 0)
+    monkeypatch.setattr(evals, "packaged_question_set_page", lambda **_: [])
     monkeypatch.setattr(evals.EvaluationRunService, "list_question_sets", list_mock)
 
     response = client.get("/api/v1/evals/question-sets?limit=1&offset=2")
@@ -301,6 +339,43 @@ def test_eval_question_set_list_is_owner_scoped(monkeypatch) -> None:
     assert payload["has_more"] is False
     assert [item["id"] for item in payload["question_sets"]] == ["question-set-1"]
     list_mock.assert_awaited_once_with(owner_user_id=principal.user_id, limit=1, offset=2)
+
+
+def test_eval_question_set_list_paginates_shared_defaults_before_private_sets(monkeypatch) -> None:
+    principal = _user_principal()
+    client = TestClient(_build_test_app(principal))
+    packaged = [
+        evals.PackagedEvaluationQuestionSet(
+            id=f"packaged:demo:set-{index}",
+            name=f"Shared {index}",
+            eval_environment="demo",
+            questions=((f"Question {index}", f"Answer {index}"),),
+        )
+        for index in range(1, 3)
+    ]
+    user_set = SimpleNamespace(
+        id="question-set-private",
+        name="Private",
+        eval_environment=None,
+        created_at=datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc),
+        updated_at=datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc),
+        questions=[SimpleNamespace(question="Private question", expected_answer="Private answer")],
+    )
+    list_mock = AsyncMock(return_value=([user_set], 1))
+    monkeypatch.setattr(evals, "packaged_question_set_count", lambda: 2)
+    monkeypatch.setattr(evals, "packaged_question_set_page", lambda *, offset, limit: packaged[offset : offset + limit])
+    monkeypatch.setattr(evals.EvaluationRunService, "list_question_sets", list_mock)
+
+    response = client.get("/api/v1/evals/question-sets?limit=2&offset=1")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["total"] == 3
+    assert payload["has_more"] is False
+    assert [item["id"] for item in payload["question_sets"]] == ["packaged:demo:set-2", "question-set-private"]
+    assert [item["source"] for item in payload["question_sets"]] == ["packaged", "user"]
+    assert payload["question_sets"][0]["eval_environment"] == "demo"
+    list_mock.assert_awaited_once_with(owner_user_id=principal.user_id, limit=1, offset=0)
 
 
 def test_eval_question_set_delete_is_owner_scoped(monkeypatch) -> None:
@@ -315,9 +390,57 @@ def test_eval_question_set_delete_is_owner_scoped(monkeypatch) -> None:
     delete_mock.assert_awaited_once_with(question_set_id="question-set-1", owner_user_id=principal.user_id)
 
 
+def test_eval_runs_list_returns_bounded_summaries_with_batched_cost_and_time(monkeypatch) -> None:
+    principal = _user_principal()
+    client = TestClient(_build_test_app(principal))
+    run = SimpleNamespace(
+        id="eval-1",
+        status="completed",
+        created_at=datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc),
+        updated_at=datetime(2026, 9, 19, 12, 1, tzinfo=timezone.utc),
+        question_set_ids=["question-set-1"],
+        first_question="What changed?",
+        question_count=2,
+        candidate_attempt_count=6,
+        total_cost=None,
+        total_execution_time=None,
+    )
+    metric = EvaluationReportMetric(
+        value=0.25,
+        unit="usd_total",
+        status="available",
+        numerator=0.25,
+        denominator=2,
+        provenance="execution_metrics",
+    )
+    list_mock = AsyncMock(return_value=([run], 1))
+    run.total_cost = metric
+    run.total_execution_time = EvaluationReportMetric(
+        value=1.5,
+        unit="seconds_total",
+        status="available",
+        numerator=1.5,
+        denominator=2,
+        provenance="execution_metrics",
+    )
+    monkeypatch.setattr(evals.EvaluationRunService, "list_runs", list_mock)
+
+    response = client.get("/api/v1/evals/runs")
+
+    assert response.status_code == 200
+    assert response.json()["runs"][0]["total_cost"]["value"] == 0.25
+    assert response.json()["runs"][0]["total_execution_time"]["value"] == 1.5
+    assert response.json()["runs"][0]["question_count"] == 2
+    assert response.json()["runs"][0]["candidate_attempt_count"] == 6
+    assert response.json()["runs"][0]["first_question"] == "What changed?"
+    assert "questions" not in response.json()["runs"][0]
+    list_mock.assert_awaited_once_with(owner_user_id=principal.user_id, limit=50, offset=0)
+
+
 def test_eval_run_requires_existing_question_set_before_queueing(monkeypatch) -> None:
     principal = _user_principal()
     client = TestClient(_build_test_app(principal))
+    monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(evals, "get_execution_principal", AsyncMock(return_value=principal))
     registry = SimpleNamespace(
         get_agents_by_id=AsyncMock(return_value=SimpleNamespace(errors_by_id={}, agents_by_id={"agent-a": object()}))
@@ -333,7 +456,7 @@ def test_eval_run_requires_existing_question_set_before_queueing(monkeypatch) ->
         json={
             "question_set_ids": ["question-set-missing"],
             "agent_id": "agent-a",
-            "model_ids": ["openai/gpt-5.4-mini"],
+            "candidates": [{"model_id": "openai/gpt-5.4-mini", "reasoning": {"mode": "omitted"}}],
         },
     )
 
@@ -342,7 +465,7 @@ def test_eval_run_requires_existing_question_set_before_queueing(monkeypatch) ->
         owner_user_id=principal.user_id,
         question_set_ids=["question-set-missing"],
         agent_id="agent-a",
-        model_ids=["openai/gpt-5.4-mini"],
+        candidates=[EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
         judge_agent_id="judge-agent",
         judge_model_id="judge-model",
         execution_principal=principal,
@@ -353,6 +476,7 @@ def test_eval_run_requires_existing_question_set_before_queueing(monkeypatch) ->
 def test_eval_run_returns_queued_run_without_running_paid_calls(monkeypatch) -> None:
     principal = _user_principal()
     client = TestClient(_build_test_app(principal))
+    monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(evals, "get_execution_principal", AsyncMock(return_value=principal))
     registry = SimpleNamespace(
         get_agents_by_id=AsyncMock(return_value=SimpleNamespace(errors_by_id={}, agents_by_id={"agent-a": object()}))
@@ -374,7 +498,10 @@ def test_eval_run_returns_queued_run_without_running_paid_calls(monkeypatch) -> 
         json={
             "question_set_ids": ["question-set-1"],
             "agent_id": "agent-a",
-            "model_ids": ["openai/gpt-5.4-mini", "openai/gpt-5.4"],
+            "candidates": [
+                {"model_id": "openai/gpt-5.4-mini", "reasoning": {"mode": "omitted"}},
+                {"model_id": "openai/gpt-5.4", "reasoning": {"mode": "omitted"}},
+            ],
         },
     )
 
@@ -387,16 +514,64 @@ def test_eval_run_returns_queued_run_without_running_paid_calls(monkeypatch) -> 
     chat_mock.assert_not_awaited()
 
 
-@pytest.mark.parametrize(
-    ("path", "method_name", "source_id"),
-    [
-        ("candidate-attempts/attempt-1/rerun", "rerun_candidate_attempt", "attempt-1"),
-        ("judge-attempts/judge-1/rerun", "rerun_judge_attempt", "judge-1"),
-    ],
-)
-def test_eval_attempt_rerun_queues_an_idempotent_attempt(monkeypatch, path, method_name, source_id) -> None:
+def test_eval_run_fails_closed_when_budget_enforcement_is_disabled(monkeypatch) -> None:
+    client = TestClient(_build_test_app(_user_principal()))
+    principal_mock = AsyncMock()
+    create_mock = AsyncMock()
+    monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", False)
+    monkeypatch.setattr(evals, "get_execution_principal", principal_mock)
+    monkeypatch.setattr(evals.EvaluationRunService, "create_run", create_mock)
+
+    response = client.post(
+        "/api/v1/evals/runs",
+        headers={"Idempotency-Key": "budget-disabled"},
+        json={
+            "question_set_ids": ["question-set-1"],
+            "agent_id": "agent-a",
+            "candidates": [{"model_id": "openai/gpt-5.4-mini", "reasoning": {"mode": "omitted"}}],
+        },
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Evaluation runs require enforced user and tenant budgets."
+    principal_mock.assert_not_awaited()
+    create_mock.assert_not_awaited()
+
+
+def test_eval_run_exposes_failure_categories_for_candidate_and_judge(monkeypatch) -> None:
     principal = _user_principal()
     client = TestClient(_build_test_app(principal))
+    attempt = _candidate_attempt(status="unknown")
+    attempt.candidate_answer = "The saved candidate answer."
+    attempt.error_category = "network"
+    judge = attempt.judge_attempts[0]
+    judge.status = "failed"
+    judge.error_category = "tenant_budget"
+    monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(return_value=_run(attempts=[attempt])))
+
+    response = client.get("/api/v1/evals/runs/eval-1")
+
+    assert response.status_code == 200
+    attempt_response = response.json()["questions"][0]["candidate_attempts"][0]
+    assert attempt_response["candidate_answer"] == "The saved candidate answer."
+    assert attempt_response["error_category"] == "network"
+    assert attempt_response["judge_attempts"][0]["error_category"] == "tenant_budget"
+
+
+@pytest.mark.parametrize(
+    ("path", "method_name", "argument_name", "source_id"),
+    [
+        ("candidate-attempts/attempt-1/rerun", "rerun_candidate_attempt", "source_attempt_id", "attempt-1"),
+        ("judge-attempts/judge-1/rerun", "rerun_judge_attempt", "source_judge_attempt_id", "judge-1"),
+        ("questions/question-1/rerun", "rerun_question", "question_id", "question-1"),
+    ],
+)
+def test_eval_rerun_queues_work_with_the_idempotency_key(
+    monkeypatch, path, method_name, argument_name, source_id
+) -> None:
+    principal = _user_principal()
+    client = TestClient(_build_test_app(principal))
+    monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(evals, "get_execution_principal", AsyncMock(return_value=principal))
     rerun_mock = AsyncMock(return_value="new-attempt")
     get_run_mock = AsyncMock(return_value=_run(status="queued"))
@@ -415,7 +590,7 @@ def test_eval_attempt_rerun_queues_an_idempotent_attempt(monkeypatch, path, meth
     assert kwargs["owner_user_id"] == principal.user_id
     assert kwargs["execution_principal"] == principal
     assert kwargs["idempotency_key"] == "rerun-once"
-    assert kwargs.get("source_attempt_id", kwargs.get("source_judge_attempt_id")) == source_id
+    assert kwargs[argument_name] == source_id
 
 
 def test_eval_run_rejects_duplicate_models_before_persistence_or_execution(monkeypatch) -> None:
@@ -434,12 +609,15 @@ def test_eval_run_rejects_duplicate_models_before_persistence_or_execution(monke
         json={
             "question_set_ids": ["question-set-1"],
             "agent_id": "agent-a",
-            "model_ids": ["openai/gpt-5.4-mini", "openai/gpt-5.4-mini"],
+            "candidates": [
+                {"model_id": "openai/gpt-5.4-mini", "reasoning": {"mode": "omitted"}},
+                {"model_id": "openai/gpt-5.4-mini", "reasoning": {"mode": "omitted"}},
+            ],
         },
     )
 
     assert response.status_code == 422
-    assert response.json()["detail"][0]["loc"] == ["body", "model_ids"]
+    assert response.json()["detail"][0]["loc"] == ["body", "candidates"]
     registry.get_agents_by_id.assert_not_awaited()
     create_mock.assert_not_awaited()
     chat_mock.assert_not_awaited()
@@ -460,7 +638,7 @@ def test_eval_run_requires_question_set_ids_before_execution(monkeypatch) -> Non
         json={
             "questions": [{"question": "What changed?"}],
             "agent_id": "agent-a",
-            "model_ids": ["openai/gpt-5.4-mini"],
+            "candidates": [{"model_id": "openai/gpt-5.4-mini", "reasoning": {"mode": "omitted"}}],
         },
     )
 
@@ -487,11 +665,50 @@ def test_eval_run_report_returns_metric_denominators_and_provenance(monkeypatch)
         status="completed",
         planned_attempts=2,
         eligible_attempts=2,
+        total_cost=EvaluationReportMetric(
+            value=0.5,
+            unit="usd_total",
+            status="available",
+            numerator=0.5,
+            denominator=2,
+            provenance="execution_metrics",
+        ),
+        total_execution_time=EvaluationReportMetric(
+            value=2.0,
+            unit="seconds_total",
+            status="available",
+            numerator=2.0,
+            denominator=2,
+            provenance="execution_metrics",
+        ),
+        questions=[
+            EvaluationQuestionReport(
+                question_id="question-1",
+                position=0,
+                total_cost=EvaluationReportMetric(
+                    value=0.25,
+                    unit="usd_total",
+                    status="available",
+                    numerator=0.25,
+                    denominator=1,
+                    provenance="execution_metrics",
+                ),
+                total_execution_time=EvaluationReportMetric(
+                    value=1.0,
+                    unit="seconds_total",
+                    status="available",
+                    numerator=1.0,
+                    denominator=1,
+                    provenance="execution_metrics",
+                ),
+            )
+        ],
         candidates=[
             EvaluationCandidateReport(
                 candidate_position=0,
                 agent_id="agent-a",
                 model_id="openai/gpt-5.4-mini",
+                reasoning=ReasoningConfig(),
                 planned_attempts=2,
                 eligible_attempts=2,
                 scored_attempts=2,
@@ -502,7 +719,7 @@ def test_eval_run_report_returns_metric_denominators_and_provenance(monkeypatch)
                 scoring_coverage=metric,
                 cost=EvaluationReportMetric(
                     value=0.25,
-                    unit="usd_per_eligible_attempt",
+                    unit="usd_per_candidate_execution",
                     status="available",
                     numerator=0.5,
                     denominator=2,
@@ -518,7 +735,7 @@ def test_eval_run_report_returns_metric_denominators_and_provenance(monkeypatch)
                 ),
                 tokens=EvaluationReportMetric(
                     value=100,
-                    unit="tokens_per_eligible_attempt",
+                    unit="tokens_per_candidate_execution",
                     status="available",
                     numerator=200,
                     denominator=2,
@@ -535,6 +752,8 @@ def test_eval_run_report_returns_metric_denominators_and_provenance(monkeypatch)
     assert response.status_code == 200
     candidate = response.json()["candidates"][0]
     assert response.json()["run_id"] == "eval-1"
+    assert response.json()["total_cost"]["value"] == 0.5
+    assert response.json()["questions"][0]["total_execution_time"]["unit"] == "seconds_total"
     assert candidate["planned_task_success"]["denominator"] == 2
     assert candidate["planned_task_success"]["provenance"] == "judge_verdicts"
     assert candidate["cost"]["denominator"] == 2
@@ -547,6 +766,7 @@ def test_eval_run_report_returns_metric_denominators_and_provenance(monkeypatch)
 async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separate(monkeypatch) -> None:
     principal = _user_principal()
     attempt = _candidate_attempt()
+    attempt.reasoning = {"mode": "effort", "effort": "high", "reasoning_budget_tokens": None}
     run = _run(status="running", attempts=[attempt])
     lifecycle: list[tuple[str, str]] = []
     monkeypatch.setattr(evals, "EVALUATION_CHAT_TIMEOUT_SECONDS", 0.001)
@@ -580,14 +800,29 @@ async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separ
         evals,
         "get_conversation_trace",
         AsyncMock(
-            return_value=[
-                {
-                    "part_type": "tool_response",
-                    "tool_name": "calculator",
-                    "status": "completed",
-                    "output": long_tool_output,
-                }
-            ]
+            return_value={
+                "calls": [
+                    {
+                        "call_id": "candidate-call",
+                        "request_snapshot": {"tools": "large captured provider schema"},
+                        "usage": {"metadata": "diagnostic usage data"},
+                        "phase_timings": [],
+                        "child_parts": [
+                            {
+                                "part_type": "tool_request",
+                                "tool_name": "calculator",
+                                "input_data": {"expression": "6 * 7"},
+                            },
+                            {
+                                "part_type": "tool_response",
+                                "tool_name": "calculator",
+                                "status": "completed",
+                                "output_data": {"result": long_tool_output},
+                            },
+                        ],
+                    }
+                ]
+            },
         ),
     )
 
@@ -615,6 +850,8 @@ async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separ
     )
 
     assert chat_mock.await_count == 2
+    candidate_call = next(call for call in chat_mock.await_args_list if call.kwargs["request"].response_format is None)
+    assert candidate_call.kwargs["request"].reasoning == ReasoningConfig(mode="effort", effort="high")
     assert lifecycle == [("candidate", "completed"), ("judge", "unknown")]
     assert attempt.status == "completed"
     judge_call = next(call for call in chat_mock.await_args_list if call.kwargs["request"].response_format)
@@ -622,12 +859,90 @@ async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separ
     assert len(judge_message) > 32_000
     assert len(judge_message) <= evals.AGENT_REQUEST_MESSAGE_MAX_CHARS
     assert long_tool_output in judge_message
+    assert "large captured provider schema" not in judge_message
+    assert "diagnostic usage data" not in judge_message
     cancel_mock.assert_awaited_once_with(
         "judge-conversation",
         tenant=principal.tenant_name,
         user_id=principal.user_id,
         origin_type=EXPERIMENT_ORIGIN_TYPE,
     )
+
+
+def test_eval_run_rejects_reasoning_the_model_cannot_support_before_queueing(monkeypatch) -> None:
+    client = TestClient(_build_test_app(_user_principal()))
+    create_mock = AsyncMock()
+    monkeypatch.setattr(evals, "get_model_spec", lambda _model_id: None)
+    monkeypatch.setattr(evals.EvaluationRunService, "create_run", create_mock)
+
+    response = client.post(
+        "/api/v1/evals/runs",
+        headers={"Idempotency-Key": "unsupported-reasoning"},
+        json={
+            "question_set_ids": ["question-set-1"],
+            "agent_id": "agent-a",
+            "candidates": [
+                {
+                    "model_id": "openai/gpt-5.4-mini",
+                    "reasoning": {"mode": "effort", "effort": "high"},
+                }
+            ],
+        },
+    )
+
+    assert response.status_code == 422
+    create_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_judge_does_not_dispatch_for_legacy_question_without_expected_answer(monkeypatch) -> None:
+    principal = _user_principal()
+    attempt = _candidate_attempt(status="completed", conversation_id="candidate-conversation")
+    judge = attempt.judge_attempts[0]
+    question = SimpleNamespace(
+        id="question-1",
+        position=0,
+        question="What changed?",
+        expected_answer=None,
+        eval_environment=None,
+    )
+    outcomes = []
+    monkeypatch.setattr(
+        evals.EvaluationRunService,
+        "get_work_item_contexts",
+        _work_item_context_loader([attempt], question),
+    )
+    monkeypatch.setattr(evals.EvaluationRunService, "start_judge_attempt", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        evals.EvaluationRunService,
+        "record_judge_attempt",
+        AsyncMock(side_effect=lambda **kwargs: outcomes.append(kwargs["outcome"])),
+    )
+    monkeypatch.setattr(
+        evals,
+        "_existing_chat_response_payload",
+        AsyncMock(return_value={"assistant_message": "The release changed.", "run_status": "completed"}),
+    )
+    trace_mock = AsyncMock()
+    chat_mock = AsyncMock()
+    monkeypatch.setattr(evals, "get_conversation_trace", trace_mock)
+    monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
+    monkeypatch.setattr(evals, "save_results", AsyncMock())
+
+    await evals._execute_evaluation_run(
+        run_id="eval-1",
+        owner_user_id=principal.user_id,
+        current_user=principal,
+        pending_items=[PendingJobItem(index=0, data={"judge_attempt_id": judge.id})],
+        ownership=make_batch_job_ownership("job-1"),
+    )
+
+    assert len(outcomes) == 1
+    assert outcomes[0].status == "failed"
+    assert outcomes[0].error_category == "invalid_evaluation_input"
+    assert "no expected answer" in outcomes[0].error
+    trace_mock.assert_not_awaited()
+    chat_mock.assert_not_awaited()
 
 
 async def test_worker_replay_skips_completed_candidate_and_resumes_pending_judge(monkeypatch) -> None:
@@ -656,7 +971,7 @@ async def test_worker_replay_skips_completed_candidate_and_resumes_pending_judge
         "_existing_chat_response_payload",
         AsyncMock(return_value={"assistant_message": "The completed answer.", "run_status": "completed"}),
     )
-    monkeypatch.setattr(evals, "get_conversation_trace", AsyncMock(return_value=[]))
+    monkeypatch.setattr(evals, "get_conversation_trace", AsyncMock(return_value={"calls": []}))
     chat_mock = AsyncMock(
         return_value={
             "conversation_id": "judge-conversation",
@@ -729,62 +1044,167 @@ async def test_worker_does_not_judge_a_failed_persisted_candidate(monkeypatch, i
     assert recorded_judges[0].verdict is None
 
 
-@pytest.mark.parametrize("failure_mode", ["network", "execution_timeout"])
-async def test_candidate_provider_failure_is_unknown_and_skips_judge(monkeypatch, failure_mode: str) -> None:
+@pytest.mark.asyncio
+async def test_dispatched_candidate_and_judge_errors_without_conversation_are_unknown(monkeypatch) -> None:
     principal = _user_principal()
-    attempt = _candidate_attempt()
-    run = _run(status="running", attempts=[attempt])
+    candidate = _candidate_attempt()
+    completed_candidate = _candidate_attempt(
+        attempt_id="attempt-2",
+        judge_id="judge-2",
+        status="completed",
+        conversation_id="existing-candidate-conversation",
+    )
+    attempts = [candidate, completed_candidate]
+    run = _run(status="running", attempts=attempts)
     recorded_candidates = []
     recorded_judges = []
-    monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(return_value=run))
     monkeypatch.setattr(evals.EvaluationRunService, "start_candidate_attempt", AsyncMock(return_value=True))
+    monkeypatch.setattr(evals.EvaluationRunService, "start_judge_attempt", AsyncMock(return_value=True))
     monkeypatch.setattr(
         evals.EvaluationRunService,
         "get_work_item_contexts",
-        _work_item_context_loader([attempt], run.questions[0]),
+        _work_item_context_loader(attempts, run.questions[0]),
     )
     monkeypatch.setattr(evals.EvaluationRunService, "record_attempt_conversation_id", AsyncMock())
     monkeypatch.setattr(evals, "save_results", AsyncMock())
-    cancel_mock = AsyncMock(return_value=[])
-    monkeypatch.setattr(evals, "cancel_active_runs_for_conversation", cancel_mock)
-
-    async def record_candidate(**kwargs):
-        recorded_candidates.append(kwargs["outcome"])
-
-    monkeypatch.setattr(evals.EvaluationRunService, "record_candidate_attempt", record_candidate)
+    monkeypatch.setattr(evals, "get_conversation_trace", AsyncMock(return_value={"calls": []}))
     monkeypatch.setattr(
-        evals.EvaluationRunService, "record_judge_attempt", AsyncMock(side_effect=recorded_judges.append)
+        evals,
+        "_existing_chat_response_payload",
+        AsyncMock(return_value={"assistant_message": "The saved answer.", "run_status": "completed"}),
     )
-    if failure_mode == "network":
-        chat_mock = AsyncMock(side_effect=httpx.ConnectError("provider unavailable"))
-    else:
-        monkeypatch.setattr(evals, "EVALUATION_CHAT_TIMEOUT_SECONDS", 0.001)
-
-        async def timed_out_chat(**_kwargs):
-            return {"conversation_id": "candidate-conversation", "in_progress": True}
-
-        async def timed_out_response(_response):
-            await asyncio.sleep(0.01)
-
-        chat_mock = AsyncMock(side_effect=timed_out_chat)
-        monkeypatch.setattr(evals, "_await_evaluation_chat_response", timed_out_response)
+    monkeypatch.setattr(
+        evals.EvaluationRunService,
+        "record_candidate_attempt",
+        AsyncMock(side_effect=lambda **kwargs: recorded_candidates.append(kwargs["outcome"])),
+    )
+    monkeypatch.setattr(
+        evals.EvaluationRunService,
+        "record_judge_attempt",
+        AsyncMock(side_effect=lambda **kwargs: recorded_judges.append(kwargs["outcome"])),
+    )
+    chat_mock = AsyncMock(side_effect=RuntimeError("connection lost after request handoff"))
     monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
 
     await evals._execute_evaluation_run(
         run_id="eval-1",
         owner_user_id=principal.user_id,
         current_user=principal,
-        pending_items=[PendingJobItem(index=0, data={"candidate_attempt_id": attempt.id})],
+        pending_items=[
+            PendingJobItem(index=0, data={"candidate_attempt_id": candidate.id}),
+            PendingJobItem(index=1, data={"judge_attempt_id": completed_candidate.judge_attempts[0].id}),
+        ],
         ownership=make_batch_job_ownership("job-1"),
     )
 
+    assert chat_mock.await_count == 2
     assert len(recorded_candidates) == 1
     assert recorded_candidates[0].status == "unknown"
-    assert recorded_judges == []
-    chat_mock.assert_awaited_once()
-    if failure_mode == "execution_timeout":
+    assert recorded_candidates[0].error_category == "internal_error"
+    assert recorded_candidates[0].conversation_id is None
+    assert len(recorded_judges) == 1
+    assert recorded_judges[0].judge_attempt_id == "judge-2"
+    assert recorded_judges[0].status == "unknown"
+    assert recorded_judges[0].error_category == "internal_error"
+    assert recorded_judges[0].conversation_id is None
+    assert candidate.judge_attempts[0].status == "pending"
+
+
+@pytest.mark.parametrize(
+    "failure_mode",
+    ["network", "execution_timeout", "execution_timeout_cancel_failure"],
+)
+async def test_candidate_failure_is_unknown_and_does_not_stop_sibling_attempt(monkeypatch, failure_mode: str) -> None:
+    principal = _user_principal()
+    failed_attempt = _candidate_attempt()
+    successful_attempt = _candidate_attempt(attempt_id="attempt-2", judge_id="judge-2")
+    successful_attempt.candidate_position = 1
+    successful_attempt.model_id = "openai/gpt-5.4"
+    attempts = [failed_attempt, successful_attempt]
+    run = _run(status="running", attempts=attempts)
+    recorded_candidates = []
+    recorded_judges = []
+    monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(return_value=run))
+    monkeypatch.setattr(evals.EvaluationRunService, "start_candidate_attempt", AsyncMock(return_value=True))
+    monkeypatch.setattr(evals.EvaluationRunService, "start_judge_attempt", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        evals.EvaluationRunService,
+        "get_work_item_contexts",
+        _work_item_context_loader(attempts, run.questions[0]),
+    )
+    monkeypatch.setattr(evals.EvaluationRunService, "record_attempt_conversation_id", AsyncMock())
+    monkeypatch.setattr(evals, "save_results", AsyncMock())
+    cancel_mock = AsyncMock(
+        side_effect=RuntimeError("conversation cancellation unavailable")
+        if failure_mode == "execution_timeout_cancel_failure"
+        else None,
+        return_value=[],
+    )
+    monkeypatch.setattr(evals, "cancel_active_runs_for_conversation", cancel_mock)
+
+    async def record_candidate(**kwargs):
+        recorded_candidates.append(kwargs["outcome"])
+
+    async def record_judge(**kwargs):
+        recorded_judges.append(kwargs["outcome"])
+
+    monkeypatch.setattr(evals.EvaluationRunService, "record_candidate_attempt", record_candidate)
+    monkeypatch.setattr(evals.EvaluationRunService, "record_judge_attempt", record_judge)
+    monkeypatch.setattr(evals, "get_conversation_trace", AsyncMock(return_value={"calls": []}))
+    if failure_mode.startswith("execution_timeout"):
+        monkeypatch.setattr(evals, "EVALUATION_CHAT_TIMEOUT_SECONDS", 0.001)
+
+    async def chat(**kwargs):
+        request = kwargs["request"]
+        if request.message_id == f"message_{failed_attempt.id}":
+            if failure_mode == "network":
+                raise httpx.ConnectError("provider unavailable")
+            return {"conversation_id": "failed-candidate-conversation", "in_progress": True}
+        if request.response_format is not None:
+            return {
+                "conversation_id": "sibling-judge-conversation",
+                "assistant_message": '{"verdict":"pass","reason":"The answer is supported."}',
+                "run_status": "completed",
+            }
+        return {
+            "conversation_id": "sibling-candidate-conversation",
+            "assistant_message": "Answer",
+            "run_status": "completed",
+        }
+
+    async def await_response(response):
+        if response["conversation_id"] == "failed-candidate-conversation":
+            await asyncio.sleep(0.01)
+        return response
+
+    chat_mock = AsyncMock(side_effect=chat)
+    monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
+    monkeypatch.setattr(evals, "_await_evaluation_chat_response", await_response)
+
+    await evals._execute_evaluation_run(
+        run_id="eval-1",
+        owner_user_id=principal.user_id,
+        current_user=principal,
+        pending_items=[
+            PendingJobItem(index=0, data={"candidate_attempt_id": failed_attempt.id}),
+            PendingJobItem(index=1, data={"candidate_attempt_id": successful_attempt.id}),
+        ],
+        ownership=make_batch_job_ownership("job-1"),
+    )
+
+    outcomes_by_attempt = {outcome.attempt_id: outcome for outcome in recorded_candidates}
+    assert outcomes_by_attempt[failed_attempt.id].status == "unknown"
+    assert outcomes_by_attempt[failed_attempt.id].error_category == (
+        "network" if failure_mode == "network" else "provider_timeout"
+    )
+    assert outcomes_by_attempt[successful_attempt.id].status == "completed"
+    assert len(recorded_judges) == 1
+    assert recorded_judges[0].judge_attempt_id == "judge-2"
+    assert recorded_judges[0].status == "completed"
+    assert chat_mock.await_count == 3
+    if failure_mode.startswith("execution_timeout"):
         cancel_mock.assert_awaited_once_with(
-            "candidate-conversation",
+            "failed-candidate-conversation",
             tenant=principal.tenant_name,
             user_id=principal.user_id,
             origin_type=EXPERIMENT_ORIGIN_TYPE,
@@ -793,14 +1213,147 @@ async def test_candidate_provider_failure_is_unknown_and_skips_judge(monkeypatch
         cancel_mock.assert_not_awaited()
 
 
+async def test_judge_timeout_cleanup_failure_does_not_stop_sibling_judge(monkeypatch) -> None:
+    principal = _user_principal()
+    timed_out = _candidate_attempt(status="completed", conversation_id="candidate-1")
+    sibling = _candidate_attempt(
+        attempt_id="attempt-2",
+        judge_id="judge-2",
+        status="completed",
+        conversation_id="candidate-2",
+    )
+    attempts = [timed_out, sibling]
+    run = _run(status="running", attempts=attempts)
+    recorded_judges = []
+    monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(return_value=run))
+    monkeypatch.setattr(evals.EvaluationRunService, "start_judge_attempt", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        evals.EvaluationRunService,
+        "get_work_item_contexts",
+        _work_item_context_loader(attempts, run.questions[0]),
+    )
+    monkeypatch.setattr(evals.EvaluationRunService, "record_attempt_conversation_id", AsyncMock())
+    monkeypatch.setattr(evals, "save_results", AsyncMock())
+    monkeypatch.setattr(evals, "EVALUATION_CHAT_TIMEOUT_SECONDS", 0.001)
+    cancel_mock = AsyncMock(side_effect=RuntimeError("conversation cancellation unavailable"))
+    monkeypatch.setattr(evals, "cancel_active_runs_for_conversation", cancel_mock)
+    monkeypatch.setattr(
+        evals.EvaluationRunService,
+        "record_judge_attempt",
+        AsyncMock(side_effect=lambda **kwargs: recorded_judges.append(kwargs["outcome"])),
+    )
+    monkeypatch.setattr(evals, "get_conversation_trace", AsyncMock(return_value={"calls": []}))
+    monkeypatch.setattr(
+        evals,
+        "_existing_chat_response_payload",
+        AsyncMock(return_value={"assistant_message": "The saved answer.", "run_status": "completed"}),
+    )
+
+    async def chat(**kwargs):
+        if kwargs["request"].message_id == "message_judge-1":
+            return {"conversation_id": "timed-out-judge", "in_progress": True}
+        return {
+            "conversation_id": "sibling-judge",
+            "assistant_message": '{"verdict":"pass","reason":"The answer is supported."}',
+            "run_status": "completed",
+        }
+
+    async def await_response(response):
+        if response["conversation_id"] == "timed-out-judge":
+            await asyncio.sleep(0.01)
+        return response
+
+    monkeypatch.setattr(evals, "_chat_with_agent_impl", AsyncMock(side_effect=chat))
+    monkeypatch.setattr(evals, "_await_evaluation_chat_response", await_response)
+
+    await evals._execute_evaluation_run(
+        run_id="eval-1",
+        owner_user_id=principal.user_id,
+        current_user=principal,
+        pending_items=[
+            PendingJobItem(index=0, data={"judge_attempt_id": "judge-1"}),
+            PendingJobItem(index=1, data={"judge_attempt_id": "judge-2"}),
+        ],
+        ownership=make_batch_job_ownership("job-1"),
+    )
+
+    outcomes = {outcome.judge_attempt_id: outcome for outcome in recorded_judges}
+    assert outcomes["judge-1"].status == "unknown"
+    assert outcomes["judge-1"].error_category == "provider_timeout"
+    assert outcomes["judge-2"].status == "completed"
+    cancel_mock.assert_awaited_once_with(
+        "timed-out-judge",
+        tenant=principal.tenant_name,
+        user_id=principal.user_id,
+        origin_type=EXPERIMENT_ORIGIN_TYPE,
+    )
+
+
 @pytest.mark.parametrize(
-    ("run_status", "error", "expected_status"),
+    ("run_status", "error", "expected_status", "expected_category", "conversation_id"),
     [
-        ("failed", {"error_type": "ToolExecutionError", "error_message": "tool failed"}, "failed"),
-        ("cancelled", {"error_type": "OperationCancelled"}, "unknown"),
-        ("failed", {"error_type": "TimeoutError", "api_key": "secret"}, "unknown"),
-        ("failed", {"error_type": "ConnectionResetError"}, "unknown"),
-        ("failed", {"status_code": 429}, "unknown"),
+        (
+            "failed",
+            {"error_type": "ToolExecutionError", "error_message": "tool failed"},
+            "failed",
+            "tool_failure",
+            "failed-candidate-conversation",
+        ),
+        (
+            "cancelled",
+            {"error_type": "OperationCancelled"},
+            "unknown",
+            "request_cancelled",
+            "failed-candidate-conversation",
+        ),
+        (
+            "failed",
+            {"error_type": "TimeoutError", "api_key": "secret"},
+            "unknown",
+            "provider_timeout",
+            "failed-candidate-conversation",
+        ),
+        ("failed", {"error_type": "ConnectionResetError"}, "unknown", "network", "failed-candidate-conversation"),
+        (
+            "failed",
+            {"error_type": "RateLimitError", "status_code": 429},
+            "unknown",
+            "provider_rate_limit",
+            "failed-candidate-conversation",
+        ),
+        ("failed", {"status_code": 408}, "unknown", "request_timeout", "failed-candidate-conversation"),
+        ("failed", {"status_code": 400}, "failed", "request_rejected", "failed-candidate-conversation"),
+        ("failed", {"status_code": 400}, "failed", "request_rejected", None),
+        ("failed", {"status_code": 422}, "failed", "request_rejected", None),
+        (
+            "failed",
+            {"error_type": "BudgetAdmissionDenied", "status_code": 500},
+            "failed",
+            "budget_limit",
+            None,
+        ),
+        (
+            "failed",
+            {"error_type": "BudgetAdmissionUnavailable", "status_code": 503},
+            "unknown",
+            "budget_unavailable",
+            None,
+        ),
+        (
+            "failed",
+            {"error_type": "BudgetEnforcementUnavailable", "status_code": 503},
+            "unknown",
+            "budget_unavailable",
+            None,
+        ),
+        (
+            "failed",
+            {"error_type": "BadRequestError", "status_code": 400},
+            "failed",
+            "provider_rejected_request",
+            None,
+        ),
+        ("failed", {"error_type": "TenantBudgetExceeded"}, "failed", "tenant_budget", "failed-candidate-conversation"),
     ],
 )
 async def test_terminal_candidate_chat_outcome_is_not_recorded_as_success(
@@ -808,6 +1361,8 @@ async def test_terminal_candidate_chat_outcome_is_not_recorded_as_success(
     run_status: str,
     error: dict,
     expected_status: str,
+    expected_category: str,
+    conversation_id: str | None,
 ) -> None:
     principal = _user_principal()
     attempt = _candidate_attempt()
@@ -829,12 +1384,7 @@ async def test_terminal_candidate_chat_outcome_is_not_recorded_as_success(
         "record_candidate_attempt",
         AsyncMock(side_effect=lambda **kwargs: recorded_candidates.append(kwargs["outcome"])),
     )
-    chat_mock = AsyncMock(
-        return_value={
-            "conversation_id": "failed-candidate-conversation",
-            "in_progress": True,
-        }
-    )
+    chat_mock = AsyncMock(return_value={"conversation_id": conversation_id, "in_progress": True})
     monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
     monkeypatch.setattr(
         evals,
@@ -852,13 +1402,15 @@ async def test_terminal_candidate_chat_outcome_is_not_recorded_as_success(
 
     assert len(recorded_candidates) == 1
     assert recorded_candidates[0].status == expected_status
-    assert recorded_candidates[0].conversation_id == "failed-candidate-conversation"
+    assert recorded_candidates[0].error_category == expected_category
+    assert recorded_candidates[0].conversation_id == conversation_id
     assert "secret" not in recorded_candidates[0].error
     judge_start_mock.assert_not_awaited()
 
 
 async def test_eval_worker_pages_durable_items_and_caps_live_calls(monkeypatch) -> None:
     principal = _user_principal()
+    monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     attempts = [_candidate_attempt(attempt_id=f"attempt-{index}", judge_id=f"judge-{index}") for index in range(5)]
     attempts_by_id = {attempt.id: attempt for attempt in attempts}
     judges_by_id = {judge.id: judge for attempt in attempts for judge in attempt.judge_attempts}
@@ -884,7 +1436,7 @@ async def test_eval_worker_pages_durable_items_and_caps_live_calls(monkeypatch) 
 
     monkeypatch.setattr(evals.EvaluationRunService, "record_candidate_attempt", record_candidate)
     monkeypatch.setattr(evals.EvaluationRunService, "record_judge_attempt", record_judge)
-    monkeypatch.setattr(evals, "get_conversation_trace", AsyncMock(return_value=[]))
+    monkeypatch.setattr(evals, "get_conversation_trace", AsyncMock(return_value={"calls": []}))
     pages = [
         [
             PendingJobItem(index=index, data={"candidate_attempt_id": attempt.id})
@@ -990,6 +1542,7 @@ async def test_eval_worker_pages_durable_items_and_caps_live_calls(monkeypatch) 
 @pytest.mark.asyncio
 async def test_eval_worker_surfaces_lost_claim_when_mark_completed_fails(monkeypatch) -> None:
     principal = _user_principal()
+    monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     ownership = make_batch_job_ownership("job-1")
     monkeypatch.setattr(evals, "mark_processing", AsyncMock(return_value=ownership))
     monkeypatch.setattr(
@@ -1027,6 +1580,7 @@ async def test_eval_worker_surfaces_lost_claim_when_mark_completed_fails(monkeyp
 
 async def test_eval_worker_does_not_separately_fail_job_if_atomic_run_failure_raises(monkeypatch) -> None:
     ownership = make_batch_job_ownership("job-1")
+    monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(evals, "mark_processing", AsyncMock(return_value=ownership))
     monkeypatch.setattr(evals, "mark_failed", AsyncMock(return_value=True))
     monkeypatch.setattr(
@@ -1045,3 +1599,24 @@ async def test_eval_worker_does_not_separately_fail_job_if_atomic_run_failure_ra
         )
 
     evals.mark_failed.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_eval_worker_refuses_queued_work_when_budget_enforcement_is_disabled(monkeypatch) -> None:
+    monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", False)
+    mark_processing_mock = AsyncMock()
+    chat_mock = AsyncMock()
+    monkeypatch.setattr(evals, "mark_processing", mark_processing_mock)
+    monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
+
+    with pytest.raises(RuntimeError, match="Evaluation runs require enforced user and tenant budgets"):
+        await evals.process_evaluation_run_job(
+            job_id="job-1",
+            request_payload={},
+            budget_context=None,
+            tenant_id="tenant-1",
+            user_id="user-1",
+        )
+
+    mark_processing_mock.assert_not_awaited()
+    chat_mock.assert_not_awaited()

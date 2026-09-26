@@ -59,13 +59,6 @@ def test_upgrade_canonicalizes_legacy_agent_lab_lane_rows_and_constraint(
                         now()
                     ),
                     (
-                        :legacy_experiment_id,
-                        'eval_attempt',
-                        '{"surface":"internal_eval"}'::jsonb,
-                        now(),
-                        now()
-                    ),
-                    (
                         :session_id,
                         'agent_lab',
                         CAST(:session_metadata AS JSONB),
@@ -84,7 +77,6 @@ def test_upgrade_canonicalizes_legacy_agent_lab_lane_rows_and_constraint(
             {
                 "legacy_id": legacy_id,
                 "old_migration_id": old_migration_id,
-                "legacy_experiment_id": legacy_experiment_id,
                 "session_id": session_id,
                 "chat_id": chat_id,
                 "session_metadata": json.dumps(
@@ -157,7 +149,6 @@ def test_upgrade_canonicalizes_legacy_agent_lab_lane_rows_and_constraint(
     assert origins == {
         legacy_id: "agent_lab",
         old_migration_id: "agent_lab",
-        legacy_experiment_id: "eval_attempt",
         session_id: "agent_lab",
         chat_id: "user_chat",
     }

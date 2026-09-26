@@ -559,35 +559,6 @@ def build_core_initial_state() -> dict[str, Any]:
     record_state = build_records_initial_state(records)
     knowledge_state = build_knowledge_initial_state(load_knowledge_objects())
     return {
-        "goal_workflow_boundary": {
-            "journeyEventCatalog": {
-                "sources": [
-                    {
-                        "id": "mail",
-                        "label": "Mail",
-                        "events": [
-                            {
-                                "source": "mail",
-                                "eventType": "email_received",
-                                "label": "Email received",
-                                "description": "When an email is received",
-                                "supportedSurfaces": ["wait_until", "wait_for_any"],
-                                "objectTypes": ["emails"],
-                                "waitFilterFields": [
-                                    {
-                                        "id": "threadId",
-                                        "name": "Thread ID",
-                                        "type": "string",
-                                        "allowedOperators": ["eq", "equals"],
-                                    }
-                                ],
-                                "defaultWaitFilter": None,
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
         **record_state,
         "emails": build_email_initial_state(load_email_objects()),
         "meetings": build_meeting_initial_state(load_meeting_objects()),

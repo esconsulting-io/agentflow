@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import os
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete, text
+from sqlalchemy import delete, event, text
 
+from app.endpoints import evals as evals_endpoint
 from framework.batch import job_store
 from framework.batch.job_store import (
     BatchJobClaimLost,
@@ -19,9 +21,11 @@ from framework.batch.job_store import (
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Conversation, ConversationRun, ExecutionMetric
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.llm.model_registry import ReasoningConfig
 from framework.services import evaluation_run_service
 from framework.services.evaluation_run_service import (
     EvaluationCandidateAttemptUpdate,
+    EvaluationCandidateConfig,
     EvaluationJudgeAttemptUpdate,
     EvaluationQuestionInput,
     EvaluationQuestionSetInput,
@@ -68,7 +72,16 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
             "owner_user_id": owner_user_id,
             "question_set_ids": [question_set_id],
             "agent_id": "agent-a",
-            "model_ids": ["openai/gpt-5.4-mini", "openai/gpt-5.4"],
+            "candidates": [
+                EvaluationCandidateConfig(
+                    model_id="openai/gpt-5.4-mini",
+                    reasoning=ReasoningConfig(mode="effort", effort="low"),
+                ),
+                EvaluationCandidateConfig(
+                    model_id="openai/gpt-5.4",
+                    reasoning=ReasoningConfig(mode="effort", effort="high"),
+                ),
+            ],
             "judge_agent_id": "judge-agent",
             "judge_model_id": "openai/gpt-5.4-mini",
             "execution_principal": principal,
@@ -84,6 +97,10 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
         assert [[attempt.model_id for attempt in question.candidate_attempts] for question in run.questions] == [
             ["openai/gpt-5.4-mini", "openai/gpt-5.4"],
             ["openai/gpt-5.4-mini", "openai/gpt-5.4"],
+        ]
+        assert [attempt.reasoning for attempt in run.questions[0].candidate_attempts] == [
+            {"mode": "effort", "effort": "low", "reasoning_budget_tokens": None},
+            {"mode": "effort", "effort": "high", "reasoning_budget_tokens": None},
         ]
         assert all(
             attempt.status == "pending"
@@ -172,7 +189,13 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
                 attempt_id=successful_candidate.id,
                 status="completed",
                 conversation_id=candidate_conversation_id,
+                candidate_answer="The release added evaluation runs.",
             ),
+        )
+        persisted_candidate = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
+        assert persisted_candidate is not None
+        assert persisted_candidate.questions[0].candidate_attempts[0].candidate_answer == (
+            "The release added evaluation runs."
         )
         assert await EvaluationRunService.start_judge_attempt(
             run_id=run_id,
@@ -199,6 +222,20 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
                 verdict={"verdict": "pass", "reason": "The expected behavior was observed."},
             ),
         )
+        persisted_result = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
+        assert persisted_result is not None
+        persisted_question = persisted_result.questions[0]
+        persisted_candidate_attempt = next(
+            attempt for attempt in persisted_question.candidate_attempts if attempt.id == successful_candidate.id
+        )
+        assert persisted_question.expected_answer == "The release changed."
+        assert persisted_candidate_attempt.candidate_answer == "The release added evaluation runs."
+        assert persisted_candidate_attempt.conversation_id == candidate_conversation_id
+        assert persisted_candidate_attempt.judge_attempts[0].verdict == {
+            "verdict": "pass",
+            "reason": "The expected behavior was observed.",
+        }
+        assert persisted_candidate_attempt.judge_attempts[0].conversation_id == judge_conversation_id
 
         assert await EvaluationRunService.start_candidate_attempt(
             run_id=run_id,
@@ -244,11 +281,16 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
                 run_id=run_id,
                 owner_user_id=owner_user_id,
                 ownership=ownership,
-                outcome=EvaluationCandidateAttemptUpdate(attempt_id=pending_candidate.id, status="failed"),
+                outcome=EvaluationCandidateAttemptUpdate(
+                    attempt_id=pending_candidate.id,
+                    status="failed",
+                    error_category="tenant_budget",
+                ),
             )
         completed_run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
         assert completed_run is not None and completed_run.status == "completed"
         assert completed_run.questions[0].candidate_attempts[1].judge_attempts[0].status == "not_run"
+        assert completed_run.questions[1].candidate_attempts[0].error_category == "tenant_budget"
         await save_results(
             ownership,
             [{"index": index, "success": True, "result": None, "error": None} for index in range(4)],
@@ -273,8 +315,19 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
             attempt for attempt in rerun_run.questions[0].candidate_attempts if attempt.id == rerun_attempt_id
         )
         assert rerun_attempt.attempt_number == 2
+        assert rerun_attempt.reasoning == rerun_source.reasoning
         assert rerun_attempt.status == "pending"
         assert rerun_attempt.judge_attempts[0].status == "pending"
+        original_successful_attempt = next(
+            attempt for attempt in rerun_run.questions[0].candidate_attempts if attempt.id == successful_candidate.id
+        )
+        original_failed_attempt = next(
+            attempt for attempt in rerun_run.questions[0].candidate_attempts if attempt.id == rerun_source.id
+        )
+        assert original_successful_attempt.candidate_answer == "The release added evaluation runs."
+        assert original_failed_attempt.status == "unknown"
+        assert original_failed_attempt.judge_attempts[0].status == "not_run"
+        assert rerun_attempt.candidate_answer is None
         assert await EvaluationRunService.start_candidate_attempt(
             run_id=run_id,
             owner_user_id=owner_user_id,
@@ -285,7 +338,11 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
             run_id=run_id,
             owner_user_id=owner_user_id,
             ownership=candidate_rerun_ownership,
-            outcome=EvaluationCandidateAttemptUpdate(attempt_id=rerun_attempt_id, status="failed"),
+            outcome=EvaluationCandidateAttemptUpdate(
+                attempt_id=rerun_attempt_id,
+                status="failed",
+                error_category="provider_rate_limit",
+            ),
         )
         await save_results(
             candidate_rerun_ownership,
@@ -354,10 +411,13 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
         assert len(final.questions[0].candidate_attempts) == 3
         assert len(final.questions[0].candidate_attempts[0].judge_attempts) == 2
         assert final.questions[0].candidate_attempts[2].status == "failed"
+        assert final.questions[0].candidate_attempts[2].error_category == "provider_rate_limit"
 
         root_call_id = f"root_{uuid4().hex}"
         child_call_id = f"child_{uuid4().hex}"
         failed_root_call_id = f"failed_root_{uuid4().hex}"
+        first_judge_root_call_id = f"judge_root_{uuid4().hex}"
+        rerun_judge_root_call_id = f"judge_root_{uuid4().hex}"
         async with database.async_session_factory() as session, session.begin():
             session.add_all(
                 [
@@ -405,6 +465,40 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
                         duration_ms=9_000,
                         success=True,
                     ),
+                    ConversationRun(
+                        id=f"run_{uuid4().hex}",
+                        conversation_id=judge_conversation_id,
+                        root_call_id=first_judge_root_call_id,
+                        user_id=owner_user_id,
+                        status="completed",
+                    ),
+                    ExecutionMetric(
+                        id=f"metric_{uuid4().hex}",
+                        call_id=first_judge_root_call_id,
+                        conversation_id=judge_conversation_id,
+                        execution_type="agent",
+                        total_cost=0.04,
+                        total_tokens=40,
+                        duration_ms=500,
+                        success=True,
+                    ),
+                    ConversationRun(
+                        id=f"run_{uuid4().hex}",
+                        conversation_id=second_judge_conversation_id,
+                        root_call_id=rerun_judge_root_call_id,
+                        user_id=owner_user_id,
+                        status="completed",
+                    ),
+                    ExecutionMetric(
+                        id=f"metric_{uuid4().hex}",
+                        call_id=rerun_judge_root_call_id,
+                        conversation_id=second_judge_conversation_id,
+                        execution_type="agent",
+                        total_cost=0.05,
+                        total_tokens=50,
+                        duration_ms=600,
+                        success=True,
+                    ),
                 ]
             )
         report = await EvaluationRunService.get_report(run_id=run_id, owner_user_id=owner_user_id)
@@ -413,12 +507,72 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
         assert candidate_report.cost.value == pytest.approx(0.7)
         assert candidate_report.tokens.value == 700
         assert candidate_report.latency.value == pytest.approx(2)
+        assert report.total_cost.status == "incomplete"
+        assert report.total_cost.value is None
+        assert report.total_execution_time.status == "incomplete"
+        assert report.questions[0].total_cost.status == "incomplete"
+        assert report.questions[1].total_cost.value == 0
+
+        async with database.async_session_factory() as session, session.begin():
+            await session.execute(
+                text("UPDATE evaluation_judge_attempts SET status = 'running' WHERE id = :judge_id"),
+                {"judge_id": judge_rerun_id},
+            )
+        with pytest.raises(ValueError, match="judge attempt is terminal"):
+            await EvaluationRunService.rerun_candidate_attempt(
+                run_id=run_id,
+                owner_user_id=owner_user_id,
+                source_attempt_id=successful_candidate.id,
+                execution_principal=principal,
+                idempotency_key="candidate-rerun-while-judge-active",
+            )
+        async with database.async_session_factory() as session, session.begin():
+            await session.execute(
+                text("UPDATE evaluation_judge_attempts SET status = 'completed' WHERE id = :judge_id"),
+                {"judge_id": judge_rerun_id},
+            )
+
+        question_rerun_args = {
+            "run_id": run_id,
+            "owner_user_id": owner_user_id,
+            "question_id": final.questions[0].id,
+            "execution_principal": principal,
+            "idempotency_key": "question-rerun-once",
+        }
+        original_question_attempt_ids = {attempt.id for attempt in final.questions[0].candidate_attempts}
+        await EvaluationRunService.rerun_question(**question_rerun_args)
+        await EvaluationRunService.rerun_question(**question_rerun_args)
+        question_rerun_run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
+        assert question_rerun_run is not None and question_rerun_run.status == "queued"
+        assert question_rerun_run.active_job_id
+        job_ids.add(question_rerun_run.active_job_id)
+        question_rerun_attempts = question_rerun_run.questions[0].candidate_attempts
+        new_question_attempts = [
+            attempt for attempt in question_rerun_attempts if attempt.id not in original_question_attempt_ids
+        ]
+        assert [(attempt.model_id, attempt.attempt_number) for attempt in new_question_attempts] == [
+            ("openai/gpt-5.4-mini", 2),
+            ("openai/gpt-5.4", 3),
+        ]
+        assert all(
+            attempt.status == "pending" and len(attempt.judge_attempts) == 1 for attempt in new_question_attempts
+        )
+        assert next(
+            attempt for attempt in question_rerun_attempts if attempt.id == successful_candidate.id
+        ).candidate_answer == ("The release added evaluation runs.")
+        assert next(attempt for attempt in question_rerun_attempts if attempt.id == rerun_source.id).status == "unknown"
+        async with database.async_session_factory() as session:
+            item_count = await session.scalar(
+                text("SELECT count(*) FROM batch_job_items WHERE job_id = :job_id"),
+                {"job_id": question_rerun_run.active_job_id},
+            )
+        assert item_count == len(new_question_attempts) == 2
 
         cancellation_run_id = await EvaluationRunService.create_run(
             owner_user_id=owner_user_id,
             question_set_ids=[question_set_id],
             agent_id="agent-a",
-            model_ids=["openai/gpt-5.4-mini"],
+            candidates=[EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
             judge_agent_id="judge-agent",
             judge_model_id="openai/gpt-5.4-mini",
             execution_principal=principal,
@@ -520,6 +674,274 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
         await database.close()
 
 
+async def test_evaluation_report_totals_include_candidate_and_judge_spend(monkeypatch) -> None:
+    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    await database.initialize()
+
+    async def get_test_database() -> PostgreSQLDatabase:
+        return database
+
+    monkeypatch.setattr(evaluation_run_service, "get_database", get_test_database)
+    monkeypatch.setattr(job_store, "get_database", get_test_database)
+    owner_user_id = canonical_test_user_id(f"eval-report-{uuid4().hex}")
+    principal = authenticated_principal_fixture(user_id=owner_user_id, tenant_name=f"eval-report-{uuid4().hex}")
+    run_id: str | None = None
+    question_set_id: str | None = None
+    job_id: str | None = None
+    conversation_ids = [f"conv_{uuid4().hex[:12]}", f"conv_{uuid4().hex[:12]}"]
+
+    try:
+        question_set_id = await EvaluationRunService.create_question_set(
+            owner_user_id=owner_user_id,
+            question_set=EvaluationQuestionSetInput(
+                name="Report totals",
+                questions=[EvaluationQuestionInput(question="Add two numbers", expected_answer="4")],
+            ),
+        )
+        run_id = await EvaluationRunService.create_run(
+            owner_user_id=owner_user_id,
+            question_set_ids=[question_set_id],
+            agent_id="agent-a",
+            candidates=[EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
+            judge_agent_id="judge-agent",
+            judge_model_id="openai/gpt-5.4-mini",
+            execution_principal=principal,
+            idempotency_key="report-total-once",
+        )
+        run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
+        assert run is not None and run.active_job_id
+        job_id = run.active_job_id
+        ownership = await mark_processing(job_id)
+        assert ownership is not None
+        candidate = run.questions[0].candidate_attempts[0]
+        judge = candidate.judge_attempts[0]
+
+        async with database.async_session_factory() as session, session.begin():
+            session.add_all(
+                [
+                    Conversation(
+                        id=conversation_ids[0],
+                        owner_user_id=owner_user_id,
+                        title="Candidate",
+                        extra_metadata={},
+                        origin_type="experiment",
+                        origin_id=candidate.id,
+                    ),
+                    Conversation(
+                        id=conversation_ids[1],
+                        owner_user_id=owner_user_id,
+                        title="Judge",
+                        extra_metadata={},
+                        origin_type="experiment",
+                        origin_id=judge.id,
+                    ),
+                ]
+            )
+
+        assert await EvaluationRunService.start_candidate_attempt(
+            run_id=run_id,
+            owner_user_id=owner_user_id,
+            ownership=ownership,
+            attempt_id=candidate.id,
+        )
+        await EvaluationRunService.record_attempt_conversation_id(
+            run_id=run_id,
+            owner_user_id=owner_user_id,
+            ownership=ownership,
+            attempt_id=candidate.id,
+            attempt_type="candidate",
+            conversation_id=conversation_ids[0],
+        )
+        await EvaluationRunService.record_candidate_attempt(
+            run_id=run_id,
+            owner_user_id=owner_user_id,
+            ownership=ownership,
+            outcome=EvaluationCandidateAttemptUpdate(
+                attempt_id=candidate.id,
+                status="completed",
+                conversation_id=conversation_ids[0],
+                candidate_answer="4",
+            ),
+        )
+        assert await EvaluationRunService.start_judge_attempt(
+            run_id=run_id,
+            owner_user_id=owner_user_id,
+            ownership=ownership,
+            judge_attempt_id=judge.id,
+        )
+        await EvaluationRunService.record_attempt_conversation_id(
+            run_id=run_id,
+            owner_user_id=owner_user_id,
+            ownership=ownership,
+            attempt_id=judge.id,
+            attempt_type="judge",
+            conversation_id=conversation_ids[1],
+        )
+        await EvaluationRunService.record_judge_attempt(
+            run_id=run_id,
+            owner_user_id=owner_user_id,
+            ownership=ownership,
+            outcome=EvaluationJudgeAttemptUpdate(
+                judge_attempt_id=judge.id,
+                status="completed",
+                conversation_id=conversation_ids[1],
+                verdict={"verdict": "pass", "reason": "The expected response was produced."},
+            ),
+        )
+
+        async with database.async_session_factory() as session, session.begin():
+            for conversation_id, cost, tokens, duration_ms in [
+                (conversation_ids[0], 0.12, 120, 1_250),
+                (conversation_ids[1], 0.03, 30, 400),
+            ]:
+                call_id = f"eval_root_{uuid4().hex}"
+                session.add_all(
+                    [
+                        ConversationRun(
+                            id=f"run_{uuid4().hex}",
+                            conversation_id=conversation_id,
+                            root_call_id=call_id,
+                            user_id=owner_user_id,
+                            status="completed",
+                        ),
+                        ExecutionMetric(
+                            id=f"metric_{uuid4().hex}",
+                            call_id=call_id,
+                            conversation_id=conversation_id,
+                            execution_type="agent",
+                            total_cost=cost,
+                            total_tokens=tokens,
+                            duration_ms=duration_ms,
+                            success=True,
+                        ),
+                    ]
+                )
+
+        await save_results(ownership, [{"index": 0, "success": True, "result": None, "error": None}])
+        assert await mark_completed(ownership)
+        report = await EvaluationRunService.get_report(run_id=run_id, owner_user_id=owner_user_id)
+        assert report is not None
+        assert report.total_cost.value == pytest.approx(0.15)
+        assert report.total_execution_time.value == pytest.approx(1.65)
+        assert report.questions[0].total_cost.value == pytest.approx(0.15)
+        assert report.questions[0].total_execution_time.value == pytest.approx(1.65)
+
+        listed_runs, total_runs = await EvaluationRunService.list_runs(
+            owner_user_id=owner_user_id,
+            limit=50,
+            offset=0,
+        )
+        assert total_runs == 1
+        listed_run = listed_runs[0]
+        assert listed_run.first_question == "Add two numbers"
+        assert listed_run.question_count == 1
+        assert listed_run.candidate_attempt_count == 1
+        assert listed_run.total_cost.value == pytest.approx(report.total_cost.value)
+        assert listed_run.total_execution_time.value == pytest.approx(report.total_execution_time.value)
+        assert not hasattr(listed_run, "questions")
+    finally:
+        async with database.async_session_factory() as session, session.begin():
+            if job_id is not None:
+                await session.execute(text("DELETE FROM batch_jobs WHERE id = :job_id"), {"job_id": job_id})
+            if run_id is not None:
+                await session.execute(text("DELETE FROM evaluation_runs WHERE id = :run_id"), {"run_id": run_id})
+            if conversation_ids:
+                await session.execute(
+                    delete(ExecutionMetric).where(ExecutionMetric.conversation_id.in_(conversation_ids))
+                )
+                await session.execute(delete(Conversation).where(Conversation.id.in_(conversation_ids)))
+            if question_set_id is not None:
+                await session.execute(
+                    text("DELETE FROM evaluation_question_sets WHERE id = :question_set_id"),
+                    {"question_set_id": question_set_id},
+                )
+        await database.close()
+
+
+async def test_evaluation_runs_list_query_count_is_constant_as_attempts_grow(monkeypatch) -> None:
+    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    await database.initialize()
+
+    async def get_test_database() -> PostgreSQLDatabase:
+        return database
+
+    monkeypatch.setattr(evaluation_run_service, "get_database", get_test_database)
+    monkeypatch.setattr(job_store, "get_database", get_test_database)
+    owner_user_id = canonical_test_user_id(f"eval-list-{uuid4().hex}")
+    principal = authenticated_principal_fixture(user_id=owner_user_id, tenant_name=f"eval-list-{uuid4().hex}")
+    question_set_id: str | None = None
+    job_ids: list[str] = []
+    run_ids: list[str] = []
+    listener_installed = False
+    query_count = 0
+
+    def count_queries(connection, cursor, statement, parameters, context, executemany) -> None:  # noqa: ARG001
+        nonlocal query_count
+        query_count += 1
+
+    try:
+        question_set_id = await EvaluationRunService.create_question_set(
+            owner_user_id=owner_user_id,
+            question_set=EvaluationQuestionSetInput(
+                name="List scaling",
+                questions=[EvaluationQuestionInput(question="What changed?", expected_answer="The answer changed.")],
+            ),
+        )
+        for index, model_ids in enumerate(
+            (["openai/gpt-5.4-mini"], ["openai/gpt-5.4-mini", "openai/gpt-5.4", "openai/gpt-5.4-nano"])
+        ):
+            run_id = await EvaluationRunService.create_run(
+                owner_user_id=owner_user_id,
+                question_set_ids=[question_set_id],
+                agent_id="agent-a",
+                candidates=[
+                    EvaluationCandidateConfig(model_id=model_id, reasoning=ReasoningConfig()) for model_id in model_ids
+                ],
+                judge_agent_id="judge-agent",
+                judge_model_id="openai/gpt-5.4-mini",
+                execution_principal=principal,
+                idempotency_key=f"list-scaling-{index}",
+            )
+            run_ids.append(run_id)
+            run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
+            assert run is not None and run.active_job_id
+            job_ids.append(run.active_job_id)
+
+        assert database.engine is not None
+        event.listen(database.engine.sync_engine, "before_cursor_execute", count_queries)
+        listener_installed = True
+        runs, total = await EvaluationRunService.list_runs(owner_user_id=owner_user_id, limit=50, offset=0)
+
+        assert total == 2
+        assert [(run.created_at, run.id) for run in runs] == sorted(
+            ((run.created_at, run.id) for run in runs), reverse=True
+        )
+        assert {run.id: run.candidate_attempt_count for run in runs} == {
+            run_ids[0]: 1,
+            run_ids[1]: 3,
+        }
+        assert query_count == 3
+    finally:
+        if listener_installed and database.engine is not None:
+            event.remove(database.engine.sync_engine, "before_cursor_execute", count_queries)
+        async with database.async_session_factory() as session, session.begin():
+            if job_ids:
+                await session.execute(
+                    text("DELETE FROM batch_jobs WHERE id = ANY(CAST(:job_ids AS text[]))"), {"job_ids": job_ids}
+                )
+            if run_ids:
+                await session.execute(
+                    text("DELETE FROM evaluation_runs WHERE id = ANY(CAST(:run_ids AS text[]))"),
+                    {"run_ids": run_ids},
+                )
+            if question_set_id is not None:
+                await session.execute(
+                    text("DELETE FROM evaluation_question_sets WHERE id = :question_set_id"),
+                    {"question_set_id": question_set_id},
+                )
+        await database.close()
+
+
 async def test_evaluation_failure_updates_job_items_and_run_atomically(monkeypatch) -> None:
     database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
@@ -547,7 +969,7 @@ async def test_evaluation_failure_updates_job_items_and_run_atomically(monkeypat
             owner_user_id=owner_user_id,
             question_set_ids=[question_set_id],
             agent_id="agent-a",
-            model_ids=["openai/gpt-5.4-mini"],
+            candidates=[EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
             judge_agent_id="judge-agent",
             judge_model_id="openai/gpt-5.4-mini",
             execution_principal=principal,
@@ -622,6 +1044,163 @@ async def test_evaluation_failure_updates_job_items_and_run_atomically(monkeypat
                 await session.execute(text("DELETE FROM batch_jobs WHERE id = :job_id"), {"job_id": job_id})
             if run_id is not None:
                 await session.execute(text("DELETE FROM evaluation_runs WHERE id = :run_id"), {"run_id": run_id})
+            if question_set_id is not None:
+                await session.execute(
+                    text("DELETE FROM evaluation_question_sets WHERE id = :question_set_id"),
+                    {"question_set_id": question_set_id},
+                )
+        await database.close()
+
+
+async def test_recovered_run_marks_interrupted_judge_unknown_without_redispatch(monkeypatch) -> None:
+    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    await database.initialize()
+
+    async def get_test_database() -> PostgreSQLDatabase:
+        return database
+
+    monkeypatch.setattr(evaluation_run_service, "get_database", get_test_database)
+    monkeypatch.setattr(job_store, "get_database", get_test_database)
+    owner_user_id = canonical_test_user_id(f"eval-recovery-{uuid4().hex}")
+    principal = authenticated_principal_fixture(user_id=owner_user_id, tenant_name=f"eval-recovery-{uuid4().hex}")
+    question_set_id: str | None = None
+    run_id: str | None = None
+    job_id: str | None = None
+    conversation_ids: list[str] = []
+
+    try:
+        question_set_id = await EvaluationRunService.create_question_set(
+            owner_user_id=owner_user_id,
+            question_set=EvaluationQuestionSetInput(
+                name="Interrupted judge recovery",
+                questions=[EvaluationQuestionInput(question="What is the answer?", expected_answer="42")],
+            ),
+        )
+        run_id = await EvaluationRunService.create_run(
+            owner_user_id=owner_user_id,
+            question_set_ids=[question_set_id],
+            agent_id="agent-a",
+            candidates=[EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
+            judge_agent_id="judge-agent",
+            judge_model_id="openai/gpt-5.4-mini",
+            execution_principal=principal,
+            idempotency_key="recover-interrupted-judge",
+        )
+        run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
+        assert run is not None and run.active_job_id
+        job_id = run.active_job_id
+        candidate = run.questions[0].candidate_attempts[0]
+        judge = candidate.judge_attempts[0]
+        candidate_conversation_id, judge_conversation_id = (f"conv_{uuid4().hex[:12]}" for _ in range(2))
+        conversation_ids.extend((candidate_conversation_id, judge_conversation_id))
+
+        async with database.async_session_factory() as session, session.begin():
+            session.add_all(
+                [
+                    Conversation(
+                        id=candidate_conversation_id,
+                        owner_user_id=owner_user_id,
+                        title="Candidate",
+                        extra_metadata={},
+                        origin_type="experiment",
+                        origin_id=candidate.id,
+                    ),
+                    Conversation(
+                        id=judge_conversation_id,
+                        owner_user_id=owner_user_id,
+                        title="Interrupted judge",
+                        extra_metadata={},
+                        origin_type="experiment",
+                        origin_id=judge.id,
+                    ),
+                ]
+            )
+
+        ownership = await mark_processing(job_id)
+        assert ownership is not None
+        assert await EvaluationRunService.start_candidate_attempt(
+            run_id=run_id,
+            owner_user_id=owner_user_id,
+            ownership=ownership,
+            attempt_id=candidate.id,
+        )
+        await EvaluationRunService.record_attempt_conversation_id(
+            run_id=run_id,
+            owner_user_id=owner_user_id,
+            ownership=ownership,
+            attempt_id=candidate.id,
+            attempt_type="candidate",
+            conversation_id=candidate_conversation_id,
+        )
+        await EvaluationRunService.record_candidate_attempt(
+            run_id=run_id,
+            owner_user_id=owner_user_id,
+            ownership=ownership,
+            outcome=EvaluationCandidateAttemptUpdate(
+                attempt_id=candidate.id,
+                status="completed",
+                conversation_id=candidate_conversation_id,
+                candidate_answer="42",
+            ),
+        )
+        assert await EvaluationRunService.start_judge_attempt(
+            run_id=run_id,
+            owner_user_id=owner_user_id,
+            ownership=ownership,
+            judge_attempt_id=judge.id,
+        )
+        await EvaluationRunService.record_attempt_conversation_id(
+            run_id=run_id,
+            owner_user_id=owner_user_id,
+            ownership=ownership,
+            attempt_id=judge.id,
+            attempt_type="judge",
+            conversation_id=judge_conversation_id,
+        )
+
+        async with database.async_session_factory() as session, session.begin():
+            await session.execute(
+                text("UPDATE batch_jobs SET lease_expires_at = now() - interval '1 second' WHERE id = :job_id"),
+                {"job_id": job_id},
+            )
+        assert await recover_stale_async_jobs(tenant_id=principal.tenant_name) == 1
+
+        recovered_ownership = await mark_processing(job_id)
+        assert recovered_ownership is not None
+        provider_chat = AsyncMock()
+        monkeypatch.setattr(
+            evals_endpoint,
+            "_existing_chat_response_payload",
+            AsyncMock(return_value={"assistant_message": "42", "run_status": "completed"}),
+        )
+        monkeypatch.setattr(evals_endpoint, "_chat_with_agent_impl", provider_chat)
+
+        await evals_endpoint._execute_evaluation_run(
+            run_id=run_id,
+            owner_user_id=owner_user_id,
+            current_user=principal,
+            pending_items=await job_store.get_pending_items(job_id, limit=4),
+            ownership=recovered_ownership,
+        )
+        assert await mark_completed(recovered_ownership)
+        provider_chat.assert_not_awaited()
+
+        persisted = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
+        assert persisted is not None and persisted.status == "completed"
+        recovered_candidate = persisted.questions[0].candidate_attempts[0]
+        assert recovered_candidate.status == "completed"
+        assert recovered_candidate.candidate_answer == "42"
+        assert len(recovered_candidate.judge_attempts) == 1
+        assert recovered_candidate.judge_attempts[0].status == "unknown"
+        assert recovered_candidate.judge_attempts[0].conversation_id == judge_conversation_id
+    finally:
+        async with database.async_session_factory() as session, session.begin():
+            if job_id is not None:
+                await session.execute(text("DELETE FROM batch_jobs WHERE id = :job_id"), {"job_id": job_id})
+            if run_id is not None:
+                await session.execute(text("DELETE FROM evaluation_runs WHERE id = :run_id"), {"run_id": run_id})
+            if conversation_ids:
+                await session.execute(delete(Conversation).where(Conversation.id.in_(conversation_ids)))
             if question_set_id is not None:
                 await session.execute(
                     text("DELETE FROM evaluation_question_sets WHERE id = :question_set_id"),

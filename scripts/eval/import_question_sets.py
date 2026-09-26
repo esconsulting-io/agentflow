@@ -1,11 +1,10 @@
 """Import the existing local eval reference answers as reusable question sets.
 
-Each JSON file under ``eval_datasets/local`` that contains expected answers
-becomes one question set. The import keeps every non-empty
-``reference_response`` paired with its ``user_message`` and skips turns that do
-not have an expected answer. It is an answer-judging import: tool-call
-expectations and prior conversation turns are not copied into the standalone
-question-set contract.
+Each JSON file under ``eval_datasets/local`` that contains standalone expected
+answers becomes one question set. Only scenarios with exactly one turn can be
+imported: this question-set format starts a fresh conversation for every
+question, so importing turns from a multi-turn scenario would discard required
+history. Tool-call expectations are not copied into the question-set contract.
 
 Usage:
     uv run python -m scripts.eval.import_question_sets \
@@ -17,12 +16,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import json
 import os
 from pathlib import Path
 
 from framework.database.connection import close_database, tenant_context
 from framework.evals.builtin_environments import register_builtin_eval_environments
+from framework.evals.datasets import load_standalone_questions
 from framework.extensions.eval_environments import eval_environment_registry
 from framework.identity.principal import local_dev_principal_ref
 from framework.services.evaluation_run_service import (
@@ -30,7 +29,6 @@ from framework.services.evaluation_run_service import (
     EvaluationQuestionSetInput,
     EvaluationRunService,
 )
-from scripts.eval.models import EvalDataset
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DATASET_DIRECTORY = PROJECT_ROOT / "eval_datasets" / "local"
@@ -45,33 +43,8 @@ def _eval_environment_for_dataset(path: Path) -> str | None:
 
 def load_question_set(path: Path) -> tuple[EvaluationQuestionSetInput | None, int]:
     """Read one legacy dataset without changing its source text."""
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError as exc:
-        raise ValueError(f"Dataset file was not found: {path}") from exc
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Dataset file is not valid JSON: {path}") from exc
-    if not isinstance(raw, list):
-        raise ValueError(f"Dataset file must contain a JSON array: {path}")
-
-    questions: list[EvaluationQuestionInput] = []
-    skipped_without_expected_answer = 0
-    for dataset in raw:
-        parsed = EvalDataset.model_validate(dataset)
-        for turn in parsed.turns:
-            if not turn.reference_response:
-                skipped_without_expected_answer += 1
-                continue
-            if not turn.user_message or turn.user_message != turn.user_message.strip():
-                raise ValueError(f"Dataset contains an invalid user_message: {path}")
-            if turn.reference_response != turn.reference_response.strip():
-                raise ValueError(f"Dataset contains an invalid reference_response: {path}")
-            questions.append(
-                EvaluationQuestionInput(
-                    question=turn.user_message,
-                    expected_answer=turn.reference_response,
-                )
-            )
+    pairs, skipped_without_expected_answer = load_standalone_questions(path)
+    questions = [EvaluationQuestionInput(question=question, expected_answer=answer) for question, answer in pairs]
 
     if not questions:
         return None, skipped_without_expected_answer
@@ -130,7 +103,7 @@ async def _main() -> None:
     for question_set, question_set_id in zip(question_sets, question_set_ids, strict=True):
         print(f"Imported {question_set.name}: {len(question_set.questions)} questions ({question_set_id})")
     if skipped:
-        print(f"Skipped {skipped} turn(s) without an expected answer.")
+        print(f"Skipped {skipped} unanswered or multi-turn scenario turn(s).")
 
 
 if __name__ == "__main__":

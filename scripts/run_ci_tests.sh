@@ -11,6 +11,7 @@ if [[ "${CI_TEST_SHARD}" == "all" || "${CI_TEST_SHARD}" == "serial" ]]; then
   [[ -n "${DATABASE_URL:-}" ]] || missing_prerequisites+=(DATABASE_URL)
   [[ -n "${TENANT:-}" ]] || missing_prerequisites+=(TENANT)
   [[ -n "${REDIS_URL:-}" ]] || missing_prerequisites+=(REDIS_URL)
+  [[ -n "${BUDGET_TEST_DATABASE_URL:-}" ]] || missing_prerequisites+=(BUDGET_TEST_DATABASE_URL)
   [[ -n "${BUDGET_TEST_REDIS_URL:-}" ]] || missing_prerequisites+=(BUDGET_TEST_REDIS_URL)
   if (( ${#missing_prerequisites[@]} > 0 )); then
     echo "Blocking CI shard '${CI_TEST_SHARD}' requires PostgreSQL tenant and Redis services." >&2

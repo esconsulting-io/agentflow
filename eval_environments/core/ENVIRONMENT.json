@@ -2,43 +2,6 @@
   "format_version": 2,
   "eval_environment": "core",
   "initial_state": {
-    "goal_workflow_boundary": {
-      "journeyEventCatalog": {
-        "sources": [
-          {
-            "id": "mail",
-            "label": "Mail",
-            "events": [
-              {
-                "source": "mail",
-                "eventType": "email_received",
-                "label": "Email received",
-                "description": "When an email is received",
-                "supportedSurfaces": [
-                  "wait_until",
-                  "wait_for_any"
-                ],
-                "objectTypes": [
-                  "emails"
-                ],
-                "waitFilterFields": [
-                  {
-                    "id": "threadId",
-                    "name": "Thread ID",
-                    "type": "string",
-                    "allowedOperators": [
-                      "eq",
-                      "equals"
-                    ]
-                  }
-                ],
-                "defaultWaitFilter": null
-              }
-            ]
-          }
-        ]
-      }
-    },
     "accounts": {
       "acc-acme-001": {
         "name": "Acme Corp",

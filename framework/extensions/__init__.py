@@ -24,6 +24,7 @@ from framework.extensions.budget_context import (
 from framework.extensions.contracts import (
     EXTENSION_API_VERSION,
     AgentFlowExtension,
+    EvaluationQuestionSetContribution,
     ExtensionMigrationSet,
     InvalidExtensionError,
 )
@@ -61,8 +62,6 @@ from framework.extensions.eval_environments import (
     EvalEnvironmentContribution,
     EvalEnvironmentDataset,
     EvalEnvironmentError,
-    EvalEnvironmentExternalToolCallDispatcher,
-    EvalEnvironmentExternalToolCallRequest,
     EvalEnvironmentKeyResolver,
     EvalEnvironmentReferenceGuidance,
     EvalEnvironmentReferenceGuidanceProvider,
@@ -147,6 +146,7 @@ from framework.integrations.shared_provider import (
 __all__ = [
     "EXTENSION_API_VERSION",
     "AgentFlowExtension",
+    "EvaluationQuestionSetContribution",
     "BudgetGuardrailIdentityContributor",
     "BudgetPrimaryContextProvider",
     "BudgetReportingEntitlement",
@@ -174,8 +174,6 @@ __all__ = [
     "EvalEnvironmentArgumentPhase",
     "EvalEnvironmentArgumentRequest",
     "EvalEnvironmentDataset",
-    "EvalEnvironmentExternalToolCallDispatcher",
-    "EvalEnvironmentExternalToolCallRequest",
     "EvalEnvironmentKeyResolver",
     "EvalEnvironmentReferenceGuidance",
     "EvalEnvironmentReferenceGuidanceProvider",

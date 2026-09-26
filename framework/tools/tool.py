@@ -1126,6 +1126,13 @@ class Tool(Executable):
                     eval_environment_arguments.setdefault(parameter.name, parameter.default)
         return eval_environment_arguments
 
+    def _is_eval_environment_mock(self, eval_environment: str | None) -> bool:
+        if eval_environment is None:
+            return False
+        from framework.evals.dispatcher import eval_environment_includes_tool
+
+        return eval_environment_includes_tool(eval_environment, self.name)
+
     async def _execute_with_retry(
         self,
         validated_args: dict[str, Any],
@@ -1134,18 +1141,15 @@ class Tool(Executable):
         execution_timeout_override: float | None | _Sentinel = _UNSET,
     ) -> Any:
         """Dispatch eval-environment data before any concrete tool implementation can perform I/O."""
-        if runtime.client.eval_environment is not None:
-            from framework.evals.live_tools import should_execute_real_tool
-
-            eval_environment = runtime.client.eval_environment
-            if should_execute_real_tool(self.name, eval_environment=eval_environment):
+        eval_environment = runtime.client.eval_environment
+        if eval_environment is not None:
+            if not self._is_eval_environment_mock(eval_environment):
                 return await self._execute_live_with_retry(
                     validated_args,
                     context,
                     runtime,
                     execution_timeout_override=execution_timeout_override,
                 )
-
             from framework.evals.dispatcher import dispatch_eval_environment_tool
 
             return await dispatch_eval_environment_tool(
@@ -1711,7 +1715,7 @@ class Tool(Executable):
         for param_name in self._reserved_param_names:
             args.pop(param_name, None)
 
-        if eval_environment is not None:
+        if eval_environment is not None and self._is_eval_environment_mock(eval_environment):
             from framework.evals.dispatcher import resolve_eval_environment_tool_arguments
 
             args = resolve_eval_environment_tool_arguments(
@@ -2031,8 +2035,11 @@ class Tool(Executable):
             raise ValueError(f"Tool {self.name!r} runtime cancellation_token does not match execution context")
 
         from framework.agents.trace_phases import TracePhase, queue_trace_phase_persistence
+        from framework.evals.context import live_tool_scope
 
         prepare_phase = None
+        eval_environment = runtime.client.eval_environment
+        is_eval_environment_mock = self._is_eval_environment_mock(eval_environment)
 
         def close_phase(
             phase: TracePhase | None,
@@ -2077,14 +2084,18 @@ class Tool(Executable):
             # Optional pre-approval gate (e.g. Linear OAuth). Runs under a short
             # runtime bind, then exits before any approval wait.
             pre_approval_check = self.pre_approval_check
-            if callable(pre_approval_check) and runtime.client.eval_environment is None:
+            if callable(pre_approval_check) and not is_eval_environment_mock:
                 with tool_runtime_scope(runtime):
-                    await pre_approval_check(validated_args, runtime)
+                    if eval_environment is not None:
+                        with live_tool_scope(self.name):
+                            await pre_approval_check(validated_args, runtime)
+                    else:
+                        await pre_approval_check(validated_args, runtime)
 
             # 2. Handle approval if required (per-agent override takes priority)
             approval_terminal_payload = None
             approval_terminal_metadata = None
-            if runtime.client.eval_environment is None:
+            if not is_eval_environment_mock:
                 async for event in self._handle_approval_workflow(
                     validated_args,
                     context,
@@ -2138,7 +2149,7 @@ class Tool(Executable):
                 yield execute_phase.start_event()
 
             async with contextlib.AsyncExitStack() as execution_stack:
-                if execution_guard is not None and runtime.client.eval_environment is None:
+                if execution_guard is not None and not is_eval_environment_mock:
                     await execution_stack.enter_async_context(execution_guard)
                 async for event in self._drive_with_progress_emission(
                     validated_args,
@@ -2270,28 +2281,23 @@ class Tool(Executable):
     ) -> AsyncGenerator[Event, None]:
         """Drive ``_execute_with_retry`` then forward ``_emit_result_events`` output.
 
-        Live-external eval scope is managed inside a single worker task so
+        Live-tool eval scope is managed inside a single worker task so
         ContextVar tokens are always reset in the same task that set them.
         ``_drive_with_progress_emission`` polls this stream via ``create_task(__anext__)``,
         which would otherwise resume the generator in a different task context.
         """
-        from framework.evals.context import reset_live_external_tool_scope, set_live_external_tool_scope
-        from framework.evals.live_tools import is_live_external_tool, should_execute_real_tool
+        from framework.evals.context import live_tool_scope
 
         eval_environment = runtime.client.eval_environment
-        use_live_external_scope = (
-            eval_environment is not None
-            and is_live_external_tool(self.name)
-            and should_execute_real_tool(self.name, eval_environment=eval_environment)
-        )
+        use_live_tool_scope = eval_environment is not None and not self._is_eval_environment_mock(eval_environment)
+        live_scope = live_tool_scope(self.name) if use_live_tool_scope else contextlib.nullcontext()
         event_queue: asyncio.Queue[Event | None] = asyncio.Queue()
         worker_error: list[BaseException] = []
 
         async def _worker() -> None:
-            scope_token = set_live_external_tool_scope(self.name) if use_live_external_scope else None
             execute_task: asyncio.Task[Any] | None = None
             try:
-                with tool_runtime_scope(runtime):
+                with live_scope, tool_runtime_scope(runtime):
                     execute_task = asyncio.create_task(
                         self._execute_with_retry(
                             validated_args,
@@ -2319,8 +2325,6 @@ class Tool(Executable):
                     execute_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError, Exception):
                         await execute_task
-                if scope_token is not None:
-                    reset_live_external_tool_scope(scope_token)
                 await event_queue.put(None)
 
         worker_task = asyncio.create_task(_worker())

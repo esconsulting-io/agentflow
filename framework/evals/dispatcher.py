@@ -6,18 +6,21 @@ format_version 2: lookup matching by tool + arguments (exact, partial, or defaul
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Mapping
 import copy
 from dataclasses import dataclass, field
+import hashlib
 import json
 from pathlib import Path
 import re
-import time
-from typing import Any
+from typing import Any, cast
 
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from framework.database.connection import get_async_session
+from framework.database.migration_models import EvaluationEnvironmentSession
 from framework.evals.builtin_environments import register_builtin_eval_environments
-from framework.evals.eval_accounts import resolve_eval_account_key
 from framework.exceptions import ToolExecutionError
 from framework.extensions.eval_environments import (
     EvalEnvironmentArgumentPhase,
@@ -29,11 +32,7 @@ from framework.extensions.eval_environments import (
 _ENVIRONMENT_ROOT = Path(__file__).resolve().parents[2] / "eval_environments"
 _SUPPORTED_FORMAT_VERSIONS = frozenset({1, 2})
 _REQUIRED_ENVIRONMENT_KEYS = frozenset({"format_version", "eval_environment", "initial_state", "interactions"})
-_SESSION_TTL_SECONDS = 60 * 60
-_MAX_EVAL_SESSIONS = 1000
 _environment_cache: dict[str, EvalEnvironment] = {}
-_sessions: dict[tuple[str, str], _EvalSession] = {}
-_sessions_lock = asyncio.Lock()
 
 
 class EvalEnvironmentDispatchError(ToolExecutionError):
@@ -69,15 +68,13 @@ class EvalEnvironment:
     initial_state: dict[str, Any]
     interactions: tuple[EvalInteraction, ...]
     known_tools: frozenset[str]
+    fingerprint: str = ""
 
 
 @dataclass(slots=True)
 class _EvalSession:
-    state: dict[str, Any]
+    state_updates: dict[str, Any] = field(default_factory=dict)
     next_interaction: int = 0
-    workflow_instance_ids: set[str] = field(default_factory=set)
-    last_access_at: float = field(default_factory=time.monotonic)
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 def _exact_string(value: Any, field_name: str) -> str:
@@ -171,7 +168,8 @@ def _load_environment(eval_environment: str) -> EvalEnvironment:
             contribution.environment_root if contribution is not None else _ENVIRONMENT_ROOT / eval_environment
         )
         path = environment_root / "ENVIRONMENT.json"
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        source = path.read_bytes()
+        raw = json.loads(source)
     except FileNotFoundError as exc:
         raise ValueError(f"Unknown eval environment {eval_environment!r}") from exc
     _validate_environment_shape(raw, path=path)
@@ -187,6 +185,7 @@ def _load_environment(eval_environment: str) -> EvalEnvironment:
     environment = EvalEnvironment(
         eval_environment=eval_environment,
         format_version=format_version,
+        fingerprint=hashlib.sha256(source).hexdigest(),
         initial_state=copy.deepcopy(raw["initial_state"]),
         interactions=tuple(interactions),
         known_tools=frozenset(interaction.tool for interaction in interactions),
@@ -244,75 +243,6 @@ def _resolve_environment_lookup_arguments(
     if not isinstance(resolved, Mapping):
         raise EvalEnvironmentError("eval environment key_resolver must return a mapping")
     return dict(resolved)
-
-
-def _prune_sessions(now: float) -> None:
-    expired = [key for key, session in _sessions.items() if now - session.last_access_at >= _SESSION_TTL_SECONDS]
-    for key in expired:
-        _sessions.pop(key, None)
-
-
-async def _session_for(environment: EvalEnvironment, conversation_id: str) -> _EvalSession:
-    key = (environment.eval_environment, conversation_id)
-    async with _sessions_lock:
-        now = time.monotonic()
-        _prune_sessions(now)
-        session = _sessions.get(key)
-        if session is None:
-            if len(_sessions) >= _MAX_EVAL_SESSIONS:
-                oldest_key = min(_sessions, key=lambda candidate: _sessions[candidate].last_access_at)
-                _sessions.pop(oldest_key, None)
-            session = _EvalSession(state=copy.deepcopy(environment.initial_state), last_access_at=now)
-            _sessions[key] = session
-        else:
-            session.last_access_at = now
-        return session
-
-
-async def get_eval_account_snapshot(
-    *,
-    eval_environment: str,
-    conversation_id: str,
-    account_id: str,
-) -> dict[str, Any] | None:
-    """Return the eval session account entry for ``account_id``, if present."""
-    environment = _load_environment(eval_environment)
-    session = await _session_for(environment, conversation_id)
-    async with session.lock:
-        accounts = session.state.get("accounts")
-        if not isinstance(accounts, dict):
-            return None
-        account_key = resolve_eval_account_key(account_id, accounts=accounts)
-        if account_key is None:
-            return None
-        account = accounts.get(account_key)
-        if not isinstance(account, dict):
-            return None
-        snapshot = copy.deepcopy(account)
-        snapshot["_eval_account_key"] = account_key
-        return snapshot
-
-
-async def register_eval_workflow_instance(
-    *,
-    eval_environment: str,
-    conversation_id: str,
-    workflow_instance_id: str,
-) -> None:
-    session = await _session_for(_load_environment(eval_environment), conversation_id)
-    async with session.lock:
-        session.workflow_instance_ids.add(workflow_instance_id)
-
-
-async def eval_workflow_instance_exists(
-    *,
-    eval_environment: str,
-    conversation_id: str,
-    workflow_instance_id: str,
-) -> bool:
-    session = await _session_for(_load_environment(eval_environment), conversation_id)
-    async with session.lock:
-        return workflow_instance_id in session.workflow_instance_ids
 
 
 def _argument_text(value: Any) -> str:
@@ -471,7 +401,7 @@ def _blocked_lookup_matches(
             continue
         if interaction.match_query_contains is None:
             continue
-        if interaction.match_query_contains.lower() not in query:
+        if not _query_contains_phrase(query, interaction.match_query_contains):
             continue
         if not _matches_arguments(interaction, arguments):
             blocked.append(interaction)
@@ -587,7 +517,7 @@ def _effective_task_entries(
     base = copy.deepcopy(environment.initial_state.get("tasks") or {})
     if not isinstance(base, dict):
         base = {}
-    updates = session.state.get("tasks")
+    updates = session.state_updates.get("tasks")
     if isinstance(updates, dict):
         for task_id, patch in updates.items():
             if not isinstance(task_id, str) or not isinstance(patch, dict):
@@ -599,7 +529,7 @@ def _effective_task_entries(
                 base[task_id] = merged
             else:
                 base[task_id] = copy.deepcopy(patch)
-    for task_id in _deleted_task_ids(session.state):
+    for task_id in _deleted_task_ids(session.state_updates):
         base.pop(task_id, None)
     return base
 
@@ -1024,7 +954,7 @@ def _apply_interaction(
         data_updates=data_updates,
     )
     if expected.access == "write":
-        _deep_merge_state(session.state, data_updates)
+        _deep_merge_state(session.state_updates, data_updates)
     return _apply_task_state_to_result(
         tool_name=tool_name,
         arguments=arguments,
@@ -1034,14 +964,67 @@ def _apply_interaction(
     )
 
 
-async def dispatch_eval_environment_tool(
+def _dispatch_in_session(
+    environment: EvalEnvironment,
+    session: _EvalSession,
     *,
-    eval_environment: str,
-    conversation_id: str | None,
+    conversation_id: str,
     tool_name: str,
     arguments: dict[str, Any],
 ) -> Any:
-    """Return the eval-environment response; never falls through to live execution."""
+    if environment.format_version == 1:
+        if session.next_interaction >= len(environment.interactions):
+            raise EvalEnvironmentDispatchError(
+                f"Eval interactions are exhausted for conversation {conversation_id!r}.",
+                tool_name=tool_name,
+                error_type="EVAL_ENVIRONMENT_EXHAUSTED",
+            )
+        expected = environment.interactions[session.next_interaction]
+        if expected.tool != tool_name:
+            raise EvalEnvironmentDispatchError(
+                f"Expected eval-environment tool {expected.tool!r}, received {tool_name!r}.",
+                tool_name=tool_name,
+                error_type="EVAL_ENVIRONMENT_ORDER_MISMATCH",
+                details={"interaction_index": session.next_interaction, "expected_tool": expected.tool},
+            )
+        if expected.arguments != arguments:
+            raise EvalEnvironmentDispatchError(
+                f"Arguments for eval-environment tool {tool_name!r} did not match the ordered interaction.",
+                tool_name=tool_name,
+                error_type="EVAL_ENVIRONMENT_ARGUMENT_MISMATCH",
+                details={
+                    "interaction_index": session.next_interaction,
+                    "expected_arguments": expected.arguments,
+                    "actual_arguments": arguments,
+                },
+            )
+        session.next_interaction += 1
+        return _apply_interaction(session, expected, tool_name, environment=environment, arguments=arguments)
+
+    expected = _lookup_interaction(
+        environment,
+        tool_name,
+        _resolve_environment_lookup_arguments(environment, arguments, tool_name=tool_name),
+    )
+    if expected is None and tool_name == "get_task":
+        task_id = arguments.get("uuid")
+        if isinstance(task_id, str):
+            entry = _effective_task_entries(session, environment).get(task_id)
+            if entry is not None:
+                return {"task": _task_payload_from_entry(task_id, entry)}
+    if expected is None:
+        raise EvalEnvironmentDispatchError(
+            f"No eval-environment interaction matched tool {tool_name!r}.",
+            tool_name=tool_name,
+            error_type="EVAL_ENVIRONMENT_ARGUMENT_MISMATCH",
+            details={"actual_arguments": arguments},
+        )
+    return _apply_interaction(session, expected, tool_name, environment=environment, arguments=arguments)
+
+
+def _validated_dispatch_environment(
+    *, eval_environment: str, conversation_id: str | None, tool_name: str
+) -> tuple[EvalEnvironment, str]:
     try:
         environment = _load_environment(eval_environment)
     except ValueError as exc:
@@ -1062,64 +1045,90 @@ async def dispatch_eval_environment_tool(
             tool_name=tool_name,
             error_type="EVAL_ENVIRONMENT_UNKNOWN_TOOL",
         )
+    return environment, conversation_id
 
-    session = await _session_for(environment, conversation_id)
-    async with session.lock:
-        if environment.format_version == 1:
-            if session.next_interaction >= len(environment.interactions):
-                raise EvalEnvironmentDispatchError(
-                    f"Eval interactions are exhausted for conversation {conversation_id!r}.",
-                    tool_name=tool_name,
-                    error_type="EVAL_ENVIRONMENT_EXHAUSTED",
-                )
-            expected = environment.interactions[session.next_interaction]
-            if expected.tool != tool_name:
-                raise EvalEnvironmentDispatchError(
-                    f"Expected eval-environment tool {expected.tool!r}, received {tool_name!r}.",
-                    tool_name=tool_name,
-                    error_type="EVAL_ENVIRONMENT_ORDER_MISMATCH",
-                    details={"interaction_index": session.next_interaction, "expected_tool": expected.tool},
-                )
-            if expected.arguments != arguments:
-                raise EvalEnvironmentDispatchError(
-                    f"Arguments for eval-environment tool {tool_name!r} did not match the ordered interaction.",
-                    tool_name=tool_name,
-                    error_type="EVAL_ENVIRONMENT_ARGUMENT_MISMATCH",
-                    details={
-                        "interaction_index": session.next_interaction,
-                        "expected_arguments": expected.arguments,
-                        "actual_arguments": arguments,
-                    },
-                )
-            session.next_interaction += 1
-            return _apply_interaction(session, expected, tool_name, environment=environment, arguments=arguments)
 
-        expected = _lookup_interaction(
-            environment,
-            tool_name,
-            _resolve_environment_lookup_arguments(environment, arguments, tool_name=tool_name),
-        )
-        if expected is None and tool_name == "get_task":
-            task_id = arguments.get("uuid")
-            if isinstance(task_id, str):
-                entry = _effective_task_entries(session, environment).get(task_id)
-                if entry is not None:
-                    return {"task": _task_payload_from_entry(task_id, entry)}
-        if expected is None:
-            raise EvalEnvironmentDispatchError(
-                f"No eval-environment interaction matched tool {tool_name!r}.",
-                tool_name=tool_name,
-                error_type="EVAL_ENVIRONMENT_ARGUMENT_MISMATCH",
-                details={"actual_arguments": arguments},
+async def dispatch_eval_environment_tool(
+    *,
+    eval_environment: str,
+    conversation_id: str | None,
+    tool_name: str,
+    arguments: dict[str, Any],
+) -> Any:
+    """Dispatch one mocked tool against state persisted in the current tenant database."""
+    environment, conversation_id = _validated_dispatch_environment(
+        eval_environment=eval_environment,
+        conversation_id=conversation_id,
+        tool_name=tool_name,
+    )
+
+    dispatch_error: EvalEnvironmentDispatchError | None = None
+    result: Any = None
+    async with get_async_session() as db_session, db_session.begin():
+        statement = (
+            pg_insert(EvaluationEnvironmentSession)
+            .values(
+                conversation_id=conversation_id,
+                eval_environment=environment.eval_environment,
+                environment_fingerprint=environment.fingerprint,
+                next_interaction=0,
+                state_updates={},
             )
-        return _apply_interaction(session, expected, tool_name, environment=environment, arguments=arguments)
+            .on_conflict_do_update(
+                index_elements=[EvaluationEnvironmentSession.conversation_id],
+                set_={"updated_at": func.now()},
+            )
+            .returning(EvaluationEnvironmentSession)
+        )
+        persisted = (await db_session.scalars(statement)).one()
+        persisted_environment = cast(str, persisted.eval_environment)
+        persisted_fingerprint = cast(str, persisted.environment_fingerprint)
+        if persisted_environment != environment.eval_environment or persisted_fingerprint != environment.fingerprint:
+            raise EvalEnvironmentDispatchError(
+                "The conversation is bound to a different version of its eval environment.",
+                tool_name=tool_name,
+                error_type="EVAL_ENVIRONMENT_SESSION_MISMATCH",
+            )
+
+        session = _EvalSession(
+            state_updates=copy.deepcopy(persisted.state_updates),
+            next_interaction=persisted.next_interaction,
+        )
+        try:
+            result = _dispatch_in_session(
+                environment,
+                session,
+                conversation_id=conversation_id,
+                tool_name=tool_name,
+                arguments=arguments,
+            )
+        except EvalEnvironmentDispatchError as exc:
+            # Ordered fixtures consume explicit error interactions, as they did
+            # before state moved from process memory into the tenant database.
+            dispatch_error = exc
+        persisted.state_updates = session.state_updates
+        persisted.next_interaction = session.next_interaction
+
+    if dispatch_error is not None:
+        raise dispatch_error
+    return result
 
 
 async def eval_environment_state_snapshot(eval_environment: str, conversation_id: str) -> dict[str, Any]:
     environment = _load_environment(eval_environment)
-    session = await _session_for(environment, conversation_id)
-    async with session.lock:
-        return copy.deepcopy(session.state)
+    async with get_async_session() as db_session:
+        persisted = await db_session.scalar(
+            select(EvaluationEnvironmentSession).where(EvaluationEnvironmentSession.conversation_id == conversation_id)
+        )
+    if persisted is None:
+        return copy.deepcopy(environment.initial_state)
+    persisted_environment = cast(str, persisted.eval_environment)
+    persisted_fingerprint = cast(str, persisted.environment_fingerprint)
+    if persisted_environment != environment.eval_environment or persisted_fingerprint != environment.fingerprint:
+        raise ValueError("The conversation is bound to a different version of its eval environment")
+    state = copy.deepcopy(environment.initial_state)
+    _deep_merge_state(state, persisted.state_updates)
+    return state
 
 
 def get_eval_environment_initial_state_value(eval_environment: str, key: str) -> Any:
@@ -1129,7 +1138,6 @@ def get_eval_environment_initial_state_value(eval_environment: str, key: str) ->
 
 def reset_eval_environment_runtime_for_testing() -> None:
     _environment_cache.clear()
-    _sessions.clear()
 
 
 __all__ = [
@@ -1139,10 +1147,7 @@ __all__ = [
     "dispatch_eval_environment_tool",
     "eval_environment_includes_tool",
     "eval_environment_state_snapshot",
-    "eval_workflow_instance_exists",
     "get_eval_environment_initial_state_value",
-    "register_eval_workflow_instance",
     "resolve_eval_environment_tool_arguments",
-    "get_eval_account_snapshot",
     "reset_eval_environment_runtime_for_testing",
 ]

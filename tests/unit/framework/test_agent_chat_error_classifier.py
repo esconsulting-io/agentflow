@@ -86,6 +86,21 @@ def test_classifies_provider_timeout_unavailable_auth_rejected_and_safety() -> N
     )
 
 
+def test_classifies_transport_and_request_rejections_for_evaluation_accounting() -> None:
+    assert classify_agent_chat_error(error_type="Timeout")["error_category"] == "provider_timeout"
+    assert classify_agent_chat_error(exc=ConnectionError("connection reset"))["error_category"] == "network"
+    assert classify_agent_chat_error(error_type="RateLimitError")["error_category"] == "provider_rate_limit"
+    assert classify_agent_chat_error(status_code=408) == {
+        "error_source": "agentflow",
+        "error_category": "request_timeout",
+        "retryable": True,
+    }
+    for status_code in (400, 409, 422):
+        classification = classify_agent_chat_error(status_code=status_code)
+        assert classification["error_category"] == "request_rejected"
+        assert classification["retryable"] is False
+
+
 def test_classifies_agentflow_budget_rate_limit_model_policy_and_history_budget() -> None:
     provider_extensible_budget = classify_agent_chat_error(error_type="BudgetLimitReached")
     assert provider_extensible_budget == {
@@ -109,6 +124,30 @@ def test_classifies_agentflow_budget_rate_limit_model_policy_and_history_budget(
     assert rate_limit["retry_after_seconds"] == 12
     assert classify_agent_chat_error(error_type="TenantModelPolicyError")["error_category"] == "model_policy"
     assert classify_agent_chat_error(error_type="HistoryBudgetExceeded")["error_category"] == "request_too_large"
+
+
+@pytest.mark.parametrize(
+    ("error_type", "category", "retryable"),
+    [
+        ("BudgetAdmissionDenied", "budget_limit", False),
+        ("ReservationDenied", "budget_limit", False),
+        ("BudgetAdmissionUnavailable", "budget_unavailable", True),
+        ("BudgetEnforcementUnavailable", "budget_unavailable", True),
+        ("BudgetCounterAuthorityMissing", "budget_unavailable", True),
+        ("BudgetCounterFenceChanged", "budget_unavailable", True),
+        ("BudgetRedisUnavailable", "budget_unavailable", True),
+        ("AuthorityUnavailable", "budget_unavailable", True),
+        ("AuthorityConflict", "budget_unavailable", True),
+    ],
+)
+def test_classifies_canonical_budget_admission_outcomes(error_type: str, category: str, retryable: bool) -> None:
+    result = classify_agent_chat_error(error_type=error_type)
+
+    assert result == {
+        "error_source": "agentflow",
+        "error_category": category,
+        "retryable": retryable,
+    }
 
 
 def test_every_pricing_error_a_user_can_hit_is_model_policy_with_an_action() -> None:

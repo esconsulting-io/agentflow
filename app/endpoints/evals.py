@@ -11,8 +11,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Response
 from fastapi.security import HTTPAuthorizationCredentials
-import httpx
-from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 from starlette.requests import Request as StarletteRequest
 
 from agents.evaluation_judge_agent import (
@@ -34,7 +33,7 @@ from app.endpoints.shared import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
-from config.settings import EVALUATION_CANDIDATE_CONCURRENCY_LIMIT
+from config.settings import AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED, EVALUATION_CANDIDATE_CONCURRENCY_LIMIT
 from framework.agent_request_options import AGENT_REQUEST_MESSAGE_MAX_CHARS
 from framework.batch.job_store import (
     BatchJobClaimLost,
@@ -51,19 +50,38 @@ from framework.batch.job_store import (
 from framework.budget.context import BudgetContext
 from framework.context.tool_context import clear_context
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
-from framework.llm.model_registry import SupportedModelId, supports_json_schema_response_format
-from framework.llm.retry_manager import LiteLLMAPIConnectionError, LiteLLMTimeout
+from framework.database.migration_models import EvaluationQuestionSet
+from framework.evals.builtin_environments import register_builtin_eval_environments
+from framework.evals.question_sets import (
+    PackagedEvaluationQuestionSet,
+    find_packaged_question_set,
+    packaged_question_set_count,
+    packaged_question_set_page,
+)
+from framework.extensions.eval_environments import eval_environment_registry
+from framework.llm.model_registry import (
+    ReasoningConfig,
+    ReasoningNotSupportedError,
+    SupportedModelId,
+    get_model_spec,
+    resolve_reasoning,
+    supports_json_schema_response_format,
+)
+from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text, redact_value
+from framework.services.agent_chat_error_classifier import classify_agent_chat_error
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.evaluation_run_service import (
     EvaluationCandidateAttemptUpdate,
+    EvaluationCandidateConfig,
     EvaluationJudgeAttemptUpdate,
     EvaluationQuestionInput,
     EvaluationQuestionSetInput,
     EvaluationQuestionSetNotFoundError,
     EvaluationReportMetric,
     EvaluationReportMetricUnit,
+    EvaluationRunListItem,
     EvaluationRunReport,
     EvaluationRunService,
 )
@@ -73,44 +91,68 @@ from framework.utils.conversation_stream_notifications import (
 )
 
 router = APIRouter(prefix="/evals", tags=["Evaluations"])
+logger = get_logger()
 
 EvaluationRunStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 EvaluationCandidateAttemptStatus = Literal["pending", "running", "completed", "failed", "unknown", "not_run"]
 EvaluationJudgeAttemptStatus = Literal["pending", "running", "completed", "failed", "unknown", "not_run"]
 EVALUATION_CHAT_TIMEOUT_SECONDS = 120
-_TRANSIENT_EVALUATION_ERROR_TYPES = frozenset(
-    {
-        "TimeoutError",
-        "ConnectionError",
-        "ConnectionResetError",
-        "BrokenPipeError",
-        "LiteLLMAPIConnectionError",
-        "LiteLLMTimeout",
-        "NetworkError",
-        "ConnectError",
-        "ConnectTimeout",
-        "ReadError",
-        "ReadTimeout",
-        "WriteError",
-        "WriteTimeout",
-        "PoolTimeout",
-        "RemoteProtocolError",
-    }
-)
+_EVALUATION_BUDGET_REQUIRED = "Evaluation runs require enforced user and tenant budgets."
+
+
+def _require_evaluation_budget_enforcement() -> None:
+    if not AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED:
+        raise HTTPException(status_code=503, detail=_EVALUATION_BUDGET_REQUIRED)
 
 
 class _EvaluationChatFailure(RuntimeError):
     status: Literal["failed", "unknown"]
 
-    def __init__(self, status: Literal["failed", "unknown"], message: str) -> None:
+    def __init__(self, status: Literal["failed", "unknown"], message: str, error_category: str) -> None:
         super().__init__(message)
         self.status = status
+        self.error_category = error_category
 
 
-def _is_transient_evaluation_failure(*, error_type: str | None, status_code: Any) -> bool:
-    return error_type in _TRANSIENT_EVALUATION_ERROR_TYPES or (
-        type(status_code) is int and (status_code in {408, 429} or status_code >= 500)
-    )
+def _evaluation_error_category(exc: BaseException) -> str:
+    if isinstance(exc, _EvaluationChatFailure):
+        return exc.error_category
+    if isinstance(exc, TimeoutError):
+        return "provider_timeout"
+    classification = classify_agent_chat_error(exc=exc)
+    return classification["error_category"]
+
+
+_KNOWN_NO_GENERATION_ERROR_CATEGORIES = frozenset(
+    {
+        "invalid_evaluation_input",
+        "model_policy",
+        "provider_auth",
+        "provider_payment_required",
+        "provider_rejected_request",
+        "request_rejected",
+        "budget_limit",
+        "tenant_budget",
+        "user_budget",
+    }
+)
+
+
+def _evaluation_failure_status(*, error_category: str, status_code: Any = None) -> Literal["failed", "unknown"]:
+    if error_category in _KNOWN_NO_GENERATION_ERROR_CATEGORIES:
+        return "failed"
+    if error_category in {
+        "network",
+        "request_timeout",
+        "provider_timeout",
+        "provider_unavailable",
+        "provider_rate_limit",
+        "budget_unavailable",
+    }:
+        return "unknown"
+    if type(status_code) is int and (status_code in {408, 429} or status_code >= 500):
+        return "unknown"
+    return "failed"
 
 
 def _require_completed_evaluation_chat(response: dict[str, Any], *, role: str) -> None:
@@ -125,16 +167,24 @@ def _require_completed_evaluation_chat(response: dict[str, Any], *, role: str) -
     error_text = (
         json.dumps(safe_error, ensure_ascii=False, sort_keys=True) if safe_error is not None else "no error detail"
     )
-    if run_status == "cancelled":
-        status: Literal["failed", "unknown"] = "unknown"
-    else:
-        error_type = error.get("error_type") if isinstance(error, dict) else None
-        status_code = error.get("status_code") if isinstance(error, dict) else None
-        status = (
-            "unknown" if _is_transient_evaluation_failure(error_type=error_type, status_code=status_code) else "failed"
-        )
+    error_type = error.get("error_type") if isinstance(error, dict) else None
+    status_code = error.get("status_code") if isinstance(error, dict) else None
+    error_category = (
+        "provider_timeout"
+        if error_type in {"TimeoutError", "LiteLLMTimeout"}
+        else classify_agent_chat_error(
+            error_type=error_type if isinstance(error_type, str) else None,
+            error_message=error.get("error_message") if isinstance(error, dict) else None,
+            status_code=status_code if type(status_code) is int else None,
+        )["error_category"]
+    )
+    status = (
+        "unknown"
+        if run_status == "cancelled"
+        else _evaluation_failure_status(error_category=error_category, status_code=status_code)
+    )
     message = redact_text(f"Evaluation {role} chat ended with {run_status}: {error_text}", max_chars=500)
-    raise _EvaluationChatFailure(status, message)
+    raise _EvaluationChatFailure(status, message, error_category)
 
 
 class EvaluationQuestionCreateRequest(BaseModel):
@@ -155,6 +205,23 @@ class EvaluationQuestionCreateRequest(BaseModel):
         return value
 
 
+class EvaluationCandidateCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model_id: SupportedModelId
+    reasoning: ReasoningConfig
+
+    @model_validator(mode="after")
+    def validate_candidate_reasoning(self) -> EvaluationCandidateCreateRequest:
+        if self.reasoning.mode == "budget":
+            raise ValueError("Evaluation candidates support reasoning effort, enabled, disabled, or default")
+        try:
+            resolve_reasoning(self.reasoning, get_model_spec(self.model_id))
+        except ReasoningNotSupportedError as exc:
+            raise ValueError(str(exc)) from exc
+        return self
+
+
 class EvaluationRunCreateRequest(BaseModel):
     """One agent/model matrix evaluated against one or more saved question sets."""
 
@@ -162,7 +229,7 @@ class EvaluationRunCreateRequest(BaseModel):
 
     question_set_ids: list[StrictStr] = Field(..., min_length=1)
     agent_id: StrictStr
-    model_ids: list[SupportedModelId] = Field(..., min_length=1)
+    candidates: list[EvaluationCandidateCreateRequest] = Field(..., min_length=1)
 
     @field_validator("question_set_ids")
     @classmethod
@@ -180,11 +247,14 @@ class EvaluationRunCreateRequest(BaseModel):
             raise ValueError("agent_id must be a non-empty string without surrounding whitespace")
         return value
 
-    @field_validator("model_ids")
+    @field_validator("candidates")
     @classmethod
-    def validate_model_ids(cls, value: list[str]) -> list[str]:
-        if len(set(value)) != len(value):
-            raise ValueError("model_ids must not contain duplicates")
+    def validate_candidate_models(
+        cls, value: list[EvaluationCandidateCreateRequest]
+    ) -> list[EvaluationCandidateCreateRequest]:
+        model_ids = [candidate.model_id for candidate in value]
+        if len(set(model_ids)) != len(model_ids):
+            raise ValueError("candidates must not contain duplicate model_id values")
         return value
 
 
@@ -212,6 +282,7 @@ class EvaluationJudgeAttemptResponse(BaseModel):
     status: EvaluationJudgeAttemptStatus
     verdict: EvaluationJudgeVerdict | None
     error: str | None
+    error_category: str | None
 
 
 class EvaluationCandidateAttemptResponse(BaseModel):
@@ -219,11 +290,14 @@ class EvaluationCandidateAttemptResponse(BaseModel):
     question_id: str
     agent_id: str
     model_id: str | None
+    reasoning: ReasoningConfig
     candidate_position: int
     attempt_number: int
     conversation_id: str | None
+    candidate_answer: str | None
     status: EvaluationCandidateAttemptStatus
     error: str | None
+    error_category: str | None
     judge_attempts: list[EvaluationJudgeAttemptResponse]
 
 
@@ -244,14 +318,6 @@ class EvaluationRunResponse(BaseModel):
     questions: list[EvaluationQuestionResponse]
 
 
-class EvaluationRunListResponse(BaseModel):
-    runs: list[EvaluationRunResponse]
-    total: int
-    limit: int
-    offset: int
-    has_more: bool
-
-
 class EvaluationReportMetricResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -264,12 +330,34 @@ class EvaluationReportMetricResponse(BaseModel):
     reason: str | None
 
 
+class EvaluationRunListItemResponse(BaseModel):
+    id: str
+    status: EvaluationRunStatus
+    created_at: datetime
+    updated_at: datetime
+    question_set_ids: list[str]
+    first_question: str | None
+    question_count: int
+    candidate_attempt_count: int
+    total_cost: EvaluationReportMetricResponse
+    total_execution_time: EvaluationReportMetricResponse
+
+
+class EvaluationRunListResponse(BaseModel):
+    runs: list[EvaluationRunListItemResponse]
+    total: int
+    limit: int
+    offset: int
+    has_more: bool
+
+
 class EvaluationCandidateReportResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     candidate_position: int
     agent_id: str
     model_id: str | None
+    reasoning: ReasoningConfig
     planned_attempts: int
     eligible_attempts: int
     scored_attempts: int
@@ -283,6 +371,15 @@ class EvaluationCandidateReportResponse(BaseModel):
     tokens: EvaluationReportMetricResponse
 
 
+class EvaluationQuestionReportResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question_id: str
+    position: int
+    total_cost: EvaluationReportMetricResponse
+    total_execution_time: EvaluationReportMetricResponse
+
+
 class EvaluationRunReportResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -290,6 +387,9 @@ class EvaluationRunReportResponse(BaseModel):
     status: EvaluationRunStatus
     planned_attempts: int
     eligible_attempts: int
+    total_cost: EvaluationReportMetricResponse
+    total_execution_time: EvaluationReportMetricResponse
+    questions: list[EvaluationQuestionReportResponse]
     candidates: list[EvaluationCandidateReportResponse]
 
 
@@ -312,11 +412,14 @@ def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
                         question_id=attempt.question_id,
                         agent_id=attempt.agent_id,
                         model_id=attempt.model_id,
+                        reasoning=ReasoningConfig.model_validate(attempt.reasoning),
                         candidate_position=attempt.candidate_position,
                         attempt_number=attempt.attempt_number,
                         conversation_id=attempt.conversation_id,
+                        candidate_answer=attempt.candidate_answer,
                         status=attempt.status,
                         error=attempt.error,
+                        error_category=attempt.error_category,
                         judge_attempts=[
                             EvaluationJudgeAttemptResponse(
                                 id=judge_attempt.id,
@@ -332,6 +435,7 @@ def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
                                     else None
                                 ),
                                 error=judge_attempt.error,
+                                error_category=judge_attempt.error_category,
                             )
                             for judge_attempt in attempt.judge_attempts
                         ],
@@ -341,6 +445,23 @@ def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
             )
             for question in run.questions
         ],
+    )
+
+
+def _evaluation_run_list_item_response(
+    run: EvaluationRunListItem,
+) -> EvaluationRunListItemResponse:
+    return EvaluationRunListItemResponse(
+        id=run.id,
+        status=run.status,
+        created_at=run.created_at,
+        updated_at=run.updated_at,
+        question_set_ids=run.question_set_ids,
+        first_question=run.first_question,
+        question_count=run.question_count,
+        candidate_attempt_count=run.candidate_attempt_count,
+        total_cost=_evaluation_report_metric_response(run.total_cost),
+        total_execution_time=_evaluation_report_metric_response(run.total_execution_time),
     )
 
 
@@ -362,11 +483,23 @@ def _evaluation_run_report_response(report: EvaluationRunReport) -> EvaluationRu
         status=report.status,
         planned_attempts=report.planned_attempts,
         eligible_attempts=report.eligible_attempts,
+        total_cost=_evaluation_report_metric_response(report.total_cost),
+        total_execution_time=_evaluation_report_metric_response(report.total_execution_time),
+        questions=[
+            EvaluationQuestionReportResponse(
+                question_id=question.question_id,
+                position=question.position,
+                total_cost=_evaluation_report_metric_response(question.total_cost),
+                total_execution_time=_evaluation_report_metric_response(question.total_execution_time),
+            )
+            for question in report.questions
+        ],
         candidates=[
             EvaluationCandidateReportResponse(
                 candidate_position=candidate.candidate_position,
                 agent_id=candidate.agent_id,
                 model_id=candidate.model_id,
+                reasoning=candidate.reasoning,
                 planned_attempts=candidate.planned_attempts,
                 eligible_attempts=candidate.eligible_attempts,
                 scored_attempts=candidate.scored_attempts,
@@ -387,8 +520,10 @@ def _evaluation_run_report_response(report: EvaluationRunReport) -> EvaluationRu
 class EvaluationQuestionSetResponse(BaseModel):
     id: str
     name: str
-    created_at: datetime
-    updated_at: datetime
+    source: Literal["packaged", "user"]
+    eval_environment: str | None
+    created_at: datetime | None
+    updated_at: datetime | None
     questions: list[EvaluationQuestionCreateRequest]
 
 
@@ -400,11 +535,16 @@ class EvaluationQuestionSetListResponse(BaseModel):
     has_more: bool
 
 
+class EvaluationEnvironmentListResponse(BaseModel):
+    eval_environments: list[str]
+
+
 class EvaluationQuestionSetRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: StrictStr
     questions: list[EvaluationQuestionCreateRequest] = Field(..., min_length=1)
+    eval_environment: StrictStr | None = None
 
     @field_validator("name")
     @classmethod
@@ -415,18 +555,42 @@ class EvaluationQuestionSetRequest(BaseModel):
             raise ValueError("name cannot exceed 255 characters")
         return value
 
+    @field_validator("eval_environment")
+    @classmethod
+    def validate_eval_environment(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        register_builtin_eval_environments()
+        if eval_environment_registry.get(value) is None:
+            raise ValueError(f"Unknown eval environment: {value}")
+        return value
 
-def _evaluation_question_set_response(question_set: Any) -> EvaluationQuestionSetResponse:
+
+def _evaluation_question_set_response(
+    question_set: EvaluationQuestionSet | PackagedEvaluationQuestionSet,
+) -> EvaluationQuestionSetResponse:
+    if isinstance(question_set, PackagedEvaluationQuestionSet):
+        return EvaluationQuestionSetResponse(
+            id=question_set.id,
+            name=question_set.name,
+            source="packaged",
+            eval_environment=question_set.eval_environment,
+            created_at=None,
+            updated_at=None,
+            questions=[
+                EvaluationQuestionCreateRequest(question=question, expected_answer=answer)
+                for question, answer in question_set.questions
+            ],
+        )
     return EvaluationQuestionSetResponse(
         id=question_set.id,
         name=question_set.name,
+        source="user",
+        eval_environment=question_set.eval_environment,
         created_at=question_set.created_at,
         updated_at=question_set.updated_at,
         questions=[
-            EvaluationQuestionCreateRequest(
-                question=item.question,
-                expected_answer=item.expected_answer,
-            )
+            EvaluationQuestionCreateRequest(question=item.question, expected_answer=item.expected_answer)
             for item in question_set.questions
         ],
     )
@@ -524,12 +688,23 @@ async def _cancel_timed_out_evaluation_chat(
     """Stop an experiment-originated chat whose evaluator wait timed out."""
     if conversation_id is None:
         return
-    await cancel_active_runs_for_conversation(
-        conversation_id,
-        tenant=current_user.tenant_name,
-        user_id=current_user.user_id,
-        origin_type=EXPERIMENT_ORIGIN_TYPE,
-    )
+    try:
+        await cancel_active_runs_for_conversation(
+            conversation_id,
+            tenant=current_user.tenant_name,
+            user_id=current_user.user_id,
+            origin_type=EXPERIMENT_ORIGIN_TYPE,
+        )
+    except Exception as exc:  # noqa: BLE001 - cleanup failure must not suppress timeout accounting
+        logger.error(
+            "Timed-out evaluation conversation cancellation failed",
+            event="evaluation.timeout_cancellation_failed",
+            data={
+                "conversation_id": conversation_id,
+                "error_type": type(exc).__name__,
+                "error": redact_text(str(exc), max_chars=500),
+            },
+        )
 
 
 async def _execute_evaluation_run(
@@ -565,25 +740,20 @@ async def _execute_evaluation_run(
     if set(candidate_attempt_ids) - candidate_contexts.keys() or set(judge_attempt_ids) - judge_contexts.keys():
         raise ValueError("Evaluation job references an attempt outside its run")
 
-    def failure_status(exc: Exception) -> Literal["failed", "unknown"]:
+    def failure_status(
+        exc: Exception,
+        *,
+        dispatch_attempted: bool = False,
+        conversation_id: str | None = None,
+    ) -> Literal["failed", "unknown"]:
+        category = _evaluation_error_category(exc)
         if isinstance(exc, _EvaluationChatFailure):
-            return exc.status
-        if isinstance(
-            exc,
-            (
-                TimeoutError,
-                ConnectionError,
-                httpx.TimeoutException,
-                httpx.NetworkError,
-                LiteLLMAPIConnectionError,
-                LiteLLMTimeout,
-            ),
-        ):
+            status = exc.status
+        else:
+            status = _evaluation_failure_status(error_category=category, status_code=getattr(exc, "status_code", None))
+        if dispatch_attempted and conversation_id is None and category not in _KNOWN_NO_GENERATION_ERROR_CATEGORIES:
             return "unknown"
-        status_code = getattr(exc, "status_code", None)
-        if _is_transient_evaluation_failure(error_type=type(exc).__name__, status_code=status_code):
-            return "unknown"
-        return "failed"
+        return status
 
     async def record_judge_failure(judge: Any, exc: Exception) -> None:
         if not await EvaluationRunService.start_judge_attempt(
@@ -601,6 +771,7 @@ async def _execute_evaluation_run(
                 judge_attempt_id=judge.id,
                 status=failure_status(exc),
                 error=redact_text(f"{type(exc).__name__}: {exc}", max_chars=500),
+                error_category=_evaluation_error_category(exc),
             ),
         )
 
@@ -613,25 +784,42 @@ async def _execute_evaluation_run(
         ):
             return
         judge_conversation_id: str | None = None
+        dispatch_attempted = False
         try:
+            if not isinstance(question.expected_answer, str) or not question.expected_answer:
+                raise _EvaluationChatFailure(
+                    "failed",
+                    "Question has no expected answer; the judge was not run.",
+                    "invalid_evaluation_input",
+                )
             async with asyncio.timeout(EVALUATION_CHAT_TIMEOUT_SECONDS):
                 trace = await get_conversation_trace(attempt.conversation_id)
-                submitted = await _chat_with_agent_impl(
-                    request=BaseAgentRequest(
-                        message=_judge_message(
-                            question=question.question,
-                            expected_answer=question.expected_answer,
-                            candidate_answer=candidate_answer,
-                            candidate_trace=json.dumps(
-                                trace, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-                            ),
-                        ),
-                        message_id=f"message_{judge.id}",
-                        stream=False,
-                        automated=True,
-                        model=judge.model_id,
-                        response_format=EVALUATION_JUDGE_RESPONSE_FORMAT,
+                candidate_trace = json.dumps(
+                    [
+                        {"call_id": call["call_id"], "child_parts": call["child_parts"]}
+                        for call in trace["calls"]
+                        if call["child_parts"]
+                    ],
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
+                judge_request = BaseAgentRequest(
+                    message=_judge_message(
+                        question=question.question,
+                        expected_answer=question.expected_answer,
+                        candidate_answer=candidate_answer,
+                        candidate_trace=candidate_trace,
                     ),
+                    message_id=f"message_{judge.id}",
+                    stream=False,
+                    automated=True,
+                    model=judge.model_id,
+                    response_format=EVALUATION_JUDGE_RESPONSE_FORMAT,
+                )
+                dispatch_attempted = True
+                submitted = await _chat_with_agent_impl(
+                    request=judge_request,
                     id=judge.judge_agent_id,
                     current_user=current_user,
                     credentials=None,
@@ -668,9 +856,14 @@ async def _execute_evaluation_run(
                 await _cancel_timed_out_evaluation_chat(judge_conversation_id, current_user)
             outcome = EvaluationJudgeAttemptUpdate(
                 judge_attempt_id=judge.id,
-                status=failure_status(exc),
+                status=failure_status(
+                    exc,
+                    dispatch_attempted=dispatch_attempted,
+                    conversation_id=judge_conversation_id,
+                ),
                 conversation_id=judge_conversation_id,
                 error=redact_text(f"{type(exc).__name__}: {exc}", max_chars=500),
+                error_category=_evaluation_error_category(exc),
             )
         await EvaluationRunService.record_judge_attempt(
             run_id=run_id,
@@ -691,6 +884,7 @@ async def _execute_evaluation_run(
             attempt_id=attempt.id,
         ):
             conversation_id: str | None = None
+            dispatch_attempted = False
             try:
                 candidate_access = None
                 if question.eval_environment is not None:
@@ -698,15 +892,18 @@ async def _execute_evaluation_run(
                         shares=[ConversationAccessShare(user_id=owner_user_id, access_level="viewer")]
                     )
                 async with asyncio.timeout(EVALUATION_CHAT_TIMEOUT_SECONDS):
+                    candidate_request = BaseAgentRequest(
+                        message=question.question,
+                        message_id=f"message_{attempt.id}",
+                        stream=False,
+                        automated=True,
+                        model=attempt.model_id,
+                        reasoning=ReasoningConfig.model_validate(attempt.reasoning),
+                        conversation_access=candidate_access,
+                    )
+                    dispatch_attempted = True
                     submitted = await _chat_with_agent_impl(
-                        request=BaseAgentRequest(
-                            message=question.question,
-                            message_id=f"message_{attempt.id}",
-                            stream=False,
-                            automated=True,
-                            model=attempt.model_id,
-                            conversation_access=candidate_access,
-                        ),
+                        request=candidate_request,
                         id=attempt.agent_id,
                         current_user=current_user,
                         credentials=None,
@@ -746,9 +943,14 @@ async def _execute_evaluation_run(
                     ownership=ownership,
                     outcome=EvaluationCandidateAttemptUpdate(
                         attempt_id=attempt.id,
-                        status=failure_status(exc),
+                        status=failure_status(
+                            exc,
+                            dispatch_attempted=dispatch_attempted,
+                            conversation_id=conversation_id,
+                        ),
                         conversation_id=conversation_id,
                         error=redact_text(f"{type(exc).__name__}: {exc}", max_chars=500),
+                        error_category=_evaluation_error_category(exc),
                     ),
                 )
                 return
@@ -761,6 +963,7 @@ async def _execute_evaluation_run(
                     attempt_id=attempt.id,
                     status="completed",
                     conversation_id=conversation_id,
+                    candidate_answer=candidate_answer,
                 ),
             )
         elif attempt.status != "completed":
@@ -781,12 +984,12 @@ async def _execute_evaluation_run(
                 raise
             except Exception as exc:  # noqa: BLE001 - fail only the judge work item
                 for judge in judge_attempts:
-                    if judge.status == "pending":
+                    if judge.status in {"pending", "running"}:
                         await record_judge_failure(judge, exc)
                 return
 
         for judge in judge_attempts:
-            if judge.status == "pending":
+            if judge.status in {"pending", "running"}:
                 await execute_judge(question, attempt, judge, candidate_answer)
 
     async def execute_work_item(item_type: str, attempt_id: str) -> None:
@@ -841,6 +1044,8 @@ async def process_evaluation_run_job(
     user_id: str | None,
 ) -> None:
     """Execute persisted eval work under the existing batch-job lease."""
+    if not AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED:
+        raise RuntimeError(_EVALUATION_BUDGET_REQUIRED)
     config = request_payload
     run_id = config.get("run_id")
 
@@ -932,6 +1137,7 @@ async def create_evaluation_question_set(
                 EvaluationQuestionInput(question=item.question, expected_answer=item.expected_answer)
                 for item in request.questions
             ],
+            eval_environment=request.eval_environment,
         ),
     )
     question_set = await EvaluationRunService.get_question_set(
@@ -950,11 +1156,22 @@ async def list_evaluation_question_sets(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationQuestionSetListResponse:
     require_user_principal(current_user, detail="Evaluation question sets require a user principal.")
-    question_sets, total = await EvaluationRunService.list_question_sets(
-        owner_user_id=current_user.user_id,
-        limit=limit,
-        offset=offset,
+    packaged_count = packaged_question_set_count()
+    packaged_offset = min(offset, packaged_count)
+    packaged_question_sets = packaged_question_set_page(
+        offset=packaged_offset,
+        limit=min(limit, packaged_count - packaged_offset),
     )
+    user_question_sets, user_total = await EvaluationRunService.list_question_sets(
+        owner_user_id=current_user.user_id,
+        limit=max(1, limit - len(packaged_question_sets)),
+        offset=max(0, offset - packaged_count),
+    )
+    question_sets = [
+        *packaged_question_sets,
+        *user_question_sets[: max(0, limit - len(packaged_question_sets))],
+    ]
+    total = packaged_count + user_total
     return EvaluationQuestionSetListResponse(
         question_sets=[_evaluation_question_set_response(question_set) for question_set in question_sets],
         total=total,
@@ -964,12 +1181,24 @@ async def list_evaluation_question_sets(
     )
 
 
+@router.get("/environments", response_model=EvaluationEnvironmentListResponse)
+async def list_evaluation_environments(
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> EvaluationEnvironmentListResponse:
+    require_user_principal(current_user, detail="Evaluation environments require a user principal.")
+    register_builtin_eval_environments()
+    return EvaluationEnvironmentListResponse(eval_environments=list(eval_environment_registry.names()))
+
+
 @router.get("/question-sets/{question_set_id}", response_model=EvaluationQuestionSetResponse)
 async def get_evaluation_question_set(
     question_set_id: str = Path(..., min_length=1),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationQuestionSetResponse:
     require_user_principal(current_user, detail="Evaluation question sets require a user principal.")
+    packaged_question_set = find_packaged_question_set(question_set_id)
+    if packaged_question_set is not None:
+        return _evaluation_question_set_response(packaged_question_set)
     question_set = await EvaluationRunService.get_question_set(
         question_set_id=question_set_id,
         owner_user_id=current_user.user_id,
@@ -995,6 +1224,7 @@ async def replace_evaluation_question_set(
                 EvaluationQuestionInput(question=item.question, expected_answer=item.expected_answer)
                 for item in request.questions
             ],
+            eval_environment=request.eval_environment,
         ),
     )
     if not replaced:
@@ -1032,6 +1262,7 @@ async def create_evaluation_run(
 ) -> EvaluationRunResponse:
     """Queue every question against the selected agent with each model override."""
     require_user_principal(current_user, detail="Evaluation runs require a user principal.")
+    _require_evaluation_budget_enforcement()
     if idempotency_key != idempotency_key.strip():
         raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
@@ -1042,7 +1273,10 @@ async def create_evaluation_run(
             owner_user_id=current_user.user_id,
             question_set_ids=request.question_set_ids,
             agent_id=request.agent_id,
-            model_ids=request.model_ids,
+            candidates=[
+                EvaluationCandidateConfig(model_id=candidate.model_id, reasoning=candidate.reasoning)
+                for candidate in request.candidates
+            ],
             judge_agent_id=judge_agent_id,
             judge_model_id=judge_model_id,
             execution_principal=current_user,
@@ -1072,7 +1306,7 @@ async def list_evaluation_runs(
         offset=offset,
     )
     return EvaluationRunListResponse(
-        runs=[_evaluation_run_response(run) for run in runs],
+        runs=[_evaluation_run_list_item_response(run) for run in runs],
         total=total,
         limit=limit,
         offset=offset,
@@ -1103,6 +1337,7 @@ async def rerun_evaluation_candidate_attempt(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationRunResponse:
     require_user_principal(current_user, detail="Evaluation reruns require a user principal.")
+    _require_evaluation_budget_enforcement()
     if idempotency_key != idempotency_key.strip():
         raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
@@ -1111,6 +1346,35 @@ async def rerun_evaluation_candidate_attempt(
             run_id=run_id,
             owner_user_id=current_user.user_id,
             source_attempt_id=attempt_id,
+            execution_principal=current_user,
+            idempotency_key=idempotency_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=current_user.user_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"Evaluation run '{run_id}' was not found")
+    return _evaluation_run_response(run)
+
+
+@router.post("/runs/{run_id}/questions/{question_id}/rerun", response_model=EvaluationRunResponse, status_code=202)
+async def rerun_evaluation_question(
+    http_request: StarletteRequest = None,  # type: ignore[assignment]
+    idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
+    run_id: str = Path(..., min_length=1),
+    question_id: str = Path(..., min_length=1),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> EvaluationRunResponse:
+    require_user_principal(current_user, detail="Evaluation reruns require a user principal.")
+    _require_evaluation_budget_enforcement()
+    if idempotency_key != idempotency_key.strip():
+        raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
+    current_user = await get_execution_principal(http_request, current_user)
+    try:
+        await EvaluationRunService.rerun_question(
+            run_id=run_id,
+            owner_user_id=current_user.user_id,
+            question_id=question_id,
             execution_principal=current_user,
             idempotency_key=idempotency_key,
         )
@@ -1133,6 +1397,7 @@ async def rerun_evaluation_judge_attempt(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationRunResponse:
     require_user_principal(current_user, detail="Evaluation reruns require a user principal.")
+    _require_evaluation_budget_enforcement()
     if idempotency_key != idempotency_key.strip():
         raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
@@ -1177,6 +1442,7 @@ async def chat_with_agent_for_eval(
         current_user,
         detail="Evaluation chat requires a user principal.",
     )
+    _require_evaluation_budget_enforcement()
     current_user = await get_execution_principal(http_request, current_user)
     return await _chat_with_agent_impl(
         request=request,

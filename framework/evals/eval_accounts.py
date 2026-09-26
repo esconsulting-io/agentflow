@@ -80,11 +80,6 @@ def resolve_named_account_key(account_id: str, *, accounts: dict[str, Any]) -> s
     return None
 
 
-def resolve_eval_account_key(account_id: str, *, accounts: dict[str, Any]) -> str | None:
-    """Map an environment account key or canonical eval UUID back to the environment key."""
-    return resolve_eval_record_key(account_id, records=accounts)
-
-
 def resolve_eval_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
     """Resolve environment account keys to the UUIDs required by tool schemas."""
     if tool_name not in EVAL_UUID_ACCOUNT_ID_TOOLS:
@@ -101,7 +96,6 @@ __all__ = [
     "eval_account_key_to_uuid",
     "is_eval_account_key",
     "resolve_eval_tool_args",
-    "resolve_eval_account_key",
     "resolve_eval_record_key",
     "resolve_named_account_key",
 ]

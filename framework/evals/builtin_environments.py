@@ -11,7 +11,6 @@ from framework.extensions.eval_environments import (
     EvalEnvironmentArgumentRequest,
     EvalEnvironmentContribution,
     EvalEnvironmentDataset,
-    EvalEnvironmentExternalToolCallRequest,
     EvalEnvironmentReferenceGuidance,
     eval_environment_registry,
 )
@@ -106,14 +105,6 @@ def _misdirection_reference_guidance() -> EvalEnvironmentReferenceGuidance:
     )
 
 
-async def _customer_external_tool_call_dispatch(
-    request: EvalEnvironmentExternalToolCallRequest,
-) -> Mapping[str, object] | None:
-    from framework.evals.graphql_bridge import serve_builtin_external_tool_call
-
-    return await serve_builtin_external_tool_call(request)
-
-
 def builtin_eval_environments() -> tuple[EvalEnvironmentContribution, ...]:
     """Return immutable built-in contributions for a fresh registry."""
     environment_root = _PROJECT_ROOT / "eval_environments"
@@ -123,11 +114,14 @@ def builtin_eval_environments() -> tuple[EvalEnvironmentContribution, ...]:
             name="demo",
             environment_root=environment_root / "demo",
             datasets=(
-                EvalEnvironmentDataset(id="demo_smoke", scenario_file=dataset_root / "demo_smoke.json"),
+                EvalEnvironmentDataset(
+                    id="demo_smoke",
+                    scenario_file=dataset_root / "demo_smoke.json",
+                    question_set_name="Demo smoke test",
+                ),
                 EvalEnvironmentDataset(id="local_demo_smoke", scenario_file=dataset_root / "demo_smoke.json"),
             ),
             key_resolver=_resolve_customer_environment_keys,
-            external_tool_call_dispatcher=_customer_external_tool_call_dispatch,
         ),
         EvalEnvironmentContribution(
             name="core",
@@ -139,7 +133,6 @@ def builtin_eval_environments() -> tuple[EvalEnvironmentContribution, ...]:
             ),
             key_resolver=_resolve_customer_environment_keys,
             reference_guidance=_core_reference_guidance,
-            external_tool_call_dispatcher=_customer_external_tool_call_dispatch,
         ),
         EvalEnvironmentContribution(
             name="misdirection",
@@ -149,7 +142,6 @@ def builtin_eval_environments() -> tuple[EvalEnvironmentContribution, ...]:
             ),
             key_resolver=_resolve_customer_environment_keys,
             reference_guidance=_misdirection_reference_guidance,
-            external_tool_call_dispatcher=_customer_external_tool_call_dispatch,
         ),
     )
 

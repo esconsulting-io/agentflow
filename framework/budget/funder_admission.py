@@ -131,19 +131,12 @@ async def _reject_before_dispatch(
             """),
             {"id": uuid.UUID(attempt.attempt_id), "tenant": attempt.tenant_id, "key": attempt.usage_event_key},
         )
-        if phase == "pre_dispatch":
-            await transition_attempt_in_session(
-                session,
-                attempt_id=attempt.attempt_id,
-                tenant_id=attempt.tenant_id,
-                usage_event_key=attempt.usage_event_key,
-                phase="rejected",
-                payload={"reason": "admission_did_not_authorize_dispatch"},
-            )
         if unavailable_fence is not None:
             # A failed Redis operation must not wait for the next hourly audit.
             # Only request an audit of this exact active generation; never
-            # initialize state or supersede a policy/recovery owner here.
+            # initialize state or supersede a policy/recovery owner here. Lock
+            # the authority before appending the outcome, which takes FOR SHARE
+            # on the same row; SHARE-then-UPDATE deadlocks with concurrent rejects.
             await session.execute(
                 sa.text("""
                     UPDATE funder_authorities SET reconciled_at=NULL
@@ -157,6 +150,15 @@ async def _reject_before_dispatch(
                     "generation": unavailable_fence.generation,
                     "digest": unavailable_fence.policy_digest,
                 },
+            )
+        if phase == "pre_dispatch":
+            await transition_attempt_in_session(
+                session,
+                attempt_id=attempt.attempt_id,
+                tenant_id=attempt.tenant_id,
+                usage_event_key=attempt.usage_event_key,
+                phase="rejected",
+                payload={"reason": "admission_did_not_authorize_dispatch"},
             )
         await session.commit()
 

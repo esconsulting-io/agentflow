@@ -4421,16 +4421,35 @@ async def arm_provider_dispatch_accounting(
     provider = charge_plan.provider if charge_plan is not None else get_model_provider(canonical_model)
     billing_scope_id = charge_plan.billing_scope_id if charge_plan is not None else "local-development"
     credential_version_id = charge_plan.credential_version_id if charge_plan is not None else "local-development"
+    # Responses API is a transport; provider token schedules are captured as chat completions.
+    pricing_operation = (
+        charge_plan.operation
+        if charge_plan is not None
+        else ("chat_completion" if operation == "responses_api" else operation)
+    )
     reservation_ceiling = _budget_reservation_ceiling(budget_reservations)
-    if price_snapshot is None and operation == "chat_completion" and requires_exact_provider_cost_receipt(model):
+    if (
+        price_snapshot is None
+        and pricing_operation == "chat_completion"
+        and requires_exact_provider_cost_receipt(model)
+    ):
         # Published catalog prices estimate the hold only. Keep the charge plan
         # receipt-authoritative: actual settlement still requires the provider's
         # receipt, including when it exceeds this request-sized estimate.
+        params = request_params if request_params is not None else {}
         price_snapshot = snapshot_provider_rate_card(
             rate_card=_code_catalog_rate_card(model=model, provider=provider),
             model_name=canonical_model,
-            operation=operation,
-            request_dimensions=charge_plan.request_dimensions if charge_plan is not None else {},
+            operation=pricing_operation,
+            request_dimensions=(
+                charge_plan.request_dimensions
+                if charge_plan is not None
+                else _provider_request_rate_dimensions(
+                    model=model,
+                    params=params,
+                    service_tier=params.get("service_tier"),
+                )
+            ),
             ceiling_usd=Decimal(0),
             conservative=False,
         )
@@ -4449,7 +4468,7 @@ async def arm_provider_dispatch_accounting(
     if price_snapshot is not None and (
         price_snapshot.provider != provider
         or price_snapshot.model_name != canonical_model
-        or price_snapshot.operation != (charge_plan.operation if charge_plan is not None else operation)
+        or price_snapshot.operation != pricing_operation
     ):
         raise LLMUsageAccountingError("Attempt price snapshot identity does not match provider dispatch")
     reservation_estimate = None
@@ -4525,7 +4544,7 @@ async def arm_provider_dispatch_accounting(
             "requested_model_name": canonical_requested_model or canonical_model,
             "resolved_model_name": canonical_resolved_model,
             "operation": operation,
-            "pricing_operation": charge_plan.operation if charge_plan is not None else operation,
+            "pricing_operation": pricing_operation,
             "installation_id": (
                 charge_plan.installation_id if charge_plan is not None else _agentflow_execution_installation_id()
             ),

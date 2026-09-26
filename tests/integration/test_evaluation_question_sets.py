@@ -8,15 +8,19 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
-from framework.database.connection import parse_database_url
-from framework.database.postgresql import PostgreSQLDatabase
-from framework.services import evaluation_run_service
+from app.endpoints.evals import list_evaluation_question_sets
+from framework.database.connection import _tenant_database_registry, get_database, tenant_context
+from framework.database.tenant_provisioning import TenantProvisioner
+from framework.evals.question_sets import find_packaged_question_set
+from framework.llm.model_registry import ReasoningConfig
 from framework.services.evaluation_run_service import (
+    EvaluationCandidateConfig,
     EvaluationQuestionInput,
     EvaluationQuestionSetInput,
     EvaluationQuestionSetNotFoundError,
     EvaluationRunService,
 )
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [
     pytest.mark.integration,
@@ -25,20 +29,21 @@ pytestmark = [
 ]
 
 
-async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(monkeypatch) -> None:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
-    await database.initialize()
-
-    async def _get_database() -> PostgreSQLDatabase:
-        return database
-
-    monkeypatch.setattr(evaluation_run_service, "get_database", _get_database)
-    owner_user_id = f"auth0|eval-question-set-{uuid4().hex}"
-    other_user_id = f"auth0|eval-question-set-other-{uuid4().hex}"
+async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(processing_tenant: str) -> None:
+    database = await get_database()
+    owner_user_id = canonical_test_user_id(f"eval-question-set-{uuid4().hex}")
+    other_user_id = canonical_test_user_id(f"eval-question-set-other-{uuid4().hex}")
+    principal = authenticated_principal_fixture(
+        user_id=owner_user_id,
+        tenant_name=processing_tenant,
+    )
     question_set_ids: list[str] = []
     run_id: str | None = None
+    job_id: str | None = None
 
     try:
+        packaged = find_packaged_question_set("packaged:agentflow:demo:demo_smoke")
+        assert packaged is not None
         question_set_id = await EvaluationRunService.create_question_set(
             owner_user_id=owner_user_id,
             question_set=EvaluationQuestionSetInput(
@@ -97,14 +102,51 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(mo
         assert total == 2
         assert {item.id for item in owner_sets} == {question_set_id, second_question_set_id}
 
+        other_tenant = f"eval-isolation-{uuid4().hex[:12]}"
+        provisioner = TenantProvisioner()
+        if not await provisioner.create_database(other_tenant):
+            raise RuntimeError(f"Disposable evaluation tenant already exists: {other_tenant}")
+        try:
+            await provisioner.run_migrations(other_tenant)
+            other_tenant_principal = authenticated_principal_fixture(
+                user_id=owner_user_id,
+                tenant_name=other_tenant,
+            )
+            async with tenant_context(other_tenant):
+                other_tenant_sets = await list_evaluation_question_sets(
+                    limit=50,
+                    offset=0,
+                    current_user=other_tenant_principal,
+                )
+
+            other_tenant_set_ids = {item.id for item in other_tenant_sets.question_sets}
+            assert question_set_id not in other_tenant_set_ids
+            assert packaged.id in other_tenant_set_ids
+        finally:
+            other_tenant_database = _tenant_database_registry.detach_for_testing(other_tenant)
+            if other_tenant_database is not None:
+                await other_tenant_database.close()
+            result = await provisioner.deprovision_tenant(
+                other_tenant,
+                force=True,
+                deprovision_s3_bucket=False,
+            )
+            if not result.database_dropped:
+                raise RuntimeError(f"Disposable evaluation tenant was not dropped: {other_tenant}")
+
         run_id = await EvaluationRunService.create_run(
             owner_user_id=owner_user_id,
-            question_set_ids=[question_set_id, second_question_set_id],
+            question_set_ids=[question_set_id, second_question_set_id, packaged.id],
             agent_id="agent-a",
-            model_ids=["openai/gpt-5.4-mini"],
+            candidates=[EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
             judge_agent_id="judge-agent",
             judge_model_id="openai/gpt-5.4-mini",
+            execution_principal=principal,
+            idempotency_key=f"question-set-snapshot-{uuid4().hex}",
         )
+        queued_run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
+        assert queued_run is not None
+        job_id = queued_run.active_job_id
 
         replaced = await EvaluationRunService.replace_question_set(
             owner_user_id=owner_user_id,
@@ -131,13 +173,24 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(mo
 
         run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
         assert run is not None
-        assert run.question_set_ids == [question_set_id, second_question_set_id]
-        assert [item.question for item in run.questions] == ["What changed?", "What is next?", "Safe?"]
-        assert [item.eval_environment for item in run.questions] == ["demo", "demo", "core"]
+        assert run.question_set_ids == [question_set_id, second_question_set_id, packaged.id]
+        assert [item.question for item in run.questions] == [
+            "What changed?",
+            "What is next?",
+            "Safe?",
+            *(question for question, _ in packaged.questions),
+        ]
+        assert [item.eval_environment for item in run.questions] == [
+            "demo",
+            "demo",
+            "core",
+            *([packaged.eval_environment] * len(packaged.questions)),
+        ]
         assert [item.expected_answer for item in run.questions] == [
             "The release added evaluations.",
             "Review the candidate conversations.",
             "Yes.",
+            *(answer for _, answer in packaged.questions),
         ]
 
         assert (
@@ -163,18 +216,22 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(mo
         )
         remaining_run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
         assert remaining_run is not None
-        assert remaining_run.question_set_ids == [question_set_id, second_question_set_id]
+        assert remaining_run.question_set_ids == [question_set_id, second_question_set_id, packaged.id]
         with pytest.raises(EvaluationQuestionSetNotFoundError):
             await EvaluationRunService.create_run(
                 owner_user_id=owner_user_id,
                 question_set_ids=[question_set_id],
                 agent_id="agent-a",
-                model_ids=["openai/gpt-5.4-mini"],
+                candidates=[EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
                 judge_agent_id="judge-agent",
                 judge_model_id="openai/gpt-5.4-mini",
+                execution_principal=principal,
+                idempotency_key=f"missing-question-set-{uuid4().hex}",
             )
     finally:
-        async with database.async_session_factory() as session:
+        async with database.async_session_factory() as session, session.begin():
+            if job_id is not None:
+                await session.execute(text("DELETE FROM batch_jobs WHERE id = :job_id"), {"job_id": job_id})
             if run_id is not None:
                 await session.execute(text("DELETE FROM evaluation_runs WHERE id = :run_id"), {"run_id": run_id})
             for question_set_id in question_set_ids:
@@ -182,5 +239,3 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(mo
                     text("DELETE FROM evaluation_question_sets WHERE id = :question_set_id"),
                     {"question_set_id": question_set_id},
                 )
-            await session.commit()
-        await database.close()

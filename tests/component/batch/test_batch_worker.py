@@ -1,16 +1,21 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from app.asgi import app
 from app.endpoints import evals
+from app.endpoints.shared import set_agent_registry
 from framework.agents.registry_errors import AgentRegistryUnavailable
+from framework.agents.shared_registry import get_agent_registry
 from framework.artifacts.follow_up import ARTIFACT_ACTION_FOLLOW_UP_OPERATION
 from framework.batch.job_store import SubmittedProviderJobClaim
 from framework.batch.provider_batches import ProviderBatchError
+from framework.database.connection import get_current_tenant
 from framework.services.goal_continuation_jobs import GOAL_CONTINUATION_FOLLOW_UP_OPERATION
 from framework.services.goal_continuation_reconciliation import GoalContinuationReconciliationResult
 from framework.services.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
@@ -22,6 +27,7 @@ from framework.workers.batch_worker import (
     BatchJobWorker,
     SingleBatchJobWorker,
     _build_arg_parser,
+    _run_single_batch_job,
     batch_worker_poll_interval_seconds,
 )
 from tests.fixtures.batch_jobs import make_provider_poll_ownership
@@ -803,8 +809,9 @@ async def test_batch_worker_shutdown_cancels_background_tasks():
 
 
 @pytest.mark.asyncio
-async def test_single_batch_worker_waits_for_async_evaluation_job(monkeypatch):
+async def test_single_batch_worker_starts_app_runtime_before_evaluation_job(monkeypatch):
     worker = SingleBatchJobWorker(tenant="tenant_a", job_id="job_123")
+    registry = object()
     job = {
         "id": "job_123",
         "created_by_user_id": "auth0|user_123",
@@ -814,10 +821,20 @@ async def test_single_batch_worker_waits_for_async_evaluation_job(monkeypatch):
     finished = asyncio.Event()
 
     async def process_evaluation_job(**_kwargs):
-        await asyncio.sleep(0)
+        assert get_agent_registry() is registry
+        assert get_current_tenant() == "tenant_a"
         finished.set()
 
+    @asynccontextmanager
+    async def app_lifespan(_app):
+        set_agent_registry(registry)
+        try:
+            yield
+        finally:
+            set_agent_registry(None)
+
     monkeypatch.setattr(evals, "process_evaluation_run_job", process_evaluation_job)
+    monkeypatch.setattr(app.router, "lifespan_context", app_lifespan)
 
     with (
         patch("framework.batch.job_store.get_status", new=AsyncMock(return_value=job)) as get_status_mock,
@@ -826,7 +843,7 @@ async def test_single_batch_worker_waits_for_async_evaluation_job(monkeypatch):
             return_value=BatchJobBackgroundCapacity(1),
         ),
     ):
-        await worker.run()
+        await _run_single_batch_job(worker)
 
     get_status_mock.assert_awaited_once_with("job_123")
     assert finished.is_set()

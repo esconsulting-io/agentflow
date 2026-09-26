@@ -15,14 +15,16 @@ from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import EventType
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.tools.tool import Tool
+from tests.unit.framework.eval_environment_test_support import install_in_memory_eval_environment_dispatcher
 from tools.goals import GOAL_STATE_TOOL_NAMES
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 @pytest.fixture(autouse=True)
-def _reset_environment_runtime():
+def _reset_environment_runtime(monkeypatch: pytest.MonkeyPatch):
     dispatcher.reset_eval_environment_runtime_for_testing()
+    install_in_memory_eval_environment_dispatcher(monkeypatch)
     yield
     dispatcher.reset_eval_environment_runtime_for_testing()
 
@@ -283,55 +285,6 @@ async def test_environment_write_updates_session_state_and_unsupported_write_is_
 
 
 @pytest.mark.asyncio
-async def test_environment_sessions_expire_after_idle_ttl(monkeypatch: pytest.MonkeyPatch):
-    now = [100.0]
-    monkeypatch.setattr(dispatcher.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(dispatcher, "_SESSION_TTL_SECONDS", 60)
-    environment = dispatcher.EvalEnvironment(
-        eval_environment="ttl-test",
-        format_version=1,
-        initial_state={},
-        interactions=(),
-        known_tools=frozenset(),
-    )
-
-    await dispatcher._session_for(environment, "expired")
-    now[0] = 161.0
-    await dispatcher._session_for(environment, "current")
-
-    assert ("ttl-test", "expired") not in dispatcher._sessions
-    assert ("ttl-test", "current") in dispatcher._sessions
-
-
-@pytest.mark.asyncio
-async def test_environment_sessions_evict_least_recently_used_at_capacity(monkeypatch: pytest.MonkeyPatch):
-    now = [100.0]
-    monkeypatch.setattr(dispatcher.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(dispatcher, "_SESSION_TTL_SECONDS", 3600)
-    monkeypatch.setattr(dispatcher, "_MAX_EVAL_SESSIONS", 2)
-    environment = dispatcher.EvalEnvironment(
-        eval_environment="capacity-test",
-        format_version=1,
-        initial_state={},
-        interactions=(),
-        known_tools=frozenset(),
-    )
-
-    await dispatcher._session_for(environment, "oldest")
-    now[0] = 101.0
-    await dispatcher._session_for(environment, "recent")
-    now[0] = 102.0
-    await dispatcher._session_for(environment, "oldest")
-    now[0] = 103.0
-    await dispatcher._session_for(environment, "new")
-
-    assert set(dispatcher._sessions) == {
-        ("capacity-test", "oldest"),
-        ("capacity-test", "new"),
-    }
-
-
-@pytest.mark.asyncio
 async def test_lookup_environment_matches_by_default_and_query():
     contacts_default = dispatcher.EvalInteraction(
         tool="search_records",
@@ -558,6 +511,45 @@ async def test_lookup_environment_prefers_empty_history_over_longer_unrelated_ke
     )
     assert result["count"] == 0
     assert result["emails"] == []
+
+
+def test_lookup_environment_rejects_reworded_intent_with_wrong_entity_linkage():
+    environment = dispatcher.EvalEnvironment(
+        eval_environment="linkage-test",
+        format_version=2,
+        initial_state={},
+        interactions=(
+            dispatcher.EvalInteraction(
+                tool="create_task",
+                arguments={},
+                result={"task": {"uuid": "account-specific"}},
+                access="write",
+                match_arguments={"record_type": "Account", "record_uuid": "acc-adams-001"},
+                match_query_contains="adams group if",
+            ),
+            dispatcher.EvalInteraction(
+                tool="create_task",
+                arguments={"_default": True},
+                result={"task": {"uuid": "generic-default"}},
+                access="write",
+                is_default=True,
+            ),
+        ),
+        known_tools=frozenset({"create_task"}),
+    )
+
+    with pytest.raises(dispatcher.EvalEnvironmentDispatchError) as exc_info:
+        dispatcher._lookup_interaction(
+            environment,
+            "create_task",
+            {
+                "name": "Contact Adams account group if I hear back in three days",
+                "record_type": "Account",
+                "record_uuid": "acc-globex-001",
+            },
+        )
+
+    assert exc_info.value.error_type == "EVAL_ENVIRONMENT_ARGUMENT_MISMATCH"
 
 
 @pytest.mark.asyncio

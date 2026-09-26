@@ -7,9 +7,6 @@ from unittest.mock import AsyncMock
 from pydantic import ValidationError
 import pytest
 
-from framework.context.tool_context import set_conversation_id
-from framework.evals.context import eval_environment_scope
-from framework.evals.graphql_bridge import maybe_serve_eval_environment_graphql
 from framework.exceptions import ToolError
 from framework.extensions.workflow_events import (
     WorkflowEventWaitCancellation,
@@ -37,17 +34,6 @@ class _WorkflowEventProvider:
 
     async def start_external_wait(self, request: WorkflowEventWaitRequest) -> WorkflowEventWaitHandle:
         self.wait_requests.append(request)
-        environment_payload = await maybe_serve_eval_environment_graphql(
-            "RequestAgentflowGoalWorkflowPrimitive",
-            {"input": {"continuationId": request.continuation_id}},
-            tool_name="goal_runtime_primitive",
-        )
-        if environment_payload is not None:
-            payload = environment_payload["requestAgentflowGoalWorkflowPrimitive"]
-            return WorkflowEventWaitHandle(
-                workflow_id=payload["journeyUuid"],
-                workflow_run_id=payload["instanceUuid"],
-            )
         return WorkflowEventWaitHandle(workflow_id="journey_1", workflow_run_id="inst_1")
 
     async def cancel_external_wait(self, request: WorkflowEventWaitCancellation) -> None:
@@ -151,49 +137,6 @@ async def test_start_goal_external_wait_builds_provider_request(
             },
         )
     ]
-
-
-async def test_eval_wait_compile_uses_boundary_fixture() -> None:
-    set_conversation_id("conv_1")
-    try:
-        with eval_environment_scope("core"):
-            first = await start_goal_external_wait(
-                _continuation(),
-                primitive="wait_until",
-                config=_event_wait_config(),
-                user_id="auth0|user_1",
-            )
-            second = await start_goal_external_wait(
-                _continuation(),
-                primitive="wait_until",
-                config=_event_wait_config(),
-                user_id="auth0|user_1",
-            )
-            other = await start_goal_external_wait(
-                _continuation(id="gcont_2"),
-                primitive="wait_until",
-                config=_event_wait_config(),
-                user_id="auth0|user_1",
-            )
-    finally:
-        set_conversation_id(None)
-
-    assert first == second
-    assert first.workflow_run_id != other.workflow_run_id
-    assert first.workflow_id != other.workflow_id
-    assert first.workflow_run_id != first.workflow_id
-
-
-async def test_eval_wait_compile_rejects_eval_environment_without_workflow_boundary() -> None:
-    with eval_environment_scope("demo"), pytest.raises(ToolError) as exc_info:
-        await start_goal_external_wait(
-            _continuation(),
-            primitive="wait_until",
-            config=_event_wait_config(),
-            user_id="auth0|user_1",
-        )
-
-    assert exc_info.value.error_type == "EVAL_GOAL_WORKFLOW_BOUNDARY_MISSING"
 
 
 async def test_request_goal_workflow_primitive_uses_current_goal_version_for_wait_checkpoint(

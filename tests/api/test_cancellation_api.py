@@ -11,6 +11,7 @@ from typing import Any
 from httpx import ASGITransport, AsyncClient
 import pytest
 
+from app import asgi
 from app.asgi import app
 from app.endpoints import cancellation as cancellation_endpoints
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
@@ -1183,11 +1184,16 @@ async def test_root_call_cancel_still_signals_registry_when_run_lookup_fails(
 
 
 async def test_root_call_cancel_returns_unavailable_when_no_delivery_can_be_confirmed(
-    api_client: AsyncClient, cancellation_harness
+    api_client: AsyncClient, cancellation_harness, monkeypatch: pytest.MonkeyPatch
 ):
     cancellation_harness["run_by_root_lookup_error"] = RuntimeError("database unavailable")
+    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
+    asgi._structured_errors_enabled.cache_clear()
 
-    response = await api_client.post("/api/v1/cancel/call-db-and-registry-outage")
+    try:
+        response = await api_client.post("/api/v1/cancel/call-db-and-registry-outage")
+    finally:
+        asgi._structured_errors_enabled.cache_clear()
 
     assert response.status_code == 503
     assert response.json()["code"] == "service_unavailable"

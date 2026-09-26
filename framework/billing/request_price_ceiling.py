@@ -69,6 +69,7 @@ def estimate_chat_reservation(
         "anthropic",
         "bedrock",
         "openrouter",
+        "xai",
     }:
         raise AuthorityUnavailable("This provider operation has no supported admission estimate")
     if type(input_tokens) is not int or input_tokens <= 0:

@@ -1,5 +1,6 @@
 """Provider permission requires durable preparation AND an atomic Redis hold."""
 
+import asyncio
 from datetime import datetime, timezone
 from decimal import Decimal
 import uuid
@@ -190,3 +191,69 @@ async def test_policy_change_between_reserve_and_dispatch_revokes_permission(mon
         # The existing reconstruction/delivery lane owns this retained hold;
         # the request must not reset it when generation ownership is uncertain.
         assert (await authority.read(fence)).reserved_usd == 1
+
+
+async def test_concurrent_redis_failures_reject_attempts_without_deadlocking_authority_lock(monkeypatch):
+    from framework.budget.funder_admission import admit_prepared_attempt
+
+    async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
+        attempts = [await prepared(context), await prepared(context)]
+        async with sessions() as session:
+            await session.execute(sa.text("UPDATE funder_authorities SET reconciled_at=now()"))
+            await session.commit()
+
+        arrivals = 0
+        both_arrived = asyncio.Event()
+
+        async def fail_after_both_reach_redis(*_args, **_kwargs):
+            nonlocal arrivals
+            arrivals += 1
+            if arrivals == 2:
+                both_arrived.set()
+            await asyncio.wait_for(both_arrived.wait(), timeout=5)
+            raise AuthorityUnavailable("controlled Redis failure")
+
+        monkeypatch.setattr(authority, "reserve", fail_after_both_reach_redis)
+        results = await asyncio.wait_for(
+            asyncio.gather(
+                *(admit_prepared_attempt(sessions, authority, attempt, fence) for attempt in attempts),
+                return_exceptions=True,
+            ),
+            timeout=10,
+        )
+
+        assert all(isinstance(result, AuthorityUnavailable) for result in results)
+        assert [str(result) for result in results] == ["controlled Redis failure"] * 2
+        async with sessions() as session:
+            attempt_ids = [uuid.UUID(attempt.attempt_id) for attempt in attempts]
+            assert (
+                await session.scalar(
+                    sa.text("""
+                        SELECT count(*) FROM provider_attempt_evidence
+                        WHERE attempt_id=ANY(:ids) AND phase='rejected'
+                    """),
+                    {"ids": attempt_ids},
+                )
+                == 2
+            )
+            assert (
+                await session.scalar(
+                    sa.text("""
+                        SELECT count(*) FROM provider_attempt_transitions
+                        WHERE attempt_id=ANY(:ids) AND phase='rejected'
+                    """),
+                    {"ids": attempt_ids},
+                )
+                == 2
+            )
+            assert (
+                await session.scalar(
+                    sa.text("""
+                        SELECT count(*) FROM funder_delivery_events
+                        WHERE attempt_id=ANY(:ids) AND kind='release'
+                    """),
+                    {"ids": attempt_ids},
+                )
+                == 2
+            )
+            assert await session.scalar(sa.text("SELECT reconciled_at IS NULL FROM funder_authorities"))
