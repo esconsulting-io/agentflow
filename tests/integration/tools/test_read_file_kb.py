@@ -47,7 +47,7 @@ def _build_seed_kb_config(*, name: str, description: str) -> dict[str, Any]:
     The tests that exercise the round-trip and the per-user readability gate
     need the KB to actually load, so seed a real config here.
     """
-    kb = KnowledgeBase(name=name, description=description, tenant="syncly")
+    kb = KnowledgeBase(name=name, description=description, tenant=os.environ["TENANT"])
     return build_kb_config_dict(kb)
 
 
@@ -95,7 +95,7 @@ async def seeded_kb_with_fake_s3(monkeypatch):
         KnowledgeBaseModel,
     )
 
-    set_current_tenant("syncly")
+    set_current_tenant(os.environ["TENANT"])
     kb_uuid = uuid.uuid4()
     document_id = f"doc-{uuid.uuid4().hex[:8]}"
     chunk_id = f"chunk-{uuid.uuid4().hex[:8]}"
@@ -156,7 +156,7 @@ async def seeded_kb_with_fake_s3(monkeypatch):
 
     set_full_context_fixture(
         bearer_token=None,
-        tenant_id="syncly",
+        tenant_id=os.environ["TENANT"],
         user_id=canonical_test_user_id("auth0|kb-reader"),
         agent_id=agent_id,
     )
@@ -174,7 +174,7 @@ async def seeded_kb_with_fake_s3(monkeypatch):
         }
     finally:
         clear_context()
-        set_current_tenant("syncly")
+        set_current_tenant(os.environ["TENANT"])
         async with db.async_session_factory() as session:
             await session.execute(
                 sa.delete(AgentKnowledgeBases).where(AgentKnowledgeBases.knowledge_base_id == kb_uuid)
@@ -331,7 +331,7 @@ async def test_mixed_file_creation_persists_every_uploaded_source(
         description="mixed-file-regression",
         source_paths=source_paths,
         source_type=determine_source_type(source_paths),
-        tenant="syncly",
+        tenant=os.environ["TENANT"],
         is_public=True,
     )
     kb._embedder = _DeterministicEmbedder()
@@ -339,7 +339,7 @@ async def test_mixed_file_creation_persists_every_uploaded_source(
     monkeypatch.setattr(s3_service, "get_s3_service", lambda _tenant: fake_s3)
     monkeypatch.setattr(knowledge_base, "get_s3_service", lambda _tenant: fake_s3)
 
-    set_current_tenant("syncly")
+    set_current_tenant(os.environ["TENANT"])
     db = await get_database()
     agent_id = f"mixed-file-agent-{uuid.uuid4().hex[:8]}"
     try:
@@ -375,7 +375,7 @@ async def test_mixed_file_creation_persists_every_uploaded_source(
         monkeypatch.setattr(file_operations, "get_s3_service", lambda _tenant: fake_s3)
         set_full_context_fixture(
             bearer_token=None,
-            tenant_id="syncly",
+            tenant_id=os.environ["TENANT"],
             user_id=canonical_test_user_id("auth0|mixed-file-reader"),
             agent_id=agent_id,
         )
@@ -416,7 +416,7 @@ async def test_read_file_kb_uri_refuses_unassigned_kb(seeded_kb_with_fake_s3):
     from framework.database.migration_models import KBDocumentModel, KnowledgeBaseModel
 
     fixture = seeded_kb_with_fake_s3
-    set_current_tenant("syncly")
+    set_current_tenant(os.environ["TENANT"])
     other_kb_uuid = uuid.uuid4()
     other_document_id = f"doc-{uuid.uuid4().hex[:8]}"
     other_chunk_id = f"chunk-{uuid.uuid4().hex[:8]}"
@@ -478,7 +478,7 @@ async def test_read_file_kb_uri_refuses_unreadable_kb(monkeypatch):
         KnowledgeBaseModel,
     )
 
-    set_current_tenant("syncly")
+    set_current_tenant(os.environ["TENANT"])
     kb_uuid = uuid.uuid4()
     document_id = f"doc-{uuid.uuid4().hex[:8]}"
     chunk_id = f"chunk-{uuid.uuid4().hex[:8]}"
@@ -537,7 +537,7 @@ async def test_read_file_kb_uri_refuses_unreadable_kb(monkeypatch):
 
     set_full_context_fixture(
         bearer_token=None,
-        tenant_id="syncly",
+        tenant_id=os.environ["TENANT"],
         user_id=canonical_test_user_id("auth0|kb-reader"),
         agent_id=agent_id,
     )
@@ -550,7 +550,7 @@ async def test_read_file_kb_uri_refuses_unreadable_kb(monkeypatch):
         assert fake_s3.downloads == []
     finally:
         clear_context()
-        set_current_tenant("syncly")
+        set_current_tenant(os.environ["TENANT"])
         async with db.async_session_factory() as session:
             await session.execute(
                 sa.delete(AgentKnowledgeBases).where(AgentKnowledgeBases.knowledge_base_id == kb_uuid)

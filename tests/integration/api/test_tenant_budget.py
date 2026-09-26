@@ -60,14 +60,6 @@ from tests.integration.test_durable_attempt_evidence import isolated_attempts
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
-    pytest.mark.skipif(
-        not os.getenv("TENANT"),
-        reason="Explicit disposable TENANT required because budget config tables are mutated",
-    ),
-    pytest.mark.skipif(
-        os.getenv("TENANT", "").lower() == "syncly" and os.getenv("ALLOW_TENANT_BUDGET_TESTS_ON_SYNCLY") != "1",
-        reason="Refusing to mutate budget tables in TENANT=syncly without ALLOW_TENANT_BUDGET_TESTS_ON_SYNCLY=1",
-    ),
 ]
 
 TENANT = os.getenv("TENANT", "")

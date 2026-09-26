@@ -18,6 +18,7 @@ from framework.knowledge.knowledge_base import (
 from framework.models.enums import ExecutionType
 from framework.models.memory_policy import MemoryPolicy
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.session_database import SESSION_TENANT
 from tests.fixtures.settings import user_settings_fixture
 
 
@@ -124,7 +125,7 @@ pytestmark = [
 TEST_USER = authenticated_principal_fixture(
     user_id=canonical_test_user_id("test-user"),
     email="prompt.tester@example.com",
-    tenant_name="syncly",
+    tenant_name=SESSION_TENANT,
     name="Prompt Tester",
 )
 
@@ -134,7 +135,9 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
     can be called directly (outside FastAPI dependency injection)."""
 
     async def _fake_init_auth(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
-        set_full_context_fixture(bearer_token=None, tenant_id="syncly", user_id=canonical_test_user_id("test-user"))
+        set_full_context_fixture(
+            bearer_token=None, tenant_id=SESSION_TENANT, user_id=canonical_test_user_id("test-user")
+        )
         return user_settings_fixture(), fake_agent
 
     async def _fake_resolve_or_create_conversation(
@@ -762,7 +765,7 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
 
     assert len(content_fetch_calls) == 1
     assert content_fetch_calls[0][0] == "55555555-5555-4555-8555-555555555555"
-    assert content_fetch_calls[0][1]["tenant"] == "syncly"
+    assert content_fetch_calls[0][1]["tenant"] == SESSION_TENANT
     assert content_fetch_calls[0][1]["include_vision_image"] is True
     metadata = content_fetch_calls[0][1]["metadata"]
     assert isinstance(metadata, dict)

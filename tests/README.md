@@ -16,6 +16,9 @@ make test-unit-parallel
 uv run pytest tests/component -m "not slow and not real_api and not live and not performance" --no-cov -x
 
 # Integration gate: requires local Postgres/Redis when tests are database-backed.
+# DATABASE_URL only locates the server: each pytest session creates, migrates, and drops its own
+# test-session-* database, and refuses to open any database it did not create
+# (tests/fixtures/session_database.py). TENANT is set by the session.
 uv run pytest tests/integration tests/security -m "not real_api and not live" --no-cov
 
 # System gate: live server or external providers; run against an ephemeral env.

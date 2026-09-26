@@ -79,17 +79,15 @@ async def funded_processing_tenant(processing_tenant, monkeypatch):
 
 
 _MISSING_DATABASE_PREREQUISITE = (
-    "Prerequisite missing: this test runs against a live PostgreSQL tenant database, so it needs "
-    "both DATABASE_URL and TENANT. Not set: {missing}. Start Postgres (CI uses pgvector/pgvector:pg16 "
-    "— see .github/workflows/ci.yml), then run "
-    "`DATABASE_URL=postgresql+asyncpg://<user>:<pass>@<host>:<port>/<db> TENANT=<tenant> "
-    "uv run alembic upgrade head` before re-running the integration gate."
+    "Prerequisite missing: this test runs against PostgreSQL, so DATABASE_URL must locate a server "
+    "(CI uses pgvector/pgvector:pg16 - see .github/workflows/ci.yml). The test session creates, migrates, "
+    "and drops its own database there (tests/fixtures/session_database.py)."
 )
 
 
 @pytest.fixture
 def requires_database() -> Iterator[str]:
-    """Declare the live-Postgres prerequisite, and bind the tenant the test writes through.
+    """Declare the Postgres prerequisite, and bind the session tenant the test writes through.
 
     Two things this makes explicit that were previously ambient. First, without
     ``DATABASE_URL`` the first ``get_database()`` call raises a bare
@@ -103,9 +101,8 @@ def requires_database() -> Iterator[str]:
     This fails and never skips: per ``.cursor/rules/05-testing-and-ops.mdc`` a
     selected test either executes its contract or fails prerequisite setup.
     """
-    missing = [name for name in ("DATABASE_URL", "TENANT") if not os.getenv(name)]
-    if missing:
-        pytest.fail(_MISSING_DATABASE_PREREQUISITE.format(missing=", ".join(missing)))
+    if not os.getenv("DATABASE_URL"):
+        pytest.fail(_MISSING_DATABASE_PREREQUISITE)
 
     previous_tenant = get_current_tenant()
     set_current_tenant(os.environ["TENANT"])
