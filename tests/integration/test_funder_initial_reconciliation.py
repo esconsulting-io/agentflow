@@ -67,6 +67,56 @@ async def test_enrollment_preserves_authority_after_saved_cap_edit(monkeypatch, 
             await authority.redis.delete(*keys)
 
 
+async def test_enrollment_provisions_the_extension_registered_policy_template(monkeypatch):
+    """An extension-funded tenant enrolls from the template default its extension registered.
+
+    Without provisioning, enrollment raised BudgetPolicyNotProvisionedError every
+    minute and every provider dispatch for the tenant failed closed until a tenant
+    admin happened to save budget settings.
+    """
+    from framework.budget.context import BudgetContext, BudgetSubject
+    from framework.budget.funder_enrollment import reconcile_missing_tenant_budget
+    from framework.budget.policy import BudgetPolicyDocument
+    from framework.extensions.budget_context import (
+        register_budget_policy_template_default,
+        register_budget_primary_context_provider,
+        restore_budget_contributions,
+        snapshot_budget_contributions,
+    )
+
+    monkeypatch.setattr(config.settings, "ENVIRONMENT", f"test-{uuid.uuid4().hex}")
+    tenant = BudgetSubject(provider="qa-funder", subjectType="tenant", subjectId="es268-disposable")
+    context = BudgetContext(
+        provider="qa-funder",
+        funderSubject=tenant,
+        attributionSubject=tenant,
+        policyTemplateId="qa-funder-tenant",
+        enabledGuardrailKinds=(),
+    )
+
+    async def extension_context(*, principal, tenant_name, scope_path):
+        return context
+
+    contributions = snapshot_budget_contributions()
+    try:
+        register_budget_primary_context_provider(extension_context)
+        register_budget_policy_template_default(
+            "qa-funder-tenant", BudgetPolicyDocument(monthly_cap_usd=Decimal("40"), user_budget_enabled=False)
+        )
+        async with cutover_stack(monkeypatch) as (sessions, _, _, _, authority):
+            assert await reconcile_missing_tenant_budget(sessions, authority) == "initialized"
+            fence = await load_runtime_fence(sessions, context=context, instant=datetime.now(timezone.utc))
+            try:
+                state = await authority.read(fence)
+                assert (fence.cap_usd, state.settled_usd, state.reserved_usd) == (Decimal("40"), 0, 0)
+            finally:
+                keys = [key async for key in authority.redis.scan_iter(match=f"{fence.prefix}:*")]
+                if keys:
+                    await authority.redis.delete(*keys)
+    finally:
+        restore_budget_contributions(contributions)
+
+
 @pytest.mark.parametrize("mismatch", ["cap", "policy", "retired", "shard", "override", "scope"])
 async def test_existing_enrollment_still_rejects_real_identity_mismatch(monkeypatch, mismatch):
     from framework.budget.funder_authority import AuthorityUnavailable
