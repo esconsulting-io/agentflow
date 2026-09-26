@@ -230,7 +230,7 @@ async def test_art_prefix_round_trips_artifact():
 async def test_call_id_resolves_to_tool_response_output_data():
     base_ts = utc_now_naive()
     output_data = {"hits": [{"text": "first chunk"}, {"text": "second chunk"}]}
-    call_id = f"call_retrieval_{uuid.uuid4().hex[:8]}"
+    call_id = f"call_search_web_{uuid.uuid4().hex[:8]}"
     conv = await ConversationService.create_conversation(
         title="call_id round trip",
     )
@@ -257,7 +257,7 @@ async def test_call_id_resolves_to_tool_response_output_data():
                 call_id=call_id,
                 parent_call_id="root_1",
                 root_call_id="root_1",
-                tool_name="retrieval",
+                tool_name="search_web",
                 input_data={"query": "anything"},
                 status="running",
                 started_at=base_ts,
@@ -272,7 +272,7 @@ async def test_call_id_resolves_to_tool_response_output_data():
                 call_id=call_id,
                 parent_call_id="root_1",
                 root_call_id="root_1",
-                tool_name="retrieval",
+                tool_name="search_web",
                 output_data=output_data,
                 status="completed",
                 started_at=base_ts,

@@ -88,7 +88,7 @@ async def test_model_rotation_misses_cache(admitted_budget_context, _mock_budget
 
     # Rotate the model in place (simulates admin EMBEDDING_MODEL rotation flowing
     # into the live embedder instance).
-    embedder.model = "cohere/embed-english-v3.0"
+    embedder.model = "openai/text-embedding-3-large"
 
     fresh_vector = [0.1, 0.2, 0.3]
     aembedding_calls: list[dict] = []
@@ -118,17 +118,17 @@ async def test_model_rotation_misses_cache(admitted_budget_context, _mock_budget
         "not return the stale entry cached against the old model."
     )
     assert len(aembedding_calls) == 1
-    assert aembedding_calls[0]["model"] == "cohere/embed-english-v3.0"
+    assert aembedding_calls[0]["model"] == "openai/text-embedding-3-large"
 
     # Both entries should now exist in the cache, distinguished by model.
     assert embedder._query_cache[("openai/text-embedding-3-small", "hello")] == stale_vector
-    assert embedder._query_cache[("cohere/embed-english-v3.0", "hello")] == fresh_vector
+    assert embedder._query_cache[("openai/text-embedding-3-large", "hello")] == fresh_vector
 
 
 async def test_same_query_two_models_caches_independently(_mock_budget, _mock_metrics_client):
     """Two embedder instances with different models must NOT share cache entries."""
     embedder_a = LiteLLMEmbedder(model="openai/text-embedding-3-small")
-    embedder_b = LiteLLMEmbedder(model="cohere/embed-english-v3.0")
+    embedder_b = LiteLLMEmbedder(model="openai/text-embedding-3-large")
 
     # Per-instance caches, but pin the key shape regardless.
     embedder_a._query_cache[(embedder_a.model, "hello")] = [1.0, 0.0, 0.0]

@@ -186,3 +186,28 @@ async def test_custom_api_runtime_injects_tenant_key_into_fixed_header_and_hides
     assert captured["params"] == {"expand": True}
     assert captured["headers"]["X-Workspace-Key"] == secret
     credential_resolver.assert_awaited_once()
+
+
+async def test_query_key_transport_failure_does_not_leak_through_chained_traceback(monkeypatch):
+    import traceback
+
+    import aiohttp
+
+    from framework.exceptions import ToolExecutionError
+    from framework.integrations.custom_api_models import parse_custom_api_tool_configuration
+
+    tool = CustomApiTool(
+        name="api_orders_get_order",
+        description="Read orders",
+        api_config=parse_custom_api_tool_configuration({"custom_api": _operation_config()}),
+    )
+    monkeypatch.setattr(
+        tool, "_call_api", AsyncMock(side_effect=aiohttp.ClientError("https://example.com?access_key=secret-marker"))
+    )
+    with pytest.raises(ToolExecutionError) as error:
+        await tool._execute_live_with_retry(
+            {},
+            SimpleNamespace(call_id="test", cancellation_token=None),
+            SimpleNamespace(identity=SimpleNamespace(tenant_id="tenant-a")),
+        )
+    assert "secret-marker" not in "".join(traceback.format_exception(error.value))

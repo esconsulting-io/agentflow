@@ -20,7 +20,9 @@ from framework.database.base import (
     WikiTreeEntryData,
 )
 from framework.database.migration_models import WikiPage
+from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
 from framework.wiki import wiki_service
+from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -31,7 +33,7 @@ def _dt(second: int = 0) -> datetime:
 
 class FakeWikiDB:
     def __init__(self) -> None:
-        self.pages: dict[tuple[str, str], WikiPageData] = {}
+        self.pages: dict[tuple[str, str | None, str], WikiPageData] = {}
         self._clock = _dt()
         self.search_calls: list[dict[str, object]] = []
 
@@ -39,16 +41,27 @@ class FakeWikiDB:
         self._clock += timedelta(seconds=1)
         return self._clock
 
-    async def get_wiki_page(self, owner_user_id: str, path: str) -> WikiPageData | None:
-        return self.pages.get((owner_user_id, path))
+    async def get_wiki_page(
+        self,
+        owner_user_id: str,
+        path: str,
+        *,
+        scope_partition_key: str | None = None,
+    ) -> WikiPageData | None:
+        return self.pages.get((owner_user_id, scope_partition_key, path))
 
-    async def count_wiki_pages(self, owner_user_id: str) -> int:
-        return sum(1 for user_id, _ in self.pages if user_id == owner_user_id)
+    async def count_wiki_pages(self, owner_user_id: str, *, scope_partition_key: str | None = None) -> int:
+        return sum(
+            1
+            for user_id, partition_key, _ in self.pages
+            if user_id == owner_user_id and partition_key == scope_partition_key
+        )
 
     async def list_wiki_page_summaries(
         self,
         owner_user_id: str,
         *,
+        scope_partition_key: str | None = None,
         prefix: str = "",
         after_path: str | None = None,
         limit: int,
@@ -56,13 +69,16 @@ class FakeWikiDB:
         rows = [
             WikiPageSummaryData(
                 owner_user_id=page.owner_user_id,
+                scope_partition_key=page.scope_partition_key,
                 path=page.path,
                 size_chars=len(page.content),
                 created_at=page.created_at,
                 updated_at=page.updated_at,
             )
-            for (user_id, path), page in self.pages.items()
-            if user_id == owner_user_id and (not prefix or path.startswith(prefix))
+            for (user_id, partition_key, path), page in self.pages.items()
+            if user_id == owner_user_id
+            and partition_key == scope_partition_key
+            and (not prefix or path.startswith(prefix))
         ]
         rows.sort(key=lambda row: ("/" in row.path, row.path))
         if after_path is not None:
@@ -74,15 +90,20 @@ class FakeWikiDB:
         self,
         owner_user_id: str,
         *,
+        scope_partition_key: str | None = None,
         terms: list[str],
         limit: int,
     ) -> list[WikiPageSummaryData]:
-        rows = await self.list_wiki_page_summaries(owner_user_id, limit=len(self.pages) or 1)
+        rows = await self.list_wiki_page_summaries(
+            owner_user_id,
+            scope_partition_key=scope_partition_key,
+            limit=len(self.pages) or 1,
+        )
         scored = [
             (
                 sum(
                     (4 if term in row.path.lower() else 0)
-                    + (1 if term in self.pages[(owner_user_id, row.path)].content.lower() else 0)
+                    + (1 if term in self.pages[(owner_user_id, scope_partition_key, row.path)].content.lower() else 0)
                     for term in terms
                 ),
                 row,
@@ -97,11 +118,12 @@ class FakeWikiDB:
         self,
         owner_user_id: str,
         *,
+        scope_partition_key: str | None = None,
         limit: int,
     ) -> list[WikiDirectorySummaryData]:
         counts: dict[str, int] = {}
-        for user_id, path in self.pages:
-            if user_id != owner_user_id or "/" not in path:
+        for user_id, partition_key, path in self.pages:
+            if user_id != owner_user_id or partition_key != scope_partition_key or "/" not in path:
                 continue
             directory = path.split("/", 1)[0]
             counts[directory] = counts.get(directory, 0) + 1
@@ -114,6 +136,7 @@ class FakeWikiDB:
         self,
         owner_user_id: str,
         *,
+        scope_partition_key: str | None = None,
         prefix: str = "",
         after_kind: str | None = None,
         after_path: str | None = None,
@@ -122,8 +145,12 @@ class FakeWikiDB:
         prefix = prefix or ""
         directories: dict[str, int] = {}
         pages: list[WikiTreeEntryData] = []
-        for (user_id, path), page in self.pages.items():
-            if user_id != owner_user_id or (prefix and not path.startswith(prefix)):
+        for (user_id, partition_key, path), page in self.pages.items():
+            if (
+                user_id != owner_user_id
+                or partition_key != scope_partition_key
+                or (prefix and not path.startswith(prefix))
+            ):
                 continue
             relative_path = path[len(prefix) :]
             if "/" in relative_path:
@@ -153,6 +180,7 @@ class FakeWikiDB:
         owner_user_id: str,
         query: str,
         *,
+        scope_partition_key: str | None = None,
         prefix: str = "",
         after_path: str | None = None,
         limit: int,
@@ -160,6 +188,7 @@ class FakeWikiDB:
         self.search_calls.append(
             {
                 "owner_user_id": owner_user_id,
+                "scope_partition_key": scope_partition_key,
                 "query": query,
                 "prefix": prefix,
                 "after_path": after_path,
@@ -169,8 +198,9 @@ class FakeWikiDB:
         query_lower = query.lower()
         rows = [
             page
-            for (user_id, path), page in self.pages.items()
+            for (user_id, partition_key, path), page in self.pages.items()
             if user_id == owner_user_id
+            and partition_key == scope_partition_key
             and (not prefix or path.startswith(prefix))
             and (not after_path or path >= after_path)
             and (query_lower in path.lower() or query_lower in page.content.lower())
@@ -184,10 +214,13 @@ class FakeWikiDB:
         path: str,
         content: str,
         *,
+        scope_partition_key: str | None = None,
         expected_updated_at: datetime | None = None,
         check_cas: bool = False,
+        maintenance_claim: Any | None = None,
     ) -> tuple[WikiPageWriteStatus, WikiPageData | None]:
-        key = (owner_user_id, path)
+        del maintenance_claim
+        key = (owner_user_id, scope_partition_key, path)
         existing = self.pages.get(key)
         if check_cas:
             if existing is None and expected_updated_at is not None:
@@ -199,6 +232,7 @@ class FakeWikiDB:
         now = self._next_timestamp()
         page = WikiPageData(
             owner_user_id=owner_user_id,
+            scope_partition_key=scope_partition_key,
             path=path,
             content=content,
             created_at=existing.created_at if existing else now,
@@ -212,9 +246,10 @@ class FakeWikiDB:
         owner_user_id: str,
         path: str,
         *,
+        scope_partition_key: str | None = None,
         expected_updated_at: datetime,
     ) -> WikiPageDeleteStatus:
-        key = (owner_user_id, path)
+        key = (owner_user_id, scope_partition_key, path)
         existing = self.pages.get(key)
         if existing is None:
             return "not_found"
@@ -229,10 +264,11 @@ class FakeWikiDB:
         source_path: str,
         destination_path: str,
         *,
+        scope_partition_key: str | None = None,
         expected_updated_at: datetime,
     ) -> tuple[str, WikiPageData | None]:
-        source_key = (owner_user_id, source_path)
-        destination_key = (owner_user_id, destination_path)
+        source_key = (owner_user_id, scope_partition_key, source_path)
+        destination_key = (owner_user_id, scope_partition_key, destination_path)
         source = self.pages.get(source_key)
         if source is None:
             return "not_found", None
@@ -242,6 +278,7 @@ class FakeWikiDB:
             return "conflict", None
         moved = WikiPageData(
             owner_user_id=owner_user_id,
+            scope_partition_key=scope_partition_key,
             path=destination_path,
             content=source.content,
             created_at=source.created_at,
@@ -422,18 +459,199 @@ async def test_validate_wiki_page_content_rejects_blank() -> None:
 
 
 async def test_wiki_model_and_migration_shape() -> None:
-    migration = importlib.import_module("migrations.versions.0073_add_wiki_pages")
-    assert migration.down_revision == "0072_merge_conversation_prompt_heads"
+    migration = importlib.import_module("migrations.versions.0243_personal_wiki_scope_partition")
+    assert migration.down_revision == "0242_memory_embedding_provenance"
     assert WikiPage.__tablename__ == "wiki_pages"
-    assert {column.name for column in WikiPage.__table__.primary_key.columns} == {"owner_user_id", "path"}
+    assert {column.name for column in WikiPage.__table__.primary_key.columns} == {
+        "owner_user_id",
+        "scope_partition_key",
+        "path",
+    }
     assert set(WikiPage.__table__.columns.keys()) == {
         "owner_user_id",
+        "scope_partition_key",
         "path",
         "content",
         "created_at",
         "updated_at",
     }
     assert "idx_wiki_pages_owner_updated" not in {index.name for index in WikiPage.__table__.indexes}
+
+
+async def test_personal_wiki_runtime_uses_the_signed_session_partition(fake_db: FakeWikiDB) -> None:
+    owner_user_id = RealTestDataFactory.create_unique_id("wiki-gate-owner")
+    partition = "scope:v1:sha256:" + "a" * 64
+    with (
+        patch.object(wiki_service, "get_database", return_value=fake_db),
+        patch.object(wiki_service, "current_runtime_scope_partition", return_value=partition),
+    ):
+        saved = await wiki_service.upsert_wiki_page(owner_user_id, "parking.md", "legacy marker")
+
+    assert saved.scope_partition_key == partition
+    assert await fake_db.get_wiki_page(owner_user_id, "parking.md", scope_partition_key=partition) == saved
+
+
+async def test_unpartitioned_runtime_preserves_existing_cursor_contracts(
+    fake_db: FakeWikiDB,
+) -> None:
+    owner_user_id = RealTestDataFactory.create_unique_id("wiki-cursor-compat-owner")
+    with patch.object(wiki_service, "get_database", return_value=fake_db):
+        await wiki_service.upsert_wiki_page(owner_user_id, "a.md", "needle one")
+        await wiki_service.upsert_wiki_page(owner_user_id, "b.md", "needle two")
+        await wiki_service.upsert_wiki_page(owner_user_id, "projects/a.md", "tree one")
+        await wiki_service.upsert_wiki_page(owner_user_id, "topics/a.md", "tree two")
+
+        list_page = await wiki_service.list_wiki_page_summary_page(owner_user_id, limit=1)
+        tree_page = await wiki_service.list_wiki_tree_page(owner_user_id, limit=1)
+        search_page = await wiki_service.search_wiki(owner_user_id, "needle", limit=1)
+
+        list_continuation = await wiki_service.list_wiki_page_summary_page(
+            owner_user_id,
+            cursor=list_page.next_cursor,
+            limit=1,
+        )
+        tree_continuation = await wiki_service.list_wiki_tree_page(
+            owner_user_id,
+            cursor=tree_page.next_cursor,
+            limit=1,
+        )
+        search_continuation = await wiki_service.search_wiki(
+            owner_user_id,
+            "needle",
+            cursor=search_page.next_cursor,
+            limit=1,
+        )
+
+    assert list_continuation.entries
+    assert tree_continuation.entries
+    assert search_continuation.matches
+    for cursor in (list_page.next_cursor, tree_page.next_cursor, search_page.next_cursor):
+        assert cursor is not None
+        payload = json.loads(base64.urlsafe_b64decode(cursor + ("=" * (-len(cursor) % 4))))
+        assert payload["version" if "version" in payload else "v"] == 1
+
+
+async def test_same_owner_wiki_paths_are_exactly_partitioned_without_legacy_fallback(fake_db: FakeWikiDB) -> None:
+    owner_user_id = RealTestDataFactory.create_unique_id("wiki-partition-owner")
+    tenant_id = RealTestDataFactory.create_unique_id("wiki-tenant")
+    downtown_partition = canonical_scope_partition(
+        tenant_id,
+        [
+            {
+                "provider": "xas",
+                "scopeType": "location",
+                "scopeId": RealTestDataFactory.create_unique_id("downtown"),
+            }
+        ],
+    )
+    airport_partition = canonical_scope_partition(
+        tenant_id,
+        [
+            {
+                "provider": "xas",
+                "scopeType": "location",
+                "scopeId": RealTestDataFactory.create_unique_id("airport"),
+            }
+        ],
+    )
+
+    with patch.object(wiki_service, "get_database", return_value=fake_db):
+        with patch.object(wiki_service, "active_wiki_scope_partition", return_value=None):
+            legacy = await wiki_service.upsert_wiki_page(owner_user_id, "legacy.md", "legacy-only marker")
+        with patch.object(wiki_service, "active_wiki_scope_partition", return_value=downtown_partition):
+            downtown = await wiki_service.upsert_wiki_page(owner_user_id, "parking.md", "downtown marker")
+            assert await wiki_service.get_wiki_page(owner_user_id, "legacy.md") is None
+        with patch.object(wiki_service, "active_wiki_scope_partition", return_value=airport_partition):
+            airport = await wiki_service.upsert_wiki_page(owner_user_id, "parking.md", "airport marker")
+            assert await wiki_service.get_wiki_page(owner_user_id, "legacy.md") is None
+
+            airport_search = await wiki_service.search_wiki(owner_user_id, "marker")
+            with pytest.raises(wiki_service.WikiPageNotFound):
+                await wiki_service.delete_wiki_page(
+                    owner_user_id,
+                    "legacy.md",
+                    expected_updated_at=legacy.updated_at,
+                )
+
+        with patch.object(wiki_service, "active_wiki_scope_partition", return_value=downtown_partition):
+            downtown_search = await wiki_service.search_wiki(owner_user_id, "marker")
+            loaded_downtown = await wiki_service.get_wiki_page(owner_user_id, "parking.md")
+        with patch.object(wiki_service, "active_wiki_scope_partition", return_value=airport_partition):
+            loaded_airport = await wiki_service.get_wiki_page(owner_user_id, "parking.md")
+
+    assert downtown.scope_partition_key == downtown_partition
+    assert airport.scope_partition_key == airport_partition
+    assert loaded_downtown is not None and loaded_downtown.content == "downtown marker"
+    assert loaded_airport is not None and loaded_airport.content == "airport marker"
+    assert [match.snippet for match in downtown_search.matches] == ["downtown marker"]
+    assert [match.snippet for match in airport_search.matches] == ["airport marker"]
+
+
+async def test_explicit_partition_keeps_background_curation_out_of_runtime_ambient_scope(fake_db: FakeWikiDB) -> None:
+    owner_user_id = RealTestDataFactory.create_unique_id("wiki-curator-owner")
+    partition = "scope:v1:sha256:" + "c" * 64
+    explicit_partition = wiki_service.WikiScopePartition(partition)
+
+    with (
+        patch.object(wiki_service, "get_database", return_value=fake_db),
+        patch.object(wiki_service, "active_wiki_scope_partition", return_value=None),
+    ):
+        created = await wiki_service.upsert_wiki_page(
+            owner_user_id,
+            "parking.md",
+            "downtown parking marker",
+            partition=explicit_partition,
+        )
+        loaded = await wiki_service.get_wiki_page(
+            owner_user_id,
+            "parking.md",
+            partition=explicit_partition,
+        )
+        relevant = await wiki_service.list_relevant_wiki_page_summaries(
+            owner_user_id,
+            "downtown parking",
+            limit=5,
+            partition=explicit_partition,
+        )
+        edited = await wiki_service.edit_wiki_page(
+            owner_user_id,
+            "parking.md",
+            "downtown",
+            "airport",
+            expected_updated_at=created.updated_at,
+            partition=explicit_partition,
+        )
+        assert await wiki_service.get_wiki_page(owner_user_id, "parking.md") is None
+
+    assert loaded == created
+    assert [page.path for page in relevant] == ["parking.md"]
+    assert edited.scope_partition_key == partition
+    assert edited.content == "airport parking marker"
+
+
+async def test_explicit_legacy_partition_does_not_follow_active_runtime_scope(fake_db: FakeWikiDB) -> None:
+    owner_user_id = RealTestDataFactory.create_unique_id("wiki-legacy-curator-owner")
+    runtime_partition = "scope:v1:sha256:" + "d" * 64
+
+    with (
+        patch.object(wiki_service, "get_database", return_value=fake_db),
+        patch.object(wiki_service, "active_wiki_scope_partition", return_value=runtime_partition),
+    ):
+        legacy = await wiki_service.upsert_wiki_page(
+            owner_user_id,
+            "legacy.md",
+            "legacy quarantine marker",
+            partition=wiki_service.WikiScopePartition(None),
+        )
+        assert await wiki_service.get_wiki_page(owner_user_id, "legacy.md") is None
+        assert (
+            await wiki_service.get_wiki_page(
+                owner_user_id,
+                "legacy.md",
+                partition=wiki_service.WikiScopePartition(None),
+            )
+            == legacy
+        )
 
 
 async def test_upsert_creates_then_requires_cas_for_overwrite(fake_db: FakeWikiDB) -> None:
@@ -468,7 +686,7 @@ async def test_upsert_rejects_stale_expected_updated_at(fake_db: FakeWikiDB) -> 
 async def test_upsert_distinguishes_concurrent_deletion_from_stale_update(fake_db: FakeWikiDB) -> None:
     with patch.object(wiki_service, "get_database", return_value=fake_db):
         created = await wiki_service.upsert_wiki_page("u1", "home.md", "# Home")
-        del fake_db.pages[("u1", "home.md")]
+        del fake_db.pages[("u1", None, "home.md")]
 
         with pytest.raises(wiki_service.WikiPageNotFound):
             await wiki_service.upsert_wiki_page(
@@ -654,6 +872,7 @@ async def test_search_wiki_passes_prefix_and_limit_to_database(fake_db: FakeWiki
     assert [match.path for match in search_page.matches] == ["projects/acme.md"]
     assert fake_db.search_calls[-1] == {
         "owner_user_id": "u1",
+        "scope_partition_key": None,
         "query": "needle",
         "prefix": "projects/",
         "after_path": None,
@@ -679,6 +898,23 @@ async def test_search_wiki_paginates_without_duplicates(fake_db: FakeWikiDB) -> 
     assert second_page.has_more is False
     assert second_page.next_cursor is None
     assert fake_db.search_calls[-1]["after_path"] == "a.md"
+
+
+async def test_search_wiki_continues_within_cursor_page_without_drops_or_repeats(fake_db: FakeWikiDB) -> None:
+    with patch.object(wiki_service, "get_database", return_value=fake_db):
+        await wiki_service.upsert_wiki_page(
+            "u1",
+            "a.md",
+            "needle one\nneedle two\nneedle three\nneedle four",
+        )
+
+        first_page = await wiki_service.search_wiki("u1", "needle", limit=2)
+        second_page = await wiki_service.search_wiki("u1", "needle", limit=2, cursor=first_page.next_cursor)
+
+    assert [(match.path, match.line_number) for match in first_page.matches] == [("a.md", 1), ("a.md", 2)]
+    assert [(match.path, match.line_number) for match in second_page.matches] == [("a.md", 3), ("a.md", 4)]
+    assert first_page.has_more is True
+    assert second_page.has_more is False
 
 
 async def test_search_contract_rejects_duplicate_coordinates_and_impossible_pagination() -> None:
@@ -724,6 +960,68 @@ async def test_search_wiki_cursor_is_bound_to_owner(fake_db: FakeWikiDB) -> None
 
         with pytest.raises(ValueError, match="does not match"):
             await wiki_service.search_wiki("u2", "needle", limit=1, cursor=first_page.next_cursor)
+
+
+async def test_wiki_cursors_are_bound_to_the_exact_runtime_partition(fake_db: FakeWikiDB) -> None:
+    owner_user_id = RealTestDataFactory.create_unique_id("wiki-cursor-owner")
+    tenant_id = RealTestDataFactory.create_unique_id("wiki-cursor-tenant")
+    downtown_partition = canonical_scope_partition(
+        tenant_id,
+        [
+            {
+                "provider": "xas",
+                "scopeType": "location",
+                "scopeId": RealTestDataFactory.create_unique_id("cursor-downtown"),
+            }
+        ],
+    )
+    airport_partition = canonical_scope_partition(
+        tenant_id,
+        [
+            {
+                "provider": "xas",
+                "scopeType": "location",
+                "scopeId": RealTestDataFactory.create_unique_id("cursor-airport"),
+            }
+        ],
+    )
+    with patch.object(wiki_service, "get_database", return_value=fake_db):
+        with patch.object(wiki_service, "active_wiki_scope_partition", return_value=downtown_partition):
+            await wiki_service.upsert_wiki_page(owner_user_id, "a.md", "needle one")
+            await wiki_service.upsert_wiki_page(owner_user_id, "b.md", "needle two")
+            await wiki_service.upsert_wiki_page(owner_user_id, "projects/a.md", "tree one")
+            await wiki_service.upsert_wiki_page(owner_user_id, "topics/a.md", "tree two")
+            list_page = await wiki_service.list_wiki_page_summary_page(owner_user_id, limit=1)
+            tree_page = await wiki_service.list_wiki_tree_page(owner_user_id, limit=1)
+            tree_continuation = await wiki_service.list_wiki_tree_page(
+                owner_user_id,
+                cursor=tree_page.next_cursor,
+                limit=1,
+            )
+            search_page = await wiki_service.search_wiki(owner_user_id, "needle", limit=1)
+
+        assert tree_continuation.entries
+
+        with patch.object(wiki_service, "active_wiki_scope_partition", return_value=airport_partition):
+            with pytest.raises(ValueError, match="current wiki partition"):
+                await wiki_service.list_wiki_page_summary_page(
+                    owner_user_id,
+                    cursor=list_page.next_cursor,
+                    limit=1,
+                )
+            with pytest.raises(ValueError, match="current wiki partition"):
+                await wiki_service.list_wiki_tree_page(
+                    owner_user_id,
+                    cursor=tree_page.next_cursor,
+                    limit=1,
+                )
+            with pytest.raises(ValueError, match="current search"):
+                await wiki_service.search_wiki(
+                    owner_user_id,
+                    "needle",
+                    cursor=search_page.next_cursor,
+                    limit=1,
+                )
 
 
 async def test_search_wiki_cursor_rejects_boolean_version(fake_db: FakeWikiDB) -> None:

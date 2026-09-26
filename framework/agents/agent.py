@@ -105,7 +105,12 @@ from framework.llm.litellm_service import (
     fold_thinking_delta,
     split_gemini_thought_signature,
 )
-from framework.llm.model_registry import ReasoningConfig, ReasoningEffortValue, normalize_supported_model_id
+from framework.llm.model_registry import (
+    ReasoningConfig,
+    ReasoningEffortValue,
+    configured_llm_reasoning,
+    normalize_supported_model_id,
+)
 from framework.llm.response_formats import (
     ResponseFormatValidationError,
     validate_response,
@@ -1405,6 +1410,15 @@ class Agent(PromptMixin, Executable):
 
         eval_environment = request_context.eval_environment if request_context is not None else None
         goal_mode_active = request_context is not None and request_context.goal_mode_active
+        # A delegated child that runs in the background, or for a caller that
+        # cannot answer prompts, has no user to ask. A blocking in-process child
+        # streams its prompts to the same client as its parent and keeps them.
+        non_interactive_child = (
+            request_context is not None
+            and request_context.agent_invocation_mode is AgentInvocationMode.DELEGATED
+            and not request_context.interactive_client
+        )
+        has_sub_agents = bool(self.list_sub_agents())
         from framework.execution.scoped_runtime import (
             executable_is_enabled_by_runtime_decisions,
             runtime_resource_decisions,
@@ -1436,6 +1450,12 @@ class Agent(PromptMixin, Executable):
                 not goal_mode_active
                 and getattr(tool, "runtime_visibility", "always") == TOOL_RUNTIME_VISIBILITY_GOAL_MODE
             ):
+                continue
+            # Background sub-agent controls only act on tasks this agent's own
+            # sub-agents run, so an agent without sub-agents can never use them.
+            if getattr(tool, "requires_sub_agents", False) and not has_sub_agents:
+                continue
+            if non_interactive_child and getattr(tool, "show_prompt_to_user", False):
                 continue
             filtered.append(definition)
         if len(filtered) == len(tools):
@@ -1665,19 +1685,16 @@ class Agent(PromptMixin, Executable):
             llm_config["temperature"] = params.temperature
         if params.max_tokens is not None:
             llm_config["max_tokens"] = params.max_tokens
-        configured_reasoning = llm_config.get("reasoning")
-        configured_legacy_effort = llm_config.get("reasoning_effort")
-        if configured_reasoning is not None and configured_legacy_effort is not None:
-            raise ValueError("llm_config.reasoning and legacy reasoning_effort cannot both be supplied")
+        # AgentConfig still accepts the legacy ``reasoning_effort`` key at its
+        # authoring/read boundary. Convert it once before the run state is built
+        # so the execution pipeline has one semantic reasoning contract. The
+        # prompt-cache pre-warm resolves the same helper so it warms the prefix
+        # this turn reads.
+        configured_reasoning = configured_llm_reasoning(llm_config)
         if params.reasoning is not None:
             llm_config["reasoning"] = params.reasoning
-        elif llm_config.get("reasoning") is not None and not isinstance(llm_config["reasoning"], ReasoningConfig):
-            llm_config["reasoning"] = ReasoningConfig.model_validate(llm_config["reasoning"])
-        elif configured_legacy_effort is not None:
-            # AgentConfig still accepts the legacy key at its authoring/read
-            # boundary. Convert it once before the run state is built so the
-            # execution pipeline has one semantic reasoning contract.
-            llm_config["reasoning"] = ReasoningConfig.from_legacy(configured_legacy_effort)
+        elif configured_reasoning is not None:
+            llm_config["reasoning"] = configured_reasoning
         llm_config.pop("reasoning_effort", None)
         self._validate_llm_config(llm_config)
         target_model = llm_config.get("model")

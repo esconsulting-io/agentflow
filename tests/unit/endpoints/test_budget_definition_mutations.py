@@ -28,6 +28,7 @@ def test_budget_mutation_metadata_normalizes_reason(monkeypatch):
 
 
 _MUTATIONS = [
+    ("POST", "/budget/prepare", None),
     ("PUT", "/budget", {"tenant_cap_usd": 25}),
     ("PUT", "/budget/templates/tenant", {"expected_lock_version": 1, "document": {"monthly_cap_usd": "25"}}),
     ("PUT", "/budget/users", {"user_id": "user", "user_cap_usd": 25}),

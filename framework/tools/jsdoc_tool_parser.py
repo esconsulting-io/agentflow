@@ -10,6 +10,7 @@ from typing import Any
 from framework.integrations.tool_dependencies import IntegrationDependencyMode
 from framework.tools.sandbox.deno_discover import (
     DenoDiscoverError,
+    DenoValidationUnavailable,
     discover_exported_tools_from_source,
     parse_unsupported_jsdoc_tag,
 )
@@ -102,6 +103,8 @@ def parse_sandbox_tools_from_source(source: str, *, filename: str = "module.ts")
         raise JSDocToolParserError(str(exc)) from exc
     try:
         discovered = discover_exported_tools_from_source(source, filename=filename)
+    except DenoValidationUnavailable:
+        raise
     except DenoDiscoverError as exc:
         raise JSDocToolParserError(str(exc)) from exc
     tools: list[ParsedSandboxTool] = []

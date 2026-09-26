@@ -37,7 +37,7 @@ from framework.memory.maintenance_progress import (
     prepare_maintenance,
     record_maintenance_application,
 )
-from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation, Scope
+from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation, MemoryScopePartition, Scope
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import agent_usage_attribution, main_agent_usage_attribution
 from framework.utils.async_tasks import fire_and_forget
@@ -594,6 +594,7 @@ def schedule_memory_creation(
                                 outcome=record,
                                 on_provider_dispatch=mark_provider_dispatch_started,
                                 maintenance_claim=claim,
+                                partition=MemoryScopePartition(claim.scope_partition_key),
                             )
                         else:
                             await _create_user_only(
@@ -604,12 +605,16 @@ def schedule_memory_creation(
                                 outcome=record,
                                 on_provider_dispatch=mark_provider_dispatch_started,
                                 maintenance_claim=claim,
+                                partition=MemoryScopePartition(claim.scope_partition_key),
                             )
                 else:
                     await _run_wiki_curation(
                         conversation_id=conversation_id,
                         user_id=user_id,
                         conversation_text=conversation_text,
+                        # The claim owns this value; background work must not
+                        # reconstruct scope from ambient request context.
+                        scope_partition_key=claim.scope_partition_key,
                         outcome=record,
                         on_provider_dispatch=mark_provider_dispatch_started,
                         maintenance_claim=claim,
@@ -693,6 +698,7 @@ async def _run_sleep_time_creation(
     active_agent_id: str | None,
     on_provider_dispatch: Callable[[], None] | None = None,
     maintenance_claim: MaintenanceClaim | None = None,
+    partition: MemoryScopePartition,
 ) -> None:
     """Call the LLM and apply row-level memory operations."""
     from framework.memory.memory_service import apply_memory_operations
@@ -767,6 +773,7 @@ async def _run_sleep_time_creation(
             operations,
             source_conversation_id=conversation_id,
             maintenance_claim=maintenance_claim,
+            partition=partition,
         )
     except ValueError as e:
         outcome_name = "skipped_oversize" if "exceeds maximum size" in str(e) else "skipped_invariant"
@@ -848,6 +855,7 @@ async def _run_wiki_curation(
     conversation_id: str,
     user_id: str,
     conversation_text: str,
+    scope_partition_key: str | None,
     outcome: Any,
     on_provider_dispatch: Callable[[], None] | None = None,
     maintenance_claim: MaintenanceClaim | None = None,
@@ -858,6 +866,7 @@ async def _run_wiki_curation(
         conversation_id=conversation_id,
         user_id=user_id,
         conversation_text=conversation_text,
+        scope_partition_key=scope_partition_key,
         outcome=outcome,
         on_provider_dispatch=on_provider_dispatch,
         maintenance_claim=maintenance_claim,
@@ -870,6 +879,7 @@ async def _select_archival_candidates(
     *,
     agent_id: str | None,
     on_provider_dispatch: Callable[[], None] | None = None,
+    partition: MemoryScopePartition | None = None,
 ) -> tuple[list[MemoryData], list[MemoryData]]:
     """Embed the conversation slice once and pick its nearest archival rows per scope.
 
@@ -899,11 +909,22 @@ async def _select_archival_candidates(
             on_provider_dispatch()
 
     embedding = await embed_memory_query(embedding_query, on_provider_dispatch=report_provider_dispatch)
-    user_candidates = await select_archival_candidates(user_id, embedding, scope="user", limit=ARCHIVAL_CANDIDATE_LIMIT)
+    user_candidates = await select_archival_candidates(
+        user_id,
+        embedding,
+        scope="user",
+        limit=ARCHIVAL_CANDIDATE_LIMIT,
+        partition=partition,
+    )
     if agent_id is None:
         return user_candidates, []
     agent_candidates = await select_archival_candidates(
-        user_id, embedding, scope="agent", agent_id=agent_id, limit=ARCHIVAL_CANDIDATE_LIMIT
+        user_id,
+        embedding,
+        scope="agent",
+        agent_id=agent_id,
+        limit=ARCHIVAL_CANDIDATE_LIMIT,
+        partition=partition,
     )
     return user_candidates, agent_candidates
 
@@ -917,13 +938,18 @@ async def _create_user_only(
     outcome: Any,
     on_provider_dispatch: Callable[[], None] | None = None,
     maintenance_claim: MaintenanceClaim | None = None,
+    partition: MemoryScopePartition,
 ) -> None:
     """User-scope-only sleep-time path (no agent_id captured)."""
     from framework.memory.memory_service import list_core_memories
 
-    core_memories = await list_core_memories(user_id, scope="user")
+    core_memories = await list_core_memories(user_id, scope="user", partition=partition)
     archival_candidates, _ = await _select_archival_candidates(
-        user_id, conversation_text, agent_id=None, on_provider_dispatch=on_provider_dispatch
+        user_id,
+        conversation_text,
+        agent_id=None,
+        on_provider_dispatch=on_provider_dispatch,
+        partition=partition,
     )
     prompt = _CREATION_PROMPT.format(
         current_memories=_format_current_memories([*core_memories, *archival_candidates]),
@@ -941,6 +967,7 @@ async def _create_user_only(
         active_agent_id=None,
         on_provider_dispatch=on_provider_dispatch,
         maintenance_claim=maintenance_claim,
+        partition=partition,
     )
 
 
@@ -955,17 +982,22 @@ async def _create_with_agent_scope(
     outcome: Any,
     on_provider_dispatch: Callable[[], None] | None = None,
     maintenance_claim: MaintenanceClaim | None = None,
+    partition: MemoryScopePartition,
 ) -> None:
     """Agent-aware sleep-time path: routes facts across user + agent scopes."""
     from framework.memory.memory_service import list_core_memories
 
     agent_label, user_core, agent_core = await asyncio.gather(
         _resolve_agent_label(db, agent_id),
-        list_core_memories(user_id, scope="user"),
-        list_core_memories(user_id, scope="agent", agent_id=agent_id),
+        list_core_memories(user_id, scope="user", partition=partition),
+        list_core_memories(user_id, scope="agent", agent_id=agent_id, partition=partition),
     )
     user_archival, agent_archival = await _select_archival_candidates(
-        user_id, conversation_text, agent_id=agent_id, on_provider_dispatch=on_provider_dispatch
+        user_id,
+        conversation_text,
+        agent_id=agent_id,
+        on_provider_dispatch=on_provider_dispatch,
+        partition=partition,
     )
 
     prompt = _CREATION_PROMPT_WITH_AGENT.format(
@@ -986,6 +1018,7 @@ async def _create_with_agent_scope(
         active_agent_id=agent_id,
         on_provider_dispatch=on_provider_dispatch,
         maintenance_claim=maintenance_claim,
+        partition=partition,
     )
 
 

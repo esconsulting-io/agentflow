@@ -130,7 +130,7 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 - `AGENTFLOW_STRUCTURED_ERRORS` enables stable API error fields (`code`, `message`, `request_id`, optional
   `details` / `retry_after_seconds`) while retaining FastAPI's historical `detail`; outside dev/test/local-style
   environments this is enabled by default.
-- `AGENTFLOW_MAX_REQUEST_BODY_BYTES` caps HTTP bodies before endpoint parsing (default 16 MiB, `0` disables);
+- `AGENTFLOW_MAX_REQUEST_BODY_BYTES` caps HTTP bodies before endpoint parsing (default 104 MiB, `0` disables);
   invalid or negative values fail at startup, and oversized bodies return `413` with `code="request_too_large"`.
 - `app/asgi.py` attaches CORS headers to exception responses so browser clients can read structured error bodies
   even on early middleware/handler failures.

@@ -12,6 +12,7 @@ import pytest
 
 from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
+from framework.agents.history_rebuilder import tool_call_from_request_part
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import clear_context, get_agent_id
@@ -1256,3 +1257,60 @@ async def test_sub_agent_disabled_during_approval_wait_blocks_execution(monkeypa
         assert not any(event.type == EventType.END and event.call_id == "tc_approval_race" for event in events)
     finally:
         get_approval_manager.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_delegation_call_replays_with_the_arguments_it_was_sent_with():
+    """The next turn's rebuild of a delegation call must render the live bytes.
+
+    The executor appends the assistant's delegation call to the live history and
+    persists the call's schema-validated arguments (defaults included) as the
+    ``tool_request`` row. The following turn replays that row through the
+    rebuilder. If the two renderings differ, every turn after a delegation
+    re-writes the delegation turn into the provider prompt cache instead of
+    reading it back.
+    """
+    master = Agent(name="ReplayDispatchMaster", description="t")
+    master.register_sub_agent(_EchoSubAgent(name="ReplayDispatchSub"))
+    tool_calls = [
+        {
+            "id": "tc_replay_1",
+            "type": "function",
+            "function": {"name": "ReplayDispatchSub", "arguments": '{"message":"Find the café invoices"}'},
+        }
+    ]
+    context = ExecutionContext(
+        call_id=build_call_id("dispatch_parent"),
+        conversation_id="conv_replay_dispatch",
+        stream=True,
+        verbose=True,
+        conversation_history=[],
+    )
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        memory_manager=master.memory_manager,
+        agent_name=master.name,
+    )
+
+    with patch(
+        "framework.services.execution_service.ExecutionService.start_execution_part",
+        new=AsyncMock(),
+    ) as start_part:
+        _events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="")]
+
+    persisted_arguments = next(
+        call.kwargs["input_data"] for call in start_part.await_args_list if call.kwargs["call_id"] == "tc_replay_1"
+    )
+    # JSONB returns object keys shortest-first, not in insertion order.
+    replayed_part = SimpleNamespace(
+        id="tc_replay_1",
+        call_id="tc_replay_1",
+        tool_name="ReplayDispatchSub",
+        input_data=dict(sorted(persisted_arguments.items(), key=lambda item: (len(item[0]), item[0]))),
+        extra_metadata={},
+    )
+    replayed_call = tool_call_from_request_part(replayed_part)
+    live_call = context.conversation_history[0]["tool_calls"][0]
+
+    assert persisted_arguments["blocking"] is True
+    assert live_call["function"]["arguments"] == replayed_call["function"]["arguments"]

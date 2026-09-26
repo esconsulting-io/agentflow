@@ -665,6 +665,7 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(t
                     "source_file": "kb.txt",
                     "chunk_index": 0,
                     "content": "Knowledge base body",
+                    "metadata": {"file_name": "kb.txt"},
                 },
             }
         ],

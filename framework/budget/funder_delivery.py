@@ -107,8 +107,9 @@ async def enroll_funder_attempt_in_session(
     if evidence["phase"] not in {"pre_dispatch", "dispatchable"}:
         raise ValueError("Cannot enroll a terminal or uncertain attempt")
     ceiling = evidence["reserved_ceiling_usd"]
-    if ceiling is None or usd_units(ceiling) == 0:
-        raise ValueError("Funder enrollment requires an exact positive captured ceiling")
+    if ceiling is None:
+        raise ValueError("Funder enrollment requires an exact captured ceiling")
+    usd_units(ceiling)
     await session.execute(
         sa.text("""
         INSERT INTO funder_attempt_bindings

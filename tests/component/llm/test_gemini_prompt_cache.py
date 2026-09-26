@@ -21,7 +21,7 @@ from framework.llm.litellm_service import (
     LiteLLMService,
     ProviderChargePlan,
     _BudgetReservationBundle,
-    _local_development_rate_card,
+    _code_catalog_rate_card,
 )
 
 pytestmark = [pytest.mark.component, pytest.mark.unit]
@@ -59,11 +59,10 @@ def _local_charge_plan() -> ProviderChargePlan:
         rate_card=(
             None
             if requires_exact_provider_cost_receipt(_MODEL)
-            else _local_development_rate_card(
+            else _code_catalog_rate_card(
                 model=_MODEL,
                 provider=provider,
                 operation="chat_completion",
-                effective_at=datetime(2026, 8, 22, tzinfo=timezone.utc),
             )
         ),
     )

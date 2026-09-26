@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Mapping, Sequence
+import json
+import sys
 from typing import Any
 
 from config.settings import (
@@ -24,13 +27,24 @@ from framework.models.agent_lab_recommendations import (
     AgentLabRecommendationResult,
 )
 from framework.observability.usage_context import LLMUsageContext
-from framework.security.redaction import redact_text, redact_value
+from framework.security.redaction import is_sensitive_key, redact_text, redact_value, truncate_text
 from framework.services import ServiceRegistry
 from framework.services.agent_lab_conversations import AGENT_LAB_METADATA_KEY
 from framework.services.conversation_service import ConversationService
 from framework.services.tenant_llm_service import resolve_reflection_model, resolve_tenant_model
 
 MAX_RECOMMENDATION_EVIDENCE_CHARS = 500_000
+# Per-string caps tried in order until the evidence fits. A large tool result is
+# repeated across the transcript, every later request snapshot, and the observed
+# request, so a single 100K cap can overflow the budget; the first cap matches the
+# evidence message limit so evidence that already fits is unchanged.
+EVIDENCE_STRING_CAPS = (100_000, 50_000, 20_000, 10_000, 5_000, 2_000)
+# Request snapshots repeat the agent's tool definitions, system prompt, and prior
+# messages for every LLM call, and the observed request repeats one of them whole.
+# Evidence over budget replaces a repeat this large with a reference to its first copy.
+EVIDENCE_REPEAT_MIN_CHARS = 500
+_EVIDENCE_MAX_DEPTH = 8
+_EVIDENCE_MAX_ITEMS = 1000
 MAX_RECOMMENDATION_PROMPT_CHARS = 560_000
 RECOMMENDATION_MAX_TOKENS = max(DEFAULT_RECOMMENDER_MAX_TOKENS, 2048)
 logger = get_logger()
@@ -68,6 +82,10 @@ assignments are also listed in current_agent_config. The observed request
 snapshot, when present, is authoritative for the historical definitions and
 settings actually sent on the failed call; do not substitute a current catalog
 definition for it.
+To fit the evidence budget, a string ending in "...<truncated N chars>" had N
+characters cut, and a value that repeats an earlier one may be replaced by
+"<same as PATH>": it is identical to the value at PATH, for example
+observed_request_snapshot.tools.
 </evidence_contract>
 
 <diagnosis_method>
@@ -336,6 +354,10 @@ def recommendation_response_format() -> dict[str, Any]:
     )
 
 
+class AgentLabEvidenceTooLarge(ValueError):
+    """The observable conversation exceeds the evidence budget even at the smallest string cap."""
+
+
 def build_evidence_snapshot(
     *,
     session_id: str,
@@ -352,51 +374,147 @@ def build_evidence_snapshot(
     messages: Sequence[Mapping[str, Any]],
     available_options: Mapping[str, Any],
 ) -> AgentLabEvidenceSnapshot:
-    """Build and bound the analyst input before it reaches persistence or the LLM."""
-    evidence_messages = []
+    """Build and bound the analyst input before it reaches persistence or the LLM.
+
+    Redaction runs over the full strings, then every string is bounded to the first of
+    ``EVIDENCE_STRING_CAPS``. Evidence that fits is returned as is. Otherwise large
+    repeated values are replaced by references to their first copy, and each cap is
+    tried in turn until the serialized evidence fits.
+    """
+    redacted_messages = []
     for message in messages:
         missing_fields = {"role", "content", "part_id"} - message.keys()
         if missing_fields:
             raise ValueError(f"Agent Lab evidence message is missing fields: {sorted(missing_fields)}")
         if not isinstance(message["content"], str) or not isinstance(message["part_id"], str):
             raise ValueError("Agent Lab evidence message content and part_id must be strings")
-        evidence_messages.append(
-            AgentLabEvidenceMessage.model_validate(
-                {
-                    **message,
-                    "content": redact_text(message["content"], max_chars=100_000),
-                    "part_id": redact_text(message["part_id"], max_chars=128),
-                }
-            )
+        redacted_messages.append(
+            {
+                **message,
+                "content": redact_text(message["content"], max_chars=sys.maxsize),
+                "part_id": redact_text(message["part_id"], max_chars=128),
+            }
         )
-    snapshot = AgentLabEvidenceSnapshot(
-        session_id=session_id,
-        source_conversation_id=source_conversation_id,
-        source_agent_id=source_agent_id,
-        source_agent_name=source_agent_name,
-        source_user_part_id=source_user_part_id,
-        source_assistant_part_id=source_assistant_part_id,
-        source_assistant_call_id=source_assistant_call_id,
-        current_agent_config=redact_value(
-            dict(current_agent_config),
-            max_depth=8,
-            max_items=1000,
-            max_string=100_000,
-        ),
-        source_trace=redact_value(dict(source_trace), max_depth=8, max_items=1000, max_string=100_000),
-        observed_request_snapshot=(
-            redact_value(dict(observed_request_snapshot), max_depth=8, max_items=1000, max_string=100_000)
-            if observed_request_snapshot is not None
-            else None
-        ),
-        user_feedback=feedback,
-        messages=evidence_messages,
-        available_options=redact_value(dict(available_options), max_depth=8, max_items=1000, max_string=100_000),
-    )
-    serialized = snapshot.model_dump_json()
-    if len(serialized) > MAX_RECOMMENDATION_EVIDENCE_CHARS:
-        raise ValueError("The observable conversation is too large to analyze automatically")
-    return snapshot
+    # Walk order matters for repeated values: the observed request keeps the full copy.
+    sections: dict[str, Any] = {
+        "observed_request_snapshot": observed_request_snapshot,
+        "source_trace": source_trace,
+        "current_agent_config": current_agent_config,
+        "available_options": available_options,
+    }
+
+    def bounded_snapshot(redacted_sections: dict[str, Any], max_chars: int) -> AgentLabEvidenceSnapshot:
+        return AgentLabEvidenceSnapshot(
+            session_id=session_id,
+            source_conversation_id=source_conversation_id,
+            source_agent_id=source_agent_id,
+            source_agent_name=source_agent_name,
+            source_user_part_id=source_user_part_id,
+            source_assistant_part_id=source_assistant_part_id,
+            source_assistant_call_id=source_assistant_call_id,
+            current_agent_config=_bound_evidence_strings(redacted_sections["current_agent_config"], max_chars),
+            source_trace=_bound_evidence_strings(redacted_sections["source_trace"], max_chars),
+            observed_request_snapshot=_bound_evidence_strings(
+                redacted_sections["observed_request_snapshot"], max_chars
+            ),
+            user_feedback=feedback,
+            messages=[
+                AgentLabEvidenceMessage.model_validate(
+                    {**message, "content": truncate_text(message["content"], max_chars=max_chars)[0]}
+                )
+                for message in redacted_messages
+            ],
+            available_options=_bound_evidence_strings(redacted_sections["available_options"], max_chars),
+        )
+
+    snapshot = bounded_snapshot(_redact_evidence_sections(sections), EVIDENCE_STRING_CAPS[0])
+    if len(snapshot.model_dump_json()) <= MAX_RECOMMENDATION_EVIDENCE_CHARS:
+        return snapshot
+    referenced = _redact_evidence_sections(_reference_repeated_values(sections))
+    for max_chars in EVIDENCE_STRING_CAPS:
+        snapshot = bounded_snapshot(referenced, max_chars)
+        if len(snapshot.model_dump_json()) <= MAX_RECOMMENDATION_EVIDENCE_CHARS:
+            return snapshot
+    raise AgentLabEvidenceTooLarge("The observable conversation is too large to analyze automatically")
+
+
+def _redact_evidence_sections(sections: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        name: None
+        if value is None
+        else redact_value(
+            dict(value),
+            max_depth=_EVIDENCE_MAX_DEPTH,
+            max_items=_EVIDENCE_MAX_ITEMS,
+            max_string=sys.maxsize,
+        )
+        for name, value in sections.items()
+    }
+
+
+def _reference_repeated_values(sections: Mapping[str, Any]) -> dict[str, Any]:
+    """Replace each large value that repeats another with ``"<same as PATH>"``.
+
+    The walk is breadth-first, so the copy a reference points at is the shallowest one
+    (the first section wins a tie) and survives ``redact_value``'s depth bound at least
+    as completely as the value it replaces. Like ``redact_value``, the walk stops at
+    the depth and item bounds and at secret-bearing keys.
+    """
+    seen: dict[tuple[str, str], str] = {}
+    result: dict[str, Any] = dict(sections)
+    queue: deque[tuple[Any, Any, str, int]] = deque((result, name, name, 0) for name in sections)
+    while queue:
+        parent, slot, path, depth = queue.popleft()
+        value = parent[slot]
+        key = _repeat_key(value, depth)
+        if key is not None:
+            if key in seen:
+                parent[slot] = f"<same as {seen[key]}>"
+                continue
+            seen[key] = path
+        if depth >= _EVIDENCE_MAX_DEPTH:
+            continue
+        if isinstance(value, dict):
+            parent[slot] = copied = dict(value)
+            for index, child_key in enumerate(copied):
+                if index < _EVIDENCE_MAX_ITEMS and not is_sensitive_key(child_key):
+                    queue.append((copied, child_key, _child_path(path, child_key), depth + 1))
+        elif isinstance(value, list):
+            parent[slot] = copied = list(value)
+            for index in range(min(len(copied), _EVIDENCE_MAX_ITEMS)):
+                queue.append((copied, index, f"{path}[{index}]", depth + 1))
+    return result
+
+
+def _repeat_key(value: Any, depth: int) -> tuple[str, str] | None:
+    """Identity of a value large enough to replace with a reference, else ``None``."""
+    if isinstance(value, str):
+        key = ("str", value)
+    elif isinstance(value, dict | list) and depth < _EVIDENCE_MAX_DEPTH:
+        try:
+            key = ("json", json.dumps(value, ensure_ascii=False, sort_keys=True, default=str))
+        except (TypeError, ValueError):
+            return None
+    else:
+        return None
+    return key if len(key[1]) >= EVIDENCE_REPEAT_MIN_CHARS else None
+
+
+def _child_path(path: str, key: Any) -> str:
+    if isinstance(key, str) and key.isidentifier():
+        return f"{path}.{key}"
+    return f"{path}[{json.dumps(key, ensure_ascii=False, default=str)}]"
+
+
+def _bound_evidence_strings(value: Any, max_chars: int) -> Any:
+    """Truncate every string in already-redacted JSON-like evidence to ``max_chars``."""
+    if isinstance(value, str):
+        return truncate_text(value, max_chars=max_chars)[0]
+    if isinstance(value, dict):
+        return {key: _bound_evidence_strings(item, max_chars) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_bound_evidence_strings(item, max_chars) for item in value]
+    return value
 
 
 def build_recommendation_prompt(snapshot: AgentLabEvidenceSnapshot) -> str:
@@ -476,7 +594,10 @@ async def recommend_agent_lab_configurations(
 
 
 __all__ = [
+    "EVIDENCE_REPEAT_MIN_CHARS",
+    "EVIDENCE_STRING_CAPS",
     "MAX_RECOMMENDATION_EVIDENCE_CHARS",
+    "AgentLabEvidenceTooLarge",
     "agent_lab_auto_state",
     "build_evidence_snapshot",
     "build_recommendation_prompt",

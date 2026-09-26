@@ -2894,7 +2894,12 @@ async def test_live_sub_agent_oversized_string_has_complete_or_error_retrieval_h
         async def _get_execution_response_by_call_id(conversation_id: str, call_id: str):
             assert conversation_id == "conv_1"
             assert call_id == "call_subagent"
-            return SimpleNamespace(output_data={"result": oversized, "type": "string"}, part_type="sub_agent_response")
+            return SimpleNamespace(
+                status="completed",
+                tool_name="writer_agent",
+                output_data={"result": oversized, "type": "string"},
+                part_type="sub_agent_response",
+            )
 
         budget_patch.setattr(
             "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",

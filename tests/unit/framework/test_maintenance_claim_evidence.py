@@ -38,7 +38,11 @@ pytestmark = [pytest.mark.unit]
 
 
 def _claim(
-    *, review_digest: str | None, application_outcome: str | None = None, user_id: str | None = "user-1"
+    *,
+    review_digest: str | None,
+    application_outcome: str | None = None,
+    user_id: str | None = "user-1",
+    scope_partition_key: str | None = None,
 ) -> ParkedClaim:
     return ParkedClaim(
         conversation_id="conversation-1",
@@ -51,6 +55,7 @@ def _claim(
         application_outcome=application_outcome,
         reconcile_attempts=0,
         user_id=user_id,
+        scope_partition_key=scope_partition_key,
     )
 
 
@@ -112,6 +117,14 @@ def test_unfrozen_claim_with_dispatch_evidence_is_a_contradiction_and_stays_park
 def test_parked_claim_without_a_conversation_owner_cannot_form_a_completion():
     with pytest.raises(ValueError, match="without a conversation owner"):
         _claim(review_digest="c" * 64, user_id=None).to_claim()
+
+
+def test_parked_claim_recovery_preserves_the_exact_scope_partition():
+    partition = "scope:v1:sha256:" + "a" * 64
+
+    recovered = _claim(review_digest="c" * 64, scope_partition_key=partition).to_claim()
+
+    assert recovered.scope_partition_key == partition
 
 
 def test_parked_claim_builds_the_token_fenced_completion_claim():
