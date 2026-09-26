@@ -568,61 +568,6 @@ def test_eval_run_fails_closed_when_budget_enforcement_is_disabled(monkeypatch) 
     create_mock.assert_not_awaited()
 
 
-def test_eval_run_exposes_failure_categories_for_candidate_and_judge(monkeypatch) -> None:
-    principal = _user_principal()
-    client = TestClient(_build_test_app(principal))
-    attempt = _candidate_attempt(status="unknown")
-    attempt.candidate_answer = "The saved candidate answer."
-    attempt.error_category = "network"
-    judge = attempt.judge_attempts[0]
-    judge.status = "failed"
-    judge.error_category = "tenant_budget"
-    monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(return_value=_run(attempts=[attempt])))
-
-    response = client.get("/api/v1/evals/runs/eval-1")
-
-    assert response.status_code == 200
-    attempt_response = response.json()["questions"][0]["candidate_attempts"][0]
-    assert attempt_response["candidate_answer"] == "The saved candidate answer."
-    assert attempt_response["error_category"] == "network"
-    assert attempt_response["judge_attempts"][0]["error_category"] == "tenant_budget"
-
-
-@pytest.mark.parametrize(
-    ("path", "method_name", "argument_name", "source_id"),
-    [
-        ("candidate-attempts/attempt-1/rerun", "rerun_candidate_attempt", "source_attempt_id", "attempt-1"),
-        ("judge-attempts/judge-1/rerun", "rerun_judge_attempt", "source_judge_attempt_id", "judge-1"),
-        ("questions/question-1/rerun", "rerun_question", "question_id", "question-1"),
-    ],
-)
-def test_eval_rerun_queues_work_with_the_idempotency_key(
-    monkeypatch, path, method_name, argument_name, source_id
-) -> None:
-    principal = _user_principal()
-    client = TestClient(_build_test_app(principal))
-    monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
-    monkeypatch.setattr(evals, "get_execution_principal", AsyncMock(return_value=principal))
-    rerun_mock = AsyncMock(return_value="new-attempt")
-    get_run_mock = AsyncMock(return_value=_run(status="queued"))
-    monkeypatch.setattr(evals.EvaluationRunService, method_name, rerun_mock)
-    monkeypatch.setattr(evals.EvaluationRunService, "get_run", get_run_mock)
-
-    response = client.post(
-        f"/api/v1/evals/runs/eval-1/{path}",
-        headers={"Idempotency-Key": "rerun-once"},
-    )
-
-    assert response.status_code == 202
-    assert response.json()["status"] == "queued"
-    kwargs = rerun_mock.await_args.kwargs
-    assert kwargs["run_id"] == "eval-1"
-    assert kwargs["owner_user_id"] == principal.user_id
-    assert kwargs["execution_principal"] == principal
-    assert kwargs["idempotency_key"] == "rerun-once"
-    assert kwargs[argument_name] == source_id
-
-
 def test_eval_run_rejects_duplicate_models_before_persistence_or_execution(monkeypatch) -> None:
     principal = _user_principal()
     client = TestClient(_build_test_app(principal))

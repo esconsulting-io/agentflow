@@ -125,10 +125,19 @@ def _evaluation_error_category(exc: BaseException) -> str:
     return classification["error_category"]
 
 
+# Rejections that end the attempt before any provider generation, including
+# ordinary chat preflight refusals (agent removed or out of scope, AgentFlow's own
+# rate limiter, a request too large to send). A dispatch that fails this way has
+# no unknown charge even when no conversation was returned.
 _KNOWN_NO_GENERATION_ERROR_CATEGORIES = frozenset(
     {
         "invalid_evaluation_input",
         "model_policy",
+        "not_found",
+        "access_denied",
+        "session_expired",
+        "agent_rate_limit",
+        "request_too_large",
         "provider_auth",
         "provider_payment_required",
         "provider_rejected_request",
@@ -638,16 +647,18 @@ async def _evaluation_judge_config() -> tuple[str, str]:
     return judge_agent_id, judge_model_id
 
 
-def _parse_judge_verdict(response: Any) -> EvaluationJudgeVerdict:
-    if not isinstance(response, dict):
-        raise RuntimeError("Evaluation judge response was not an object")
+def _parse_judge_verdict(response: dict[str, Any]) -> EvaluationJudgeVerdict:
     assistant_message = response.get("assistant_message")
     if not isinstance(assistant_message, str) or not assistant_message:
-        raise RuntimeError("Evaluation judge response is missing assistant_message")
+        raise _EvaluationChatFailure(
+            "failed", "Evaluation judge response is missing assistant_message", "invalid_judge_verdict"
+        )
     try:
         return EvaluationJudgeVerdict.model_validate(json.loads(assistant_message))
     except (json.JSONDecodeError, TypeError, ValueError) as exc:
-        raise RuntimeError("Evaluation judge response did not match the verdict schema") from exc
+        raise _EvaluationChatFailure(
+            "failed", "Evaluation judge response did not match the verdict schema", "invalid_judge_verdict"
+        ) from exc
 
 
 async def _await_evaluation_chat_response(response: Any) -> dict[str, Any]:

@@ -386,9 +386,8 @@ def build_evaluation_run_report(
             attempt.conversation_id is not None and attempt.conversation_id not in execution_metrics
             for attempt in all_attempts
         )
-        has_unknown_spend = any(
-            attempt.status == "unknown" and attempt.conversation_id is None for attempt in all_attempts
-        )
+        # An unknown outcome can hold a provider charge its conversation metrics never recorded.
+        has_unknown_spend = any(attempt.status == "unknown" for attempt in all_attempts)
         metrics_incomplete = run.status in {"queued", "running"} or has_unreported_conversation or has_unknown_spend
         cost_numerator = sum(metric.total_cost for metric in metric_values)
         token_numerator = sum(metric.total_tokens for metric in metric_values)
