@@ -5,6 +5,7 @@
 - [Cumulative PR execution plan](Evals-Rebuild-Execution-Stack.md) — accepted architecture vocabulary, earlier acceptance records, known risks, and the first run-matrix contract.
 - [Spend policy and worker-fleet bound (Gate 5)](Evals-Spend-And-Fleet-Bound.md) — enforced per-call budget admission, the run preflight, the spend decision memo, the deployed fleet bound, operator acceptance, and the Gate 6 exposure estimate and runbook.
 - [Rebuild baseline](Evals-Rebuild-01-Baseline.md) — the first database-backed turn and its verification record.
+- [Pricing provider matrix](Pricing-Provider-Matrix.md): provider × pricing mode × stream × outcome, with the test that covers each spend path or the reason it is untested (2026-09-26).
 
 The original September 2026 requirements and Phase 0 plan are preserved on the checkpoint commit [d18705a8d](https://github.com/esconsulting-io/agentflow/tree/d18705a8d7edb20e276c9dc9b6118cac3d64c727): [PRD](https://github.com/esconsulting-io/agentflow/blob/d18705a8d7edb20e276c9dc9b6118cac3d64c727/docs/plans/AgentFlow-Evals-PRD.md), [Phase 0 plan](https://github.com/esconsulting-io/agentflow/blob/d18705a8d7edb20e276c9dc9b6118cac3d64c727/docs/plans/Evals-Phase-0-Plan.md), and [original index](https://github.com/esconsulting-io/agentflow/blob/d18705a8d7edb20e276c9dc9b6118cac3d64c727/docs/plans/README.md). The current-state audit explains which proposals were intentionally changed, which remain future work, and which are not yet proven.
 

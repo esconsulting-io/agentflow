@@ -22,6 +22,10 @@ from framework.budget.funder_authority import AuthorityConflict, AuthorityUnavai
 from framework.budget.identity import TenantShardIdentity, require_sha256_digest
 
 
+class UserReservationDenied(ReservationDenied):
+    """The user's own cap, not the funder's, has no capacity for this reservation."""
+
+
 @dataclass(frozen=True)
 class UserCounter:
     shard: TenantShardIdentity
@@ -294,4 +298,4 @@ class MemberRedisCounter:
 
 class UserRedisCounter(MemberRedisCounter):
     label = "user"
-    denied = ReservationDenied
+    denied = UserReservationDenied

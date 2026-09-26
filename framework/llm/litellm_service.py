@@ -2524,6 +2524,10 @@ class RunBudgetReached(RuntimeError):
         super().__init__("This run's spend cap has been reached")
 
 
+class UserBudgetLimitReached(BudgetLimitReached):
+    """The caller's own monthly cap, not the funder's, refused the request before dispatch."""
+
+
 # Provider HTTP statuses that reject a request before any generation runs:
 # invalid request, auth, OpenRouter's insufficient credits, permission/moderation,
 # unknown model, request too large, validation, and rate limiting. 408 and 5xx
@@ -4063,7 +4067,8 @@ async def record_llm_usage_event(
     billable = execution_charge is not None
     if (
         not success
-        and error_type in {"BudgetLimitReached", "RunBudgetReached", "BudgetEnforcementUnavailable"}
+        and error_type
+        in {"BudgetLimitReached", "UserBudgetLimitReached", "RunBudgetReached", "BudgetEnforcementUnavailable"}
         and provider_dispatch_attempt is None
         and provider_budget_attempt is None
         and not billable
@@ -4554,6 +4559,7 @@ async def arm_provider_dispatch_accounting(
     if admission_fence is not None:
         from framework.budget.funder_admission import admit_prepared_attempt
         from framework.budget.funder_authority import AuthorityUnavailable, ReservationDenied
+        from framework.budget.user_redis import UserReservationDenied
 
         if attempt is None or admission_authority is None:
             raise BudgetEnforcementUnavailable("Provider attempt was not durably prepared for admission")
@@ -4575,6 +4581,8 @@ async def arm_provider_dispatch_accounting(
             )
             if isinstance(exc, RunReservationDenied):
                 raise RunBudgetReached() from exc
+            if isinstance(exc, UserReservationDenied):
+                raise UserBudgetLimitReached() from exc
             raise BudgetLimitReached() from exc
         except AuthorityUnavailable as exc:
             logger.warning(
