@@ -151,6 +151,7 @@ from framework.budget.attempts import (
 )
 from framework.budget.context import BudgetContext, get_current_budget_context
 from framework.budget.identity import TenantShardIdentity
+from framework.budget.run_budget import RunReservationDenied
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import (
     get_agent_id,
@@ -2516,6 +2517,13 @@ class BudgetLimitReached(RuntimeError):
         super().__init__("An applicable monthly LLM budget has been reached")
 
 
+class RunBudgetReached(RuntimeError):
+    """The run's own spend cap denied the call before dispatch; no monthly cap was the reason."""
+
+    def __init__(self) -> None:
+        super().__init__("This run's spend cap has been reached")
+
+
 # Provider HTTP statuses that reject a request before any generation runs:
 # invalid request, auth, OpenRouter's insufficient credits, permission/moderation,
 # unknown model, request too large, validation, and rate limiting. 408 and 5xx
@@ -4055,7 +4063,7 @@ async def record_llm_usage_event(
     billable = execution_charge is not None
     if (
         not success
-        and error_type in {"BudgetLimitReached", "BudgetEnforcementUnavailable"}
+        and error_type in {"BudgetLimitReached", "RunBudgetReached", "BudgetEnforcementUnavailable"}
         and provider_dispatch_attempt is None
         and provider_budget_attempt is None
         and not billable
@@ -4327,6 +4335,7 @@ async def arm_provider_dispatch_accounting(
         context=_budget_context_for_provider_attempt(context),
         user_id=get_usage_principal_id(),
         principal_type=get_usage_principal_type(),
+        run_budget=principal.runtime_run_budget if principal is not None else None,
     )
     admission_fence = None
     admission_authority = None
@@ -4565,6 +4574,8 @@ async def arm_provider_dispatch_accounting(
                 event="chat_budget_admission_blocked",
                 data={**budget_log_data, "attempt_id": attempt.attempt_id, "reason": str(exc)},
             )
+            if isinstance(exc, RunReservationDenied):
+                raise RunBudgetReached() from exc
             raise BudgetLimitReached() from exc
         except AuthorityUnavailable as exc:
             logger.warning(

@@ -33,7 +33,8 @@ async def funded_processing_tenant(processing_tenant, monkeypatch):
     from framework.budget.funder_authority import FunderFence, FunderRedisAuthority
     from framework.budget.funder_rebuild import initialize_funder
     from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
-    from framework.budget.user_reconciliation import reconcile_users
+    from framework.budget.run_budget import RunCounter
+    from framework.budget.user_reconciliation import reconcile_runs, reconcile_users
     from framework.budget.user_redis import UserCounter
 
     context = BudgetContext(
@@ -63,6 +64,7 @@ async def funded_processing_tenant(processing_tenant, monkeypatch):
             shard=fence.shard,
             period_start=fence.period_start,
         )
+        assert await reconcile_runs(db.async_session_factory, authority, tenant_id=processing_tenant, shard=fence.shard)
         monkeypatch.setattr(funder_runtime, "_authority", authority)
         try:
             yield context, fence, authority
@@ -72,6 +74,8 @@ async def funded_processing_tenant(processing_tenant, monkeypatch):
                 await authority.redis.delete(*keys)
             user_prefix = UserCounter(fence.shard, fence.period_start, "baseline").prefix
             user_keys = [key async for key in authority.redis.scan_iter(match=user_prefix + ":*")]
+            run_prefix = RunCounter(fence.shard, "baseline").prefix
+            user_keys += [key async for key in authority.redis.scan_iter(match=run_prefix + ":*")]
             if user_keys:
                 await authority.redis.delete(*user_keys)
             # Immutable attempts and audits survive until the fixture drops the

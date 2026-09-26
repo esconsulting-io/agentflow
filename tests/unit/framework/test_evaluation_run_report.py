@@ -54,6 +54,7 @@ def test_report_uses_original_slots_and_latest_rerun_verdicts() -> None:
     run = SimpleNamespace(
         id="run-1",
         status="completed",
+        max_cost_usd=None,
         questions=[
             SimpleNamespace(
                 id="question-1",
@@ -148,6 +149,7 @@ def test_failed_rerun_does_not_erase_last_eligible_verdict(failure_stage: str) -
     run = SimpleNamespace(
         id="run-1",
         status="completed",
+        max_cost_usd=None,
         questions=[
             SimpleNamespace(
                 id="question-1",
@@ -171,6 +173,7 @@ def test_report_ignores_failed_call_duration_but_counts_its_spend() -> None:
     run = SimpleNamespace(
         id="run-1",
         status="completed",
+        max_cost_usd=None,
         questions=[
             SimpleNamespace(
                 id="question-1",
@@ -232,6 +235,7 @@ def test_total_spend_and_time_include_judges_questions_and_preserved_reruns() ->
     run = SimpleNamespace(
         id="run-1",
         status="completed",
+        max_cost_usd=None,
         questions=[
             SimpleNamespace(
                 id="question-1",
@@ -293,6 +297,7 @@ def test_total_metrics_are_incomplete_when_a_conversation_metric_is_missing() ->
     run = SimpleNamespace(
         id="run-1",
         status="completed",
+        max_cost_usd=None,
         questions=[
             SimpleNamespace(
                 id="question-1",

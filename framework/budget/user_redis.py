@@ -1,8 +1,10 @@
-"""Tenant-month user projection. Only the recovery worker publishes baselines.
+"""Member exposure projections. Only the recovery worker publishes baselines.
 
-A complete baseline establishes zero for new users without a first-chat ledger
-scan. Missing projection keys are unavailable, never zero. Snapshot CAS uses an
-opaque revision changed on every mutation, including zero-charge outcomes.
+One Lua engine serves the tenant-month user projection and the tenant run
+projection (``framework.budget.run_budget``). A complete baseline establishes
+zero for new members without a first-chat ledger scan. Missing projection keys
+are unavailable, never zero. Snapshot CAS uses an opaque revision changed on
+every mutation, including zero-charge outcomes.
 """
 
 from contextlib import suppress
@@ -11,7 +13,7 @@ from datetime import date
 from decimal import Decimal
 import hashlib
 import json
-from typing import Any
+from typing import Any, ClassVar, Protocol
 import uuid
 
 from redis.exceptions import RedisError
@@ -34,7 +36,7 @@ class UserCounter:
         return "agentflow:users:v1:{" + hashlib.sha256(identity.encode()).hexdigest() + "}"
 
     @property
-    def user_key(self) -> str:
+    def member_key(self) -> str:
         return hashlib.sha256(self.user_id.encode()).hexdigest()
 
 
@@ -130,11 +132,24 @@ return 1
 """
 
 
-class UserRedisCounter:
+class MemberCounter(Protocol):
+    @property
+    def prefix(self) -> str: ...
+
+    @property
+    def member_key(self) -> str: ...
+
+
+class MemberRedisCounter:
+    """Atomic per-member hold/settle engine; subclasses name the member and its denial."""
+
+    label: ClassVar[str]
+    denied: ClassVar[type[ReservationDenied]]
+
     def __init__(self, redis: Any):
         self.redis = redis
 
-    async def _operate(self, counter: UserCounter, action: str, *args: str) -> list[str]:
+    async def _operate(self, counter: MemberCounter, action: str, *args: str) -> list[str]:
         try:
             result = await self.redis.eval(
                 _OPERATE,
@@ -143,33 +158,37 @@ class UserRedisCounter:
                 counter.prefix + ":users",
                 counter.prefix + ":attempts",
                 action,
-                counter.user_key,
+                counter.member_key,
                 *args,
             )
         except RedisError as exc:
-            raise AuthorityUnavailable("User Redis operation unavailable") from exc
+            raise AuthorityUnavailable(f"{self.label.capitalize()} Redis operation unavailable") from exc
         if result[0] == "unavailable":
             # Ask the existing worker lane to recover promptly, not only at the
             # hourly audit. This is not a request-path baseline or ledger read.
             with suppress(RedisError):
                 await self.redis.hset(counter.prefix + ":recovery", "requested", "1")
-            raise AuthorityUnavailable(result[1])
+            raise AuthorityUnavailable(self._reason(result[1]))
         if result[0] == "conflict":
-            raise AuthorityConflict(result[1])
+            raise AuthorityConflict(self._reason(result[1]))
         if result[0] == "denied":
-            raise ReservationDenied(result[1])
+            raise self.denied(self._reason(result[1]))
         return result
 
-    async def revision(self, counter: UserCounter) -> str | None:
+    def _reason(self, reason: str) -> str:
+        # The engine names its reasons for the user projection it began as.
+        return self.label + reason.removeprefix("user")
+
+    async def revision(self, counter: MemberCounter) -> str | None:
         return await self.redis.hget(counter.prefix + ":state", "revision")
 
-    async def read(self, counter: UserCounter) -> tuple[str, Decimal, Decimal]:
+    async def read(self, counter: MemberCounter) -> tuple[str, Decimal, Decimal]:
         result = await self._operate(counter, "read")
         return result[1], Decimal(result[2]) / 100000000, Decimal(result[3]) / 100000000
 
     async def reserve(
         self,
-        counter: UserCounter,
+        counter: MemberCounter,
         attempt_id: uuid.UUID,
         digest: str,
         ceiling: Decimal,
@@ -194,7 +213,7 @@ class UserRedisCounter:
 
     async def outcome(
         self,
-        counter: UserCounter,
+        counter: MemberCounter,
         attempt_id: uuid.UUID,
         digest: str,
         sequence: int,
@@ -219,13 +238,13 @@ class UserRedisCounter:
 
     async def publish(
         self,
-        counter: UserCounter,
+        counter: MemberCounter,
         *,
         expected_revision: str | None,
         balances: dict[str, tuple[Decimal, Decimal]],
         attempts: dict[str, tuple[str, str, str, str, str]],
     ) -> bool:
-        """Complete tenant-month CAS. Attempts: user hash,digest,ceiling,sequence,charge."""
+        """Complete projection CAS. Attempts: member hash,digest,ceiling,sequence,charge."""
         users = {"_schema": "1"}
         holds: dict[str, int] = {}
         charges: dict[str, int] = {}
@@ -233,7 +252,7 @@ class UserRedisCounter:
         for key, values in attempts.items():
             uuid.UUID(key)
             user, digest, ceiling, sequence, charge = values
-            require_sha256_digest(user, field_name="user key")
+            require_sha256_digest(user, field_name="member key")
             require_sha256_digest(digest, field_name="attempt digest")
             for value in (ceiling, sequence, charge):
                 if not value.isascii() or not value.isdigit() or not 0 <= int(value) < 2**53:
@@ -246,13 +265,13 @@ class UserRedisCounter:
                 charges[user] = charges.get(user, 0) + int(charge)
             journal[key] = json.dumps(values)
         for user, (settled, reserved) in balances.items():
-            require_sha256_digest(user, field_name="user key")
+            require_sha256_digest(user, field_name="member key")
             s, r = usd_units(settled), usd_units(reserved)
             if s + r >= 2**53 or r != holds.pop(user, 0) or s < charges.pop(user, 0):
                 raise ValueError("Snapshot exposure disagrees with its journal")
             users[user] = json.dumps([str(s), str(r)])
         if holds or charges:
-            raise ValueError("Snapshot journal has no user balance")
+            raise ValueError("Snapshot journal has no member balance")
         token = uuid.uuid4().hex
         live = [counter.prefix + suffix for suffix in (":state", ":users", ":attempts")]
         staged = [key + ":stage:" + token for key in live]
@@ -270,4 +289,9 @@ class UserRedisCounter:
                 )
             )
         except RedisError as exc:
-            raise AuthorityUnavailable("User snapshot publication unavailable") from exc
+            raise AuthorityUnavailable(f"{self.label.capitalize()} snapshot publication unavailable") from exc
+
+
+class UserRedisCounter(MemberRedisCounter):
+    label = "user"
+    denied = ReservationDenied

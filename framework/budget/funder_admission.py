@@ -7,6 +7,7 @@ import uuid
 
 import sqlalchemy as sa
 
+from config import settings as config
 from framework.billing.attempt_evidence import transition_attempt_in_session
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
@@ -25,6 +26,8 @@ from framework.budget.funder_delivery import (
     require_tenant,
 )
 from framework.budget.funder_runtime import load_runtime_fence
+from framework.budget.identity import TenantShardIdentity
+from framework.budget.run_budget import RunBudget, RunCounter, RunRedisCounter
 from framework.budget.user_admission import lock_user_policy_in_session, user_cap_in_session
 from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.logging.enhanced_logger import get_logger
@@ -65,8 +68,19 @@ def log_unenforced_budget(
 
 @dataclass(frozen=True, slots=True)
 class AdmissionLimit:
+    """One cap and its counter: exact settled charges and holds on calls with no exact charge yet.
+
+    A hold is a pre-dispatch estimate kept for a call that may have spent money;
+    it is never a cost. Remaining is what admission would still reserve against.
+    """
+
     cap_usd: Decimal
-    remaining_usd: Decimal
+    settled_usd: Decimal
+    held_usd: Decimal
+
+    @property
+    def remaining_usd(self) -> Decimal:
+        return max(Decimal(0), self.cap_usd - self.settled_usd - self.held_usd)
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,10 +111,18 @@ async def read_admission_headroom(
         _, settled, reserved = await UserRedisCounter(authority.redis).read(
             UserCounter(fence.shard, fence.period_start, funding.user_id)
         )
-        user = AdmissionLimit(cap_usd=user_cap, remaining_usd=max(Decimal(0), user_cap - settled - reserved))
+        user = AdmissionLimit(cap_usd=user_cap, settled_usd=settled, held_usd=reserved)
     return AdmissionHeadroom(
-        funder=AdmissionLimit(cap_usd=fence.cap_usd, remaining_usd=funder.available_usd), user=user
+        funder=AdmissionLimit(cap_usd=fence.cap_usd, settled_usd=funder.settled_usd, held_usd=funder.reserved_usd),
+        user=user,
     )
+
+
+async def read_run_headroom(authority: FunderRedisAuthority, *, tenant_id: str, budget: RunBudget) -> AdmissionLimit:
+    """Read a run's cap and counter exactly as admission reserves against it."""
+    shard = TenantShardIdentity.from_tenant_database(environment=config.settings.ENVIRONMENT, tenant_database=tenant_id)
+    _, settled, reserved = await RunRedisCounter(authority.redis).read(RunCounter(shard, budget.run_id))
+    return AdmissionLimit(cap_usd=budget.cap_usd, settled_usd=settled, held_usd=reserved)
 
 
 async def claim_unenforced_attempt(sessions: SessionFactory, attempt: ProviderDispatchAttempt) -> None:
@@ -335,6 +357,23 @@ async def _admit_prepared_attempt(
                 raise
         await session.commit()
     try:
+        if funding.run_budget is not None:
+            # First, so a run's own cap denies before the monthly counters are touched.
+            run_result = await RunRedisCounter(authority.redis).reserve(
+                RunCounter(fence.shard, funding.run_budget.run_id),
+                attempt_id,
+                digest,
+                snapshot.ceiling_usd,
+                funding.run_budget.cap_usd,
+                enforce=enforce,
+            )
+            if run_result == "applied_over_cap" and not enforce:
+                log_unenforced_budget(
+                    tenant_id=attempt.tenant_id,
+                    attempt_id=attempt.attempt_id,
+                    reason="run_capacity",
+                    accounting_available=True,
+                )
         if funding.principal_type == "human" and funding.user_id is not None:
             # Track users even when their cap is disabled. Financial charging
             # remains solely on the funder; this is an additional limit.

@@ -97,6 +97,11 @@ provider_attempt_evidence = sa.Table(
         sa.text("(evidence #>> '{dispatch_evidence,funding,user_id}')"),
         postgresql_where=sa.text("evidence #>> '{dispatch_evidence,funding,principal_type}'='human'"),
     ),
+    Index(
+        "provider_attempt_run_budget_idx",
+        "tenant_name",
+        postgresql_where=sa.text("(evidence #>> '{dispatch_evidence,funding,run_budget,run_id}') IS NOT NULL"),
+    ),
 )
 provider_attempt_transitions = sa.Table(
     "provider_attempt_transitions",
@@ -337,6 +342,7 @@ class EvaluationRun(Base):
     status = Column(String(32), nullable=False, server_default="queued")
     active_job_id = Column(String(255), nullable=True)
     question_set_ids = Column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
+    max_cost_usd = Column(sa.Numeric(18, 8), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
 
@@ -352,6 +358,7 @@ class EvaluationRun(Base):
             "status IN ('queued', 'running', 'completed', 'failed', 'cancelled')",
             name="check_evaluation_run_status",
         ),
+        CheckConstraint("max_cost_usd > 0", name="check_evaluation_run_max_cost_positive"),
         Index("idx_evaluation_runs_owner_created", "owner_user_id", "created_at"),
     )
 
