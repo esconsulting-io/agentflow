@@ -506,7 +506,6 @@ jobs:
         env:
           POSTGRES_USER: agentflow
           POSTGRES_PASSWORD: agentflow
-          POSTGRES_DB: syncly
         ports:
           - 5432:5432
         options: >-
@@ -552,29 +551,6 @@ jobs:
       - name: Export Deno runtime path
         run: echo "AGENTFLOW_DENO_PATH=$(command -v deno)" >> "$GITHUB_ENV"
 
-      - name: Provision disposable CI tenant
-        env:
-          DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/syncly
-          TENANT: syncly
-        run: |
-          uv run alembic upgrade head
-          uv run python scripts/sync_system_catalog.py
-          # Normal migrations must provision recovery; do not mask a missing grant
-          # with test-only setup or create the migrated role a second time.
-          uv run python - <<'PY'
-          import os
-          import psycopg
-          url = os.environ["DATABASE_URL"].replace("postgresql+asyncpg://", "postgresql://", 1)
-          with psycopg.connect(url) as connection:
-              row = connection.execute(
-                  "SELECT EXISTS(SELECT 1 FROM pg_roles "
-                  "WHERE rolname='agentflow_budget_recovery' "
-                  "AND pg_has_role(session_user, oid, 'MEMBER'))"
-              ).fetchone()
-              if row != (True,):
-                  raise RuntimeError("Normal migrations did not provision financial recovery membership")
-          PY
-
       - name: Check application import
         run: |
           timeout 30s uv run python -c "
@@ -601,21 +577,13 @@ jobs:
 
       - name: Run serial database and security shard
         env:
-          DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/syncly
+          # Locates the server only: the pytest session creates, migrates, and
+          # drops its own database (tests/fixtures/session_database.py) and
+          # points DATABASE_URL, TENANT, and the budget/runtime-session test
+          # URLs at it.
+          DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/postgres
           REDIS_URL: redis://localhost:6379/0
-          # The budget and runtime-session suites open their own engines against
-          # the same services, and take a plain postgresql:// URL they adapt
-          # themselves. Selected tests that skip for a missing service are
-          # failures here by design, so these must be provisioned rather than
-          # left to make the suites opt-in.
-          BUDGET_TEST_DATABASE_URL: postgresql://agentflow:agentflow@localhost:5432/syncly
           BUDGET_TEST_REDIS_URL: redis://localhost:6379/1
-          RUNTIME_SESSION_TEST_DATABASE_URL: postgresql://agentflow:agentflow@localhost:5432/syncly
-          TENANT: syncly
-          ALLOW_TENANT_BUDGET_TESTS_ON_SYNCLY: "1"
-          ALLOW_USAGE_LATENCY_STAGES_TESTS_ON_SYNCLY: "1"
-          ALLOW_USAGE_METRICS_TESTS_ON_SYNCLY: "1"
-          ALLOW_USAGE_SUMMARY_TESTS_ON_SYNCLY: "1"
           # Enable the dev-auth bypass so admin-gated test fixtures using
           # ``auth0_user_id="dev|local-dev-user"`` clear the new
           # ``require_tenant_admin_principal`` short-circuit. Production
