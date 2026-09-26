@@ -27,9 +27,11 @@ from framework.batch.job_store import (
 )
 from framework.budget import funder_runtime
 from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
-from framework.database.connection import get_database, parse_database_url
+from framework.budget.user_redis import UserCounter, UserRedisCounter
+from framework.database.connection import get_current_tenant, get_database, parse_database_url
 from framework.database.migration_models import Conversation, ConversationPart, ConversationRun, ExecutionMetric
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.evals.question_sets import packaged_question_set_page
 from framework.llm import litellm_service as llm
 from framework.llm.model_registry import ReasoningConfig
 from framework.observability.usage_context import LLMUsageContext
@@ -581,6 +583,15 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
                 text("UPDATE evaluation_runs SET active_job_id = :job_id WHERE id = :run_id"),
                 {"job_id": cancellation_job_id, "run_id": cancellation_run_id},
             )
+        # Cancel mid-page: one candidate may already have reached its provider, the other has not started.
+        cancellation_ownership = await mark_processing(cancellation_job_id)
+        assert cancellation_ownership is not None
+        assert await EvaluationRunService.start_candidate_attempt(
+            run_id=cancellation_run_id,
+            owner_user_id=owner_user_id,
+            ownership=cancellation_ownership,
+            attempt_id=cancellation_run.questions[0].candidate_attempts[0].id,
+        )
         assert await EvaluationRunService.cancel_run(
             run_id=cancellation_run_id,
             owner_user_id=owner_user_id,
@@ -622,7 +633,7 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
         assert states.active_job_id is None
         assert states.job_status == "cancelled"
         assert states.processed_items == len(item_statuses) == 2
-        assert states.candidate_statuses == ["not_run"]
+        assert states.candidate_statuses == ["not_run", "unknown"]
         assert states.judge_statuses == ["not_run"]
         assert item_statuses == ["cancelled", "cancelled"]
     finally:
@@ -1524,3 +1535,228 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
             )
             for candidate in report["candidates"]
         } == {0: (2, 0.5, 1.0), 1: (2, 1.0, 1.0), 2: (0, None, 0.0), 3: (2, 0.5, 1.0)}
+
+
+async def test_run_preflight_reports_planned_slots_and_live_admission_headroom(
+    funded_processing_tenant, monkeypatch
+) -> None:
+    """Fails when the run form's pre-dispatch view disagrees with the limits admission enforces.
+
+    The shared cap and remaining headroom must be the enrolled Redis authority's
+    values (including another call's in-flight hold), and preflight must queue nothing.
+    """
+    context, fence, authority = funded_processing_tenant
+    monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    owner_user_id = canonical_test_user_id(f"eval-preflight-{uuid4().hex}")
+    principal = authenticated_principal_fixture(
+        user_id=owner_user_id, tenant_name=get_current_tenant(), runtime_budget_context=context
+    )
+    question_set_id = await EvaluationRunService.create_question_set(
+        owner_user_id=owner_user_id,
+        question_set=EvaluationQuestionSetInput(
+            name="Preflight",
+            questions=[
+                EvaluationQuestionInput(question="One?", expected_answer="1"),
+                EvaluationQuestionInput(question="Two?", expected_answer="2"),
+            ],
+        ),
+    )
+    packaged = packaged_question_set_page(offset=0, limit=1)[0]
+    # In-flight holds from other provider calls on the shared funder and on this user.
+    assert await authority.reserve(fence, uuid4(), "c" * 64, Decimal("12.5")) == "applied"
+    user_counter = UserCounter(fence.shard, fence.period_start, owner_user_id)
+    assert (
+        await UserRedisCounter(authority.redis).reserve(
+            user_counter, uuid4(), "d" * 64, Decimal("2.25"), Decimal("100")
+        )
+        == "applied"
+    )
+
+    app = FastAPI()
+    app.include_router(evals_endpoint.router)
+    app.dependency_overrides[evals_endpoint.get_current_principal] = lambda: principal
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/evals/runs/preflight",
+            json={
+                "question_set_ids": [question_set_id, packaged.id],
+                "agent_id": "agent-a",
+                "candidates": [
+                    {"model_id": "openai/gpt-5.4-mini", "reasoning": {"mode": "omitted"}},
+                    {"model_id": "anthropic/claude-sonnet-4-6", "reasoning": {"mode": "omitted"}},
+                ],
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    planned_slots = (2 + len(packaged.questions)) * 2
+    assert (body["candidate_slots"], body["judge_slots"]) == (planned_slots, planned_slots)
+    assert (body["budget_status"], body["budget_unavailable_reason"]) == ("available", None)
+    assert Decimal(body["shared_budget"]["cap_usd"]) == fence.cap_usd == Decimal("1000")
+    assert Decimal(body["shared_budget"]["remaining_usd"]) == Decimal("987.5")
+    # The provisioned default policy enforces a $100 monthly per-user cap.
+    assert Decimal(body["user_budget"]["cap_usd"]) == Decimal("100")
+    assert Decimal(body["user_budget"]["remaining_usd"]) == Decimal("97.75")
+    database = await get_database()
+    async with database.async_session_factory() as session:
+        assert await session.scalar(text("SELECT count(*) FROM evaluation_runs")) == 0
+        assert await session.scalar(text("SELECT count(*) FROM batch_jobs")) == 0
+
+
+async def test_concurrent_runs_for_two_tenants_progress_together_within_the_fan_out_bound(monkeypatch) -> None:
+    """Fails when one process lets an eval job exceed its fan-out bound or serializes another tenant behind it.
+
+    Two tenants' jobs run in one process through real claims, pages and result
+    publication. The fake provider records its high-water mark: each job must
+    reach exactly its configured bound, both jobs must be in flight at once, and
+    every durable item, attempt and job must finish.
+    """
+    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    await database.initialize()
+
+    async def get_test_database() -> PostgreSQLDatabase:
+        return database
+
+    monkeypatch.setattr(evaluation_run_service, "get_database", get_test_database)
+    monkeypatch.setattr(job_store, "get_database", get_test_database)
+    monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 2)
+    monkeypatch.setattr(evals_endpoint, "set_request_tool_context", AsyncMock())
+    monkeypatch.setattr(evals_endpoint, "get_conversation_trace", AsyncMock(return_value={"calls": []}))
+
+    suffix = uuid4().hex
+    principals = [
+        authenticated_principal_fixture(
+            user_id=canonical_test_user_id(f"eval-fleet-{name}-{suffix}"), tenant_name=f"eval-fleet-{name}-{suffix}"
+        )
+        for name in ("a", "b")
+    ]
+    active_by_tenant = {principal.tenant_name: 0 for principal in principals}
+    peak_by_tenant = dict(active_by_tenant)
+    peak_total = 0
+    both_jobs_at_bound = asyncio.Event()
+    conversation_ids: list[str] = []
+    question_set_ids: list[str] = []
+    run_ids: list[str] = []
+    job_ids: list[str] = []
+
+    async def fake_provider(*, request, current_user, experiment_id, **_kwargs):
+        nonlocal peak_total
+        tenant = current_user.tenant_name
+        active_by_tenant[tenant] += 1
+        peak_by_tenant[tenant] = max(peak_by_tenant[tenant], active_by_tenant[tenant])
+        peak_total = max(peak_total, sum(active_by_tenant.values()))
+        try:
+            if sum(active_by_tenant.values()) == 4:
+                both_jobs_at_bound.set()
+            await asyncio.wait_for(both_jobs_at_bound.wait(), timeout=10)
+            conversation_id = f"conv_{uuid4().hex[:12]}"
+            conversation_ids.append(conversation_id)
+            async with database.async_session_factory() as session, session.begin():
+                session.add(
+                    Conversation(
+                        id=conversation_id,
+                        owner_user_id=current_user.user_id,
+                        title="Evaluation",
+                        extra_metadata={},
+                        origin_type="experiment",
+                        origin_id=experiment_id,
+                    )
+                )
+            answer = '{"verdict":"pass","reason":"Matches."}' if request.response_format is not None else "42"
+            return {"conversation_id": conversation_id, "assistant_message": answer, "run_status": "completed"}
+        finally:
+            active_by_tenant[tenant] -= 1
+
+    monkeypatch.setattr(evals_endpoint, "_chat_with_agent_impl", fake_provider)
+
+    try:
+        for principal in principals:
+            question_set_id = await EvaluationRunService.create_question_set(
+                owner_user_id=principal.user_id,
+                question_set=EvaluationQuestionSetInput(
+                    name="Fleet bound",
+                    questions=[
+                        EvaluationQuestionInput(question=f"Q{index}?", expected_answer="42") for index in range(3)
+                    ],
+                ),
+            )
+            question_set_ids.append(question_set_id)
+            run_id = await EvaluationRunService.create_run(
+                owner_user_id=principal.user_id,
+                question_set_ids=[question_set_id],
+                agent_id="agent-a",
+                candidates=[
+                    EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig()),
+                    EvaluationCandidateConfig(model_id="anthropic/claude-sonnet-4-6", reasoning=ReasoningConfig()),
+                ],
+                judge_agent_id="judge-agent",
+                judge_model_id="openai/gpt-5.4-mini",
+                execution_principal=principal,
+                idempotency_key=f"fleet-bound-{suffix}",
+            )
+            run_ids.append(run_id)
+            run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=principal.user_id)
+            assert run is not None and run.active_job_id
+            job_ids.append(run.active_job_id)
+
+        await asyncio.wait_for(
+            asyncio.gather(
+                *(
+                    evals_endpoint.process_evaluation_run_job(
+                        job_id=job_id,
+                        request_payload={
+                            "run_id": run_id,
+                            "principal": EvaluationRunService._principal_snapshot(principal),
+                        },
+                        budget_context=principal.runtime_budget_context.model_dump(mode="json", by_alias=True),
+                        tenant_id=principal.tenant_name,
+                        user_id=principal.user_id,
+                    )
+                    for job_id, run_id, principal in zip(job_ids, run_ids, principals, strict=True)
+                )
+            ),
+            timeout=60,
+        )
+
+        assert peak_by_tenant == {principal.tenant_name: 2 for principal in principals}
+        assert peak_total == 4
+        # 3 questions x 2 models: six candidate and six judge chats per tenant.
+        assert len(conversation_ids) == 24
+        async with database.async_session_factory() as session:
+            rows = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT run.status AS run_status, job.status AS job_status, job.processed_items,
+                               count(DISTINCT item.item_index) FILTER (WHERE item.status = 'completed') AS items,
+                               count(DISTINCT candidate.id) FILTER (WHERE candidate.status = 'completed') AS candidates,
+                               count(DISTINCT judge.id) FILTER (WHERE judge.status = 'completed') AS judges
+                        FROM evaluation_runs AS run
+                        JOIN batch_jobs AS job ON job.metadata->'config'->>'run_id' = run.id
+                        JOIN batch_job_items AS item ON item.job_id = job.id
+                        JOIN evaluation_questions AS question ON question.run_id = run.id
+                        JOIN evaluation_candidate_attempts AS candidate ON candidate.question_id = question.id
+                        JOIN evaluation_judge_attempts AS judge ON judge.candidate_attempt_id = candidate.id
+                        WHERE run.id = ANY(:run_ids)
+                        GROUP BY run.id, run.status, job.status, job.processed_items
+                        """
+                    ),
+                    {"run_ids": run_ids},
+                )
+            ).all()
+        assert [tuple(row) for row in rows] == [("completed", "completed", 6, 6, 6, 6)] * 2
+    finally:
+        async with database.async_session_factory() as session, session.begin():
+            if job_ids:
+                await session.execute(text("DELETE FROM batch_jobs WHERE id = ANY(:ids)"), {"ids": job_ids})
+            if run_ids:
+                await session.execute(text("DELETE FROM evaluation_runs WHERE id = ANY(:ids)"), {"ids": run_ids})
+            if conversation_ids:
+                await session.execute(delete(Conversation).where(Conversation.id.in_(conversation_ids)))
+            if question_set_ids:
+                await session.execute(
+                    text("DELETE FROM evaluation_question_sets WHERE id = ANY(:ids)"), {"ids": question_set_ids}
+                )
+        await database.close()

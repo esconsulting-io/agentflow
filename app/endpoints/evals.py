@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from datetime import datetime
+from datetime import datetime, timezone
+from decimal import Decimal
 import json
 from typing import Any, Literal
 from uuid import uuid4
@@ -47,9 +48,14 @@ from framework.batch.job_store import (
     run_with_processing_lease,
     save_results,
 )
+from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.budget.context import BudgetContext
+from framework.budget.funder_admission import read_admission_headroom
+from framework.budget.funder_authority import AuthorityUnavailable
+from framework.budget.funder_runtime import runtime_authority
 from framework.context.tool_context import clear_context
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
+from framework.database.connection import get_async_session
 from framework.database.migration_models import EvaluationQuestionSet
 from framework.evals.builtin_environments import register_builtin_eval_environments
 from framework.evals.dispatcher import eval_environment_mocked_tools
@@ -328,6 +334,30 @@ class EvaluationRunResponse(BaseModel):
     updated_at: datetime
     question_set_ids: list[str]
     questions: list[EvaluationQuestionResponse]
+
+
+class EvaluationBudgetLimitResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    cap_usd: Decimal
+    remaining_usd: Decimal
+
+
+class EvaluationRunPreflightResponse(BaseModel):
+    """What a run would dispatch and the enforced limits each provider call is admitted against.
+
+    Slots are agent turns; each can make several provider calls. There is no
+    run-level spend cap: the run draws on these monthly limits until they deny.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    candidate_slots: int
+    judge_slots: int
+    budget_status: Literal["available", "unavailable"]
+    budget_unavailable_reason: str | None
+    shared_budget: EvaluationBudgetLimitResponse | None
+    user_budget: EvaluationBudgetLimitResponse | None
 
 
 class EvaluationReportMetricResponse(BaseModel):
@@ -1317,6 +1347,63 @@ async def create_evaluation_run(
     if run is None:
         raise RuntimeError(f"Evaluation run '{run_id}' disappeared after queueing")
     return _evaluation_run_response(run)
+
+
+@router.post("/runs/preflight", response_model=EvaluationRunPreflightResponse)
+async def preflight_evaluation_run(
+    request: EvaluationRunCreateRequest,
+    http_request: StarletteRequest = None,  # type: ignore[assignment]
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> EvaluationRunPreflightResponse:
+    """Show the planned slots and enforced budget headroom before anything is queued."""
+    require_user_principal(current_user, detail="Evaluation runs require a user principal.")
+    _require_evaluation_budget_enforcement()
+    current_user = await get_execution_principal(http_request, current_user)
+    try:
+        question_count = await EvaluationRunService.count_questions(
+            owner_user_id=current_user.user_id, question_set_ids=request.question_set_ids
+        )
+    except EvaluationQuestionSetNotFoundError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Evaluation question set '{exc.args[0]}' was not found",
+        ) from exc
+    slots = question_count * len(request.candidates)
+    try:
+        headroom = await read_admission_headroom(
+            get_async_session,
+            runtime_authority(),
+            funding=AttemptFundingEvidence(
+                tenant_id=current_user.tenant_name,
+                captured_at=datetime.now(timezone.utc),
+                context=current_user.runtime_budget_context,
+                user_id=current_user.user_id,
+                principal_type=current_user.principal_kind,
+            ),
+        )
+    except AuthorityUnavailable as exc:
+        return EvaluationRunPreflightResponse(
+            candidate_slots=slots,
+            judge_slots=slots,
+            budget_status="unavailable",
+            budget_unavailable_reason=str(exc),
+            shared_budget=None,
+            user_budget=None,
+        )
+    return EvaluationRunPreflightResponse(
+        candidate_slots=slots,
+        judge_slots=slots,
+        budget_status="available",
+        budget_unavailable_reason=None,
+        shared_budget=EvaluationBudgetLimitResponse(
+            cap_usd=headroom.funder.cap_usd, remaining_usd=headroom.funder.remaining_usd
+        ),
+        user_budget=(
+            EvaluationBudgetLimitResponse(cap_usd=headroom.user.cap_usd, remaining_usd=headroom.user.remaining_usd)
+            if headroom.user is not None
+            else None
+        ),
+    )
 
 
 @router.get("/runs", response_model=EvaluationRunListResponse)
