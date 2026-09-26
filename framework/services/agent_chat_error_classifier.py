@@ -24,19 +24,31 @@ ERROR_CLASSIFICATION_KEYS = (
 )
 STRUCTURED_ERROR_INFO_KEYS = ("tool_name", "inputs", "details")
 PROMPT_CONFIG_UNAVAILABLE_MESSAGE = "Prompt configuration is temporarily unavailable. Retry shortly."
-# Every pricing-family failure a user can reach before or after dispatch. Each
-# one is a model-policy problem with an action the user can actually take, so
-# none of them may fall through to a bare ``internal_error``.
+# A pricing refusal happens before dispatch: nothing was sent, nothing charged.
 _MODEL_PRICING_USER_MESSAGES = {
     "ModelPricingMissingError": (
         "This model has no active price list, so AgentFlow cannot bill the request and did not send it. "
         "Choose another model, or ask an admin to publish its rate card."
     ),
-    "ProviderCostReceiptMissingError": (
-        "The provider did not return an exact cost for this request, so AgentFlow stopped rather than "
-        "record unpriced spend. Retry, or choose another model if it keeps happening."
-    ),
 }
+# Accounting failures whose request may already have been sent and charged: the
+# provider omitted its charge or usage, or AgentFlow could not record it. Distinct
+# from a pre-dispatch policy refusal, because money may have moved. The generic
+# accounting error is included because most of its raises follow dispatch; for the
+# few that precede it, "possibly charged" is the safe reading.
+_CHARGE_UNKNOWN_ERROR_TYPES = frozenset(
+    {
+        "ProviderChargeUnknownError",
+        "ProviderCostReceiptMissingError",
+        "ProviderBillableUsageMissingError",
+        "StreamTokenCountingError",
+        "LLMUsageAccountingError",
+    }
+)
+_CHARGE_UNKNOWN_USER_MESSAGE = (
+    "AgentFlow could not confirm what this request cost, so it is treated as possibly charged and its "
+    "budget hold stays in place."
+)
 PROMPT_CONFIG_RETRY_AFTER_SECONDS = 1
 # Every reasoning rejection the resolver and the dispatch-time clamp raise. The
 # message already names the model and the supported alternative, so it is shown
@@ -286,6 +298,8 @@ def _category_from_error(
         or error_type in _MODEL_PRICING_USER_MESSAGES
     ):
         return "model_policy"
+    if error_type in _CHARGE_UNKNOWN_ERROR_TYPES:
+        return "charge_unknown"
     if error_type == "PromptConfigReadTimeout":
         return "required_context"
     if error_type == "HistoryBudgetExceeded":
@@ -412,6 +426,8 @@ def classify_agent_chat_error(
         result["user_message"] = _APPROVAL_USER_MESSAGES[effective_error_type]
     elif effective_error_type in _MODEL_PRICING_USER_MESSAGES:
         result["user_message"] = _MODEL_PRICING_USER_MESSAGES[effective_error_type]
+    elif effective_error_type in _CHARGE_UNKNOWN_ERROR_TYPES:
+        result["user_message"] = _CHARGE_UNKNOWN_USER_MESSAGE
     elif effective_error_type == REASONING_ERROR_TYPE and (reasoning_message := _clean_string(effective_error_message)):
         result["user_message"] = reasoning_message
     if clean_provider:

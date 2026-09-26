@@ -150,32 +150,59 @@ def test_classifies_canonical_budget_admission_outcomes(error_type: str, categor
     }
 
 
-def test_every_pricing_error_a_user_can_hit_is_model_policy_with_an_action() -> None:
-    """Enumerated from the runtime's own classes, so an unmapped pricing error fails here."""
+def _runtime_error_types(base: type) -> list[str]:
     from framework.llm import litellm_service
 
-    pricing_error_types = sorted(
-        {
-            value.__name__
-            for value in vars(litellm_service).values()
-            if isinstance(value, type)
-            and issubclass(value, litellm_service.ModelPricingMissingError)
-            and value.__module__ == litellm_service.__name__
-        }
+    return sorted(
+        value.__name__
+        for value in vars(litellm_service).values()
+        if isinstance(value, type) and issubclass(value, base) and value.__module__ == litellm_service.__name__
     )
-    assert pricing_error_types == ["ModelPricingMissingError", "ProviderCostReceiptMissingError"]
 
-    for error_type in pricing_error_types:
-        classification = classify_agent_chat_error(
-            exc=getattr(litellm_service, error_type)("openai/gpt-5.4-mini"),
-        )
-        assert classification["error_category"] == "model_policy", error_type
-        assert classification["error_source"] == "agentflow", error_type
-        assert classification["retryable"] is False, error_type
-        assert classification["model"] == "openai/gpt-5.4-mini", error_type
-        user_message = classification["user_message"]
-        assert "model" in user_message.lower(), error_type
-        assert user_message.endswith("."), error_type
+
+def test_pre_dispatch_pricing_refusals_and_post_dispatch_unknown_charges_stay_distinct() -> None:
+    """Enumerated from the runtime's own classes, so a new error in either family is classified here.
+
+    Catches a dispatched request whose provider omitted its charge being filed as
+    ``model_policy``: evaluations treat that category as "nothing was sent", so
+    real provider spend was reported as a failed attempt with $0 known cost.
+    """
+    from framework.llm import litellm_service
+
+    refusal_types = _runtime_error_types(litellm_service.ModelPricingMissingError)
+    unknown_charge_types = _runtime_error_types(litellm_service.ProviderChargeUnknownError)
+    assert refusal_types == ["ModelPricingMissingError"]
+    assert unknown_charge_types == [
+        "ProviderBillableUsageMissingError",
+        "ProviderChargeUnknownError",
+        "ProviderCostReceiptMissingError",
+        "StreamTokenCountingError",
+    ]
+
+    categories = {
+        error_type: classify_agent_chat_error(exc=getattr(litellm_service, error_type)("openai/gpt-5.4-mini"))
+        for error_type in [*refusal_types, *unknown_charge_types]
+        if error_type != "ProviderChargeUnknownError"
+    }
+    categories["ProviderChargeUnknownError"] = classify_agent_chat_error(
+        exc=litellm_service.ProviderChargeUnknownError("openai/gpt-5.4-mini", "served model has no price")
+    )
+    # A failure persisted before the fix carries only its type name, as does a
+    # generic accounting failure that may follow dispatch.
+    categories["LLMUsageAccountingError"] = classify_agent_chat_error(
+        error_type="LLMUsageAccountingError", model="openai/gpt-5.4-mini"
+    )
+    assert {
+        error_type: (c["error_category"], c["error_source"], c["retryable"], c["model"])
+        for error_type, c in categories.items()
+    } == {
+        "ModelPricingMissingError": ("model_policy", "agentflow", False, "openai/gpt-5.4-mini"),
+        "ProviderBillableUsageMissingError": ("charge_unknown", "agentflow", False, "openai/gpt-5.4-mini"),
+        "ProviderChargeUnknownError": ("charge_unknown", "agentflow", False, "openai/gpt-5.4-mini"),
+        "ProviderCostReceiptMissingError": ("charge_unknown", "agentflow", False, "openai/gpt-5.4-mini"),
+        "StreamTokenCountingError": ("charge_unknown", "agentflow", False, "openai/gpt-5.4-mini"),
+        "LLMUsageAccountingError": ("charge_unknown", "agentflow", False, "openai/gpt-5.4-mini"),
+    }
 
 
 def test_every_reasoning_rejection_a_user_can_hit_is_model_policy_with_its_message() -> None:

@@ -5,6 +5,7 @@ import traceback
 from unittest.mock import MagicMock
 
 import httpx
+import litellm
 from litellm.llms.openai.chat.gpt_transformation import OpenAIGPTConfig
 from litellm.llms.openrouter.chat.transformation import (
     OpenRouterChatCompletionStreamingHandler,
@@ -154,11 +155,13 @@ def test_install_is_idempotent() -> None:
     install_openrouter_exact_receipt_adapter()
     first_nonstream = OpenrouterConfig.transform_response
     first_stream = OpenRouterChatCompletionStreamingHandler._handle_string_chunk
+    first_chunk_creator = litellm.CustomStreamWrapper.chunk_creator
 
     install_openrouter_exact_receipt_adapter()
 
     assert OpenrouterConfig.transform_response is first_nonstream
     assert OpenRouterChatCompletionStreamingHandler._handle_string_chunk is first_stream
+    assert litellm.CustomStreamWrapper.chunk_creator is first_chunk_creator
 
 
 def test_install_does_not_modify_direct_openai_transform() -> None:

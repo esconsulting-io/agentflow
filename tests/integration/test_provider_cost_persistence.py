@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from decimal import Decimal
+import json
 import os
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
+from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 import pytest
 import pytest_asyncio
 import sqlalchemy as sa
@@ -58,7 +62,17 @@ pytestmark = [
 ]
 
 PROVIDER_REPORTED_COST = Decimal("0.1234567891234567890123456789")
-OPENROUTER_MODEL = "openrouter/poolside/laguna-s-2.1"
+OPENROUTER_MODEL = "openrouter/deepseek/deepseek-v4-flash"
+# Real OpenRouter responses captured from paid calls (2026-09-26), replayed verbatim.
+_RECORDED_PROVIDER_RESPONSES = Path(__file__).resolve().parents[1] / "fixtures" / "provider_responses"
+_WEATHER_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "Get the current weather for a city.",
+        "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]},
+    },
+}
 TEST_REDIS_URL = os.getenv("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
 
 
@@ -218,6 +232,7 @@ async def _assert_runtime_cost_persisted(
     expected_reasoning_tokens: int,
     expected_stream: bool,
     expected_source_reference: str,
+    expected_receipt_source: str,
     funded_processing_tenant,
 ) -> None:
     await drain_background_tasks(timeout=5.0)
@@ -243,7 +258,7 @@ async def _assert_runtime_cost_persisted(
                     sa.text(
                         "SELECT input_tokens, output_tokens, cached_tokens, cache_write_tokens, reasoning_tokens, "
                         "input_cost_usd, output_cost_usd, "
-                        "cached_cost_usd, cache_write_cost_usd, total_cost_usd, pricing_basis, metadata "
+                        "cached_cost_usd, cache_write_cost_usd, total_cost_usd, pricing_basis, metadata, success "
                         "FROM llm_usage_events WHERE usage_event_key = :usage_event_key"
                     ),
                     {"usage_event_key": usage_event_key},
@@ -265,7 +280,7 @@ async def _assert_runtime_cost_persisted(
     assert outbox_row["usage_total_cost_usd"] == expected_cost
     assert Decimal(outbox_payload["total_cost_usd"]) == expected_cost
     assert outbox_payload["pricing_basis"]["cost_source"] == "provider_reported_total"
-    assert outbox_payload["pricing_basis"]["provider_reported_cost_source"] == "usage.cost"
+    assert outbox_payload["pricing_basis"]["provider_reported_cost_source"] == expected_receipt_source
     assert outbox_payload["charge_source"] == "provider_receipt"
     assert outbox_payload["charge_source_reference"] == expected_source_reference
     assert outbox_payload.get("installation_id") is None
@@ -295,6 +310,7 @@ async def _assert_runtime_cost_persisted(
     assert usage_row["cache_write_tokens"] == expected_cache_write_tokens
     assert usage_row["reasoning_tokens"] == expected_reasoning_tokens
     assert usage_row["total_cost_usd"] == expected_cost
+    assert usage_row["success"] is True
     assert usage_row["pricing_basis"] == outbox_payload["pricing_basis"]
     assert usage_row["metadata"]["stream"] is expected_stream
     assert usage_row["metadata"]["reasoning_effort"] is None
@@ -879,53 +895,69 @@ async def test_direct_provider_rate_card_charge_flows_through_runtime_outbox_and
     assert conversation_total == Decimal("0.00014")
 
 
-@pytest.mark.asyncio
-async def test_non_stream_chat_completion_persists_exact_provider_receipt_end_to_end(
+def _recorded_response(name: str) -> str:
+    return (_RECORDED_PROVIDER_RESPONSES / name).read_text()
+
+
+def _recorded_terminal_usage(body: str) -> tuple[str, dict]:
+    """Return the generation id and usage the provider sent, with JSON numbers kept exact."""
+    payloads = [
+        json.loads(line.removeprefix("data: "), parse_float=Decimal)
+        for line in body.splitlines()
+        if line.startswith("data: {")
+    ] or [json.loads(body, parse_float=Decimal)]
+    terminal = next(payload for payload in reversed(payloads) if payload.get("usage"))
+    return terminal["id"], terminal["usage"]
+
+
+async def _replay_provider_http(
+    monkeypatch: pytest.MonkeyPatch, body: str | AsyncIterator[bytes], *, stream: bool
+) -> list[dict]:
+    """Serve one recorded provider body at the HTTP boundary; LiteLLM parses it for real."""
+    sent: list[dict] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        content_type = "text/event-stream" if stream else "application/json"
+        content = body.encode() if isinstance(body, str) else body
+        return httpx.Response(200, headers={"content-type": content_type}, content=content)
+
+    handler = AsyncHTTPHandler()
+    await handler.close()
+    handler.client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(litellm_service_module, "_install_shared_http_client_for_request", lambda **_: handler)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
+    return sent
+
+
+async def _run_recorded_openrouter_turn(
+    *,
     processing_tenant: str,
     funded_processing_tenant,
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The standard non-stream path must carry the provider receipt through every durable layer."""
+    body: str | AsyncIterator[bytes],
+    stream: bool,
+    suffix: str,
+    close_after_first_chunk: bool = False,
+) -> tuple[str, str, list[dict]]:
+    """Drive one tool-calling turn through the real runtime against a recorded response."""
     from framework.context.tool_context import current_auth_principal
 
-    suffix = uuid4().hex
-    conversation_id = f"conv_openrouter_non_stream_{suffix}"
-    usage_event_key = f"usage_openrouter_non_stream_{suffix}"
-    user_id = "auth0|provider-non-stream-test"
-    exact_cost = PROVIDER_REPORTED_COST
+    conversation_id = f"conv_openrouter_recorded_{suffix}"
+    usage_event_key = f"usage_openrouter_recorded_{suffix}"
+    user_id = "auth0|provider-recorded-test"
     await _create_conversation(
         conversation_id=conversation_id,
         owner_user_id=canonical_test_user_id(user_id),
-        title="OpenRouter non-stream accounting integration test",
+        title="OpenRouter recorded-response accounting integration test",
     )
     await _install_usage_outbox_delete_audit()
-    await _prepare_real_runtime_governance(
-        tenant_id=processing_tenant,
-        updated_by=user_id,
-        monkeypatch=monkeypatch,
-    )
-
-    response = SimpleNamespace(
-        id=f"generation-non-stream-{suffix}",
-        model="poolside/laguna-s-2.1",
-        choices=[SimpleNamespace(message=SimpleNamespace(content="done", tool_calls=None))],
-        usage=SimpleNamespace(
-            prompt_tokens=100,
-            completion_tokens=20,
-            prompt_tokens_details=SimpleNamespace(cached_tokens=10, cache_creation_tokens=5),
-            completion_tokens_details=SimpleNamespace(reasoning_tokens=4),
-            cost=str(exact_cost),
-        ),
-        _hidden_params={},
-    )
-    provider_response = AsyncMock(return_value=response)
-    monkeypatch.setattr(litellm_service_module.litellm, "acompletion", provider_response)
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
-
+    await _prepare_real_runtime_governance(tenant_id=processing_tenant, updated_by=user_id, monkeypatch=monkeypatch)
+    sent = await _replay_provider_http(monkeypatch, body, stream=stream)
     context = SimpleNamespace(
         conversation_id=conversation_id,
-        call_id=f"call_openrouter_non_stream_{suffix}",
-        agent_id="agent_provider_non_stream_test",
+        call_id=f"call_openrouter_recorded_{suffix}",
+        agent_id="agent_provider_recorded_test",
         agent_name="MainAgent",
     )
     principal_token = current_auth_principal.set(
@@ -935,236 +967,205 @@ async def test_non_stream_chat_completion_persists_exact_provider_receipt_end_to
     )
     try:
         result = await _runtime_service().create_chat_completion(
-            messages=[{"role": "user", "content": "Return one word."}],
+            messages=[{"role": "user", "content": "What is the weather in Paris? Use the tool."}],
             model=OPENROUTER_MODEL,
-            temperature=0.7,
-            stream=False,
+            temperature=0.0,
+            stream=stream,
+            tools=[_WEATHER_TOOL],
+            max_tokens=300,
             tenant_id=processing_tenant,
             context=context,
             usage_event_key=usage_event_key,
         )
+        if close_after_first_chunk:
+            await result.__anext__()
+            await result.aclose()
+        elif stream:
+            _ = [chunk async for chunk in result]
     finally:
         current_auth_principal.reset(principal_token)
+    return conversation_id, usage_event_key, sent
 
-    assert result is response
-    provider_response.assert_awaited_once()
-    assert provider_response.await_args.kwargs["model"] == OPENROUTER_MODEL
-    assert provider_response.await_args.kwargs["stream"] is False
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fixture", "stream", "close_after_first_chunk", "receipt_source"),
+    [
+        ("openrouter_deepseek_v4_flash_nonstream_tool_call.json", False, False, "chat_response.usage.cost"),
+        ("openrouter_deepseek_v4_flash_stream_tool_call.sse", True, False, "chat_stream.usage.cost"),
+        ("openrouter_deepseek_v4_flash_stream_tool_call.sse", True, True, "chat_stream.usage.cost"),
+    ],
+    ids=["non_stream", "stream", "stream_closed_after_first_chunk"],
+)
+async def test_recorded_openrouter_tool_call_settles_its_exact_receipt(
+    processing_tenant: str,
+    funded_processing_tenant,
+    monkeypatch: pytest.MonkeyPatch,
+    fixture: str,
+    stream: bool,
+    close_after_first_chunk: bool,
+    receipt_source: str,
+) -> None:
+    """A real OpenRouter response settles at exactly the cost OpenRouter reported.
+
+    Catches the streamed receipt being lost inside LiteLLM's stream wrapper
+    (which rebuilds every chunk and synthesizes the final usage chunk without
+    ``cost``): the turn then failed with ``ProviderCostReceiptMissingError`` and
+    real provider spend went unrecorded. The early-close case catches the
+    terminal drain reading to the end of the stream yet discarding the receipt
+    it found there.
+    """
+    body = _recorded_response(fixture)
+    generation_id, usage = _recorded_terminal_usage(body)
+    conversation_id, usage_event_key, sent = await _run_recorded_openrouter_turn(
+        processing_tenant=processing_tenant,
+        funded_processing_tenant=funded_processing_tenant,
+        monkeypatch=monkeypatch,
+        body=body,
+        stream=stream,
+        suffix=uuid4().hex,
+        close_after_first_chunk=close_after_first_chunk,
+    )
+
+    assert [request["usage"] for request in sent] == [{"include": True}]
     await _assert_runtime_cost_persisted(
         conversation_id=conversation_id,
         usage_event_key=usage_event_key,
-        expected_cost=exact_cost,
-        expected_input_tokens=100,
-        expected_output_tokens=20,
-        expected_cached_tokens=10,
-        expected_cache_write_tokens=5,
-        expected_reasoning_tokens=4,
-        expected_stream=False,
-        expected_source_reference=f"generation-non-stream-{suffix}",
+        expected_cost=usage["cost"],
+        expected_input_tokens=usage["prompt_tokens"],
+        expected_output_tokens=usage["completion_tokens"],
+        expected_cached_tokens=usage["prompt_tokens_details"]["cached_tokens"],
+        expected_cache_write_tokens=usage["prompt_tokens_details"]["cache_write_tokens"],
+        expected_reasoning_tokens=usage["completion_tokens_details"]["reasoning_tokens"],
+        expected_stream=stream,
+        expected_source_reference=generation_id,
+        expected_receipt_source=receipt_source,
         funded_processing_tenant=funded_processing_tenant,
     )
 
 
 @pytest.mark.asyncio
-async def test_streaming_chat_completion_persists_exact_provider_receipt_end_to_end(
+async def test_recorded_openrouter_turn_without_its_receipt_is_an_unknown_charge_that_keeps_its_hold(
     processing_tenant: str,
     funded_processing_tenant,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The fully consumed standard stream must persist its terminal provider receipt exactly."""
-    from framework.context.tool_context import current_auth_principal
+    """A dispatched turn whose provider omitted its charge is uncertain spend, not a refusal.
+
+    Catches the missing receipt being classified ``model_policy`` (evaluations read
+    that as "nothing was sent" and reported the paid attempt as failed at $0),
+    an estimate being settled into the ledger as though it were the charge, and
+    the hold being released while the charge is unknown.
+    """
+    from framework.budget.funder_delivery import deliver_funder_events
+    from framework.budget.policy import exact_usd
+    from framework.services.agent_chat_error_classifier import classify_agent_chat_error
+
+    recorded = _recorded_response("openrouter_deepseek_v4_flash_stream_tool_call.sse")
+    _, usage = _recorded_terminal_usage(recorded)
+    without_receipt = recorded.replace(f'"cost":{usage["cost"]},', "")
+    assert without_receipt != recorded
 
     suffix = uuid4().hex
-    conversation_id = f"conv_openrouter_stream_{suffix}"
-    usage_event_key = f"usage_openrouter_stream_{suffix}"
-    user_id = "auth0|provider-stream-test"
-    exact_cost = Decimal("0.2345678912345678912345678912")
-    await _create_conversation(
-        conversation_id=conversation_id,
-        owner_user_id=canonical_test_user_id(user_id),
-        title="OpenRouter streaming accounting integration test",
-    )
-    await _install_usage_outbox_delete_audit()
-    await _prepare_real_runtime_governance(
-        tenant_id=processing_tenant,
-        updated_by=user_id,
-        monkeypatch=monkeypatch,
-    )
-
-    async def provider_stream():
-        yield SimpleNamespace(
-            id=f"generation-stream-{suffix}",
-            model="poolside/laguna-s-2.1",
-            choices=[
-                SimpleNamespace(
-                    delta=SimpleNamespace(content="done", reasoning_content=None, tool_calls=None),
-                    finish_reason=None,
-                )
-            ],
-            usage=None,
-        )
-        yield SimpleNamespace(
-            id=f"generation-stream-{suffix}",
-            model="poolside/laguna-s-2.1",
-            choices=[],
-            usage=SimpleNamespace(
-                prompt_tokens=150,
-                completion_tokens=30,
-                prompt_tokens_details=SimpleNamespace(cached_tokens=25, cache_creation_tokens=10),
-                completion_tokens_details=SimpleNamespace(reasoning_tokens=6),
-                cost=str(exact_cost),
-            ),
-        )
-
-    provider_response = AsyncMock(return_value=provider_stream())
-    monkeypatch.setattr(litellm_service_module.litellm, "acompletion", provider_response)
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
-
-    context = SimpleNamespace(
-        conversation_id=conversation_id,
-        call_id=f"call_openrouter_stream_{suffix}",
-        agent_id="agent_provider_stream_test",
-        agent_name="MainAgent",
-    )
-    principal_token = current_auth_principal.set(
-        authenticated_principal_fixture(
-            user_id=user_id, tenant_name=processing_tenant, runtime_budget_context=funded_processing_tenant[0]
-        )
-    )
-    try:
-        stream = await _runtime_service().create_chat_completion(
-            messages=[{"role": "user", "content": "Return one word."}],
-            model=OPENROUTER_MODEL,
-            temperature=0.7,
+    with pytest.raises(litellm_service_module.ProviderChargeUnknownError) as raised:
+        await _run_recorded_openrouter_turn(
+            processing_tenant=processing_tenant,
+            funded_processing_tenant=funded_processing_tenant,
+            monkeypatch=monkeypatch,
+            body=without_receipt,
             stream=True,
-            tenant_id=processing_tenant,
-            context=context,
-            usage_event_key=usage_event_key,
+            suffix=suffix,
         )
-        chunks = [chunk async for chunk in stream]
-    finally:
-        current_auth_principal.reset(principal_token)
+    await drain_background_tasks(timeout=5.0)
 
-    assert len(chunks) == 2
-    provider_response.assert_awaited_once()
-    assert provider_response.await_args.kwargs["model"] == OPENROUTER_MODEL
-    assert provider_response.await_args.kwargs["stream"] is True
-    assert provider_response.await_args.kwargs["stream_options"] == {"include_usage": True}
-    await _assert_runtime_cost_persisted(
-        conversation_id=conversation_id,
-        usage_event_key=usage_event_key,
-        expected_cost=exact_cost,
-        expected_input_tokens=150,
-        expected_output_tokens=30,
-        expected_cached_tokens=25,
-        expected_cache_write_tokens=10,
-        expected_reasoning_tokens=6,
-        expected_stream=True,
-        expected_source_reference=f"generation-stream-{suffix}",
-        funded_processing_tenant=funded_processing_tenant,
-    )
+    _, fence, authority = funded_processing_tenant
+    database = await get_database()
+    await deliver_funder_events(database.async_session_factory, authority, tenant_id=processing_tenant)
+    async with database.async_session_factory() as session:
+        held_ceilings = await session.scalar(
+            sa.text("SELECT sum(ceiling_usd) FROM funder_attempt_bindings WHERE subject_key = :subject_key"),
+            {"subject_key": fence.subject_key},
+        )
+        settled_rows = await session.scalar(
+            sa.text("SELECT count(*) FROM llm_usage_events WHERE usage_event_key = :key"),
+            {"key": f"usage_openrouter_recorded_{suffix}"},
+        )
+        attempt_phase = await session.scalar(
+            sa.text("SELECT phase FROM provider_attempt_evidence WHERE usage_event_key = :key"),
+            {"key": f"usage_openrouter_recorded_{suffix}"},
+        )
+    state = await authority.read(fence)
+
+    assert classify_agent_chat_error(exc=raised.value)["error_category"] == "charge_unknown"
+    assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (0, exact_usd(held_ceilings), 1)
+    assert settled_rows == 0
+    assert attempt_phase == "unknown"
 
 
 @pytest.mark.asyncio
-async def test_closing_openrouter_stream_drains_terminal_receipt_before_persisting_charge(
+async def test_recorded_openrouter_stream_that_stalls_before_its_receipt_stays_unknown_without_a_usage_row(
     processing_tenant: str,
     funded_processing_tenant,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A downstream close after visible output must still settle OpenRouter's final receipt."""
-    from framework.context.tool_context import current_auth_principal
+    """A stream that stalls after dispatch but before the receipt is uncertain spend.
+
+    Catches the stalled stream enqueueing a zero-cost ``success=False`` usage row
+    with no attempt outcome, which the ledger rejects on every outbox retry, and
+    the uncertain exposure staying ``dispatchable`` instead of ``unknown``.
+    """
+    from framework.budget.funder_delivery import deliver_funder_events
+    from framework.budget.policy import exact_usd
+
+    monkeypatch.setattr(litellm_service_module, "LLM_STREAM_IDLE_TIMEOUT", 0.2)
+    recorded = _recorded_response("openrouter_deepseek_v4_flash_stream_tool_call.sse")
+    before_receipt, marker, receipt_and_done = recorded.rpartition("data: {")
+    provider_stalled = asyncio.Event()
+
+    async def stalls_before_the_receipt() -> AsyncIterator[bytes]:
+        yield before_receipt.encode()
+        provider_stalled.set()
+        await asyncio.sleep(5)
+        yield (marker + receipt_and_done).encode()
 
     suffix = uuid4().hex
-    conversation_id = f"conv_openrouter_cancel_{suffix}"
-    usage_event_key = f"usage_openrouter_cancel_{suffix}"
-    user_id = "auth0|provider-cancel-test"
-    exact_cost = Decimal("0.3456789123456789123456789123")
-    terminal_receipt_reached = asyncio.Event()
-    await _create_conversation(
-        conversation_id=conversation_id,
-        owner_user_id=canonical_test_user_id(user_id),
-        title="OpenRouter cancellation accounting integration test",
-    )
-    await _install_usage_outbox_delete_audit()
-    await _prepare_real_runtime_governance(
-        tenant_id=processing_tenant,
-        updated_by=user_id,
-        monkeypatch=monkeypatch,
-    )
-
-    async def provider_stream():
-        yield SimpleNamespace(
-            id=f"generation-cancel-{suffix}",
-            model="poolside/laguna-s-2.1",
-            choices=[
-                SimpleNamespace(
-                    delta=SimpleNamespace(content="visible", reasoning_content=None, tool_calls=None),
-                    finish_reason=None,
-                )
-            ],
-            usage=None,
-        )
-        terminal_receipt_reached.set()
-        yield SimpleNamespace(
-            id=f"generation-cancel-{suffix}",
-            model="poolside/laguna-s-2.1",
-            choices=[],
-            usage=SimpleNamespace(
-                prompt_tokens=80,
-                completion_tokens=12,
-                prompt_tokens_details=SimpleNamespace(cached_tokens=5, cache_creation_tokens=0),
-                completion_tokens_details=SimpleNamespace(reasoning_tokens=2),
-                cost=str(exact_cost),
-            ),
-        )
-
-    monkeypatch.setattr(
-        litellm_service_module.litellm,
-        "acompletion",
-        AsyncMock(return_value=provider_stream()),
-    )
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
-    context = SimpleNamespace(
-        conversation_id=conversation_id,
-        call_id=f"call_openrouter_cancel_{suffix}",
-        agent_id="agent_provider_cancel_test",
-        agent_name="MainAgent",
-    )
-    principal_token = current_auth_principal.set(
-        authenticated_principal_fixture(
-            user_id=user_id, tenant_name=processing_tenant, runtime_budget_context=funded_processing_tenant[0]
-        )
-    )
-    try:
-        stream = await _runtime_service().create_chat_completion(
-            messages=[{"role": "user", "content": "Return one word."}],
-            model=OPENROUTER_MODEL,
-            temperature=0.7,
+    with pytest.raises(litellm_service_module.StreamIdleTimeout):
+        await _run_recorded_openrouter_turn(
+            processing_tenant=processing_tenant,
+            funded_processing_tenant=funded_processing_tenant,
+            monkeypatch=monkeypatch,
+            body=stalls_before_the_receipt(),
             stream=True,
-            tenant_id=processing_tenant,
-            context=context,
-            usage_event_key=usage_event_key,
+            suffix=suffix,
         )
-        first_chunk = await stream.__anext__()
-        await stream.aclose()
-    finally:
-        current_auth_principal.reset(principal_token)
+    await drain_background_tasks(timeout=5.0)
 
-    assert first_chunk.choices[0].delta.content == "visible"
-    assert terminal_receipt_reached.is_set()
-    await _assert_runtime_cost_persisted(
-        conversation_id=conversation_id,
-        usage_event_key=usage_event_key,
-        expected_cost=exact_cost,
-        expected_input_tokens=80,
-        expected_output_tokens=12,
-        expected_cached_tokens=5,
-        expected_cache_write_tokens=0,
-        expected_reasoning_tokens=2,
-        expected_stream=True,
-        expected_source_reference=f"generation-cancel-{suffix}",
-        funded_processing_tenant=funded_processing_tenant,
-    )
+    _, fence, authority = funded_processing_tenant
+    database = await get_database()
+    await deliver_funder_events(database.async_session_factory, authority, tenant_id=processing_tenant)
+    usage_event_key = f"usage_openrouter_recorded_{suffix}"
+    async with database.async_session_factory() as session:
+        held_ceilings = await session.scalar(
+            sa.text("SELECT sum(ceiling_usd) FROM funder_attempt_bindings WHERE subject_key = :subject_key"),
+            {"subject_key": fence.subject_key},
+        )
+        attempt_phase = await session.scalar(
+            sa.text("SELECT phase FROM provider_attempt_evidence WHERE usage_event_key = :key"),
+            {"key": usage_event_key},
+        )
+        usage_payloads = await session.scalar(
+            sa.text(
+                "SELECT (SELECT count(*) FROM persistence_outbox WHERE usage_event_key = :key)"
+                " + (SELECT count(*) FROM llm_usage_events WHERE usage_event_key = :key)"
+            ),
+            {"key": usage_event_key},
+        )
+    state = await authority.read(fence)
+
+    assert provider_stalled.is_set()
+    assert attempt_phase == "unknown"
+    assert usage_payloads == 0
+    assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (0, exact_usd(held_ceilings), 1)
 
 
 def _xai_tts_execution_plan() -> XAITTSExecutionPlan:
