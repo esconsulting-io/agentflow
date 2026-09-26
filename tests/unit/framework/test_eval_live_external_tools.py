@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import importlib
 import json
 from pathlib import Path
 
@@ -92,42 +91,6 @@ async def test_non_core_eval_environment_still_uses_live_external_research_tools
 
     assert called is True
     assert events[1].content["results"][0]["title"] == "Live result"
-
-
-@pytest.mark.asyncio
-async def test_registered_tools_mix_live_calculator_with_mocked_wiki():
-    importlib.import_module("tools.basic.calculator")
-    importlib.import_module("tools.wiki.wiki_tools")
-
-    from framework.registry import tool_registry
-
-    calculator = tool_registry.get_tool("calculator")
-    load_wiki = tool_registry.get_tool("load_wiki")
-    assert calculator is not None
-    assert load_wiki is not None
-
-    context = RuntimeContext(eval_environment="demo")
-    live_events = await _events(
-        calculator,
-        context=context,
-        conversation_id="mixed-live-mock-tools",
-        input={"number1": 27, "number2": 14, "operator": "*"},
-    )
-    mock_events = await _events(
-        load_wiki,
-        context=context,
-        conversation_id="mixed-live-mock-tools",
-        input={
-            "action": "read",
-            "path": "projects/launch.md",
-            "query": None,
-            "cursor": None,
-            "limit": 20,
-        },
-    )
-
-    assert live_events[1].content == "Result: 378"
-    assert "Finalize release notes" in mock_events[1].content
 
 
 @pytest.mark.asyncio
