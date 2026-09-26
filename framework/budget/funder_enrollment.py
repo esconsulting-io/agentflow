@@ -10,6 +10,7 @@ from framework.budget.funder_cutover import cutover_funder
 from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
 from framework.budget.funder_rebuild import RebuildPending
 from framework.budget.funder_reconciliation import RECONCILIATION_ACTOR
+from framework.budget.funder_runtime import claim_funding_provider
 from framework.budget.policy_initialization import initialize_budget_policies_in_session
 from framework.database.connection import get_current_tenant
 from framework.extensions import load_configured_extensions, snapshot_budget_policy_defaults
@@ -60,13 +61,18 @@ async def reconcile_missing_funder(
     period_start: date | None = None,
 ) -> str:
     """Share tenant enrollment's evidence fences with a verified scoped context."""
-    require_tenant(get_current_tenant())
+    tenant = get_current_tenant()
+    require_tenant(tenant)
+    assert tenant is not None
     await retire_rejected_activation_deliveries(sessions, context=context)
     fence, inventory = await inspect_tenant_activation(
         sessions, environment=config.settings.ENVIRONMENT, context=context, period_start=period_start
     )
     if inventory["status"] != "not_enrolled":
         return "existing"
+    async with bounded_session(sessions) as session:
+        await claim_funding_provider(session, tenant=tenant, context=context, explicit=False)
+        await session.commit()
     try:
         await cutover_funder(
             sessions,

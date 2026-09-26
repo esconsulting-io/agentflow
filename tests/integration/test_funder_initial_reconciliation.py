@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
 import importlib
+from unittest.mock import Mock
 import uuid
 
 from alembic.migration import MigrationContext
@@ -324,3 +325,102 @@ async def test_initial_reconciliation_keeps_unresolved_accounting_blocked(monkey
             await reconcile_missing_tenant_budget(sessions, authority)
         async with sessions() as session:
             assert await session.scalar(sa.text("SELECT count(*) FROM funder_authorities")) == 0
+
+
+async def test_withdrawn_extension_funder_fails_closed_until_an_admin_reenrolls(monkeypatch):
+    """F6: an extension that stops registering its funder must not hand the tenant a fresh core pool.
+
+    Core used to resolve its built-in tenant context, and both the worker and
+    the next chat enrolled a new $100 ``default`` funder with $0 settled: the
+    extension's cap reset and spend split across funders. The first chat also
+    proves first use provisions the extension's registered policy template.
+    """
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from app.endpoints import budget
+    from framework.budget import funder_runtime
+    from framework.budget.context import BudgetContext, BudgetSubject
+    from framework.budget.funder_authority import AuthorityUnavailable
+    from framework.budget.funder_enrollment import reconcile_missing_tenant_budget
+    from framework.budget.policy import BudgetPolicyDocument
+    from framework.extensions.budget_context import (
+        register_budget_policy_template_default,
+        register_budget_primary_context_provider,
+        resolve_budget_primary_context,
+        restore_budget_contributions,
+        snapshot_budget_contributions,
+    )
+    from framework.llm import litellm_service as llm
+    from tests.fixtures.principals import authenticated_principal_fixture
+    from tests.integration.test_funder_first_use import dispatch
+
+    monkeypatch.setattr(config.settings, "ENVIRONMENT", f"test-{uuid.uuid4().hex}")
+    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
+    tenant = BudgetSubject(provider="qa-funder", subjectType="tenant", subjectId="es268-disposable")
+    extension = BudgetContext(
+        provider="qa-funder",
+        funderSubject=tenant,
+        attributionSubject=tenant,
+        policyTemplateId="qa-funder-tenant",
+        enabledGuardrailKinds=(),
+    )
+
+    async def extension_context(*, principal, tenant_name, scope_path):
+        return extension
+
+    contributions = snapshot_budget_contributions()
+    fences = []
+    try:
+        register_budget_primary_context_provider(extension_context)
+        register_budget_policy_template_default(
+            "qa-funder-tenant", BudgetPolicyDocument(monthly_cap_usd=Decimal("40"), user_budget_enabled=False)
+        )
+        async with cutover_stack(monkeypatch) as (sessions, _, _, _, authority):
+            try:
+                monkeypatch.setattr(funder_runtime, "_authority", authority)
+                assert await dispatch(extension) is not None
+                fences.append(await load_runtime_fence(sessions, context=extension, instant=datetime.now(timezone.utc)))
+                assert fences[0].cap_usd == Decimal("40")
+
+                restore_budget_contributions(contributions)
+                principal = authenticated_principal_fixture(
+                    user_id="qa-admin", tenant_name="es268-disposable", token_scopes=["agentflow:admin"]
+                )
+                core = await resolve_budget_primary_context(
+                    principal=principal, tenant_name="es268-disposable", scope_path=None
+                )
+                logger = Mock()
+                monkeypatch.setattr(funder_runtime, "get_logger", lambda: logger)
+                with pytest.raises(AuthorityUnavailable):
+                    await reconcile_missing_tenant_budget(sessions, authority)
+                with pytest.raises(llm.BudgetEnforcementUnavailable):
+                    await dispatch(core)
+                async with sessions() as session:
+                    assert (await session.scalars(sa.text("SELECT subject_key FROM funder_authorities"))).all() == [
+                        fences[0].subject_key
+                    ]
+                    assert await session.scalar(sa.text("SELECT count(*) FROM provider_attempt_evidence")) == 1
+                assert [call.kwargs["data"]["missing_provider"] for call in logger.error.call_args_list] == [
+                    "qa-funder",
+                    "qa-funder",
+                ]
+
+                app = FastAPI()
+                app.include_router(budget.router)
+                app.dependency_overrides[budget._resolve_scoped_budget_principal] = lambda: principal
+                async with AsyncClient(transport=ASGITransport(app=app), base_url="http://qa") as client:
+                    reenrolled = await client.post("/admin/budget/prepare")
+                assert reenrolled.status_code == 200, reenrolled.text
+                assert reenrolled.json()["primary_budget"]["subject"]["provider"] == "default"
+                assert await dispatch(core) is not None
+                fences.append(await load_runtime_fence(sessions, context=core, instant=datetime.now(timezone.utc)))
+                assert fences[1].subject_key == canonical_budget_subject_key(tenant_budget_context("es268-disposable"))
+            finally:
+                for fence in fences:
+                    keys = [key async for key in authority.redis.scan_iter(match=f"{fence.prefix}:*")]
+                    if keys:
+                        await authority.redis.delete(*keys)
+    finally:
+        restore_budget_contributions(contributions)

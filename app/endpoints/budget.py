@@ -477,10 +477,12 @@ async def prepare_budget(
 ) -> BudgetResponse:
     """Prepare only the selected funder for ordinary budget management.
 
-    This explicit mutation shares chat's first-use barriers. Existing accounting,
-    rebuilding authorities and lost Redis state still require recovery. Budget
-    GETs remain read-only; callers can safely retry this operation after a save
-    or when opening a scope in a new month, without sending a paid request.
+    This explicit mutation shares chat's first-use barriers. It is also the
+    administrator's re-enrollment after an extension stops funding the tenant.
+    Existing accounting, rebuilding authorities and lost Redis state still
+    require recovery. Budget GETs remain read-only; callers can safely retry
+    this operation after a save or when opening a scope in a new month, without
+    sending a paid request.
     """
     from framework.budget.funder_authority import AuthorityUnavailable
     from framework.budget.funder_first_use import ensure_runtime_fence
@@ -496,7 +498,11 @@ async def prepare_budget(
         authority = runtime_authority()
         await finish_context_policy_change(db.async_session_factory, authority, context)
         await ensure_runtime_fence(
-            db.async_session_factory, authority, context=context, instant=datetime.now(timezone.utc)
+            db.async_session_factory,
+            authority,
+            context=context,
+            instant=datetime.now(timezone.utc),
+            explicit_enrollment=True,
         )
     except AuthorityUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "30"}) from exc

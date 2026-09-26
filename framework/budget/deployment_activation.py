@@ -17,6 +17,7 @@ from framework.budget.funder_authority import AuthorityUnavailable, FunderFence,
 from framework.budget.funder_cutover import cutover_funder, legacy_snapshot_in_session
 from framework.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row, require_tenant
 from framework.budget.funder_rebuild import rebuild_funder, require_recovery_role
+from framework.budget.funder_runtime import claim_funding_provider
 from framework.budget.identity import BudgetPeriod, TenantShardIdentity, canonical_budget_subject_key
 from framework.budget.policy import require_single_funder_policy
 from framework.budget.policy_store import get_active_budget_policy_in_session
@@ -266,6 +267,9 @@ async def activate_tenant_budget(
     require_tenant(tenant)
     assert tenant is not None
     context = context if context is not None else tenant_budget_context(tenant)
+    async with bounded_session(sessions) as session:
+        await claim_funding_provider(session, tenant=tenant, context=context, explicit=True)
+        await session.commit()
     await retire_rejected_activation_deliveries(sessions, context=context)
     fence, inventory = await inspect_tenant_activation(sessions, environment=environment, context=context)
     if inventory["status"] == "not_enrolled":
