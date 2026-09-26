@@ -4,9 +4,15 @@ from config import settings as config
 from framework.budget.deployment_activation import inspect_tenant_activation, retire_rejected_activation_deliveries
 from framework.budget.funder_authority import FunderRedisAuthority
 from framework.budget.funder_cutover import cutover_funder
-from framework.budget.funder_delivery import SessionFactory, require_tenant
+from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
 from framework.budget.funder_rebuild import RebuildPending
 from framework.budget.funder_reconciliation import RECONCILIATION_ACTOR
+from framework.budget.policy_store import (
+    BudgetPolicyNotProvisionedError,
+    ensure_budget_policy_in_session,
+    get_active_budget_policy_in_session,
+    registered_budget_policy_default,
+)
 from framework.database.connection import get_current_tenant
 from framework.extensions.budget_context import resolve_budget_primary_context
 from framework.plugins.contracts import AuthPrincipal
@@ -35,6 +41,18 @@ async def reconcile_missing_tenant_budget(sessions: SessionFactory, authority: F
         tenant_name=tenant,
         scope_path=None,
     )
+    async with bounded_session(sessions) as session:
+        try:
+            await get_active_budget_policy_in_session(session, policy_id=context.policy_template_id)
+        except BudgetPolicyNotProvisionedError:
+            # Provision the composition's registered initial policy, as the admin
+            # endpoints do; otherwise an extension-funded tenant can never enroll.
+            await ensure_budget_policy_in_session(
+                session,
+                policy_id=context.policy_template_id,
+                default_document=registered_budget_policy_default(context.policy_template_id),
+            )
+            await session.commit()
     await retire_rejected_activation_deliveries(sessions, context=context)
     fence, inventory = await inspect_tenant_activation(
         sessions, environment=config.settings.ENVIRONMENT, context=context
