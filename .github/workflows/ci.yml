@@ -9,7 +9,8 @@ on:
       - "docs/**"
       - ".cursor/**"
   pull_request:
-    branches: [ main, dev ]
+    # Stacked eval PRs target their parent branch; run CI there too.
+    branches: [ main, dev, "codex/evals-**", "feature/evals-**" ]
     paths-ignore:
       - "*.md"
       - "**/*.md"
