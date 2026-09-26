@@ -1696,17 +1696,11 @@ class ProviderChargePlan:
     effective_at: datetime
     request_dimensions: Mapping[str, str]
     rate_card: ProviderRateCard | None = None
-    # The prompt-cache TTL this request's cache_control markers actually asked
+    # The single prompt-cache TTL this request's cache_control markers asked
     # for, resolved once at the dispatch boundary. Settlement prices an
-    # aggregate cache-write with no provider TTL split at this TTL, so the
-    # charge matches the marker instead of failing after the spend.
-    #
-    # The default is the pricier 1h because it is only ever read on a path that
-    # emitted no marker of its own (embedding, rerank, tts, provider batch). If
-    # such a path somehow reports cache-write tokens, AgentFlow has no request
-    # of its own to price them against, so the conservative bound is the only
-    # honest answer. Chat dispatch always passes its resolved TTL explicitly.
-    requested_cache_write_ttl: str = "1h"
+    # aggregate cache-write with no provider TTL split at this TTL. ``None``
+    # (mixed markers, or a path that emits none) leaves such a charge unknown.
+    requested_cache_write_ttl: str | None = None
     pricing_authority: Literal["provider_rate_card", "extension_model_spec"] = "provider_rate_card"
     extension_pricing_digest: str | None = None
     requires_price_snapshot: bool = False
@@ -1856,7 +1850,7 @@ async def capture_provider_charge_plan(
     credentials: Any,
     effective_at: datetime,
     request_dimensions: Mapping[str, str] | None = None,
-    requested_cache_write_ttl: str = "1h",
+    requested_cache_write_ttl: str | None = None,
     tenant_id: str | None = None,
 ) -> ProviderChargePlan:
     """Capture the immutable rate schedule in effect before provider dispatch."""
@@ -3333,14 +3327,14 @@ def _captured_rate_card_dimensions(
     return dimensions
 
 
-def _card_input_unit_price(
+def _card_input_rate(
     *,
     rate_card: ProviderRateCard,
     model: str,
     operation: str,
     request_dimensions: Mapping[str, str],
-) -> Decimal:
-    """Read the captured card's published input rate for these dimensions."""
+) -> BillableLineItem:
+    """Read the captured card's published input rate (price and unit size) for these dimensions."""
     probe = price_provider_rate_card(
         rate_card=rate_card,
         model=model,
@@ -3348,7 +3342,7 @@ def _card_input_unit_price(
         request_dimensions=request_dimensions,
         meter_quantities={"input_tokens": Decimal(1)},
     )
-    return probe.lines[0].unit_price
+    return probe.lines[0]
 
 
 def _ceiling_cache_charge(
@@ -3370,14 +3364,15 @@ def _ceiling_cache_charge(
     ceiling over the card's own input rate and mark the line ``estimated_ceiling``
     so no reader mistakes the bound for a published price.
     """
-    input_rate = _card_input_unit_price(
+    input_line = _card_input_rate(
         rate_card=rate_card,
         model=model,
         operation=operation,
         request_dimensions=input_dimensions,
     )
+    input_rate = input_line.unit_price
     unit_price = conservative_cache_rate(bucket, input_rate=input_rate)
-    unit_size = Decimal(1000)
+    unit_size = input_line.unit_size
     amount = Decimal(quantity) * unit_price / unit_size
     logger.warning(
         f"Captured rate card {rate_card.rate_card_id!r} publishes no {meter} rate for {model!r}; "
@@ -7944,7 +7939,7 @@ class LiteLLMService:
                 credentials=credential_params,
                 effective_at=datetime.now(timezone.utc),
                 request_dimensions=provider_request_rate_dimensions,
-                requested_cache_write_ttl=cache_ttls.most_expensive,
+                requested_cache_write_ttl=cache_ttls.unsplit_write_ttl,
                 tenant_id=tenant_id,
             )
             if self.enable_cost_tracking
@@ -10106,7 +10101,7 @@ class LiteLLMService:
                 credentials=credential_params,
                 effective_at=datetime.now(timezone.utc),
                 request_dimensions=provider_request_rate_dimensions,
-                requested_cache_write_ttl=cache_ttls.most_expensive,
+                requested_cache_write_ttl=cache_ttls.unsplit_write_ttl,
                 tenant_id=tenant_id,
             )
             if self.enable_cost_tracking

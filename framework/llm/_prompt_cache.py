@@ -237,14 +237,14 @@ class AnthropicCacheTtls:
     history: str
 
     @property
-    def most_expensive(self) -> str:
-        """The priciest TTL this request could have written at.
+    def unsplit_write_ttl(self) -> str | None:
+        """The TTL an unsplit cache-write aggregate was written at, if knowable.
 
-        A 1h write costs 2x input against a 5m write's 1.25x, so when the
-        provider reports cache-write tokens without a TTL breakdown this is the
-        attribution that cannot under-bill.
+        With one TTL for both classes the aggregate is unambiguous. With two,
+        only the provider's per-TTL split can say what was written, so there is
+        no TTL to price an unsplit aggregate at.
         """
-        return "1h" if "1h" in (self.static, self.history) else "5m"
+        return self.static if self.static == self.history else None
 
 
 def resolve_anthropic_cache_ttls(model_name: str | None) -> AnthropicCacheTtls:
@@ -295,20 +295,23 @@ def _cache_write_quantities_for_pricing(
     cache_write_5m_tokens: int,
     cache_write_1h_tokens: int,
     ttl_breakdown_present: bool,
-    requested_ttl: str,
+    requested_ttl: str | None,
 ) -> dict[str | None, int]:
     """Return exact cache-write quantities keyed by provider billing TTL.
 
-    When Anthropic reports cache-write tokens with no 5m/1h split, the TTL is
-    not actually ambiguous: AgentFlow chose the marker, so ``requested_ttl`` is
-    what those tokens were written at. Raising here instead would fail the call
-    after the provider was already paid, turning a known price into a lost one.
-    A request that marked both classes passes the pricier TTL, which can only
-    overstate the charge.
+    When Anthropic reports cache-write tokens with no 5m/1h split and the
+    request marked a single TTL, AgentFlow chose that marker, so
+    ``requested_ttl`` is what those tokens were written at. A request that
+    marked both TTLs (``requested_ttl=None``) has no exact price without the
+    split: raising keeps the charge unknown instead of recording a guess.
     """
     provider = get_model_provider(model_name, default=None)
     if provider in {"anthropic", "bedrock"}:
         if cache_write_tokens > 0 and not ttl_breakdown_present:
+            if requested_ttl is None:
+                raise ValueError(
+                    f"{provider} reported cache writes without a per-TTL split for a request with no single cache TTL"
+                )
             if requested_ttl not in _VALID_ANTHROPIC_CACHE_TTLS:
                 raise ValueError(f"requested_ttl={requested_ttl!r} is not a supported Anthropic prompt-cache TTL")
             return {requested_ttl: cache_write_tokens}
