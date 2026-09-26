@@ -74,7 +74,7 @@ def build_execution_part_id(conversation_id: str, call_id: str) -> str:
     ``call_id`` is the provider's tool-call id for tools and sub-agents, and providers only keep those unique within
     a conversation (scripted providers and several open-weight models repeat them across conversations). The row id
     is therefore derived from both, while ``call_id`` keeps the provider value for parent/root linkage and display.
-    Migration ``0245_conversation_scoped_execution_part_ids`` computes the same digest in SQL.
+    Migration ``0247_conversation_scoped_execution_part_ids`` computes the same digest in SQL.
     """
     if not conversation_id:
         raise ValueError("conversation_id is required")

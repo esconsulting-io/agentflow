@@ -7,8 +7,8 @@ cancellations, and approvals find their row through that id, so a request row th
 this deploys is re-keyed the same way. Settled rows keep their ids: nothing addresses them by call id again, and their
 response rows stay ``<request id>__response``.
 
-Revision ID: 0245_conversation_scoped_execution_part_ids
-Revises: 0244_maintenance_claim_scope_partition
+Revision ID: 0247_conversation_scoped_execution_part_ids
+Revises: 0246_funder_hold_expiry
 Create Date: 2026-09-26
 """
 
@@ -16,8 +16,8 @@ from __future__ import annotations
 
 from alembic import op
 
-revision = "0245_conversation_scoped_execution_part_ids"
-down_revision = "0244_maintenance_claim_scope_partition"
+revision = "0247_conversation_scoped_execution_part_ids"
+down_revision = "0246_funder_hold_expiry"
 branch_labels = None
 depends_on = None
 
