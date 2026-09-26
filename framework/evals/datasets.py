@@ -33,7 +33,7 @@ class EvalDataset(BaseModel):
 
 
 def load_standalone_questions(path: Path) -> tuple[list[tuple[str, str]], int]:
-    """Load only independent prompt/answer pairs, skipping unanswered and multi-turn scenarios."""
+    """Load independent prompt/answer pairs and count the unanswered or multi-turn scenarios left out."""
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
@@ -44,19 +44,16 @@ def load_standalone_questions(path: Path) -> tuple[list[tuple[str, str]], int]:
         raise ValueError(f"Dataset file must contain a JSON array: {path}")
 
     questions: list[tuple[str, str]] = []
-    skipped = 0
+    excluded_scenarios = 0
     for item in raw:
         scenario = EvalDataset.model_validate(item)
-        if len(scenario.turns) != 1:
-            skipped += sum(bool(turn.reference_response) for turn in scenario.turns)
+        if len(scenario.turns) != 1 or not scenario.turns[0].reference_response:
+            excluded_scenarios += 1
             continue
         turn = scenario.turns[0]
-        if not turn.reference_response:
-            skipped += 1
-            continue
         if not turn.user_message or turn.user_message != turn.user_message.strip():
             raise ValueError(f"Dataset contains an invalid user_message: {path}")
         if turn.reference_response != turn.reference_response.strip():
             raise ValueError(f"Dataset contains an invalid reference_response: {path}")
         questions.append((turn.user_message, turn.reference_response))
-    return questions, skipped
+    return questions, excluded_scenarios

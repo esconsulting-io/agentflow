@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -12,6 +14,9 @@ from app.endpoints.evals import list_evaluation_question_sets
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.evals.question_sets import find_packaged_question_set
+from framework.extensions import AgentFlowExtension, EvaluationQuestionSetContribution
+from framework.extensions.eval_environments import eval_environment_registry
+from framework.extensions.registry import LoadedExtension, extension_registry
 from framework.llm.model_registry import ReasoningConfig
 from framework.services.evaluation_run_service import (
     EvaluationCandidateConfig,
@@ -29,7 +34,64 @@ pytestmark = [
 ]
 
 
-async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(processing_tenant: str) -> None:
+def _extension_with_question_set(content_root: Path) -> AgentFlowExtension:
+    scenario_file = content_root / "eval_question_sets" / "checks.json"
+    scenario_file.parent.mkdir(parents=True)
+    scenario_file.write_text(
+        json.dumps(
+            [
+                {
+                    "id": "standalone-1",
+                    "source_conversation_id": "source",
+                    "turns": [{"user_message": "Which region?", "reference_response": "EMEA."}],
+                },
+                {
+                    "id": "follow-up",
+                    "source_conversation_id": "source",
+                    "turns": [
+                        {"user_message": "Remember 17.", "reference_response": "I will remember 17."},
+                        {"user_message": "What number?", "reference_response": "17."},
+                    ],
+                },
+                {
+                    "id": "standalone-2",
+                    "source_conversation_id": "source",
+                    "turns": [{"user_message": "Which quarter?", "reference_response": "Q3."}],
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+    return AgentFlowExtension(
+        id="customer-evals",
+        version="1.0.0",
+        content_root=content_root.resolve(),
+        evaluation_question_sets=(
+            EvaluationQuestionSetContribution(
+                id="checks",
+                name="Customer checks",
+                scenario_file=scenario_file.resolve(),
+                eval_environment="core",
+            ),
+        ),
+    )
+
+
+async def _listed_question_sets(tenant: str, user_id: str) -> list[tuple[str, str, int]]:
+    async with tenant_context(tenant):
+        response = await list_evaluation_question_sets(
+            limit=50,
+            offset=0,
+            current_user=authenticated_principal_fixture(user_id=user_id, tenant_name=tenant),
+        )
+    return [(item.id, item.source, item.excluded_scenario_count) for item in response.question_sets]
+
+
+async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(
+    processing_tenant: str,
+    tmp_path: Path,
+) -> None:
+    """Catches packaged sets leaking tenant rows, reordered run questions, and edits rewriting run history."""
     database = await get_database()
     owner_user_id = canonical_test_user_id(f"eval-question-set-{uuid4().hex}")
     other_user_id = canonical_test_user_id(f"eval-question-set-other-{uuid4().hex}")
@@ -40,9 +102,20 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(pr
     question_set_ids: list[str] = []
     run_id: str | None = None
     job_id: str | None = None
+    core_packaged_id = "packaged:agentflow:demo:demo_smoke"
+    extension_packaged_id = "packaged:extension:customer-evals:checks"
+    extension_snapshot = extension_registry.snapshot()
+    environment_snapshot = eval_environment_registry.snapshot()
 
     try:
-        packaged = find_packaged_question_set("packaged:agentflow:demo:demo_smoke")
+        assert await _listed_question_sets(processing_tenant, owner_user_id) == [(core_packaged_id, "packaged", 1)]
+        extension_registry.register(
+            LoadedExtension(
+                module_name="customer_evals",
+                descriptor=_extension_with_question_set(tmp_path / "content"),
+            )
+        )
+        packaged = find_packaged_question_set(extension_packaged_id)
         assert packaged is not None
         questions = [
             EvaluationQuestionInput(
@@ -92,13 +165,12 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(pr
             is None
         )
 
-        owner_sets, total = await EvaluationRunService.list_question_sets(
-            owner_user_id=owner_user_id,
-            limit=50,
-            offset=0,
-        )
-        assert total == 2
-        assert {item.id for item in owner_sets} == {question_set_id, second_question_set_id}
+        assert await _listed_question_sets(processing_tenant, owner_user_id) == [
+            (core_packaged_id, "packaged", 1),
+            (extension_packaged_id, "packaged", 1),
+            (second_question_set_id, "user", 0),
+            (question_set_id, "user", 0),
+        ]
 
         other_tenant = f"eval-isolation-{uuid4().hex[:12]}"
         provisioner = TenantProvisioner()
@@ -106,20 +178,10 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(pr
             raise RuntimeError(f"Disposable evaluation tenant already exists: {other_tenant}")
         try:
             await provisioner.run_migrations(other_tenant)
-            other_tenant_principal = authenticated_principal_fixture(
-                user_id=owner_user_id,
-                tenant_name=other_tenant,
-            )
-            async with tenant_context(other_tenant):
-                other_tenant_sets = await list_evaluation_question_sets(
-                    limit=50,
-                    offset=0,
-                    current_user=other_tenant_principal,
-                )
-
-            other_tenant_set_ids = {item.id for item in other_tenant_sets.question_sets}
-            assert question_set_id not in other_tenant_set_ids
-            assert packaged.id in other_tenant_set_ids
+            assert await _listed_question_sets(other_tenant, owner_user_id) == [
+                (core_packaged_id, "packaged", 1),
+                (extension_packaged_id, "packaged", 1),
+            ]
         finally:
             other_tenant_database = _tenant_database_registry.detach_for_testing(other_tenant)
             if other_tenant_database is not None:
@@ -134,7 +196,7 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(pr
 
         run_id = await EvaluationRunService.create_run(
             owner_user_id=owner_user_id,
-            question_set_ids=[question_set_id, second_question_set_id, packaged.id],
+            question_set_ids=[second_question_set_id, packaged.id, question_set_id],
             agent_id="agent-a",
             candidates=[
                 EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig()),
@@ -174,21 +236,12 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(pr
 
         run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
         assert run is not None
-        assert run.question_set_ids == [question_set_id, second_question_set_id, packaged.id]
-        assert [item.question for item in run.questions] == [
-            *(item.question for item in questions),
-            "Safe?",
-            *(question for question, _ in packaged.questions),
-        ]
-        assert [item.eval_environment for item in run.questions] == [
-            *(["demo"] * len(questions)),
-            "core",
-            *([packaged.eval_environment] * len(packaged.questions)),
-        ]
-        assert [item.expected_answer for item in run.questions] == [
-            *(item.expected_answer for item in questions),
-            "Yes.",
-            *(answer for _, answer in packaged.questions),
+        assert run.question_set_ids == [second_question_set_id, packaged.id, question_set_id]
+        assert [(item.question, item.expected_answer, item.eval_environment) for item in run.questions] == [
+            ("Safe?", "Yes.", "core"),
+            ("Which region?", "EMEA.", "core"),
+            ("Which quarter?", "Q3.", "core"),
+            *((item.question, item.expected_answer, "demo") for item in questions),
         ]
         assert [[attempt.model_id for attempt in question.candidate_attempts] for question in run.questions] == [
             ["openai/gpt-5.4-mini", "openai/gpt-5.4"]
@@ -217,7 +270,7 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(pr
         )
         remaining_run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
         assert remaining_run is not None
-        assert remaining_run.question_set_ids == [question_set_id, second_question_set_id, packaged.id]
+        assert remaining_run.question_set_ids == [second_question_set_id, packaged.id, question_set_id]
         with pytest.raises(EvaluationQuestionSetNotFoundError):
             await EvaluationRunService.create_run(
                 owner_user_id=owner_user_id,
@@ -230,6 +283,8 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(pr
                 idempotency_key=f"missing-question-set-{uuid4().hex}",
             )
     finally:
+        extension_registry.restore(extension_snapshot)
+        eval_environment_registry.restore(environment_snapshot)
         async with database.async_session_factory() as session, session.begin():
             if job_id is not None:
                 await session.execute(text("DELETE FROM batch_jobs WHERE id = :job_id"), {"job_id": job_id})

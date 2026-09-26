@@ -74,7 +74,7 @@ def test_load_question_set_does_not_flatten_a_multi_turn_scenario(tmp_path) -> N
 
     assert question_set is not None
     assert [(item.question, item.expected_answer) for item in question_set.questions] == [("What is 2 + 2?", "4")]
-    assert skipped == 2
+    assert skipped == 1
 
 
 def test_load_demo_dataset_binds_its_registered_eval_environment() -> None:

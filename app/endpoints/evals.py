@@ -527,6 +527,9 @@ class EvaluationQuestionSetResponse(BaseModel):
     created_at: datetime | None
     updated_at: datetime | None
     questions: list[EvaluationQuestionCreateRequest]
+    excluded_scenario_count: int = Field(
+        description="Source scenarios left out because they are multi-turn or have no expected answer.",
+    )
 
 
 class EvaluationQuestionSetListResponse(BaseModel):
@@ -583,6 +586,7 @@ def _evaluation_question_set_response(
                 EvaluationQuestionCreateRequest(question=question, expected_answer=answer)
                 for question, answer in question_set.questions
             ],
+            excluded_scenario_count=question_set.excluded_scenario_count,
         )
     return EvaluationQuestionSetResponse(
         id=question_set.id,
@@ -595,6 +599,7 @@ def _evaluation_question_set_response(
             EvaluationQuestionCreateRequest(question=item.question, expected_answer=item.expected_answer)
             for item in question_set.questions
         ],
+        excluded_scenario_count=0,
     )
 
 
