@@ -29,7 +29,6 @@ from framework.extensions.eval_environments import (
     eval_environment_registry,
 )
 
-_ENVIRONMENT_ROOT = Path(__file__).resolve().parents[2] / "eval_environments"
 _SUPPORTED_FORMAT_VERSIONS = frozenset({1, 2})
 _REQUIRED_ENVIRONMENT_KEYS = frozenset({"format_version", "eval_environment", "initial_state", "interactions"})
 _environment_cache: dict[str, EvalEnvironment] = {}
@@ -162,16 +161,12 @@ def _load_environment(eval_environment: str) -> EvalEnvironment:
     if cached is not None:
         return cached
     register_builtin_eval_environments()
-    try:
-        contribution = eval_environment_registry.get(eval_environment)
-        environment_root = (
-            contribution.environment_root if contribution is not None else _ENVIRONMENT_ROOT / eval_environment
-        )
-        path = environment_root / "ENVIRONMENT.json"
-        source = path.read_bytes()
-        raw = json.loads(source)
-    except FileNotFoundError as exc:
-        raise ValueError(f"Unknown eval environment {eval_environment!r}") from exc
+    contribution = eval_environment_registry.get(eval_environment)
+    if contribution is None:
+        raise ValueError(f"Unknown eval environment {eval_environment!r}")
+    path = contribution.environment_root / "ENVIRONMENT.json"
+    source = path.read_bytes()
+    raw = json.loads(source)
     _validate_environment_shape(raw, path=path)
     format_version = raw["format_version"]
     if type(format_version) is not int or format_version not in _SUPPORTED_FORMAT_VERSIONS:

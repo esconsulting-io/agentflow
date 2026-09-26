@@ -317,6 +317,7 @@ class EvaluationQuestionResponse(BaseModel):
     position: int
     question: str
     expected_answer: str | None
+    eval_environment: str | None
     candidate_attempts: list[EvaluationCandidateAttemptResponse]
 
 
@@ -417,6 +418,7 @@ def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
                 position=question.position,
                 question=question.question,
                 expected_answer=question.expected_answer,
+                eval_environment=question.eval_environment,
                 candidate_attempts=[
                     EvaluationCandidateAttemptResponse(
                         id=attempt.id,
@@ -533,6 +535,9 @@ class EvaluationQuestionSetResponse(BaseModel):
     name: str
     source: Literal["packaged", "user"]
     eval_environment: str | None
+    mocked_tools: list[str] = Field(
+        description="Exact tool names answered by eval_environment data. Every other tool executes live."
+    )
     created_at: datetime | None
     updated_at: datetime | None
     questions: list[EvaluationQuestionCreateRequest]
@@ -583,12 +588,18 @@ class EvaluationQuestionSetRequest(BaseModel):
 def _evaluation_question_set_response(
     question_set: EvaluationQuestionSet | PackagedEvaluationQuestionSet,
 ) -> EvaluationQuestionSetResponse:
+    mocked_tools = (
+        eval_environment_mocked_tools(question_set.eval_environment)
+        if question_set.eval_environment is not None
+        else []
+    )
     if isinstance(question_set, PackagedEvaluationQuestionSet):
         return EvaluationQuestionSetResponse(
             id=question_set.id,
             name=question_set.name,
             source="packaged",
             eval_environment=question_set.eval_environment,
+            mocked_tools=mocked_tools,
             created_at=None,
             updated_at=None,
             questions=[
@@ -602,6 +613,7 @@ def _evaluation_question_set_response(
         name=question_set.name,
         source="user",
         eval_environment=question_set.eval_environment,
+        mocked_tools=mocked_tools,
         created_at=question_set.created_at,
         updated_at=question_set.updated_at,
         questions=[
