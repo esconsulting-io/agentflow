@@ -60,6 +60,7 @@ import uuid
 import warnings
 from weakref import WeakKeyDictionary
 
+import httpx
 import litellm
 from litellm.litellm_core_utils.prompt_templates.factory import THOUGHT_SIGNATURE_SEPARATOR
 from litellm.llms.anthropic.chat.transformation import AnthropicConfig
@@ -2551,7 +2552,11 @@ class BudgetLimitReached(RuntimeError):
         super().__init__("An applicable monthly LLM budget has been reached")
 
 
-_PROVEN_NO_SPEND_PROVIDER_REJECTIONS = frozenset({"AuthenticationError"})
+# Provider HTTP statuses that reject a request before any generation runs:
+# invalid request, auth, OpenRouter's insufficient credits, permission/moderation,
+# unknown model, request too large, validation, and rate limiting. 408 and 5xx
+# can follow billed work, so they never prove zero spend.
+_NO_SPEND_PROVIDER_STATUSES = frozenset({400, 401, 402, 403, 404, 413, 422, 429})
 
 
 def attach_provider_request_correlation(kwargs: dict[str, Any], model: str) -> str | None:
@@ -2569,13 +2574,24 @@ def attach_provider_request_correlation(kwargs: dict[str, Any], model: str) -> s
     return request_id
 
 
-def provider_rejection_proves_no_spend(error_type: str | None) -> bool:
-    """Return whether a provider response proves generation never started."""
+def provider_rejection_proves_no_spend(error: BaseException) -> bool:
+    """Return whether the provider's response status proves generation never started.
 
-    return error_type in _PROVEN_NO_SPEND_PROVIDER_REJECTIONS
-
-
-_provider_rejection_proves_no_spend = provider_rejection_proves_no_spend
+    Only the status of the HTTP response itself counts, which the transport
+    raises as ``httpx.HTTPStatusError`` somewhere in the exception chain. An
+    error event inside an accepted (200) stream carries the same numeric code
+    but arrives after the provider took the request, and LiteLLM re-labels
+    classes (an OpenAI 500 surfaces as ``BadRequestError``), so neither the
+    exception class nor its ``status_code`` is evidence.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, httpx.HTTPStatusError):
+            return current.response.status_code in _NO_SPEND_PROVIDER_STATUSES
+        current = current.__cause__ or current.__context__
+    return False
 
 
 async def _record_failed_provider_attempt(
@@ -2590,6 +2606,7 @@ async def _record_failed_provider_attempt(
     stream: bool,
     reasoning_effort: str | None,
     provider_started: bool,
+    no_spend_proven: bool,
     provider_request_id: str | None,
     budget_reservations: _BudgetReservationBundle | None,
     provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
@@ -2608,7 +2625,7 @@ async def _record_failed_provider_attempt(
         "stream": stream,
         "reasoning_effort": reasoning_effort if isinstance(reasoning_effort, str) else None,
     }
-    if provider_started and not provider_rejection_proves_no_spend(error_type):
+    if provider_started and not no_spend_proven:
         # The provider may have completed billable work after the connection
         # failed. Keep the durable dispatch evidence and delegated admission
         # hold until its stale-attempt lifecycle runs; booking a local estimate
@@ -4244,11 +4261,6 @@ async def record_llm_usage_event(
                         operation=usage_event.metadata.get("operation"),
                         raise_on_exhaustion=False,
                     )
-            elif _provider_rejection_proves_no_spend(error_type):
-                await provider_budget_attempt.manager.record_provider_rejected_no_spend(
-                    provider_budget_attempt.admitted,
-                    usage_event=usage_event,
-                )
             else:
                 await provider_budget_attempt.manager.record_uncertain_outcome(
                     provider_budget_attempt.admitted,
@@ -4592,7 +4604,8 @@ async def _enqueue_llm_usage_event_payload(
     provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
 ) -> bool:
     try:
-        from framework.database.connection import get_current_tenant, get_database, tenant_context
+        from framework.budget.funder_runtime import deliver_committed_outcome
+        from framework.database.connection import get_async_session, get_current_tenant, get_database, tenant_context
 
         if get_current_tenant() not in (None, tenant_id):
             raise ValueError("Usage tenant differs from the active tenant context")
@@ -4614,6 +4627,13 @@ async def _enqueue_llm_usage_event_payload(
                     outbox_id = await enqueue_outbox_in_session(session, HANDLER_RECORD_LLM_USAGE, payload)
                     await session.commit()
                 schedule_outbox_apply(outbox_id, HANDLER_RECORD_LLM_USAGE, payload)
+                # Swap the hold for the settled charge (or release it) now,
+                # not on the next minute-long delivery poll.
+                await deliver_committed_outcome(
+                    get_async_session,
+                    tenant_id=tenant_id,
+                    attempt_id=uuid.UUID(provider_dispatch_attempt.attempt_id),
+                )
         if budget_reservations is not None and budget_reservations.has_reservations:
             budget_reservations.accounting_failed = False
             budget_reservations.release_delegated = True
@@ -5263,6 +5283,7 @@ async def record_provider_attempt_failure(
     budget_reservations: _BudgetReservationBundle | None = None,
     provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
     provider_started: bool = True,
+    no_spend_proven: bool,
     provider_request_id: str | None = None,
     duration_ms: int,
     error_type: str,
@@ -5304,6 +5325,7 @@ async def record_provider_attempt_failure(
         stream=False,
         reasoning_effort=None,
         provider_started=provider_started,
+        no_spend_proven=no_spend_proven,
         provider_request_id=provider_request_id,
         budget_reservations=budget_reservations,
         provider_dispatch_attempt=provider_dispatch_attempt,
@@ -5311,6 +5333,66 @@ async def record_provider_attempt_failure(
         requested_model_name=requested_model_name,
         resolved_model_name=resolved_model_name,
         served_model_name=served_model_name,
+    )
+
+
+async def settle_unknown_attempt_from_receipt(
+    attempt: ProviderDispatchAttempt,
+    *,
+    dispatch_evidence: dict[str, Any],
+    receipt: ProviderCostReceipt,
+    observed_model_name: str,
+    input_tokens: int,
+    output_tokens: int,
+    cached_tokens: int,
+    reasoning_tokens: int,
+    unknown_reason: str,
+) -> bool:
+    """Settle a dispatched call whose charge was unknown from the provider's own later receipt.
+
+    The call itself still failed from AgentFlow's side, so the usage row keeps
+    ``success=False`` and the original unknown reason; only the charge is now exact.
+    """
+    model = dispatch_evidence["model_name"]
+    breakdown, _ = _cost_breakdown_for_exact_model(
+        model_name=observed_model_name,
+        requested_model_name=model,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cached_tokens=cached_tokens,
+        cache_write_tokens=0,
+        service_tier=None,
+        receipt=receipt,
+    )
+    assert breakdown is not None  # a receipt-priced model always returns its breakdown
+    return await record_llm_usage_event(
+        tenant_id=attempt.tenant_id,
+        context=None,
+        model=model,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cached_tokens=cached_tokens,
+        cache_write_tokens=0,
+        reasoning_tokens=reasoning_tokens,
+        input_cost_usd=breakdown["input_cost_usd"],
+        output_cost_usd=breakdown["output_cost_usd"],
+        cached_cost_usd=breakdown["cached_cost_usd"],
+        cache_write_cost_usd=breakdown["cache_write_cost_usd"],
+        total_cost_usd=breakdown["total_cost_usd"],
+        pricing_version=breakdown["pricing_version"],
+        pricing_basis=breakdown["pricing_basis"],
+        usage_event_key=attempt.usage_event_key,
+        success=False,
+        error_type=unknown_reason,
+        metadata={"operation": dispatch_evidence["operation"], "charge_resolved_by": receipt.source},
+        provider_dispatch_attempt=attempt,
+        execution_charge=breakdown["execution_charge"],
+        installation_id=dispatch_evidence["installation_id"],
+        billing_scope_id=dispatch_evidence["billing_scope_id"],
+        credential_version_id=dispatch_evidence["credential_version_id"],
+        billing_provider=dispatch_evidence["provider"],
+        requested_model_name=dispatch_evidence["requested_model_name"],
+        resolved_model_name=dispatch_evidence["resolved_model_name"],
     )
 
 
@@ -6936,6 +7018,8 @@ class LiteLLMService:
             generation_id = _openrouter_generation_id(chunk)
             if generation_id is not None:
                 response_metadata["_provider_generation_id"] = generation_id
+                if provider_dispatch_attempt is not None:
+                    provider_dispatch_attempt.observe_provider_generation(generation_id)
             request_id = openrouter_request_id(chunk)
             if request_id is not None:
                 response_metadata["_provider_request_id"] = request_id
@@ -8209,6 +8293,7 @@ class LiteLLMService:
                                             stream=True,
                                             reasoning_effort=attempt_params.get("reasoning_effort"),
                                             provider_started=provider_started,
+                                            no_spend_proven=provider_rejection_proves_no_spend(exc),
                                             provider_request_id=provider_request_id,
                                             budget_reservations=attempt_budget_reservations,
                                             provider_dispatch_attempt=provider_dispatch_attempt,
@@ -8272,6 +8357,7 @@ class LiteLLMService:
                                             stream=True,
                                             reasoning_effort=attempt_params.get("reasoning_effort"),
                                             provider_started=True,
+                                            no_spend_proven=False,
                                             provider_request_id=provider_request_id,
                                             budget_reservations=attempt_budget_reservations,
                                             provider_dispatch_attempt=provider_dispatch_attempt,
@@ -8406,6 +8492,9 @@ class LiteLLMService:
                                 **chat_client_kwargs,
                             )
 
+                    generation_id = _openrouter_generation_id(result)
+                    if provider_dispatch_attempt is not None and generation_id is not None:
+                        provider_dispatch_attempt.observe_provider_generation(generation_id)
                     result = _fold_encoded_thought_signatures(result)
 
                     _nonstream_content = None
@@ -8748,6 +8837,7 @@ class LiteLLMService:
                                 stream=False,
                                 reasoning_effort=litellm_params.get("reasoning_effort"),
                                 provider_started=provider_started,
+                                no_spend_proven=provider_rejection_proves_no_spend(e),
                                 provider_request_id=provider_request_id,
                                 budget_reservations=budget_reservations,
                                 provider_dispatch_attempt=provider_dispatch_attempt,
@@ -10602,6 +10692,7 @@ class LiteLLMService:
                                 stream=False,
                                 reasoning_effort=sent_reasoning_effort,
                                 provider_started=provider_started,
+                                no_spend_proven=provider_rejection_proves_no_spend(e),
                                 provider_request_id=provider_request_id,
                                 budget_reservations=budget_reservations,
                                 provider_dispatch_attempt=provider_dispatch_attempt,
@@ -10760,6 +10851,7 @@ class LiteLLMService:
                                         stream=True,
                                         reasoning_effort=sent_reasoning_effort,
                                         provider_started=provider_started,
+                                        no_spend_proven=provider_rejection_proves_no_spend(exc),
                                         provider_request_id=provider_request_id,
                                         budget_reservations=attempt_budget_reservations,
                                         provider_dispatch_attempt=provider_dispatch_attempt,
@@ -10837,6 +10929,7 @@ class LiteLLMService:
                                         stream=True,
                                         reasoning_effort=sent_reasoning_effort,
                                         provider_started=True,
+                                        no_spend_proven=False,
                                         provider_request_id=provider_request_id,
                                         budget_reservations=attempt_budget_reservations,
                                         provider_dispatch_attempt=provider_dispatch_attempt,
@@ -10928,6 +11021,7 @@ class LiteLLMService:
                         stream=True,
                         reasoning_effort=sent_reasoning_effort,
                         provider_started=provider_dispatch_attempt_for_failure is not None,
+                        no_spend_proven=provider_rejection_proves_no_spend(e),
                         provider_request_id=provider_request_id_for_failure,
                         budget_reservations=budget_reservations,
                         provider_dispatch_attempt=provider_dispatch_attempt_for_failure,

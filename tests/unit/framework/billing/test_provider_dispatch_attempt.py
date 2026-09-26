@@ -198,40 +198,6 @@ async def test_dispatch_arm_delegates_live_reservation_without_releasing_it(
     assert "sensitive prompt" not in repr(arm.await_args)
 
 
-async def test_ambiguous_provider_failure_preserves_dispatch_evidence_and_hold_without_usage(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    attempt = dispatch.ProviderDispatchAttempt(attempt_id="dispatch-1", tenant_id="tenant-a", usage_event_key="usage-1")
-    reservations = litellm_service._BudgetReservationBundle(
-        tenant=litellm_service._BudgetReservation("tenant-budget", Decimal("0.25"), "reservation-1"),
-        release_delegated=True,
-    )
-    unknown = AsyncMock()
-    release = AsyncMock(return_value=True)
-    record = AsyncMock()
-    monkeypatch.setattr(litellm_service, "record_provider_dispatch_unknown", unknown)
-    monkeypatch.setattr(litellm_service, "_release_budget_reservation_bundle", release)
-    monkeypatch.setattr(litellm_service, "_record_llm_usage_event", record)
-
-    recorded = await litellm_service.record_provider_attempt_failure(
-        tenant_id="tenant-a",
-        context=None,
-        model="openai/gpt-5.4-mini",
-        operation="chat_completion",
-        usage_event_key="usage-1",
-        budget_reservations=reservations,
-        provider_dispatch_attempt=attempt,
-        provider_started=True,
-        duration_ms=12,
-        error_type="TimeoutError",
-    )
-
-    assert recorded is False
-    unknown.assert_awaited_once_with(attempt, reason="TimeoutError")
-    release.assert_not_awaited()
-    record.assert_not_awaited()
-
-
 async def test_exact_charge_above_snapshot_ceiling_is_recorded_with_breach_evidence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

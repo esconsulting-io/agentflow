@@ -81,7 +81,7 @@ async def retire_funder_generation(
             (
                 await session.execute(
                     sa.text("""
-                SELECT e.event_id, e.sequence, e.kind FROM funder_delivery_events e
+                SELECT e.event_id, e.sequence, e.previous_digest FROM funder_delivery_events e
                 JOIN funder_attempt_bindings b USING(attempt_id)
                 WHERE b.subject_key=:subject AND b.period_start=:period AND e.sequence>:cursor
                 ORDER BY e.sequence LIMIT :limit
@@ -101,7 +101,7 @@ async def retire_funder_generation(
     # makes an old UUID active again. Ordinary engine writes carry the generation.
     old = replace(fence, generation=run["previous_generation"])
     keys = [old.attempt_key(row["attempt_id"]) for row in bindings]
-    keys += [old.correction_key(row["event_id"]) for row in events if row["kind"] == "correct"]
+    keys += [old.correction_key(row["event_id"]) for row in events if row["previous_digest"] is not None]
     done = len(bindings) < limit and len(events) < limit
     if done:
         keys.append(f"{old.prefix}:generation:{old.generation}:build")

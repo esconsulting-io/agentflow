@@ -145,9 +145,10 @@ async def test_over_cap_accounting_then_enforce_and_raise_cap_without_rebuild(mo
             attempt = await dispatch(False)
             assert (await authority.read(fence)).reserved_usd == Decimal("1.00025")
             await record(attempt)
-            assert await deliver_funder_events(sessions, authority, tenant_id=attempt.tenant_id) == 1
+            # Settlement applied the charge itself; the delivery lane has nothing left.
             state = await authority.read(fence)
             assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (expected, 0, 0)
+            assert await deliver_funder_events(sessions, authority, tenant_id=attempt.tenant_id) == 0
         async with sessions() as session:
             assert (
                 await session.execute(
@@ -335,9 +336,9 @@ async def test_zero_priced_chat_binds_without_forcing_authority_rebuild(monkeypa
                 {"id": uuid.UUID(attempt.attempt_id)},
             ) == Decimal(0)
         await record(attempt)
-        assert await deliver_funder_events(sessions, authority, tenant_id=attempt.tenant_id) == 1
         state = await authority.read(fence)
         assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (Decimal("0.25"), 0, 0)
+        assert await deliver_funder_events(sessions, authority, tenant_id=attempt.tenant_id) == 0
 
 
 async def test_xai_responses_turn_binds_a_catalog_estimate_without_forcing_authority_rebuild(monkeypatch):
