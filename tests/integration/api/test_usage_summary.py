@@ -551,7 +551,6 @@ async def test_customer_spend_ignores_legacy_money_but_preserves_operational_usa
         )
         events_response = await client.get("/api/v1/admin/usage/events?range=7d&limit=10")
         metrics_response = await client.get("/api/v1/admin/usage/metrics?range=7d")
-        enforcement_response = await client.get("/api/v1/admin/usage/enforcement-reconciliation")
 
     assert summary_response.status_code == 200, summary_response.text
     summary = _json_with_exact_money(summary_response)
@@ -591,18 +590,6 @@ async def test_customer_spend_ignores_legacy_money_but_preserves_operational_usa
     assert metrics["totals"]["requests"] == 2
     assert metrics["totals"]["embedding_requests"] == 1
     assert metrics["totals"]["embedding_cost_usd"] == Decimal("0")
-
-    # Enforcement is the one surface that must NOT drop legacy money. The
-    # customer-facing reads above refuse to bill a cost no exact charge backs;
-    # the budget cap has to assume every one of those dollars was really spent,
-    # because reading a pre-cutover row as zero would release the cap for a
-    # whole month after the contract version is raised. So the same two rows
-    # that show as 1.25 to the customer count for 1.25 + 99.99 here, and the
-    # queued legacy write counts as pending rather than as nothing.
-    assert enforcement_response.status_code == 200, enforcement_response.text
-    enforcement = _json_with_exact_money(enforcement_response)
-    assert enforcement["tenant"]["recorded_spend_usd"] == Decimal("101.24")
-    assert enforcement["tenant"]["pending_spend_usd"] == Decimal("77.77")
 
 
 def _freeze_usage_summary_clock(monkeypatch: pytest.MonkeyPatch, frozen_now: datetime) -> datetime:
@@ -1714,96 +1701,6 @@ async def test_budget_summary_ignores_live_counter_diagnostics(authed_client):
     assert budget["percent_used"] == pytest.approx(0.0)
     _assert_absent(body["totals"], SUMMARY_TOTALS_INTERNAL_FIELDS)
     _assert_absent(budget, SUMMARY_BUDGET_INTERNAL_FIELDS)
-
-
-@pytest.mark.asyncio
-async def test_enforcement_reconciliation_explains_pending_outbox_and_reservations(authed_client, monkeypatch):
-    await _insert_event(user_id="auth0|alice", total_cost_usd=1.25)
-    await _insert_pending_usage_outbox(
-        user_id="auth0|alice",
-        total_cost_usd=0.75,
-        usage_event_key="usage_pending_alice_duplicate",
-    )
-    await _insert_pending_usage_outbox(user_id=" auth0|malformed ", total_cost_usd=0.4)
-    await _insert_pending_usage_outbox(user_id="   ", total_cost_usd=0.2)
-    redis = litellm_service._get_budget_redis()
-    assert redis is not None
-    tenant_key = litellm_service._budget_key(TENANT)
-    alice_key = litellm_service._user_budget_key(TENANT, "auth0|alice")
-    try:
-        await redis.set(tenant_key, 0.5)
-        await redis.set(alice_key, 0.25)
-
-        async with authed_client as client:
-            summary = await client.get("/api/v1/admin/usage/summary?range=7d")
-            diagnostics = await client.get("/api/v1/admin/usage/enforcement-reconciliation")
-
-        assert summary.status_code == 200, summary.text
-        assert _json_with_exact_money(summary)["budget"]["recorded_monthly_cost_usd"] == pytest.approx(1.25)
-        tenant_enforcement_spend, alice_enforcement_spend = await litellm_service._recorded_monthly_usage_spends(
-            TENANT,
-            "auth0|alice",
-        )
-        assert tenant_enforcement_spend == Decimal("2.6")
-        assert alice_enforcement_spend == Decimal("2")
-        assert diagnostics.status_code == 200, diagnostics.text
-        body = _json_with_exact_money(diagnostics)
-        assert body["tenant_name"] == TENANT
-        assert body["tenant"]["recorded_spend_usd"] == Decimal("1.25")
-        assert body["tenant"]["pending_spend_usd"] == Decimal("1.35")
-        assert body["tenant"]["reserved_spend_usd"] == Decimal("0.5")
-        assert body["tenant"]["enforcement_spend_usd"] == Decimal("3.1")
-        user_rows = body["principals"]
-        alice = {row["principal_id"]: row for row in user_rows if row["principal_id"]}["auth0|alice"]
-        assert alice["recorded_spend_usd"] == Decimal("1.25")
-        assert alice["pending_spend_usd"] == Decimal("0.75")
-        assert alice["reserved_spend_usd"] == Decimal("0.25")
-        assert alice["enforcement_spend_usd"] == Decimal("2.25")
-        malformed = sorted(
-            (row for row in user_rows if row["principal_id"] is None),
-            key=lambda row: row["pending_spend_usd"],
-            reverse=True,
-        )
-        assert len(malformed) == 2
-        assert [row["pending_spend_usd"] for row in malformed] == [Decimal("0.4"), Decimal("0.2")]
-        assert all(row["recorded_spend_usd"] == Decimal(0) for row in malformed)
-        assert all(row["reserved_spend_usd"] == Decimal(0) for row in malformed)
-        assert [row["enforcement_spend_usd"] for row in malformed] == [Decimal("0.4"), Decimal("0.2")]
-        assert all(row["can_update"] is False for row in malformed)
-        assert all("update_denial_reason" not in row for row in malformed)
-    finally:
-        await redis.delete(tenant_key, alice_key)
-
-
-@pytest.mark.asyncio
-async def test_enforcement_reconciliation_counts_mixed_principal_reservation_once(authed_client):
-    user_id = canonical_test_user_id("auth0|mixed")
-    await _insert_event(user_id=user_id, principal_type="human", total_cost_usd=1.0)
-    await _insert_event(user_id=user_id, principal_type="service", total_cost_usd=2.0)
-
-    redis = litellm_service._get_budget_redis()
-    assert redis is not None
-    tenant_key = litellm_service._budget_key(TENANT)
-    user_key = litellm_service._user_budget_key(TENANT, user_id)
-    try:
-        await redis.set(tenant_key, 0.5)
-        await redis.set(user_key, 0.25)
-
-        async with authed_client as client:
-            response = await client.get("/api/v1/admin/usage/enforcement-reconciliation")
-
-        assert response.status_code == 200, response.text
-        body = _json_with_exact_money(response)
-        mixed_rows = [row for row in body["principals"] if row["principal_id"] == user_id]
-        assert len(mixed_rows) == 1
-        mixed = mixed_rows[0]
-        assert mixed["principal_kind"] == "mixed"
-        assert mixed["recorded_spend_usd"] == pytest.approx(3.0)
-        assert mixed["reserved_spend_usd"] == pytest.approx(0.25)
-        assert mixed["enforcement_spend_usd"] == pytest.approx(3.25)
-        assert body["tenant"]["enforcement_spend_usd"] == pytest.approx(3.5)
-    finally:
-        await redis.delete(tenant_key, user_key)
 
 
 @pytest.mark.asyncio

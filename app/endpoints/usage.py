@@ -56,11 +56,9 @@ from app.endpoints.decimal_response import (
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import LLM_BUDGET_PER_USER
-from framework.billing.monthly_spend import month_spend_by_principal
 from framework.billing.usage_rows import USAGE_ROWS_CTE as _USAGE_ROWS_CTE
 from framework.database import DatabaseInterface
 from framework.database.connection import get_database
-from framework.llm.litellm_service import get_live_budget_reservation_balances
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.tracing import start_span
 from framework.services.execution_contract import (
@@ -77,7 +75,7 @@ logger = get_logger()
 router = APIRouter(prefix="/admin/usage", tags=["admin-usage"])
 
 RangeLiteral = Literal["7d", "30d", "90d", "all"]
-DiagnosticPrincipalKind = Literal["human", "service", "system", "mixed"]
+DiagnosticPrincipalKind = Literal["human", "system"]
 
 
 # Day-count lookup for the finite ranges. ``all`` is handled separately since
@@ -347,8 +345,6 @@ class UsageEnforcementDiagnosticRow(DecimalCompatibilityResponse):
     principal_kind: DiagnosticPrincipalKind
     recorded_spend_usd: LegacyDecimal = Decimal(0)
     recorded_spend_usd_exact: ExactDecimal = Decimal(0)
-    pending_spend_usd: LegacyDecimal = Decimal(0)
-    pending_spend_usd_exact: ExactDecimal = Decimal(0)
     reserved_spend_usd: LegacyDecimal = Decimal(0)
     reserved_spend_usd_exact: ExactDecimal = Decimal(0)
     enforcement_spend_usd: LegacyDecimal = Decimal(0)
@@ -827,32 +823,20 @@ def _diagnostic_row(
     *,
     principal_id: str | None,
     principal_kind: DiagnosticPrincipalKind,
-    recorded: Decimal,
-    pending: Decimal,
-    reservation: Decimal,
-    cap: Decimal | None = None,
-    can_update: bool = False,
+    settled: Decimal,
+    reserved: Decimal,
+    cap: Decimal | None,
+    can_update: bool,
 ) -> UsageEnforcementDiagnosticRow:
     return UsageEnforcementDiagnosticRow(
         principal_id=principal_id,
         principal_kind=principal_kind,
-        recorded_spend_usd=recorded,
-        pending_spend_usd=pending,
-        reserved_spend_usd=reservation,
-        enforcement_spend_usd=recorded + pending + reservation,
+        recorded_spend_usd=settled,
+        reserved_spend_usd=reserved,
+        enforcement_spend_usd=settled + reserved,
         cap_usd=cap,
         can_update=can_update,
     )
-
-
-def _diagnostic_principal_kind(value: str) -> DiagnosticPrincipalKind:
-    if value == "human":
-        return "human"
-    if value == "service":
-        return "service"
-    if value == "mixed":
-        return "mixed"
-    return "system"
 
 
 def _safe_percent(numerator: int | float, denominator: int | float) -> float | None:
@@ -1435,109 +1419,75 @@ async def export_usage_events_csv(
 async def get_usage_enforcement_reconciliation(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> UsageEnforcementDiagnosticsResponse:
-    """Explain the admin-only budget enforcement total for the current month.
+    """Explain this month's admission from the exact state admission reserves against.
 
-    Rows with malformed or blank recorded user IDs stay visible as ``user_id=None``.
-    Per-user reservation lookup is intentionally omitted for those rows because
-    runtime reservation keys are only queried for strict, unmodified user IDs.
-
-    Reservations are read after the Postgres recorded+pending snapshot, so a request
-    that settles between the two reads can be transiently double-counted or missed;
-    this is diagnostics-only and self-corrects on the next read. Reservation and cap
-    read failures are returned as request failures rather than as a partial snapshot.
-
-    The ``principals`` list is unbounded by design: this is an admin-only endpoint and
-    the SPA renders the full roster, so no pagination or row cap is applied.
+    The funder row is the Redis funder authority; each human row is that user's
+    Redis counter and the cap user admission applies. Settled charges already
+    include delivered outcomes and every undelivered outcome keeps its hold, so
+    there is no separate pending bucket. An unavailable authority or counter
+    fails the request instead of being reported as zero.
     """
     await require_tenant_admin_principal(
         current_user,
         detail="Tenant admin permission required for usage enforcement diagnostics.",
     )
+    from framework.budget.funder_authority import AuthorityUnavailable
+    from framework.budget.funder_runtime import AuthorityNotEnrolled, load_runtime_fence, runtime_authority
+    from framework.budget.providers import tenant_budget_context
+    from framework.budget.user_admission import user_caps_in_session
+    from framework.budget.user_redis import UserCounter, UserRedisCounter
+
     tenant = current_user.tenant_name
-    month_since = _month_start(datetime.now(timezone.utc))
+    context = current_user.runtime_budget_context or tenant_budget_context(tenant)
     db = await get_database()
-    with start_span("usage.reconciliation.recorded_pending"):
+    try:
+        fence = await load_runtime_fence(db.async_session_factory, context=context, instant=datetime.now(timezone.utc))
+        authority = runtime_authority()
+        funder = await authority.read(fence)
         async with db.async_session_factory() as session:
-            rows = await month_spend_by_principal(session, tenant_name=tenant, month_start=month_since)
-
-    resolved_rows = [
-        (
-            _user_budget_lookup_id(_usage_user_id(row.user_id)),
-            row.principal_type,
-            row.recorded_cost_usd,
-            row.pending_cost_usd,
-        )
-        for row in rows
-    ]
-    user_ids = [user_id for user_id, _, _, _ in resolved_rows if user_id is not None]
-    with start_span("usage.reconciliation.reservations"):
-        tenant_reservation, user_reservations = await get_live_budget_reservation_balances(tenant, user_ids)
-    with start_span("usage.reconciliation.cap_settings"):
-        tenant_cap = _money(await get_tenant_monthly_cap())
-        user_budget_overrides = await list_user_monthly_budgets(user_ids) if user_ids else {}
-    aggregated_rows: list[tuple[str | None, str, Decimal, Decimal]] = []
-    aggregated_by_user: dict[str, tuple[set[str], Decimal, Decimal]] = {}
-    for user_id, principal_type, recorded, pending in resolved_rows:
-        if user_id is None:
-            aggregated_rows.append((None, principal_type, recorded, pending))
-            continue
-        principal_types, recorded_total, pending_total = aggregated_by_user.get(
-            user_id,
-            (set(), Decimal(0), Decimal(0)),
-        )
-        principal_types.add(principal_type)
-        aggregated_by_user[user_id] = (
-            principal_types,
-            recorded_total + recorded,
-            pending_total + pending,
-        )
-    for user_id, (principal_types, recorded, pending) in aggregated_by_user.items():
-        principal_type = next(iter(principal_types)) if len(principal_types) == 1 else "mixed"
-        aggregated_rows.append((user_id, principal_type, recorded, pending))
-
-    resolved_by_user = set(aggregated_by_user)
-    for user_id, reservation in user_reservations.items():
-        if user_id not in resolved_by_user and reservation > 0:
-            aggregated_rows.append((user_id, "human", Decimal(0), Decimal(0)))
-    users = [
-        _diagnostic_row(
-            principal_id=user_id,
-            principal_kind=_diagnostic_principal_kind(principal_type),
-            recorded=recorded,
-            pending=pending,
-            reservation=user_reservations.get(user_id, Decimal(0)) if user_id is not None else Decimal(0),
-            cap=(
-                _money(
-                    user_budget_overrides[user_id]
-                    if user_budget_overrides.get(user_id) is not None
-                    else LLM_BUDGET_PER_USER
+            user_ids = list(
+                await session.scalars(
+                    sa.text("""
+                        SELECT DISTINCT evidence #>> '{dispatch_evidence,funding,user_id}'
+                        FROM provider_attempt_evidence
+                        WHERE tenant_name=:tenant AND budget_subject_key=:subject AND budget_period_start=:period
+                            AND evidence #>> '{dispatch_evidence,funding,principal_type}'='human'
+                        ORDER BY 1
+                    """),
+                    {"tenant": tenant, "subject": fence.subject_key, "period": fence.period_start},
                 )
-                if user_id is not None and principal_type == "human"
-                else None
-            ),
-            can_update=principal_type == "human" and user_id is not None,
-        )
-        for user_id, principal_type, recorded, pending in aggregated_rows
-    ]
-    users.sort(
-        key=lambda row: (
-            -row.enforcement_spend_usd,
-            row.principal_id is None,
-            row.principal_id or "",
-        )
-    )
-    tenant_recorded = sum((row.recorded_spend_usd for row in users), Decimal(0))
-    tenant_pending = sum((row.pending_spend_usd for row in users), Decimal(0))
+            )
+            caps = await user_caps_in_session(session, policy_template_id=context.policy_template_id, user_ids=user_ids)
+        counters = UserRedisCounter(authority.redis)
+        users = []
+        for user_id in user_ids:
+            _, settled, reserved = await counters.read(UserCounter(fence.shard, fence.period_start, user_id))
+            users.append(
+                _diagnostic_row(
+                    principal_id=user_id,
+                    principal_kind="human",
+                    settled=settled,
+                    reserved=reserved,
+                    cap=caps[user_id] if caps is not None else None,
+                    can_update=True,
+                )
+            )
+    except AuthorityNotEnrolled as exc:
+        raise HTTPException(
+            status_code=503, detail=str(exc), headers={"X-Budget-Authority-Status": "not_enrolled"}
+        ) from exc
+    except AuthorityUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "30"}) from exc
+    users.sort(key=lambda row: (-row.enforcement_spend_usd, row.principal_id))
     return UsageEnforcementDiagnosticsResponse(
         tenant_name=tenant,
-        period_start=month_since.isoformat().replace("+00:00", "Z"),
+        period_start=fence.period_start.isoformat(),
         tenant=_diagnostic_row(
             principal_id=None,
             principal_kind="system",
-            recorded=tenant_recorded,
-            pending=tenant_pending,
-            reservation=tenant_reservation,
-            cap=tenant_cap,
+            settled=funder.settled_usd,
+            reserved=funder.reserved_usd,
+            cap=fence.cap_usd,
             can_update=True,
         ),
         principals=users,
