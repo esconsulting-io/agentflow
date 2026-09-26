@@ -132,7 +132,6 @@ _KNOWN_NO_GENERATION_ERROR_CATEGORIES = frozenset(
         "provider_auth",
         "provider_payment_required",
         "provider_rejected_request",
-        "request_rejected",
         "budget_limit",
         "tenant_budget",
         "user_budget",

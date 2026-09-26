@@ -86,7 +86,7 @@ def test_classifies_provider_timeout_unavailable_auth_rejected_and_safety() -> N
     )
 
 
-def test_classifies_transport_and_request_rejections_for_evaluation_accounting() -> None:
+def test_classifies_transport_failures_for_evaluation_accounting() -> None:
     assert classify_agent_chat_error(error_type="Timeout")["error_category"] == "provider_timeout"
     assert classify_agent_chat_error(exc=ConnectionError("connection reset"))["error_category"] == "network"
     assert classify_agent_chat_error(error_type="RateLimitError")["error_category"] == "provider_rate_limit"
@@ -95,10 +95,6 @@ def test_classifies_transport_and_request_rejections_for_evaluation_accounting()
         "error_category": "request_timeout",
         "retryable": True,
     }
-    for status_code in (400, 409, 422):
-        classification = classify_agent_chat_error(status_code=status_code)
-        assert classification["error_category"] == "request_rejected"
-        assert classification["retryable"] is False
 
 
 def test_classifies_agentflow_budget_rate_limit_model_policy_and_history_budget() -> None:

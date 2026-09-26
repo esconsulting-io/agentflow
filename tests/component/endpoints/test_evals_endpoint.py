@@ -1494,9 +1494,6 @@ async def test_judge_timeout_cleanup_failure_does_not_stop_sibling_judge(monkeyp
             "failed-candidate-conversation",
         ),
         ("failed", {"status_code": 408}, "unknown", "request_timeout", "failed-candidate-conversation"),
-        ("failed", {"status_code": 400}, "failed", "request_rejected", "failed-candidate-conversation"),
-        ("failed", {"status_code": 400}, "failed", "request_rejected", None),
-        ("failed", {"status_code": 422}, "failed", "request_rejected", None),
         (
             "failed",
             {"error_type": "BudgetAdmissionDenied", "status_code": 500},
