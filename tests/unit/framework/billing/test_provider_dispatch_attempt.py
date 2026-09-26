@@ -260,7 +260,7 @@ async def test_xai_responses_dispatch_captures_request_sized_admission_price(
     assert snapshot.provider == "xai"
     assert snapshot.model_name == model
     assert snapshot.operation == "chat_completion"
-    assert snapshot.source_reference.startswith("code-catalog:")
+    assert snapshot.source_reference.startswith("model-catalog:")
     assert snapshot.ceiling_usd > 0
 
 
