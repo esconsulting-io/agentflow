@@ -1075,7 +1075,7 @@ async def test_judge_receives_context_answers_and_curated_trace_in_execution_ord
                 _candidate_part(1, "agent_text", content="Checking the wiki first.", call_id="call-1"),
                 _candidate_part(2, "tool_request", tool_name="load_wiki", input_data={"page": "release"}, call_id="t1"),
                 _candidate_part(
-                    3,
+                    65536,
                     "tool_response",
                     tool_name="load_wiki",
                     call_id="t1",
@@ -1085,7 +1085,7 @@ async def test_judge_receives_context_answers_and_curated_trace_in_execution_ord
                 ),
                 _candidate_part(4, "tool_request", tool_name="web_search", input_data={"query": "notes"}, call_id="t2"),
                 _candidate_part(
-                    5,
+                    65537,
                     "tool_response",
                     tool_name="web_search",
                     call_id="t2",
@@ -1140,13 +1140,14 @@ async def test_judge_receives_context_answers_and_curated_trace_in_execution_ord
     assert sections["Expected answer"] == "The release added evaluations."
     assert sections["Candidate final answer"] == "The release added evaluations."
     assert set(trace) == {"events", "llm_calls", "totals"}
-    assert [event["kind"] for event in events] == [
-        "assistant_message",
-        "tool_request",
-        "tool_response",
-        "tool_request",
-        "tool_response",
-        "final_response",
+    # Response parts get seq values from a high range; execution order pairs each with its request.
+    assert [(event["kind"], event.get("tool")) for event in events] == [
+        ("assistant_message", None),
+        ("tool_request", "load_wiki"),
+        ("tool_response", "load_wiki"),
+        ("tool_request", "web_search"),
+        ("tool_response", "web_search"),
+        ("final_response", None),
     ]
     assert events[2] == {
         "kind": "tool_response",
