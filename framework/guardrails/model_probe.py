@@ -98,7 +98,7 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
                 params=provider_kwargs,
                 service_tier=None,
             ),
-            requested_cache_write_ttl=resolve_anthropic_cache_ttls(model).most_expensive,
+            requested_cache_write_ttl=resolve_anthropic_cache_ttls(model).unsplit_write_ttl,
             tenant_id=tenant,
         )
         budget_reservations = await check_and_reserve_tenant_capacity(
