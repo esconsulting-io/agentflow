@@ -20,7 +20,12 @@ from framework.budget.funder_authority import AuthorityUnavailable, FunderFence,
 from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
 from framework.budget.identity import BudgetPeriod, TenantShardIdentity, canonical_budget_subject_key
 from framework.budget.policy import require_single_funder_policy
-from framework.budget.policy_store import BudgetPolicyNotProvisionedError, get_active_budget_policy_in_session
+from framework.budget.policy_store import (
+    BudgetPolicyNotProvisionedError,
+    ensure_budget_policy_in_session,
+    get_active_budget_policy_in_session,
+    registered_budget_policy_default,
+)
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
 
@@ -181,7 +186,17 @@ async def _create_empty_pool(
             sa.text("SELECT policy_id FROM budget_policy_active WHERE policy_id=:id FOR UPDATE"),
             {"id": context.policy_template_id},
         )
-        policy = await get_active_budget_policy_in_session(session, policy_id=context.policy_template_id)
+        try:
+            policy = await get_active_budget_policy_in_session(session, policy_id=context.policy_template_id)
+        except BudgetPolicyNotProvisionedError:
+            # Provision the composition's registered initial policy, as enrollment
+            # and the admin endpoints do; otherwise an extension-funded tenant
+            # could never open its pool.
+            policy = await ensure_budget_policy_in_session(
+                session,
+                policy_id=context.policy_template_id,
+                default_document=registered_budget_policy_default(context.policy_template_id),
+            )
         require_single_funder_policy(policy.document)
         cap = (
             context.allowance_override_usd
