@@ -15,6 +15,7 @@ from framework.budget.funder_authority import AuthorityUnavailable, ReservationD
 from framework.budget.funder_cutover import cutover_funder
 from framework.budget.funder_delivery import deliver_funder_events
 from framework.budget.user_reconciliation import reconcile_users
+from framework.budget.user_redis import UserReservationDenied
 from framework.database.migration_models import UserBudgetConfig
 from tests.integration.test_funder_admission import prepared
 from tests.integration.test_funder_cutover import cutover_stack, historical_event
@@ -48,7 +49,8 @@ async def test_user_admission_counts_multiple_adjustments_once_and_excludes_othe
         await user_baseline(sessions, authority, fence)
         attempt = await prepared(context)
         if denied:
-            with pytest.raises(ReservationDenied, match="user_capacity"):
+            # The denial names the user's own counter, so chat reports user_budget, not the funder cap.
+            with pytest.raises(UserReservationDenied, match="user_capacity"):
                 await admit_prepared_attempt(sessions, authority, attempt, fence)
         else:
             assert await admit_prepared_attempt(sessions, authority, attempt, fence)
@@ -187,8 +189,9 @@ async def test_legacy_cutoff_allows_chat_but_preserves_user_cap_and_settlement(m
 async def test_workspace_cap_still_denies_when_user_has_headroom(monkeypatch):
     async with recovery_stack(monkeypatch, user_cap=Decimal("2000")) as (sessions, _, context, fence, authority):
         attempt = await prepared(context, ceiling=Decimal("1001"))
-        with pytest.raises(ReservationDenied):
+        with pytest.raises(ReservationDenied) as denied:
             await admit_prepared_attempt(sessions, authority, attempt, fence)
+        assert type(denied.value) is ReservationDenied
         await deliver_funder_events(sessions, authority, tenant_id="es268-disposable")
         state = await authority.read(fence)
         assert (state.reserved_usd, state.settled_usd, state.active_attempts) == (0, 0, 0)

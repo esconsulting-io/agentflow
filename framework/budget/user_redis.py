@@ -20,6 +20,10 @@ from framework.budget.funder_authority import AuthorityConflict, AuthorityUnavai
 from framework.budget.identity import TenantShardIdentity, require_sha256_digest
 
 
+class UserReservationDenied(ReservationDenied):
+    """The user's own cap, not the funder's, has no capacity for this reservation."""
+
+
 @dataclass(frozen=True)
 class UserCounter:
     shard: TenantShardIdentity
@@ -156,7 +160,7 @@ class UserRedisCounter:
         if result[0] == "conflict":
             raise AuthorityConflict(result[1])
         if result[0] == "denied":
-            raise ReservationDenied(result[1])
+            raise UserReservationDenied(result[1])
         return result
 
     async def revision(self, counter: UserCounter) -> str | None:

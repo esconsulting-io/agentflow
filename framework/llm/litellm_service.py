@@ -2616,6 +2616,10 @@ class BudgetLimitReached(RuntimeError):
         super().__init__("An applicable monthly LLM budget has been reached")
 
 
+class UserBudgetLimitReached(BudgetLimitReached):
+    """The caller's own monthly cap, not the funder's, refused the request before dispatch."""
+
+
 _PROVEN_NO_SPEND_PROVIDER_REJECTIONS = frozenset({"AuthenticationError"})
 
 
@@ -4118,7 +4122,7 @@ async def record_llm_usage_event(
     billable = execution_charge is not None
     if (
         not success
-        and error_type in {"BudgetLimitReached", "BudgetEnforcementUnavailable"}
+        and error_type in {"BudgetLimitReached", "UserBudgetLimitReached", "BudgetEnforcementUnavailable"}
         and provider_dispatch_attempt is None
         and provider_budget_attempt is None
         and not billable
@@ -4564,6 +4568,7 @@ async def arm_provider_dispatch_accounting(
     if admission_fence is not None:
         from framework.budget.funder_admission import admit_prepared_attempt
         from framework.budget.funder_authority import AuthorityUnavailable, ReservationDenied
+        from framework.budget.user_redis import UserReservationDenied
         from framework.database.connection import get_async_session
 
         if attempt is None or admission_authority is None:
@@ -4583,6 +4588,8 @@ async def arm_provider_dispatch_accounting(
                 event="chat_budget_admission_blocked",
                 data={**budget_log_data, "attempt_id": attempt.attempt_id, "reason": str(exc)},
             )
+            if isinstance(exc, UserReservationDenied):
+                raise UserBudgetLimitReached() from exc
             raise BudgetLimitReached() from exc
         except AuthorityUnavailable as exc:
             logger.warning(

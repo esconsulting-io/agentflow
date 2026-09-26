@@ -1299,6 +1299,26 @@ async def test_judge_timeout_cleanup_failure_does_not_stop_sibling_judge(monkeyp
             None,
         ),
         ("failed", {"error_type": "TenantBudgetExceeded"}, "failed", "tenant_budget", "failed-candidate-conversation"),
+        # A cap refusal before dispatch names the counter that denied it; nothing was charged.
+        ("failed", {"error_type": "BudgetLimitReached"}, "failed", "tenant_budget", "failed-candidate-conversation"),
+        (
+            "failed",
+            {"error_type": "UserBudgetLimitReached"},
+            "failed",
+            "user_budget",
+            "failed-candidate-conversation",
+        ),
+        # The provider answered but its charge could not be established (pricing audit C2):
+        # money may have moved, so the attempt is unknown even though a conversation exists.
+        *(
+            ("failed", {"error_type": error_type}, "unknown", "charge_unknown", "failed-candidate-conversation")
+            for error_type in (
+                "ProviderCostReceiptMissingError",
+                "LLMUsageAccountingError",
+                "ProviderBillableUsageMissingError",
+                "StreamTokenCountingError",
+            )
+        ),
     ],
 )
 async def test_terminal_candidate_chat_outcome_is_not_recorded_as_success(

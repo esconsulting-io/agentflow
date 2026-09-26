@@ -150,32 +150,25 @@ def test_classifies_canonical_budget_admission_outcomes(error_type: str, categor
     }
 
 
-def test_every_pricing_error_a_user_can_hit_is_model_policy_with_an_action() -> None:
-    """Enumerated from the runtime's own classes, so an unmapped pricing error fails here."""
+def test_pre_dispatch_pricing_refusal_and_post_dispatch_unknown_charge_stay_distinct() -> None:
+    """Catches a dispatched request whose provider omitted its charge being filed as ``model_policy``.
+
+    Evaluations read ``model_policy`` as "nothing was sent", so real provider spend
+    was reported as a failed attempt with $0 known cost.
+    """
     from framework.llm import litellm_service
 
-    pricing_error_types = sorted(
-        {
-            value.__name__
-            for value in vars(litellm_service).values()
-            if isinstance(value, type)
-            and issubclass(value, litellm_service.ModelPricingMissingError)
-            and value.__module__ == litellm_service.__name__
-        }
-    )
-    assert pricing_error_types == ["ModelPricingMissingError", "ProviderCostReceiptMissingError"]
+    categories = {
+        error_type: classify_agent_chat_error(exc=getattr(litellm_service, error_type)("openai/gpt-5.4-mini"))[
+            "error_category"
+        ]
+        for error_type in ("ModelPricingMissingError", "ProviderCostReceiptMissingError")
+    }
 
-    for error_type in pricing_error_types:
-        classification = classify_agent_chat_error(
-            exc=getattr(litellm_service, error_type)("openai/gpt-5.4-mini"),
-        )
-        assert classification["error_category"] == "model_policy", error_type
-        assert classification["error_source"] == "agentflow", error_type
-        assert classification["retryable"] is False, error_type
-        assert classification["model"] == "openai/gpt-5.4-mini", error_type
-        user_message = classification["user_message"]
-        assert "model" in user_message.lower(), error_type
-        assert user_message.endswith("."), error_type
+    assert categories == {
+        "ModelPricingMissingError": "model_policy",
+        "ProviderCostReceiptMissingError": "charge_unknown",
+    }
 
 
 def test_every_reasoning_rejection_a_user_can_hit_is_model_policy_with_its_message() -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from decimal import Decimal
+import json
 import os
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -1522,3 +1523,250 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
             )
             for candidate in report["candidates"]
         } == {0: (2, 0.5, 1.0), 1: (2, 1.0, 1.0), 2: (0, None, 0.0), 3: (2, 0.5, 1.0)}
+
+
+async def test_recorded_provider_charge_is_known_or_unknown_through_worker_and_report(
+    processing_tenant: str,
+    funded_processing_tenant,
+    monkeypatch,
+) -> None:
+    """A real recorded OpenRouter response decides whether a candidate's spend is known.
+
+    Catches a dispatched candidate whose provider answered without its charge being
+    recorded as ``failed`` (``model_policy``) with $0.00 ``available`` spend: money may
+    have moved, so the attempt is ``unknown`` and its cost ``incomplete``. The same real
+    response with its receipt settles and reports exactly that receipt. Candidate
+    calls run the real LiteLLM service against the recorded body at the HTTP
+    boundary; only the agent loop around them is scripted, persisting the outcome
+    with the production ``_error_info`` shape.
+    """
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import httpx
+    from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
+
+    from framework.billing import budget_reservation_release
+    from framework.context.tool_context import current_auth_principal
+    from framework.services.tenant_llm_service import get_tenant_llm_service
+    from framework.utils.async_tasks import drain_background_tasks
+
+    budget_context, _fence, _authority = funded_processing_tenant
+    recorded = (
+        Path(__file__).resolve().parents[1]
+        / "fixtures"
+        / "provider_responses"
+        / "openrouter_deepseek_v4_flash_nonstream_tool_call.json"
+    ).read_text()
+    receipt = json.loads(recorded, parse_float=Decimal)["usage"]["cost"]
+    with_receipt_model = "openrouter/deepseek/deepseek-v4-flash"
+    without_receipt_model = "openrouter/openai/gpt-5.4-nano"
+    bodies = {
+        with_receipt_model: recorded,
+        without_receipt_model: recorded.replace(f'"cost":{receipt},', ""),
+    }
+    assert bodies[without_receipt_model] != recorded
+
+    monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    monkeypatch.setattr(config_settings, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    redis_url = os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
+    monkeypatch.setenv("REDIS_URL", redis_url)
+    monkeypatch.setattr(llm, "REDIS_URL", redis_url)
+    monkeypatch.setattr(budget_reservation_release, "REDIS_URL", redis_url)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
+    principal = authenticated_principal_fixture(
+        user_id=canonical_test_user_id(f"eval-recorded-{uuid4().hex}"),
+        tenant_name=processing_tenant,
+        runtime_budget_context=budget_context,
+    )
+    await get_tenant_llm_service().set_model_availability(
+        processing_tenant,
+        disabled_providers=[],
+        enabled_models=[with_receipt_model, without_receipt_model],
+        updated_by=principal.user_id,
+    )
+    monkeypatch.setattr(evals_endpoint, "get_execution_principal", AsyncMock(return_value=principal))
+    monkeypatch.setattr(evals_endpoint, "_validate_run_agent", AsyncMock())
+    monkeypatch.setattr(
+        evals_endpoint, "_evaluation_judge_config", AsyncMock(return_value=("judge-agent", "openai/gpt-5.4-mini"))
+    )
+    app = FastAPI()
+    app.include_router(evals_endpoint.router, prefix="/api/v1")
+    app.dependency_overrides[evals_endpoint.get_current_principal] = lambda: principal
+    database = await get_database()
+    candidate_models: dict[str, str] = {}
+    served: list[str] = []
+
+    def replay_for(model: str) -> AsyncHTTPHandler:
+        def respond(request: httpx.Request) -> httpx.Response:
+            served.append(model)
+            return httpx.Response(200, headers={"content-type": "application/json"}, content=bodies[model].encode())
+
+        handler = AsyncHTTPHandler()
+        handler.client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        return handler
+
+    async def chat(*, request, current_user, experiment_id, **_kwargs):
+        conversation_id = f"conv_{uuid4().hex[:12]}"
+        root_call_id = f"call_{uuid4().hex[:12]}"
+        usage_event_key = f"usage_{uuid4().hex}"
+        model = candidate_models.get(experiment_id)
+        failure = None
+        answer = '{"verdict":"pass","reason":"Matches the expected answer."}'
+        async with database.async_session_factory() as session, session.begin():
+            session.add(
+                Conversation(
+                    id=conversation_id,
+                    owner_user_id=current_user.user_id,
+                    title="Evaluation",
+                    extra_metadata={},
+                    origin_type="experiment",
+                    origin_id=experiment_id,
+                )
+            )
+        cost = Decimal("0.01")
+        if model is not None:
+            answer = "The release changed."
+            monkeypatch.setattr(llm, "_install_shared_http_client_for_request", lambda **_: replay_for(model))
+            token = current_auth_principal.set(principal)
+            try:
+                await llm.LiteLLMService(default_model=model, enable_overhead_monitoring=False).create_chat_completion(
+                    messages=[{"role": "user", "content": request.message}],
+                    model=model,
+                    temperature=0.0,
+                    stream=False,
+                    tools=[
+                        {
+                            "type": "function",
+                            "function": {
+                                "name": "get_weather",
+                                "description": "Get the current weather for a city.",
+                                "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
+                            },
+                        }
+                    ],
+                    max_tokens=300,
+                    tenant_id=processing_tenant,
+                    context=SimpleNamespace(
+                        conversation_id=conversation_id,
+                        call_id=root_call_id,
+                        agent_id="agent-a",
+                        agent_name="MainAgent",
+                    ),
+                    usage_event_key=usage_event_key,
+                )
+            except llm.LLMUsageAccountingError as exc:
+                failure = exc
+            finally:
+                current_auth_principal.reset(token)
+            await drain_background_tasks(timeout=5.0)
+            async with database.async_session_factory() as session:
+                cost = await session.scalar(
+                    text("SELECT coalesce(sum(total_cost_usd), 0) FROM llm_usage_events WHERE usage_event_key = :k"),
+                    {"k": usage_event_key},
+                )
+        async with database.async_session_factory() as session, session.begin():
+            session.add_all(
+                [
+                    ConversationPart(id=request.message_id, conversation_id=conversation_id, part_type="user", seq=1),
+                    ConversationRun(
+                        id=f"run_{uuid4().hex}",
+                        conversation_id=conversation_id,
+                        message_id=request.message_id,
+                        root_call_id=root_call_id,
+                        user_id=current_user.user_id,
+                        status="failed" if failure is not None else "completed",
+                        error_info=_error_info(failure, root_call_id) if failure is not None else None,
+                    ),
+                    ExecutionMetric(
+                        id=f"metric_{uuid4().hex}",
+                        call_id=root_call_id,
+                        conversation_id=conversation_id,
+                        execution_type="agent",
+                        total_cost=float(cost),
+                        total_tokens=360,
+                        duration_ms=1_000,
+                        success=failure is None,
+                    ),
+                ]
+            )
+            if failure is None:
+                session.add(
+                    ConversationPart(
+                        id=f"part_{uuid4().hex}",
+                        conversation_id=conversation_id,
+                        part_type="agent_text",
+                        seq=2,
+                        content=answer,
+                        call_id=root_call_id,
+                        root_call_id=root_call_id,
+                    )
+                )
+        return {"conversation_id": conversation_id, "message_id": request.message_id, "in_progress": True}
+
+    monkeypatch.setattr(evals_endpoint, "_chat_with_agent_impl", chat)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        question_set = await client.post(
+            "/api/v1/evals/question-sets",
+            json={
+                "name": "Recorded provider charge",
+                "questions": [{"question": "What changed?", "expected_answer": "The release changed."}],
+            },
+        )
+        assert question_set.status_code == 201, question_set.text
+        created = await client.post(
+            "/api/v1/evals/runs",
+            headers={"Idempotency-Key": "recorded-provider-charge"},
+            json={
+                "question_set_ids": [question_set.json()["id"]],
+                "agent_id": "agent-a",
+                "candidates": [
+                    {"model_id": model_id, "reasoning": {"mode": "omitted"}}
+                    for model_id in (with_receipt_model, without_receipt_model)
+                ],
+            },
+        )
+        assert created.status_code == 202, created.text
+        run = created.json()
+        for attempt in run["questions"][0]["candidate_attempts"]:
+            candidate_models[attempt["id"]] = attempt["model_id"]
+        async with database.async_session_factory() as session:
+            job = (
+                await session.execute(
+                    text(
+                        "SELECT batch_jobs.id, metadata, created_by_user_id FROM batch_jobs "
+                        "JOIN evaluation_runs ON evaluation_runs.active_job_id = batch_jobs.id "
+                        "WHERE evaluation_runs.id = :run_id"
+                    ),
+                    {"run_id": run["id"]},
+                )
+            ).one()
+        await evals_endpoint.process_evaluation_run_job(
+            job_id=job.id,
+            request_payload=job.metadata["config"],
+            budget_context=job.metadata["budget_context"],
+            tenant_id=processing_tenant,
+            user_id=job.created_by_user_id,
+        )
+        finished = (await client.get(f"/api/v1/evals/runs/{run['id']}")).json()
+        report = (await client.get(f"/api/v1/evals/runs/{run['id']}/report")).json()
+
+    outcomes = {
+        attempt["model_id"]: (attempt["status"], attempt["error_category"])
+        for attempt in finished["questions"][0]["candidate_attempts"]
+    }
+    costs = {
+        candidate["model_id"]: (candidate["cost"]["status"], candidate["cost"]["value"])
+        for candidate in report["candidates"]
+    }
+    assert sorted(served) == sorted([with_receipt_model, without_receipt_model])
+    assert outcomes == {
+        with_receipt_model: ("completed", None),
+        without_receipt_model: ("unknown", "charge_unknown"),
+    }
+    assert costs == {
+        with_receipt_model: ("available", pytest.approx(float(receipt))),
+        without_receipt_model: ("incomplete", None),
+    }
+    assert (report["total_cost"]["status"], report["total_cost"]["value"]) == ("incomplete", None)

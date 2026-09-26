@@ -157,6 +157,7 @@ def _evaluation_failure_status(*, error_category: str, status_code: Any = None) 
         "provider_unavailable",
         "provider_rate_limit",
         "budget_unavailable",
+        "charge_unknown",
     }:
         return "unknown"
     if type(status_code) is int and (status_code in {408, 429} or status_code >= 500):
