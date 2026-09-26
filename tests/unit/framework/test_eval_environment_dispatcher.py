@@ -15,7 +15,10 @@ from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import EventType
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.tools.tool import Tool
-from tests.unit.framework.eval_environment_test_support import install_in_memory_eval_environment_dispatcher
+from tests.unit.framework.eval_environment_test_support import (
+    install_in_memory_eval_environment_dispatcher,
+    register_test_eval_environment,
+)
 from tools.goals import GOAL_STATE_TOOL_NAMES
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -114,7 +117,7 @@ def test_environment_rejects_boolean_format_version(tmp_path, monkeypatch):
         ),
         encoding="utf-8",
     )
-    monkeypatch.setattr(dispatcher, "_ENVIRONMENT_ROOT", tmp_path)
+    register_test_eval_environment(monkeypatch, environment_dir)
 
     with pytest.raises(ValueError, match="unsupported format_version True"):
         dispatcher._load_environment(environment_name)

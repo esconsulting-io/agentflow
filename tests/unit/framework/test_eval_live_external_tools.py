@@ -14,7 +14,10 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.streaming import AwaitableToolStream
 from framework.tools.tool import Tool, _next_event
-from tests.unit.framework.eval_environment_test_support import install_in_memory_eval_environment_dispatcher
+from tests.unit.framework.eval_environment_test_support import (
+    install_in_memory_eval_environment_dispatcher,
+    register_test_eval_environment,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -468,6 +471,6 @@ def test_load_environment_rejects_missing_required_keys(tmp_path: Path, monkeypa
         ),
         encoding="utf-8",
     )
-    monkeypatch.setattr(dispatcher, "_ENVIRONMENT_ROOT", tmp_path)
+    register_test_eval_environment(monkeypatch, environment_dir)
     with pytest.raises(ValueError, match="missing required keys"):
         dispatcher._load_environment(eval_environment)
