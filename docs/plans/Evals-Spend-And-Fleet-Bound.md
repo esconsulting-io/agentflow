@@ -28,12 +28,27 @@ Every chat provider call made by a candidate or judge turn goes through `framewo
    request. Settlement replaces the hold with the actual charge; a denial (`ReservationDenied`) becomes
    `BudgetLimitReached`, and an unavailable authority becomes `BudgetEnforcementUnavailable`. Neither is dispatched.
 
-### No run-level ceiling
+### Optional per-run cap (added after this memo; decision B below)
 
-There is no per-run cap. `POST /evals/runs` checks only that enforcement is enabled; it then queues
-`questions × candidates` candidate items, and each candidate is followed by one judge turn. Every turn draws on the
-caller's monthly user cap and the funder's monthly cap until they deny. One run can consume the remaining monthly
-allowance of both.
+`POST /evals/runs` accepts an optional `max_cost_usd` (an exact decimal string, at most eight fractional digits,
+`> 0`), stored on `evaluation_runs.max_cost_usd`. Without it, every turn draws on the caller's monthly user cap and
+the funder's monthly cap until they deny, exactly as before. With it:
+
+- The eval worker binds `RunBudget(run_id, cap_usd)` to the job's principal (`runtime_run_budget`), read from the
+  run row for every job, so the original job, a recovered job and all three rerun routes use the same cap.
+  `arm_provider_dispatch_accounting` captures it in the attempt's funding evidence (`funding.run_budget`).
+- `_admit_prepared_attempt` reserves the call's estimate against a tenant-wide run projection
+  (`framework/budget/run_budget.py`) before the user and funder counters, using the user counter's Lua engine. A
+  call that does not fit is refused before dispatch with `RunReservationDenied("run_capacity")`, surfaced as
+  `RunBudgetReached`, category `run_budget`, attempt `failed` (known no charge). The monthly caps keep
+  `BudgetLimitReached`, so whichever cap is tighter denies, with a distinct error.
+- Holds, settlement and release use the existing delivery lane: the run counter is settled with the same exact
+  `budget_charge_usd` as the user and funder counters, an uncertain call keeps its hold, and a release is applied
+  once per delivery sequence. The projection is rebuilt by the funder recovery worker (`reconcile_runs`) from the
+  same bindings and delivery events; there is no run spend ledger. It is not per month, so a run that crosses a
+  month boundary keeps one counter.
+- Admission checks the pre-dispatch estimate, which is not a certified bound (see the pricing audit, B2). The exact
+  charge is always recorded in full, can exceed the estimate, and then denies every further call of the run.
 
 ### How judge calls are funded
 
@@ -69,16 +84,20 @@ call. Ordinary (non-eval) chat keeps working with enforcement off: it only recor
 
 ## 2. Run-form requirement: enforced limit and exposure before dispatch
 
-`POST /api/v1/evals/runs/preflight` takes the same body as `POST /evals/runs`, queues nothing, and returns:
+`POST /api/v1/evals/runs/preflight` takes the same body as `POST /evals/runs`, queues nothing, and returns (values
+illustrative):
 
 ```json
 {
   "candidate_slots": 6,
   "judge_slots": 6,
+  "max_cost_usd": "5.00",
   "budget_status": "available",
   "budget_unavailable_reason": null,
-  "shared_budget": {"cap_usd": "100.00000000", "remaining_usd": "98.27674640"},
-  "user_budget": {"cap_usd": "100.00000000", "remaining_usd": "98.65370640"}
+  "shared_budget": {"cap_usd": "100.00000000", "settled_usd": "1.2", "held_usd": "0.52325360",
+                    "remaining_usd": "98.27674640"},
+  "user_budget": {"cap_usd": "100.00000000", "settled_usd": "1.2", "held_usd": "0.14629360",
+                  "remaining_usd": "98.65370640"}
 }
 ```
 
@@ -88,7 +107,11 @@ call. Ordinary (non-eval) chat keeps working with enforcement off: it only recor
   `funder_authorities` fence cap and its live Redis `cap − settled − reserved`. `user_budget` is the user cap
   resolved by admission's own `user_cap_in_session` and the user's live Redis counter. It is `null` when the policy
   enforces no per-user cap. `read_admission_headroom` reuses admission's fence, cap resolution and counters, so
-  preflight cannot disagree with enforcement.
+  preflight cannot disagree with enforcement. `settled_usd` is exact charges only; `held_usd` is holds on calls with
+  no exact charge yet (money may have moved, never a cost); `remaining_usd = cap − settled − held`.
+- `max_cost_usd` echoes the requested run cap. The run report (`GET /runs/{id}/report`) adds `max_cost_usd` and
+  `run_budget` (`status`, and `limit` with the same four fields from the run counter, or `null` while the counter
+  cannot be read: unknown, never zero). Run and list responses carry `max_cost_usd`.
 - If admission would refuse for an unavailable authority (not enrolled, rebuilding, Redis down), the response
   reports `budget_status: "unavailable"` with the authority's reason. The slot counts are still returned.
 - **No dollar estimate is returned.** The only price logic used by admission (`estimate_chat_reservation`) is
@@ -122,11 +145,9 @@ ceiling?
 - Cost: a third atomic counter in admission, its reconciliation and rebuild, and a form field. That is roughly the
   size of the user-counter work (#1478), and it must be designed so that no second settlement ledger appears.
 
-**Recommendation: keep A for the MVP and Gate 6, and adopt B before general availability or any shared/pooled
-funder.** Evals are currently used by a single operator on dev-next. Gate 6's worst case (section 5) is tens of
-dollars against a $100 default cap, and the preflight now shows that exposure. Set a user cap for eval users instead of
-inventing a per-run number now. The product decision stays with Justin: choose B when Evals are opened to users who
-share a pooled funder. That is the point where one person's run can deny chat for everyone else.
+**Decision (Justin, 2026-09-26): keep the monthly user and funder budgets and add B, an optional per-run cap.**
+Implemented as described in section 1 ("Optional per-run cap"). No default cap value is set; a run without
+`max_cost_usd` behaves as option A.
 
 ## 4. Worker-fleet bound
 
