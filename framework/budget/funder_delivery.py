@@ -184,17 +184,16 @@ async def append_funder_outcome_in_session(
     else:
         amount = Decimal(0)
     digest = canonical_json_digest({"phase": phase, "payload": payload, "budget_charge_usd": str(amount)})
-    # The transition writer holds the attempt row lock, which the expiry writer
-    # also takes, so an expiry is either committed and linked here or absent.
-    expired = await session.scalar(
-        sa.text("SELECT outcome_digest FROM funder_delivery_events WHERE attempt_id=:id AND kind='expire'"),
-        {"id": attempt_id},
-    )
+    # A late outcome names the expiry that already released this hold. The
+    # transition writer holds the attempt row lock, which the expiry writer also
+    # takes, so an expiry is either committed and linked here or absent.
     await session.execute(
         sa.text("""
         INSERT INTO funder_delivery_events
             (event_id, attempt_id, kind, transition_phase, previous_digest, outcome_digest, budget_charge_usd)
-        VALUES (:id, :attempt, :kind, :phase, :previous, :digest, :amount)
+        VALUES (:id, :attempt, :kind, :phase,
+            (SELECT outcome_digest FROM funder_delivery_events WHERE attempt_id=:attempt AND kind='expire'),
+            :digest, :amount)
         ON CONFLICT(attempt_id, transition_phase) DO NOTHING
     """),
         {
@@ -202,7 +201,6 @@ async def append_funder_outcome_in_session(
             "attempt": attempt_id,
             "kind": "settle" if phase == "settled" else "release",
             "phase": phase,
-            "previous": expired,
             "digest": digest,
             "amount": amount,
         },
