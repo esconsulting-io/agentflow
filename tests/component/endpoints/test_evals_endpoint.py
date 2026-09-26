@@ -9,7 +9,6 @@ from uuid import UUID
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-import httpx
 import pytest
 
 from app.endpoints import evals
@@ -1166,77 +1165,8 @@ async def test_worker_does_not_judge_a_failed_persisted_candidate(monkeypatch, i
     assert recorded_judges[0].verdict is None
 
 
-@pytest.mark.asyncio
-async def test_dispatched_candidate_and_judge_errors_without_conversation_are_unknown(monkeypatch) -> None:
-    principal = _user_principal()
-    candidate = _candidate_attempt()
-    completed_candidate = _candidate_attempt(
-        attempt_id="attempt-2",
-        judge_id="judge-2",
-        status="completed",
-        conversation_id="existing-candidate-conversation",
-    )
-    attempts = [candidate, completed_candidate]
-    run = _run(status="running", attempts=attempts)
-    recorded_candidates = []
-    recorded_judges = []
-    monkeypatch.setattr(evals.EvaluationRunService, "start_candidate_attempt", AsyncMock(return_value=True))
-    monkeypatch.setattr(evals.EvaluationRunService, "start_judge_attempt", AsyncMock(return_value=True))
-    monkeypatch.setattr(
-        evals.EvaluationRunService,
-        "get_work_item_contexts",
-        _work_item_context_loader(attempts, run.questions[0]),
-    )
-    monkeypatch.setattr(evals.EvaluationRunService, "record_attempt_conversation_id", AsyncMock())
-    monkeypatch.setattr(evals, "save_results", AsyncMock())
-    monkeypatch.setattr(evals, "get_conversation_trace", AsyncMock(return_value={"calls": []}))
-    monkeypatch.setattr(
-        evals,
-        "_existing_chat_response_payload",
-        AsyncMock(return_value={"assistant_message": "The saved answer.", "run_status": "completed"}),
-    )
-    monkeypatch.setattr(
-        evals.EvaluationRunService,
-        "record_candidate_attempt",
-        AsyncMock(side_effect=lambda **kwargs: recorded_candidates.append(kwargs["outcome"])),
-    )
-    monkeypatch.setattr(
-        evals.EvaluationRunService,
-        "record_judge_attempt",
-        AsyncMock(side_effect=lambda **kwargs: recorded_judges.append(kwargs["outcome"])),
-    )
-    chat_mock = AsyncMock(side_effect=RuntimeError("connection lost after request handoff"))
-    monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
-
-    await evals._execute_evaluation_run(
-        run_id="eval-1",
-        owner_user_id=principal.user_id,
-        current_user=principal,
-        pending_items=[
-            PendingJobItem(index=0, data={"candidate_attempt_id": candidate.id}),
-            PendingJobItem(index=1, data={"judge_attempt_id": completed_candidate.judge_attempts[0].id}),
-        ],
-        ownership=make_batch_job_ownership("job-1"),
-    )
-
-    assert chat_mock.await_count == 2
-    assert len(recorded_candidates) == 1
-    assert recorded_candidates[0].status == "unknown"
-    assert recorded_candidates[0].error_category == "internal_error"
-    assert recorded_candidates[0].conversation_id is None
-    assert len(recorded_judges) == 1
-    assert recorded_judges[0].judge_attempt_id == "judge-2"
-    assert recorded_judges[0].status == "unknown"
-    assert recorded_judges[0].error_category == "internal_error"
-    assert recorded_judges[0].conversation_id is None
-    assert candidate.judge_attempts[0].status == "pending"
-
-
-@pytest.mark.parametrize(
-    "failure_mode",
-    ["network", "execution_timeout", "execution_timeout_cancel_failure"],
-)
-async def test_candidate_failure_is_unknown_and_does_not_stop_sibling_attempt(monkeypatch, failure_mode: str) -> None:
+@pytest.mark.parametrize("cancel_fails", [False, True])
+async def test_candidate_timeout_is_unknown_and_does_not_stop_sibling_attempt(monkeypatch, cancel_fails: bool) -> None:
     principal = _user_principal()
     failed_attempt = _candidate_attempt()
     successful_attempt = _candidate_attempt(attempt_id="attempt-2", judge_id="judge-2")
@@ -1257,9 +1187,7 @@ async def test_candidate_failure_is_unknown_and_does_not_stop_sibling_attempt(mo
     monkeypatch.setattr(evals.EvaluationRunService, "record_attempt_conversation_id", AsyncMock())
     monkeypatch.setattr(evals, "save_results", AsyncMock())
     cancel_mock = AsyncMock(
-        side_effect=RuntimeError("conversation cancellation unavailable")
-        if failure_mode == "execution_timeout_cancel_failure"
-        else None,
+        side_effect=RuntimeError("conversation cancellation unavailable") if cancel_fails else None,
         return_value=[],
     )
     monkeypatch.setattr(evals, "cancel_active_runs_for_conversation", cancel_mock)
@@ -1273,14 +1201,11 @@ async def test_candidate_failure_is_unknown_and_does_not_stop_sibling_attempt(mo
     monkeypatch.setattr(evals.EvaluationRunService, "record_candidate_attempt", record_candidate)
     monkeypatch.setattr(evals.EvaluationRunService, "record_judge_attempt", record_judge)
     monkeypatch.setattr(evals, "get_conversation_trace", AsyncMock(return_value={"calls": []}))
-    if failure_mode.startswith("execution_timeout"):
-        monkeypatch.setattr(evals, "EVALUATION_CHAT_TIMEOUT_SECONDS", 0.001)
+    monkeypatch.setattr(evals, "EVALUATION_CHAT_TIMEOUT_SECONDS", 0.001)
 
     async def chat(**kwargs):
         request = kwargs["request"]
         if request.message_id == f"message_{failed_attempt.id}":
-            if failure_mode == "network":
-                raise httpx.ConnectError("provider unavailable")
             return {"conversation_id": "failed-candidate-conversation", "in_progress": True}
         if request.response_format is not None:
             return {
@@ -1316,23 +1241,18 @@ async def test_candidate_failure_is_unknown_and_does_not_stop_sibling_attempt(mo
 
     outcomes_by_attempt = {outcome.attempt_id: outcome for outcome in recorded_candidates}
     assert outcomes_by_attempt[failed_attempt.id].status == "unknown"
-    assert outcomes_by_attempt[failed_attempt.id].error_category == (
-        "network" if failure_mode == "network" else "provider_timeout"
-    )
+    assert outcomes_by_attempt[failed_attempt.id].error_category == "provider_timeout"
     assert outcomes_by_attempt[successful_attempt.id].status == "completed"
     assert len(recorded_judges) == 1
     assert recorded_judges[0].judge_attempt_id == "judge-2"
     assert recorded_judges[0].status == "completed"
     assert chat_mock.await_count == 3
-    if failure_mode.startswith("execution_timeout"):
-        cancel_mock.assert_awaited_once_with(
-            "failed-candidate-conversation",
-            tenant=principal.tenant_name,
-            user_id=principal.user_id,
-            origin_type=EXPERIMENT_ORIGIN_TYPE,
-        )
-    else:
-        cancel_mock.assert_not_awaited()
+    cancel_mock.assert_awaited_once_with(
+        "failed-candidate-conversation",
+        tenant=principal.tenant_name,
+        user_id=principal.user_id,
+        origin_type=EXPERIMENT_ORIGIN_TYPE,
+    )
 
 
 async def test_judge_timeout_cleanup_failure_does_not_stop_sibling_judge(monkeypatch) -> None:
@@ -1411,100 +1331,21 @@ async def test_judge_timeout_cleanup_failure_does_not_stop_sibling_judge(monkeyp
     )
 
 
+# Whether the attempt is failed or unknown comes from the provider dispatch ledger
+# (tests/integration/test_evaluation_run_persistence.py); nothing is armed here.
 @pytest.mark.parametrize(
-    ("run_status", "error", "expected_status", "expected_category", "conversation_id"),
+    ("run_status", "error", "expected_category"),
     [
-        (
-            "failed",
-            {"error_type": "ToolExecutionError", "error_message": "tool failed"},
-            "failed",
-            "tool_failure",
-            "failed-candidate-conversation",
-        ),
-        (
-            "cancelled",
-            {"error_type": "OperationCancelled"},
-            "unknown",
-            "request_cancelled",
-            "failed-candidate-conversation",
-        ),
-        (
-            "failed",
-            {"error_type": "TimeoutError", "api_key": "secret"},
-            "unknown",
-            "provider_timeout",
-            "failed-candidate-conversation",
-        ),
-        ("failed", {"error_type": "ConnectionResetError"}, "unknown", "network", "failed-candidate-conversation"),
-        (
-            "failed",
-            {"error_type": "RateLimitError", "status_code": 429},
-            "unknown",
-            "provider_rate_limit",
-            "failed-candidate-conversation",
-        ),
-        ("failed", {"status_code": 408}, "unknown", "request_timeout", "failed-candidate-conversation"),
-        ("failed", {"status_code": 400}, "failed", "request_rejected", "failed-candidate-conversation"),
-        ("failed", {"status_code": 400}, "failed", "request_rejected", None),
-        ("failed", {"status_code": 422}, "failed", "request_rejected", None),
-        (
-            "failed",
-            {"error_type": "BudgetAdmissionDenied", "status_code": 500},
-            "failed",
-            "budget_limit",
-            None,
-        ),
-        (
-            "failed",
-            {"error_type": "BudgetAdmissionUnavailable", "status_code": 503},
-            "unknown",
-            "budget_unavailable",
-            None,
-        ),
-        (
-            "failed",
-            {"error_type": "BudgetEnforcementUnavailable", "status_code": 503},
-            "unknown",
-            "budget_unavailable",
-            None,
-        ),
-        (
-            "failed",
-            {"error_type": "BadRequestError", "status_code": 400},
-            "failed",
-            "provider_rejected_request",
-            None,
-        ),
-        ("failed", {"error_type": "TenantBudgetExceeded"}, "failed", "tenant_budget", "failed-candidate-conversation"),
-        # A cap refusal before dispatch names the counter that denied it; nothing was charged.
-        ("failed", {"error_type": "BudgetLimitReached"}, "failed", "tenant_budget", "failed-candidate-conversation"),
-        (
-            "failed",
-            {"error_type": "UserBudgetLimitReached"},
-            "failed",
-            "user_budget",
-            "failed-candidate-conversation",
-        ),
-        # The provider answered but its charge could not be established (pricing audit C2):
-        # money may have moved, so the attempt is unknown even though a conversation exists.
-        *(
-            ("failed", {"error_type": error_type}, "unknown", "charge_unknown", "failed-candidate-conversation")
-            for error_type in (
-                "ProviderCostReceiptMissingError",
-                "LLMUsageAccountingError",
-                "ProviderBillableUsageMissingError",
-                "StreamTokenCountingError",
-            )
-        ),
+        ("failed", {"error_type": "ToolExecutionError", "error_message": "tool failed"}, "tool_failure"),
+        ("cancelled", {"error_type": "OperationCancelled"}, "request_cancelled"),
+        ("failed", {"error_type": "TimeoutError", "api_key": "secret"}, "provider_timeout"),
     ],
 )
 async def test_terminal_candidate_chat_outcome_is_not_recorded_as_success(
     monkeypatch,
     run_status: str,
     error: dict,
-    expected_status: str,
     expected_category: str,
-    conversation_id: str | None,
 ) -> None:
     principal = _user_principal()
     attempt = _candidate_attempt()
@@ -1526,7 +1367,7 @@ async def test_terminal_candidate_chat_outcome_is_not_recorded_as_success(
         "record_candidate_attempt",
         AsyncMock(side_effect=lambda **kwargs: recorded_candidates.append(kwargs["outcome"])),
     )
-    chat_mock = AsyncMock(return_value={"conversation_id": conversation_id, "in_progress": True})
+    chat_mock = AsyncMock(return_value={"conversation_id": "failed-candidate-conversation", "in_progress": True})
     monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
     monkeypatch.setattr(
         evals,
@@ -1543,9 +1384,9 @@ async def test_terminal_candidate_chat_outcome_is_not_recorded_as_success(
     )
 
     assert len(recorded_candidates) == 1
-    assert recorded_candidates[0].status == expected_status
+    assert recorded_candidates[0].status == "failed"
     assert recorded_candidates[0].error_category == expected_category
-    assert recorded_candidates[0].conversation_id == conversation_id
+    assert recorded_candidates[0].conversation_id == "failed-candidate-conversation"
     assert "secret" not in recorded_candidates[0].error
     judge_start_mock.assert_not_awaited()
 

@@ -31,7 +31,7 @@ from framework.batch.job_store import (
 )
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
-from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
+from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt, record_provider_dispatch_unknown
 from framework.budget import funder_runtime
 from framework.budget.funder_delivery import deliver_funder_events
 from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
@@ -1281,16 +1281,18 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
     failure, reported as known zero cost, stopping its siblings, or counted as a
     wrong answer; and a rerun rewriting earlier attempts instead of appending one.
     Only the ordinary chat call is scripted. Its terminal state is persisted with
-    the production ``_error_info`` shape, and both budget failures come from the
-    real funder admission call: a zero cap, then an absent budget authority. Each
-    answer settles an exact provider charge through the usage outbox; the report
-    must sum those charges and count the refused dispatch as a known zero.
+    the production ``_error_info`` shape. Both budget refusals and every provider
+    dispatch go through the real funder admission call: a request larger than the
+    cap, an absent budget authority, and admitted requests whose provider outcome
+    was never settled. Each answer settles an exact provider charge through the
+    usage outbox; the report must sum those charges and count the refused dispatch
+    as a known zero.
     """
     budget_context, fence, authority = funded_processing_tenant
     database = await get_database()
     async with database.async_session_factory() as session:
         change = await prepare_funder_policy_change_in_session(
-            session, previous=fence, cap_usd=Decimal("0"), actor="qa", reason="deny evaluation dispatch"
+            session, previous=fence, cap_usd=Decimal("0.01"), actor="qa", reason="deny large evaluation requests"
         )
         await session.commit()
     await deliver_funder_policy_change(database.async_session_factory, authority, change_id=change)
@@ -1315,32 +1317,43 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
     outcomes: dict[str, tuple] = {}
     budget_admission = asyncio.Lock()
 
+    async def admit(conversation_id: str, *, max_tokens: int):
+        return await llm.arm_provider_dispatch_accounting(
+            tenant_id=processing_tenant,
+            model="openai/gpt-5.4-mini",
+            usage_event_key=uuid4().hex,
+            budget_reservations=None,
+            price_snapshot=_price_snapshot(),
+            charge_plan=_local_charge_plan("openai/gpt-5.4-mini"),
+            request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": max_tokens},
+            context=LLMUsageContext(conversation_id=conversation_id, budget_context=budget_context),
+        )
+
     async def budget_denial(conversation_id: str, *, authority_available: bool) -> Exception:
         async with budget_admission:
             if not authority_available:
                 monkeypatch.setattr(funder_runtime, "_authority", None)
             try:
-                await llm.arm_provider_dispatch_accounting(
-                    tenant_id=processing_tenant,
-                    model="openai/gpt-5.4-mini",
-                    usage_event_key=uuid4().hex,
-                    budget_reservations=None,
-                    price_snapshot=_price_snapshot(),
-                    charge_plan=_local_charge_plan("openai/gpt-5.4-mini"),
-                    request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": 100},
-                    context=LLMUsageContext(conversation_id=conversation_id, budget_context=budget_context),
-                )
+                # 10,000 output tokens at $2/M hold $0.02, above the $0.01 cap.
+                await admit(conversation_id, max_tokens=10_000)
             except (llm.BudgetLimitReached, llm.BudgetEnforcementUnavailable) as exc:
                 return exc
             finally:
                 monkeypatch.setattr(funder_runtime, "_authority", authority)
         raise AssertionError("budget admission unexpectedly allowed the dispatch")
 
+    async def dispatch_without_outcome(conversation_id: str) -> None:
+        async with budget_admission:
+            attempt = await admit(conversation_id, max_tokens=100)
+        await record_provider_dispatch_unknown(attempt, reason="scripted provider failure")
+
     async def scripted_chat(*, request, current_user, experiment_id, **_kwargs):
         kind, value, charge = outcomes[experiment_id]
-        if kind == "raise":
-            raise value
         conversation_id = f"conv_{uuid4().hex[:12]}"
+        if kind in {"failed", "raise_after_dispatch"}:
+            await dispatch_without_outcome(conversation_id)
+        if kind in {"raise", "raise_after_dispatch"}:
+            raise value
         if kind == "budget_limit":
             value = await budget_denial(conversation_id, authority_available=True)
         elif kind == "budget_unavailable":
@@ -1485,7 +1498,7 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
                 None,
             ),
             (1, 2): ("budget_unavailable", None, None),
-            (1, 3): ("raise", ConnectionResetError("connection reset after request handoff"), None),
+            (1, 3): ("raise_after_dispatch", ConnectionResetError("connection reset after request handoff"), None),
         }
         judge_scripts = {
             (0, 0): ("answer", pass_verdict, "0.0112"),
@@ -1509,7 +1522,7 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
             (0, 3, 1): ("completed", None, True, [("failed", "invalid_judge_verdict")]),
             (1, 0, 1): ("completed", None, True, [("completed", None)]),
             (1, 1, 1): ("unknown", "provider_unavailable", True, [("not_run", None)]),
-            (1, 2, 1): ("unknown", "budget_unavailable", True, [("not_run", None)]),
+            (1, 2, 1): ("failed", "budget_unavailable", True, [("not_run", None)]),
             (1, 3, 1): ("unknown", "network", False, [("not_run", None)]),
         }
         assert "Agent with ID 'agent-a' not found" in first_pass[(0, 1, 1)]["error"]
@@ -1532,7 +1545,7 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
         assert quality == {
             0: (2, "available", 0.5, 1.0, "available", 0.15265),
             1: (0, "incomplete", None, 0.0, "incomplete", None),
-            2: (0, "incomplete", None, 0.0, "incomplete", None),
+            2: (0, "incomplete", None, 0.0, "available", 0.0),
             3: (0, "incomplete", None, 0.0, "incomplete", None),
         }
         # Question 0 holds the budget refusal (a conversation, no dispatch): a known zero.
@@ -2051,20 +2064,23 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
     assert phases == {"settled": 1, "dispatchable": 1, "rejected": 2}
 
 
-async def test_recorded_provider_charge_is_known_or_unknown_through_worker_and_report(
+async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_and_report(
     processing_tenant: str,
     funded_processing_tenant,
     monkeypatch,
 ) -> None:
-    """A real recorded OpenRouter response decides whether a candidate's spend is known.
+    """Whether a candidate may have been charged decides failed versus unknown.
 
-    Catches a dispatched candidate whose provider answered without its charge being
-    recorded as ``failed`` (``model_policy``) with $0.00 ``available`` spend: money may
-    have moved, so the attempt is ``unknown`` and its cost ``incomplete``. The same real
-    response with its receipt settles and reports exactly that receipt. Candidate
-    calls run the real LiteLLM service against the recorded body at the HTTP
-    boundary; only the agent loop around them is scripted, persisting the outcome
-    with the production ``_error_info`` shape.
+    Candidate calls run the real LiteLLM service and real funder admission against a
+    real recorded OpenRouter response at the HTTP boundary; only the agent loop around
+    them is scripted, persisting the outcome with the production ``_error_info`` shape.
+    Catches:
+    - a dispatched call answered without its charge recorded as ``failed`` at $0.00
+      ``available``: money may have moved, so it is ``unknown`` and cost ``incomplete``;
+    - a stream that breaks after dispatch recorded anything but ``unknown``;
+    - a call refused before dispatch (no budget authority) left ``unknown`` with cost
+      ``incomplete`` forever: nothing was sent, so it is ``failed`` at a known $0.00;
+    - an attempt that settled one call and was then refused losing that settled cost.
     """
     from pathlib import Path
     from types import SimpleNamespace
@@ -2077,7 +2093,7 @@ async def test_recorded_provider_charge_is_known_or_unknown_through_worker_and_r
     from framework.services.tenant_llm_service import get_tenant_llm_service
     from framework.utils.async_tasks import drain_background_tasks
 
-    budget_context, _fence, _authority = funded_processing_tenant
+    budget_context, _fence, authority = funded_processing_tenant
     recorded = (
         Path(__file__).resolve().parents[1]
         / "fixtures"
@@ -2085,13 +2101,26 @@ async def test_recorded_provider_charge_is_known_or_unknown_through_worker_and_r
         / "openrouter_deepseek_v4_flash_nonstream_tool_call.json"
     ).read_text()
     receipt = json.loads(recorded, parse_float=Decimal)["usage"]["cost"]
-    with_receipt_model = "openrouter/deepseek/deepseek-v4-flash"
-    without_receipt_model = "openrouter/openai/gpt-5.4-nano"
-    bodies = {
-        with_receipt_model: recorded,
-        without_receipt_model: recorded.replace(f'"cost":{receipt},', ""),
+    settled_model = "openrouter/deepseek/deepseek-v4-flash"
+    receipt_missing_model = "openrouter/openai/gpt-5.4-nano"
+    refused_model = "openrouter/openai/gpt-5.4-mini"
+    broken_stream_model = "openrouter/anthropic/claude-haiku-4.5"
+    settled_then_refused_model = "openrouter/deepseek/deepseek-v4-pro"
+    without_receipt = recorded.replace(f'"cost":{receipt},', "")
+    assert without_receipt != recorded
+    # Each step is one provider call: "answer" returns the given recorded body,
+    # "refused" finds no budget authority, "broken_stream" loses the connection
+    # after the provider has started streaming.
+    plans = {
+        settled_model: [("answer", recorded)],
+        receipt_missing_model: [("answer", without_receipt)],
+        refused_model: [("refused", None)],
+        broken_stream_model: [("broken_stream", None)],
+        settled_then_refused_model: [
+            ("answer", recorded.replace('"model":"deepseek/deepseek-v4-flash"', '"model":"deepseek/deepseek-v4-pro"')),
+            ("refused", None),
+        ],
     }
-    assert bodies[without_receipt_model] != recorded
 
     monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(config_settings, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
@@ -2108,7 +2137,7 @@ async def test_recorded_provider_charge_is_known_or_unknown_through_worker_and_r
     await get_tenant_llm_service().set_model_availability(
         processing_tenant,
         disabled_providers=[],
-        enabled_models=[with_receipt_model, without_receipt_model],
+        enabled_models=list(plans),
         updated_by=principal.user_id,
     )
     monkeypatch.setattr(evals_endpoint, "get_execution_principal", AsyncMock(return_value=principal))
@@ -2122,20 +2151,73 @@ async def test_recorded_provider_charge_is_known_or_unknown_through_worker_and_r
     database = await get_database()
     candidate_models: dict[str, str] = {}
     served: list[str] = []
+    # Candidates run concurrently; the HTTP boundary and the budget authority are
+    # process-wide, so one scripted provider call runs at a time.
+    provider_boundary = asyncio.Lock()
 
-    def replay_for(model: str) -> AsyncHTTPHandler:
+    class _ConnectionLostMidStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield (
+                b'data: {"id":"gen-broken","object":"chat.completion.chunk","created":1,'
+                b'"model":"anthropic/claude-haiku-4.5","choices":[{"index":0,'
+                b'"delta":{"role":"assistant","content":"The release"},"finish_reason":null}]}\n\n'
+            )
+            raise httpx.ReadError("connection lost mid-stream")
+
+    def replay(model: str, body: str | None) -> AsyncHTTPHandler:
         def respond(request: httpx.Request) -> httpx.Response:
             served.append(model)
-            return httpx.Response(200, headers={"content-type": "application/json"}, content=bodies[model].encode())
+            if body is None:
+                return httpx.Response(
+                    200, headers={"content-type": "text/event-stream"}, stream=_ConnectionLostMidStream()
+                )
+            return httpx.Response(200, headers={"content-type": "application/json"}, content=body.encode())
 
         handler = AsyncHTTPHandler()
         handler.client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         return handler
 
+    async def call_provider(step: str, body: str | None, *, model: str, message: str, context, key: str) -> None:
+        service = llm.LiteLLMService(default_model=model, enable_overhead_monitoring=False)
+        request = {
+            "messages": [{"role": "user", "content": message}],
+            "model": model,
+            "temperature": 0.0,
+            "max_tokens": 300,
+            "tenant_id": processing_tenant,
+            "context": context,
+            "usage_event_key": key,
+        }
+        async with provider_boundary:
+            monkeypatch.setattr(llm, "_install_shared_http_client_for_request", lambda **_: replay(model, body))
+            if step == "refused":
+                monkeypatch.setattr(funder_runtime, "_authority", None)
+            try:
+                if step == "broken_stream":
+                    async for _chunk in await service.create_chat_completion(**request, stream=True):
+                        pass
+                    return
+                await service.create_chat_completion(
+                    **request,
+                    stream=False,
+                    tools=[
+                        {
+                            "type": "function",
+                            "function": {
+                                "name": "get_weather",
+                                "description": "Get the current weather for a city.",
+                                "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
+                            },
+                        }
+                    ],
+                )
+            finally:
+                monkeypatch.setattr(funder_runtime, "_authority", authority)
+
     async def chat(*, request, current_user, experiment_id, **_kwargs):
         conversation_id = f"conv_{uuid4().hex[:12]}"
         root_call_id = f"call_{uuid4().hex[:12]}"
-        usage_event_key = f"usage_{uuid4().hex}"
+        usage_event_keys: list[str] = []
         model = candidate_models.get(experiment_id)
         failure = None
         answer = '{"verdict":"pass","reason":"Matches the expected answer."}'
@@ -2153,43 +2235,28 @@ async def test_recorded_provider_charge_is_known_or_unknown_through_worker_and_r
         cost = Decimal("0.01")
         if model is not None:
             answer = "The release changed."
-            monkeypatch.setattr(llm, "_install_shared_http_client_for_request", lambda **_: replay_for(model))
+            context = SimpleNamespace(
+                conversation_id=conversation_id, call_id=root_call_id, agent_id="agent-a", agent_name="MainAgent"
+            )
             token = current_auth_principal.set(principal)
             try:
-                await llm.LiteLLMService(default_model=model, enable_overhead_monitoring=False).create_chat_completion(
-                    messages=[{"role": "user", "content": request.message}],
-                    model=model,
-                    temperature=0.0,
-                    stream=False,
-                    tools=[
-                        {
-                            "type": "function",
-                            "function": {
-                                "name": "get_weather",
-                                "description": "Get the current weather for a city.",
-                                "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
-                            },
-                        }
-                    ],
-                    max_tokens=300,
-                    tenant_id=processing_tenant,
-                    context=SimpleNamespace(
-                        conversation_id=conversation_id,
-                        call_id=root_call_id,
-                        agent_id="agent-a",
-                        agent_name="MainAgent",
-                    ),
-                    usage_event_key=usage_event_key,
-                )
-            except llm.LLMUsageAccountingError as exc:
+                for step, body in plans[model]:
+                    usage_event_keys.append(f"usage_{uuid4().hex}")
+                    await call_provider(
+                        step, body, model=model, message=request.message, context=context, key=usage_event_keys[-1]
+                    )
+            except Exception as exc:  # noqa: BLE001 - the scripted agent loop persists any terminal failure
                 failure = exc
             finally:
                 current_auth_principal.reset(token)
             await drain_background_tasks(timeout=5.0)
             async with database.async_session_factory() as session:
                 cost = await session.scalar(
-                    text("SELECT coalesce(sum(total_cost_usd), 0) FROM llm_usage_events WHERE usage_event_key = :k"),
-                    {"k": usage_event_key},
+                    text(
+                        "SELECT coalesce(sum(total_cost_usd), 0) FROM llm_usage_events "
+                        "WHERE usage_event_key = ANY(:keys)"
+                    ),
+                    {"keys": usage_event_keys},
                 )
         async with database.async_session_factory() as session, session.begin():
             session.add_all(
@@ -2247,10 +2314,7 @@ async def test_recorded_provider_charge_is_known_or_unknown_through_worker_and_r
             json={
                 "question_set_ids": [question_set.json()["id"]],
                 "agent_id": "agent-a",
-                "candidates": [
-                    {"model_id": model_id, "reasoning": {"mode": "omitted"}}
-                    for model_id in (with_receipt_model, without_receipt_model)
-                ],
+                "candidates": [{"model_id": model_id, "reasoning": {"mode": "omitted"}} for model_id in plans],
             },
         )
         assert created.status_code == 202, created.text
@@ -2286,13 +2350,21 @@ async def test_recorded_provider_charge_is_known_or_unknown_through_worker_and_r
         candidate["model_id"]: (candidate["cost"]["status"], candidate["cost"]["value"])
         for candidate in report["candidates"]
     }
-    assert sorted(served) == sorted([with_receipt_model, without_receipt_model])
+    assert sorted(served) == sorted(
+        [settled_model, receipt_missing_model, broken_stream_model, settled_then_refused_model]
+    )
     assert outcomes == {
-        with_receipt_model: ("completed", None),
-        without_receipt_model: ("unknown", "charge_unknown"),
+        settled_model: ("completed", None),
+        receipt_missing_model: ("unknown", "charge_unknown"),
+        refused_model: ("failed", "budget_unavailable"),
+        broken_stream_model: ("unknown", "internal_error"),
+        settled_then_refused_model: ("failed", "budget_unavailable"),
     }
     assert costs == {
-        with_receipt_model: ("available", pytest.approx(float(receipt))),
-        without_receipt_model: ("incomplete", None),
+        settled_model: ("available", pytest.approx(float(receipt))),
+        receipt_missing_model: ("incomplete", None),
+        refused_model: ("available", 0.0),
+        broken_stream_model: ("incomplete", None),
+        settled_then_refused_model: ("available", pytest.approx(float(receipt))),
     }
     assert (report["total_cost"]["status"], report["total_cost"]["value"]) == ("incomplete", None)

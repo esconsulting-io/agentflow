@@ -49,6 +49,11 @@ from framework.batch.job_store import (
     save_results,
 )
 from framework.billing.attempt_funding import AttemptFundingEvidence
+from framework.billing.provider_dispatch_attempt import (
+    ProviderDispatchAttempt,
+    observe_provider_dispatch_attempts,
+    provider_charge_outstanding,
+)
 from framework.budget.context import BudgetContext
 from framework.budget.funder_admission import AdmissionLimit, read_admission_headroom, read_run_headroom
 from framework.budget.funder_authority import AuthorityUnavailable
@@ -115,11 +120,8 @@ def _require_evaluation_budget_enforcement() -> None:
 
 
 class _EvaluationChatFailure(RuntimeError):
-    status: Literal["failed", "unknown"]
-
-    def __init__(self, status: Literal["failed", "unknown"], message: str, error_category: str) -> None:
+    def __init__(self, message: str, error_category: str) -> None:
         super().__init__(message)
-        self.status = status
         self.error_category = error_category
 
 
@@ -130,49 +132,6 @@ def _evaluation_error_category(exc: BaseException) -> str:
         return "provider_timeout"
     classification = classify_agent_chat_error(exc=exc)
     return classification["error_category"]
-
-
-# Rejections that end the attempt before any provider generation, including
-# ordinary chat preflight refusals (agent removed or out of scope, AgentFlow's own
-# rate limiter, a request too large to send). A dispatch that fails this way has
-# no unknown charge even when no conversation was returned.
-_KNOWN_NO_GENERATION_ERROR_CATEGORIES = frozenset(
-    {
-        "invalid_evaluation_input",
-        "model_policy",
-        "not_found",
-        "access_denied",
-        "session_expired",
-        "agent_rate_limit",
-        "request_too_large",
-        "provider_auth",
-        "provider_payment_required",
-        "provider_rejected_request",
-        "request_rejected",
-        "budget_limit",
-        "tenant_budget",
-        "user_budget",
-        "run_budget",
-    }
-)
-
-
-def _evaluation_failure_status(*, error_category: str, status_code: Any = None) -> Literal["failed", "unknown"]:
-    if error_category in _KNOWN_NO_GENERATION_ERROR_CATEGORIES:
-        return "failed"
-    if error_category in {
-        "network",
-        "request_timeout",
-        "provider_timeout",
-        "provider_unavailable",
-        "provider_rate_limit",
-        "budget_unavailable",
-        "charge_unknown",
-    }:
-        return "unknown"
-    if type(status_code) is int and (status_code in {408, 429} or status_code >= 500):
-        return "unknown"
-    return "failed"
 
 
 def _require_completed_evaluation_chat(response: dict[str, Any], *, role: str) -> None:
@@ -198,13 +157,8 @@ def _require_completed_evaluation_chat(response: dict[str, Any], *, role: str) -
             status_code=status_code if type(status_code) is int else None,
         )["error_category"]
     )
-    status = (
-        "unknown"
-        if run_status == "cancelled"
-        else _evaluation_failure_status(error_category=error_category, status_code=status_code)
-    )
     message = redact_text(f"Evaluation {role} chat ended with {run_status}: {error_text}", max_chars=500)
-    raise _EvaluationChatFailure(status, message, error_category)
+    raise _EvaluationChatFailure(message, error_category)
 
 
 class EvaluationQuestionCreateRequest(BaseModel):
@@ -750,14 +704,12 @@ async def _evaluation_judge_config() -> tuple[str, str]:
 def _parse_judge_verdict(response: dict[str, Any]) -> EvaluationJudgeVerdict:
     assistant_message = response.get("assistant_message")
     if not isinstance(assistant_message, str) or not assistant_message:
-        raise _EvaluationChatFailure(
-            "failed", "Evaluation judge response is missing assistant_message", "invalid_judge_verdict"
-        )
+        raise _EvaluationChatFailure("Evaluation judge response is missing assistant_message", "invalid_judge_verdict")
     try:
         return EvaluationJudgeVerdict.model_validate(json.loads(assistant_message))
     except (json.JSONDecodeError, TypeError, ValueError) as exc:
         raise _EvaluationChatFailure(
-            "failed", "Evaluation judge response did not match the verdict schema", "invalid_judge_verdict"
+            "Evaluation judge response did not match the verdict schema", "invalid_judge_verdict"
         ) from exc
 
 
@@ -846,20 +798,18 @@ async def _execute_evaluation_run(
     if set(candidate_attempt_ids) - candidate_contexts.keys() or set(judge_attempt_ids) - judge_contexts.keys():
         raise ValueError("Evaluation job references an attempt outside its run")
 
-    def failure_status(
+    async def failure_status(
         exc: Exception,
+        armed: list[ProviderDispatchAttempt],
         *,
-        dispatch_attempted: bool = False,
-        conversation_id: str | None = None,
+        chat_running: bool,
     ) -> Literal["failed", "unknown"]:
-        category = _evaluation_error_category(exc)
-        if isinstance(exc, _EvaluationChatFailure):
-            status = exc.status
-        else:
-            status = _evaluation_failure_status(error_category=category, status_code=getattr(exc, "status_code", None))
-        if dispatch_attempted and conversation_id is None and category not in _KNOWN_NO_GENERATION_ERROR_CATEGORIES:
+        # Failed means no provider charge is outstanding: nothing was armed for
+        # dispatch, or every armed call settled or was rejected. A chat that is
+        # still running can arm another call, so its outcome stays unknown.
+        if isinstance(exc, TimeoutError) or chat_running or await provider_charge_outstanding(armed):
             return "unknown"
-        return status
+        return "failed"
 
     async def record_judge_failure(judge: Any, exc: Exception) -> None:
         if not await EvaluationRunService.start_judge_attempt(
@@ -875,7 +825,7 @@ async def _execute_evaluation_run(
             ownership=ownership,
             outcome=EvaluationJudgeAttemptUpdate(
                 judge_attempt_id=judge.id,
-                status=failure_status(exc),
+                status="failed",
                 error=redact_text(f"{type(exc).__name__}: {exc}", max_chars=500),
                 error_category=_evaluation_error_category(exc),
             ),
@@ -890,11 +840,11 @@ async def _execute_evaluation_run(
         ):
             return
         judge_conversation_id: str | None = None
-        dispatch_attempted = False
+        chat_running = False
+        armed: list[ProviderDispatchAttempt] = []
         try:
             if not isinstance(question.expected_answer, str) or not question.expected_answer:
                 raise _EvaluationChatFailure(
-                    "failed",
                     "Question has no expected answer; the judge was not run.",
                     "invalid_evaluation_input",
                 )
@@ -930,14 +880,15 @@ async def _execute_evaluation_run(
                     title=f"Judge · {judge.model_id}",
                     response_format=EVALUATION_JUDGE_RESPONSE_FORMAT,
                 )
-                dispatch_attempted = True
-                submitted = await _chat_with_agent_impl(
-                    request=judge_request,
-                    id=judge.judge_agent_id,
-                    current_user=current_user,
-                    credentials=None,
-                    experiment_id=judge.id,
-                )
+                with observe_provider_dispatch_attempts() as armed:
+                    submitted = await _chat_with_agent_impl(
+                        request=judge_request,
+                        id=judge.judge_agent_id,
+                        current_user=current_user,
+                        credentials=None,
+                        experiment_id=judge.id,
+                    )
+                chat_running = True
                 submitted_conversation_id = submitted.get("conversation_id") if isinstance(submitted, dict) else None
                 if isinstance(submitted_conversation_id, str):
                     judge_conversation_id = submitted_conversation_id
@@ -950,6 +901,7 @@ async def _execute_evaluation_run(
                         conversation_id=judge_conversation_id,
                     )
                 judge_response = await _await_evaluation_chat_response(submitted)
+                chat_running = False
                 _require_completed_evaluation_chat(judge_response, role="judge")
             response_conversation_id = judge_response.get("conversation_id")
             if not isinstance(response_conversation_id, str) or not response_conversation_id:
@@ -969,11 +921,7 @@ async def _execute_evaluation_run(
                 await _cancel_timed_out_evaluation_chat(judge_conversation_id, current_user)
             outcome = EvaluationJudgeAttemptUpdate(
                 judge_attempt_id=judge.id,
-                status=failure_status(
-                    exc,
-                    dispatch_attempted=dispatch_attempted,
-                    conversation_id=judge_conversation_id,
-                ),
+                status=await failure_status(exc, armed, chat_running=chat_running),
                 conversation_id=judge_conversation_id,
                 error=redact_text(f"{type(exc).__name__}: {exc}", max_chars=500),
                 error_category=_evaluation_error_category(exc),
@@ -997,7 +945,8 @@ async def _execute_evaluation_run(
             attempt_id=attempt.id,
         ):
             conversation_id: str | None = None
-            dispatch_attempted = False
+            chat_running = False
+            armed: list[ProviderDispatchAttempt] = []
             try:
                 candidate_access = None
                 if question.eval_environment is not None:
@@ -1015,15 +964,16 @@ async def _execute_evaluation_run(
                         conversation_access=candidate_access,
                         title=f"Candidate · {attempt.model_id}",
                     )
-                    dispatch_attempted = True
-                    submitted = await _chat_with_agent_impl(
-                        request=candidate_request,
-                        id=attempt.agent_id,
-                        current_user=current_user,
-                        credentials=None,
-                        eval_environment=question.eval_environment,
-                        experiment_id=attempt.id,
-                    )
+                    with observe_provider_dispatch_attempts() as armed:
+                        submitted = await _chat_with_agent_impl(
+                            request=candidate_request,
+                            id=attempt.agent_id,
+                            current_user=current_user,
+                            credentials=None,
+                            eval_environment=question.eval_environment,
+                            experiment_id=attempt.id,
+                        )
+                    chat_running = True
                     submitted_conversation_id = (
                         submitted.get("conversation_id") if isinstance(submitted, dict) else None
                     )
@@ -1038,6 +988,7 @@ async def _execute_evaluation_run(
                             conversation_id=conversation_id,
                         )
                     response = await _await_evaluation_chat_response(submitted)
+                    chat_running = False
                 response_conversation_id = response.get("conversation_id")
                 _require_completed_evaluation_chat(response, role="candidate")
                 if not isinstance(response_conversation_id, str) or not response_conversation_id:
@@ -1057,11 +1008,7 @@ async def _execute_evaluation_run(
                     ownership=ownership,
                     outcome=EvaluationCandidateAttemptUpdate(
                         attempt_id=attempt.id,
-                        status=failure_status(
-                            exc,
-                            dispatch_attempted=dispatch_attempted,
-                            conversation_id=conversation_id,
-                        ),
+                        status=await failure_status(exc, armed, chat_running=chat_running),
                         conversation_id=conversation_id,
                         error=redact_text(f"{type(exc).__name__}: {exc}", max_chars=500),
                         error_category=_evaluation_error_category(exc),
