@@ -9,6 +9,7 @@ import pytest
 
 from app.endpoints import cancellation
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.batch.job_store import async_job_id
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -117,14 +118,24 @@ def test_cancel_execution_marks_active_child_execution_parts_cancelled():
     cancel_call_mock.assert_has_awaits(
         [
             call("root_call_1", tenant="tenant-a", user_id=canonical_test_user_id("auth0|user_123")),
-            call("tool_call_1", tenant="tenant-a", user_id=canonical_test_user_id("auth0|user_123")),
-            call("sub_call_1", tenant="tenant-a", user_id=canonical_test_user_id("auth0|user_123")),
+            call(
+                async_job_id("tool", "conv_1", "tool_call_1"),
+                tenant="tenant-a",
+                user_id=canonical_test_user_id("auth0|user_123"),
+            ),
+            call(
+                async_job_id("sub_agent", "conv_1", "sub_call_1"),
+                tenant="tenant-a",
+                user_id=canonical_test_user_id("auth0|user_123"),
+            ),
         ]
     )
     mark_cancelled_mock.assert_has_awaits(
         [
-            call("tool_tool_call_1", reason="Root execution was cancelled by user request"),
-            call("sub_agent_sub_call_1", reason="Root execution was cancelled by user request"),
+            call(async_job_id("tool", "conv_1", "tool_call_1"), reason="Root execution was cancelled by user request"),
+            call(
+                async_job_id("sub_agent", "conv_1", "sub_call_1"), reason="Root execution was cancelled by user request"
+            ),
         ]
     )
     assert fake_db.updated_parts == ["tool_call_1", "sub_call_1"]

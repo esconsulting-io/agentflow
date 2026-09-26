@@ -116,7 +116,7 @@ def _extract_job_config(
     The child-side caller (``message_parent``) is the running sub-agent itself,
     whose agent id is *not* the job's ``config.agent_id`` (that is the parent
     that delegated it). It proves ownership instead by deriving the job id from
-    its own execution call_id (``sub_agent_async_job_id``); with
+    its conversation and its own execution call_id (``sub_agent_async_job_id``); with
     ``child_access=True`` the agent-id equality check is skipped while the
     conversation + operation checks still apply.
     """
@@ -224,8 +224,8 @@ def _require_child_execution_call_id(runtime: ToolRuntimeContext) -> str:
     A tool's runtime ``call_id`` is the tool call's own id and
     ``parent_call_id`` is the calling agent's execution call id. So when
     a sub-agent invokes ``message_parent``, the sub-agent's execution call_id —
-    the scope its run loop polls for injections and the id the background job is
-    keyed on (``sub_agent_async_job_id``) — arrives as ``parent_call_id``, not
+    the scope its run loop polls for injections and, with the conversation, what the
+    background job is keyed on (``sub_agent_async_job_id``) — arrives as ``parent_call_id``, not
     ``call_id``. That is the id this tool must use to resolve its job and scope.
     """
     value = runtime.execution.parent_call_id
@@ -837,7 +837,7 @@ async def message_parent(
     if root_call_id is not None and (not isinstance(root_call_id, str) or root_call_id != root_call_id.strip()):
         raise ToolError("This tool requires a valid root execution context.")
 
-    job_id = sub_agent_async_job_id(child_call_id)
+    job_id = sub_agent_async_job_id(conversation_id, child_call_id)
     job = await get_status(job_id)
     if not job:
         raise ToolError("Cannot message parent: this sub-agent has no background task context.")
@@ -1056,7 +1056,7 @@ async def stop_sub_agent(
         raise ToolError(f"Background task not found: {task_id}")
 
     try:
-        config = _extract_job_config(
+        _extract_job_config(
             job,
             required_operation="sub_agent_async",
             current_conversation_id=_runtime_conversation_id(runtime),
@@ -1084,12 +1084,8 @@ async def stop_sub_agent(
             else "Sub-agent could not be cancelled from its current state.",
         }
 
-    tool_call_id = config.get("tool_call_id")
-    if not isinstance(tool_call_id, str) or not tool_call_id.strip():
-        raise ToolError("Cannot stop sub-agent: task has no cancellation handle.")
-
     requested = await cancel_call(
-        tool_call_id.strip(),
+        task_id,
         tenant=get_tenant_id(),
         user_id=get_user_id(),
     )

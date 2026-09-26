@@ -692,14 +692,10 @@ async def cancel_batch(
         user_id=current_user.user_id,
     )
 
-    tool_call_id = None
-    if isinstance(metadata_dict, dict):
-        config = metadata_dict.get("config")
-        if isinstance(config, dict):
-            tool_call_id = config.get("tool_call_id")
-    if isinstance(tool_call_id, str) and tool_call_id:
+    # A background tool or sub-agent job registers its cancellation handle under its own job id.
+    if isinstance(metadata_dict, dict) and metadata_dict.get("operation") in {"tool_async", "sub_agent_async"}:
         await cancel_call(
-            tool_call_id,
+            batch_id,
             tenant=current_user.tenant_name,
             user_id=current_user.user_id,
         )

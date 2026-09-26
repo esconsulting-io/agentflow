@@ -111,7 +111,7 @@ def test_cancel_background_task_requests_cancellation_for_processing_job():
     assert payload["success"] is True
     assert payload["status"] == "cancellation_requested"
     cancel_call_mock.assert_awaited_once_with(
-        "call_456", tenant="tenant-a", user_id=canonical_test_user_id("auth0|user_123")
+        "tool_call_456", tenant="tenant-a", user_id=canonical_test_user_id("auth0|user_123")
     )
     mark_cancelled_mock.assert_not_awaited()
     update_part_mock.assert_not_awaited()
