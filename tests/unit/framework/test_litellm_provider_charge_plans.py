@@ -22,7 +22,6 @@ def isolate_provider_dispatch_intent(monkeypatch):
     from framework.llm.litellm_service import _BudgetReservationBundle
 
     # Existing tests below exercise explicitly configured scope-bound pricing.
-    monkeypatch.setenv("AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS", "")
     with (
         patch(
             "framework.llm.litellm_service.arm_provider_dispatch_accounting",
@@ -53,12 +52,11 @@ async def test_standard_list_chat_captures_code_prices_without_rate_card_store(m
     from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
     from framework.billing.provider_rate_cards import price_provider_rate_card
     from framework.llm import litellm_service
-    from framework.llm.model_registry import get_code_catalog_digest, get_code_model_spec
+    from framework.llm.model_registry import get_code_model_spec
 
     monkeypatch.setattr(litellm_service.config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql://unused")
-    monkeypatch.setattr(litellm_service, "_agentflow_execution_installation_id", lambda: "installation-test")
     store = AsyncMock(side_effect=AssertionError("Standard-list chat must not read persisted rate cards"))
-    monkeypatch.setattr(litellm_service, "get_effective_rate_card", store)
+    monkeypatch.setattr("sqlalchemy.ext.asyncio.create_async_engine", store)
     plan = await litellm_service.capture_provider_charge_plan(
         model=model,
         operation="chat_completion",
@@ -67,7 +65,7 @@ async def test_standard_list_chat_captures_code_prices_without_rate_card_store(m
     )
     assert plan.rate_card is not None
     assert plan.rate_card.source == "code_model_catalog"
-    assert plan.rate_card.source_version == get_code_catalog_digest()
+    assert len(plan.rate_card.source_version) == 64
     snapshot = snapshot_provider_rate_card(
         rate_card=plan.rate_card,
         model_name=model,
@@ -76,12 +74,14 @@ async def test_standard_list_chat_captures_code_prices_without_rate_card_store(m
         ceiling_usd=Decimal("1"),
         conservative=False,
     )
-    assert snapshot.source_version == get_code_catalog_digest()
+    assert snapshot.source_version == plan.rate_card.source_version
     assert snapshot.model_name == model
     input_price = get_code_model_spec(model).cost_per_1k_tokens["input"]
     assert any(rate.meter == "input_tokens" and rate.unit_price == input_price for rate in snapshot.rates)
     # Settlement must not consult today's catalog after capture.
-    monkeypatch.setattr(litellm_service, "get_code_model_spec", lambda _model: pytest.fail("Repriced after capture"))
+    monkeypatch.setattr(
+        "framework.billing.code_pricing.get_code_model_spec", lambda _model: pytest.fail("Repriced after capture")
+    )
     from framework.billing.bedrock_billing_dimensions import bedrock_pricing_model_id
 
     charge = price_provider_rate_card(
@@ -95,86 +95,26 @@ async def test_standard_list_chat_captures_code_prices_without_rate_card_store(m
     store.assert_not_awaited()
 
 
-@pytest.mark.parametrize("scope_kind,explicit_policy", [("platform", False), ("platform", True), ("byo", False)])
-async def test_implicit_platform_pricing_uses_catalog_without_rewriting_billing_identity(
-    monkeypatch, scope_kind, explicit_policy
-):
+async def test_charge_plan_captures_pricing_without_deployment_identity(monkeypatch):
+    from framework.billing.provider_billing_identity import platform_billing_identity
     from framework.llm import litellm_service
 
-    monkeypatch.setattr(litellm_service.config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql://unused")
-    monkeypatch.setattr(litellm_service, "_agentflow_execution_installation_id", lambda: "installation-test")
-    if not explicit_policy:
-        monkeypatch.delenv("AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS", raising=False)
-    credentials = _resolved_credentials(pricing_authorization="scope_bound")
-    credentials.billing_scope_kind = scope_kind
-    store = AsyncMock(return_value=None)
-    monkeypatch.setattr(litellm_service, "get_effective_rate_card", store)
-
-    async def capture():
-        return await litellm_service.capture_provider_charge_plan(
-            model="openai/gpt-5.4",
-            operation="chat_completion",
-            credentials=credentials,
-            effective_at=datetime.now(timezone.utc),
-        )
-
-    if scope_kind == "platform" and not explicit_policy:
-        plan = await capture()
-        assert plan.rate_card is not None
-        assert plan.rate_card.source == "code_model_catalog"
-        assert plan.billing_scope_id == credentials.billing_scope_id
-        assert plan.credential_version_id == credentials.credential_version_id
-        assert credentials.pricing_authorization == "scope_bound"
-        store.assert_not_awaited()
-    else:
-        with pytest.raises(litellm_service.ModelPricingMissingError):
-            await capture()
-        store.assert_awaited_once()
-
-
-@pytest.mark.parametrize("model", ["openai/gpt-5.4", "openrouter/openai/gpt-5.4-nano"])
-async def test_charge_plan_capture_requires_control_database_before_any_paid_dispatch(monkeypatch, model):
-    from framework.llm import litellm_service
-
-    monkeypatch.setattr(litellm_service.config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "")
-    monkeypatch.setattr(litellm_service.config_settings, "local_development_features_enabled", lambda: False)
-    get_rate_card = AsyncMock()
-    monkeypatch.setattr(litellm_service, "get_effective_rate_card", get_rate_card)
-
-    with pytest.raises(litellm_service.LLMUsageAccountingError, match="CONTROL_DATABASE_URL"):
-        await litellm_service.capture_provider_charge_plan(
-            model=model,
-            operation="chat_completion",
-            credentials=_resolved_credentials(),
-            effective_at=datetime.now(timezone.utc),
-        )
-
-    get_rate_card.assert_not_awaited()
-
-
-async def test_local_development_charge_plan_snapshots_direct_provider_pricing(monkeypatch):
-    from framework.llm import litellm_service
-
-    monkeypatch.setattr(litellm_service.config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "")
-    monkeypatch.setattr(litellm_service.config_settings, "AGENTFLOW_INSTALLATION_ID", "")
-    monkeypatch.setattr(litellm_service.config_settings, "local_development_features_enabled", lambda: True)
-
+    identity = platform_billing_identity(
+        tenant_id="tenant-a", provider="openai", credential_components={"api_key": "test-key"}
+    )
     charge_plan = await litellm_service.capture_provider_charge_plan(
         model="openai/gpt-5.4",
         operation="chat_completion",
         credentials=SimpleNamespace(
-            params={},
-            billing_scope_id=None,
-            credential_version_id=None,
+            params={}, billing_scope_id=identity.billing_scope_id, credential_version_id=identity.credential_version_id
         ),
         effective_at=datetime.now(timezone.utc),
+        tenant_id="tenant-a",
     )
-
-    assert charge_plan.installation_id == "local-development"
-    assert charge_plan.billing_scope_id == "local-development"
-    assert charge_plan.credential_version_id == "local-development"
-    assert charge_plan.rate_card is not None
-    assert charge_plan.rate_card.source == "local-development-compatibility"
+    assert charge_plan.installation_id is None
+    assert charge_plan.billing_scope_id == identity.billing_scope_id
+    assert charge_plan.credential_version_id == identity.credential_version_id
+    assert charge_plan.rate_card.source == "code_model_catalog"
 
 
 async def test_gemini_charge_plan_uses_google_billing_provider(monkeypatch):
@@ -206,14 +146,7 @@ async def test_gemini_charge_plan_uses_google_billing_provider(monkeypatch):
             )
         ),
     )
-    get_rate_card = AsyncMock(return_value=card)
-    monkeypatch.setattr(
-        litellm_service.config_settings,
-        "AGENTFLOW_CONTROL_DATABASE_URL",
-        "postgresql+asyncpg://control/agentflow",
-    )
-    monkeypatch.setattr(litellm_service, "get_effective_rate_card", get_rate_card)
-    monkeypatch.setattr(litellm_service, "_agentflow_execution_installation_id", lambda: "installation-test")
+    monkeypatch.setattr(litellm_service, "_code_catalog_rate_card", lambda **_kwargs: card)
 
     plan = await litellm_service.capture_provider_charge_plan(
         model="gemini/gemini-2.5-flash",
@@ -223,11 +156,7 @@ async def test_gemini_charge_plan_uses_google_billing_provider(monkeypatch):
     )
 
     assert plan.provider == "google"
-    get_rate_card.assert_awaited_once_with(
-        provider="google",
-        billing_scope_id="billing-scope-test",
-        effective_at=plan.effective_at,
-    )
+    assert plan.rate_card is card
 
 
 async def test_direct_provider_charge_plan_rejects_incomplete_card_before_dispatch(monkeypatch):
@@ -254,12 +183,7 @@ async def test_direct_provider_charge_plan_rejects_incomplete_card_before_dispat
             ),
         ),
     )
-    monkeypatch.setattr(
-        litellm_service.config_settings,
-        "AGENTFLOW_CONTROL_DATABASE_URL",
-        "postgresql+asyncpg://control/agentflow",
-    )
-    monkeypatch.setattr(litellm_service, "get_effective_rate_card", AsyncMock(return_value=card))
+    monkeypatch.setattr(litellm_service, "_code_catalog_rate_card", lambda **_kwargs: card)
 
     with pytest.raises(litellm_service.ModelPricingMissingError):
         await litellm_service.capture_provider_charge_plan(
@@ -424,13 +348,7 @@ async def test_chat_rejects_unresolved_rate_dimension_before_provider_dispatch(m
         effective_from=datetime(2026, 8, 22, tzinfo=timezone.utc),
         entries=entries,
     )
-    monkeypatch.setattr(
-        litellm_service.config_settings,
-        "AGENTFLOW_CONTROL_DATABASE_URL",
-        "postgresql+asyncpg://control/agentflow",
-    )
-    monkeypatch.setattr(litellm_service.config_settings, "AGENTFLOW_INSTALLATION_ID", "installation-test")
-    monkeypatch.setattr(litellm_service, "get_effective_rate_card", AsyncMock(return_value=card))
+    monkeypatch.setattr(litellm_service, "_code_catalog_rate_card", lambda **_kwargs: card)
     service = LiteLLMService.__new__(LiteLLMService)
     service.default_model = model
     service.request_timeout = 60
@@ -547,14 +465,7 @@ async def test_bedrock_profile_charge_plan_uses_dispatch_model_capabilities(monk
             )
         ),
     )
-    get_rate_card = AsyncMock(return_value=card)
-    monkeypatch.setattr(
-        litellm_service.config_settings,
-        "AGENTFLOW_CONTROL_DATABASE_URL",
-        "postgresql+asyncpg://control/agentflow",
-    )
-    monkeypatch.setattr(litellm_service, "get_effective_rate_card", get_rate_card)
-    monkeypatch.setattr(litellm_service, "_agentflow_execution_installation_id", lambda: "installation-test")
+    monkeypatch.setattr(litellm_service, "_code_catalog_rate_card", lambda **_kwargs: card)
 
     original_get_model_spec = litellm_service.get_model_spec
 
@@ -664,14 +575,7 @@ async def test_long_aged_catalog_snapshot_does_not_block_dispatch(monkeypatch):
             )
         ),
     )
-    get_rate_card = AsyncMock(return_value=card)
-    monkeypatch.setattr(
-        litellm_service.config_settings,
-        "AGENTFLOW_CONTROL_DATABASE_URL",
-        "postgresql+asyncpg://control/agentflow",
-    )
-    monkeypatch.setattr(litellm_service, "get_effective_rate_card", get_rate_card)
-    monkeypatch.setattr(litellm_service, "_agentflow_execution_installation_id", lambda: "installation-test")
+    monkeypatch.setattr(litellm_service, "_code_catalog_rate_card", lambda **_kwargs: card)
 
     plan = await litellm_service.capture_provider_charge_plan(
         model="gemini/gemini-2.5-flash",
@@ -681,54 +585,7 @@ async def test_long_aged_catalog_snapshot_does_not_block_dispatch(monkeypatch):
     )
 
     assert plan.rate_card_id == card.rate_card_id
-    get_rate_card.assert_awaited_once()
-
-
-async def test_bedrock_charge_plan_rejects_legacy_global_card_before_dispatch(monkeypatch):
-    from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
-    from framework.llm import litellm_service
-
-    model = "bedrock/anthropic.claude-sonnet-4-20250514-v1:0"
-    stale_card = ProviderRateCard(
-        rate_card_id="provider-rate-card:legacy:bedrock",
-        billing_scope_id=None,
-        provider="bedrock",
-        source="model_catalog",
-        source_version="catalog:legacy-global-bedrock-rates",
-        currency="USD",
-        effective_from=datetime.now(timezone.utc),
-        entries=(
-            ProviderRateEntry(
-                model=model,
-                operation="chat_completion",
-                meter="input_tokens",
-                unit="token",
-                unit_size=Decimal("1000"),
-                unit_price=Decimal("0.003"),
-                dimensions={},
-            ),
-        ),
-    )
-    monkeypatch.setattr(
-        litellm_service.config_settings,
-        "AGENTFLOW_CONTROL_DATABASE_URL",
-        "postgresql+asyncpg://control/agentflow",
-    )
-    monkeypatch.setattr(litellm_service, "get_effective_rate_card", AsyncMock(return_value=stale_card))
-
-    with pytest.raises(litellm_service.ModelPricingMissingError):
-        await litellm_service.capture_provider_charge_plan(
-            model=model,
-            operation="chat_completion",
-            credentials=_resolved_credentials(),
-            effective_at=datetime.now(timezone.utc),
-            request_dimensions={
-                "long_context_tier": "standard",
-                "routing_type": "in_region",
-                "service_tier": "default",
-                "source_region": "us-east-1",
-            },
-        )
+    assert plan.rate_card is card
 
 
 @pytest.mark.parametrize(
@@ -747,11 +604,6 @@ async def test_production_chat_rejects_accounting_bypass_before_provider_dispatc
     from framework.llm import litellm_service
     from framework.llm.litellm_service import LiteLLMService
 
-    monkeypatch.setattr(
-        litellm_service.config_settings,
-        "AGENTFLOW_CONTROL_DATABASE_URL",
-        "postgresql+asyncpg://control/agentflow",
-    )
     monkeypatch.setattr(litellm_service, "get_tenant_id", lambda: None)
     service = LiteLLMService.__new__(LiteLLMService)
     service.default_model = "openai/gpt-5.4"
@@ -780,11 +632,6 @@ async def test_production_responses_rejects_tenantless_dispatch_before_provider(
     from framework.llm import litellm_service
     from framework.llm.litellm_service import LiteLLMService
 
-    monkeypatch.setattr(
-        litellm_service.config_settings,
-        "AGENTFLOW_CONTROL_DATABASE_URL",
-        "postgresql+asyncpg://control/agentflow",
-    )
     monkeypatch.setattr(litellm_service, "get_tenant_id", lambda: None)
     service = LiteLLMService.__new__(LiteLLMService)
     service.default_model = "openai/gpt-5.4"

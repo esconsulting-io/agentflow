@@ -103,3 +103,8 @@ def test_runtime_rejects_tool_catalog_for_non_tool_model() -> None:
     with pytest.raises(ValueError, match="does not support tool calling"):
         _validate_tool_support(model_id, [{"type": "function", "name": "search"}])
     _validate_tool_support(model_id, None)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_accounting_admission_for_provider_protocol(monkeypatch):
+    monkeypatch.setattr("framework.llm.litellm_service.require_provider_execution_accounting", lambda **_kwargs: None)

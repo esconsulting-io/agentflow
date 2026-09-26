@@ -21,6 +21,14 @@ from framework.memory.maintenance_progress import PendingMaintenance, select_pen
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
+def test_scoped_maintenance_follows_the_session_atomic_activation(monkeypatch):
+    monkeypatch.setattr(maintenance_progress.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", False)
+    assert maintenance_progress.scoped_maintenance_enabled() is False
+
+    monkeypatch.setattr(maintenance_progress.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
+    assert maintenance_progress.scoped_maintenance_enabled() is True
+
+
 class _Result:
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self._rows = rows
@@ -101,6 +109,7 @@ async def test_pending_selection_costs_one_statement_regardless_of_how_much_work
         "delay": 30,
         "limit": 100,
         "max_streak": maintenance_progress.MAX_NO_PROGRESS_STREAK,
+        "scoped_maintenance_enabled": False,
     }
     assert len(pending) == pending_count
     assert all(isinstance(item, PendingMaintenance) and item.agent_id is None for item in pending)

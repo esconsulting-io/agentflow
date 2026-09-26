@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -111,7 +111,10 @@ def test_bedrock_served_profile_resolves_using_captured_provider(model):
     from framework.llm.litellm_service import _rate_card_accounting_model_name
 
     plan = SimpleNamespace(
-        rate_card=_card(_entry("input_tokens", "3")), operation="chat_completion", provider="bedrock"
+        rate_card=_card(_entry("input_tokens", "3")),
+        operation="chat_completion",
+        provider="bedrock",
+        pricing_authority="provider_rate_card",
     )
     assert _rate_card_accounting_model_name(model, charge_plan=plan) == _MODEL
 
@@ -132,9 +135,8 @@ async def test_bedrock_predispatch_requires_complete_route_and_eligible_cache_tt
         "AGENTFLOW_CONTROL_DATABASE_URL",
         "postgresql+asyncpg://control/agentflow",
     )
-    get_rate_card = AsyncMock(return_value=complete_card)
-    monkeypatch.setattr(litellm_service, "get_effective_rate_card", get_rate_card)
-    monkeypatch.setattr(litellm_service, "_agentflow_execution_installation_id", lambda: "installation-test")
+    get_rate_card = MagicMock(return_value=complete_card)
+    monkeypatch.setattr(litellm_service, "_code_catalog_rate_card", get_rate_card)
     credentials = SimpleNamespace(
         billing_scope_id="billing-scope-test",
         credential_version_id="credential-version-test",

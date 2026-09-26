@@ -308,6 +308,20 @@ async def revalidate_runtime_principal_in_session(
             issuer=str(identity.issuer),
             subject=str(identity.subject),
         )
+        tenant_name = str(principal.tenant_name)
+        principal_id = str(identity.user_id)
+        principal_type = str(principal.principal_type)
+        expected_provider = str(claims["principal_provider"])
+        if (
+            not tenant_name
+            or tenant_name != tenant_name.strip()
+            or not principal_id
+            or principal_id != principal_id.strip()
+            or principal_type not in {"user", "machine"}
+            or not expected_provider
+            or expected_provider != expected_provider.strip()
+        ):
+            raise ValueError("invalid runtime session principal binding")
     except (KeyError, TypeError, ValueError) as exc:
         raise RuntimeSessionReplayError("Runtime session binding is invalid") from exc
     return await load_runtime_snapshot_in_session(
@@ -317,6 +331,10 @@ async def revalidate_runtime_principal_in_session(
         session_family=session_family,
         generation=generation,
         context_digest=context_digest,
+        tenant_name=tenant_name,
+        principal_id=principal_id,
+        principal_type=principal_type,
+        expected_provider=expected_provider,
     )
 
 

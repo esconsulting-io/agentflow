@@ -198,7 +198,12 @@ async def forget_memory(memory_id: MemoryId) -> str:
         raise ToolError("forget_memory requires user_id context", tool_name="forget_memory")
     validated_memory_id = _validate_memory_id(memory_id, tool_name="forget_memory", source="forget_memory received")
     try:
-        deleted = await delete_memory(user_id, validated_memory_id)
+        deleted = await delete_memory(
+            user_id,
+            validated_memory_id,
+            requesting_agent_id=get_agent_id(),
+            enforce_agent_scope=True,
+        )
     except SQLAlchemyError as e:
         raise ToolError(f"Memory operation failed: {e}", tool_name="forget_memory") from e
     if not deleted:

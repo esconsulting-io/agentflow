@@ -3,12 +3,12 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import litellm
 import pytest
 
 from framework.knowledge.rerankers import litellm_reranker as reranker_module
 from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
 from framework.llm.litellm_service import _BudgetReservationBundle
+from framework.llm.operation_catalog import OperationPrice
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 
 pytestmark = pytest.mark.unit
@@ -61,9 +61,9 @@ def no_budget(monkeypatch):
 @pytest.mark.asyncio
 async def test_rerank_usage_charges_query_priced_models_per_search_unit(monkeypatch):
     monkeypatch.setitem(
-        litellm.model_cost,
+        operation_prices,
         "rerank-query-priced",
-        {"input_cost_per_token": 0.0, "input_cost_per_query": 0.002, "mode": "rerank"},
+        OperationPrice("rerank", "search_queries", "query", Decimal("1"), Decimal("0.002"), "test-fixture"),
     )
     record_usage = AsyncMock(return_value=True)
     monkeypatch.setattr(reranker_module, "record_llm_usage_event", record_usage)
@@ -85,9 +85,9 @@ async def test_rerank_usage_charges_query_priced_models_per_search_unit(monkeypa
 @pytest.mark.asyncio
 async def test_rerank_usage_charges_token_priced_models_by_input_tokens(monkeypatch):
     monkeypatch.setitem(
-        litellm.model_cost,
+        operation_prices,
         "rerank-token-priced",
-        {"input_cost_per_token": 0.000001, "input_cost_per_query": 0.002, "mode": "rerank"},
+        OperationPrice("rerank", "input_tokens", "token", Decimal("1"), Decimal("1e-06"), "test-fixture"),
     )
     record_usage = AsyncMock(return_value=True)
     monkeypatch.setattr(reranker_module, "record_llm_usage_event", record_usage)
@@ -207,9 +207,9 @@ async def test_token_priced_rerank_rejects_success_without_billable_usage(monkey
     from framework.llm.litellm_service import LLMUsageAccountingError
 
     monkeypatch.setitem(
-        litellm.model_cost,
+        operation_prices,
         "rerank-token-priced",
-        {"input_cost_per_token": 0.000001, "mode": "rerank"},
+        OperationPrice("rerank", "input_tokens", "token", Decimal("1"), Decimal("1e-06"), "test-fixture"),
     )
     record_usage = AsyncMock(return_value=True)
     monkeypatch.setattr(reranker_module, "record_llm_usage_event", record_usage)
@@ -233,9 +233,9 @@ async def test_successful_rerank_requires_durable_enqueue(monkeypatch):
     from framework.llm.litellm_service import LLMUsageAccountingError
 
     monkeypatch.setitem(
-        litellm.model_cost,
+        operation_prices,
         "rerank-token-priced",
-        {"input_cost_per_token": 0.000001, "mode": "rerank"},
+        OperationPrice("rerank", "input_tokens", "token", Decimal("1"), Decimal("1e-06"), "test-fixture"),
     )
     monkeypatch.setattr(reranker_module, "record_llm_usage_event", AsyncMock(return_value=False))
     reservations = _BudgetReservationBundle()
@@ -257,9 +257,9 @@ async def test_successful_rerank_requires_durable_enqueue(monkeypatch):
 @pytest.mark.asyncio
 async def test_uncertain_rerank_failure_does_not_manufacture_spend(monkeypatch):
     monkeypatch.setitem(
-        litellm.model_cost,
+        operation_prices,
         "rerank-token-priced",
-        {"input_cost_per_token": 0.000001, "mode": "rerank"},
+        OperationPrice("rerank", "input_tokens", "token", Decimal("1"), Decimal("1e-06"), "test-fixture"),
     )
     settlement = AsyncMock(return_value=True)
     monkeypatch.setattr(reranker_module, "record_provider_attempt_failure", settlement)
@@ -296,9 +296,9 @@ async def test_rerank_cancellation_does_not_manufacture_spend(monkeypatch):
     requested_model = "cohere/rerank-latest"
     resolved_model = "rerank-token-priced"
     monkeypatch.setitem(
-        litellm.model_cost,
+        operation_prices,
         resolved_model,
-        {"input_cost_per_token": 0.000001, "mode": "rerank"},
+        OperationPrice("rerank", "input_tokens", "token", Decimal("1"), Decimal("1e-06"), "test-fixture"),
     )
     monkeypatch.setattr(reranker_module, "get_tenant_id", lambda: "tenant-a")
     monkeypatch.setattr(
@@ -343,9 +343,9 @@ async def test_rerank_cancellation_after_provider_success_waits_for_accounting(m
     from framework.knowledge.base.document import Document
 
     monkeypatch.setitem(
-        litellm.model_cost,
+        operation_prices,
         "rerank-token-priced",
-        {"input_cost_per_token": 0.000001, "mode": "rerank"},
+        OperationPrice("rerank", "input_tokens", "token", Decimal("1"), Decimal("1e-06"), "test-fixture"),
     )
     monkeypatch.setattr(reranker_module, "get_tenant_id", lambda: "tenant-a")
     monkeypatch.setattr(
@@ -393,7 +393,11 @@ async def test_rerank_cancellation_after_provider_success_waits_for_accounting(m
 async def test_rerank_releases_explicit_bundle_on_provider_failure(monkeypatch, no_budget):
     from framework.knowledge.base.document import Document
 
-    monkeypatch.setitem(litellm.model_cost, "rerank-token-priced", {"input_cost_per_token": 0.000001, "mode": "rerank"})
+    monkeypatch.setitem(
+        operation_prices,
+        "rerank-token-priced",
+        OperationPrice("rerank", "input_tokens", "token", Decimal("1"), Decimal("1e-06"), "test-fixture"),
+    )
     monkeypatch.setattr(reranker_module, "get_tenant_id", lambda: "tenant-a")
     monkeypatch.setattr(
         reranker_module,
@@ -418,9 +422,9 @@ async def test_rerank_arms_durable_dispatch_before_provider_call(monkeypatch, no
     from framework.knowledge.base.document import Document
 
     monkeypatch.setitem(
-        litellm.model_cost,
+        operation_prices,
         "rerank-token-priced",
-        {"input_cost_per_token": 0.000001, "mode": "rerank"},
+        OperationPrice("rerank", "input_tokens", "token", Decimal("1"), Decimal("1e-06"), "test-fixture"),
     )
     monkeypatch.setattr(reranker_module, "get_tenant_id", lambda: "tenant-a")
     monkeypatch.setattr(
@@ -460,9 +464,9 @@ async def test_rerank_pipeline_passes_requested_to_resolved_remap_into_accountin
     requested_model = "cohere/rerank-latest"
     resolved_model = "cohere/rerank-token-priced"
     monkeypatch.setitem(
-        litellm.model_cost,
+        operation_prices,
         resolved_model,
-        {"input_cost_per_token": 0.000001, "mode": "rerank"},
+        OperationPrice("rerank", "input_tokens", "token", Decimal("1"), Decimal("1e-06"), "test-fixture"),
     )
     monkeypatch.setattr(reranker_module, "get_tenant_id", lambda: "tenant-a")
     monkeypatch.setattr(
@@ -507,7 +511,11 @@ async def test_rerank_rejects_invalid_result_index(monkeypatch, no_budget, bad_i
     from framework.knowledge.base.document import Document
     from framework.knowledge.exceptions import VectorDBError
 
-    monkeypatch.setitem(litellm.model_cost, "rerank-token-priced", {"input_cost_per_token": 0.000001, "mode": "rerank"})
+    monkeypatch.setitem(
+        operation_prices,
+        "rerank-token-priced",
+        OperationPrice("rerank", "input_tokens", "token", Decimal("1"), Decimal("1e-06"), "test-fixture"),
+    )
     monkeypatch.setattr(reranker_module, "get_tenant_id", lambda: "tenant-a")
     monkeypatch.setattr(
         reranker_module,
@@ -535,11 +543,6 @@ async def test_production_rerank_rejects_tenantless_dispatch_before_provider(mon
     from framework.knowledge.base.document import Document
     from framework.llm import litellm_service
 
-    monkeypatch.setattr(
-        litellm_service.config_settings,
-        "AGENTFLOW_CONTROL_DATABASE_URL",
-        "postgresql+asyncpg://control/agentflow",
-    )
     monkeypatch.setattr(reranker_module, "get_tenant_id", lambda: None)
     provider_call = AsyncMock()
     monkeypatch.setattr(reranker_module.litellm, "arerank", provider_call)
@@ -548,3 +551,17 @@ async def test_production_rerank_rejects_tenantless_dispatch_before_provider(mon
         await LiteLLMReranker(model="cohere/rerank-v3.5").rerank("query", [Document(content="document")])
 
     provider_call.assert_not_awaited()
+
+
+operation_prices = {}
+
+
+@pytest.fixture(autouse=True)
+def reviewed_operation_prices(monkeypatch):
+    from framework.billing import code_pricing
+    from framework.llm import operation_catalog
+
+    monkeypatch.setattr(operation_catalog, "OPERATION_PRICES", operation_prices)
+    monkeypatch.setattr(code_pricing, "OPERATION_PRICES", operation_prices)
+    yield
+    operation_prices.clear()

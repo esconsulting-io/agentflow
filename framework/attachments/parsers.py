@@ -471,7 +471,7 @@ class ImageParser:
         file_name = Path(file_path).name
         parsed_data = self.parse_metadata_only(file_path, file_name)
 
-        # The attachment policy allows 25 MB originals, while the vision
+        # The attachment policy allows 100 MiB originals, while the vision
         # provider accepts at most 20 MB. Keep larger images stored and
         # readable as metadata-only attachments instead of sending them to the
         # provider or base64-encoding them into a request.

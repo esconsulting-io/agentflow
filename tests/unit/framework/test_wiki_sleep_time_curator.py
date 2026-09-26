@@ -9,6 +9,7 @@ import pytest
 from framework.wiki import sleep_time_curator
 from framework.wiki.sleep_time_curator import (
     MAX_WIKI_CURATOR_EXCERPT_CHARS,
+    MAX_WIKI_CURATOR_PATHS,
     WIKI_DECISION_SCHEMA,
     _select_relevant_page_excerpt,
     run_sleep_time_wiki_curation,
@@ -72,12 +73,15 @@ async def test_wiki_curation_creates_one_high_confidence_page(monkeypatch) -> No
         ]
     )
     upsert_mock = AsyncMock()
+    relevant_mock = AsyncMock(return_value=[])
+    get_page_mock = AsyncMock(return_value=None)
     outcomes: list[str] = []
+    partition = "scope:v1:sha256:" + "d" * 64
 
     monkeypatch.setattr(sleep_time_curator, "get_tenant_id", lambda: "tenant-1")
     with (
-        patch("framework.wiki.sleep_time_curator.list_relevant_wiki_page_summaries", new=AsyncMock(return_value=[])),
-        patch("framework.wiki.sleep_time_curator.get_wiki_page", new=AsyncMock(return_value=None)),
+        patch("framework.wiki.sleep_time_curator.list_relevant_wiki_page_summaries", new=relevant_mock),
+        patch("framework.wiki.sleep_time_curator.get_wiki_page", new=get_page_mock),
         patch("framework.wiki.sleep_time_curator.upsert_wiki_page", new=upsert_mock),
         patch(
             "framework.services.conversation_service.ConversationService.add_system_event_part",
@@ -91,13 +95,23 @@ async def test_wiki_curation_creates_one_high_confidence_page(monkeypatch) -> No
             user_id="u1",
             conversation_text="user: stable acme policy",
             outcome=outcomes.append,
+            scope_partition_key=partition,
         )
 
+    explicit_partition = sleep_time_curator.WikiScopePartition(partition)
+    relevant_mock.assert_awaited_once_with(
+        "u1",
+        "user: stable acme policy",
+        limit=MAX_WIKI_CURATOR_PATHS,
+        partition=explicit_partition,
+    )
+    get_page_mock.assert_awaited_once_with("u1", "projects/acme.md", partition=explicit_partition)
     upsert_mock.assert_awaited_once_with(
         "u1",
         "projects/acme.md",
         "# Acme\n\nDecision: use the new onboarding policy.",
         expected_updated_at=None,
+        partition=explicit_partition,
     )
     event_mock.assert_awaited_once()
     event_kwargs = event_mock.await_args.kwargs
@@ -155,6 +169,7 @@ async def test_wiki_curation_preserves_create_content_bytes(monkeypatch) -> None
             conversation_id="conv-exact-content",
             user_id="u1",
             conversation_text="A durable Acme decision was finalized.",
+            scope_partition_key=None,
             outcome=lambda *_a, **_k: None,
         )
 
@@ -190,6 +205,7 @@ async def test_wiki_curation_rejects_malformed_decision_output(monkeypatch, malf
             conversation_id="conv-malformed",
             user_id="u1",
             conversation_text="Durable decision.",
+            scope_partition_key=None,
             outcome=lambda name, **fields: outcomes.append((name, fields)),
         )
 
@@ -226,6 +242,7 @@ async def test_wiki_curation_rejects_malformed_create_output(monkeypatch) -> Non
             conversation_id="conv-malformed-create",
             user_id="u1",
             conversation_text="Durable decision.",
+            scope_partition_key=None,
             outcome=lambda name, **fields: outcomes.append((name, fields)),
         )
 
@@ -235,6 +252,7 @@ async def test_wiki_curation_rejects_malformed_create_output(monkeypatch) -> Non
 
 @pytest.mark.asyncio
 async def test_wiki_curation_updates_existing_page_with_cas(monkeypatch) -> None:
+    partition = "scope:v1:sha256:" + "c" * 64
     current = _wiki_page("# Acme\n\nOld note.", updated_at="2026-05-24T12:00:00")
     llm_mock = AsyncMock(
         side_effect=[
@@ -254,15 +272,17 @@ async def test_wiki_curation_updates_existing_page_with_cas(monkeypatch) -> None
             ),
         ]
     )
+    list_mock = AsyncMock(return_value=[_wiki_summary("projects/acme.md")])
+    get_mock = AsyncMock(return_value=current)
     edit_mock = AsyncMock()
 
     monkeypatch.setattr(sleep_time_curator, "get_tenant_id", lambda: "tenant-1")
     with (
         patch(
             "framework.wiki.sleep_time_curator.list_relevant_wiki_page_summaries",
-            new=AsyncMock(return_value=[_wiki_summary("projects/acme.md")]),
+            new=list_mock,
         ),
-        patch("framework.wiki.sleep_time_curator.get_wiki_page", new=AsyncMock(return_value=current)),
+        patch("framework.wiki.sleep_time_curator.get_wiki_page", new=get_mock),
         patch("framework.wiki.sleep_time_curator.edit_wiki_page", new=edit_mock),
         patch(
             "framework.services.conversation_service.ConversationService.add_system_event_part",
@@ -275,6 +295,7 @@ async def test_wiki_curation_updates_existing_page_with_cas(monkeypatch) -> None
             conversation_id="conv-1",
             user_id="u1",
             conversation_text="user: expand pilot",
+            scope_partition_key=partition,
             outcome=lambda *_a, **_k: None,
         )
 
@@ -284,6 +305,18 @@ async def test_wiki_curation_updates_existing_page_with_cas(monkeypatch) -> None
         "Old note.",
         "Old note.\n\nDecision: expand pilot.",
         expected_updated_at="2026-05-24T12:00:00",
+        partition=sleep_time_curator.WikiScopePartition(partition),
+    )
+    list_mock.assert_awaited_once_with(
+        "u1",
+        "user: expand pilot",
+        limit=sleep_time_curator.MAX_WIKI_CURATOR_PATHS,
+        partition=sleep_time_curator.WikiScopePartition(partition),
+    )
+    get_mock.assert_awaited_once_with(
+        "u1",
+        "projects/acme.md",
+        partition=sleep_time_curator.WikiScopePartition(partition),
     )
 
 
@@ -314,6 +347,7 @@ async def test_wiki_curation_skips_low_confidence_without_reading_or_writing(mon
             conversation_id="conv-1",
             user_id="u1",
             conversation_text="user: maybe",
+            scope_partition_key=None,
             outcome=outcomes.append,
         )
 
@@ -367,6 +401,7 @@ async def test_wiki_curation_updates_relevant_section_of_large_page(monkeypatch)
             conversation_id="conv-large",
             user_id="u1",
             conversation_text="The Zeta launch is approved for 2026-07-20.",
+            scope_partition_key=None,
             outcome=lambda *_a, **_k: None,
         )
 
@@ -415,6 +450,7 @@ async def test_wiki_curation_skips_patch_when_old_text_is_duplicated(monkeypatch
             conversation_id="conv-duplicate",
             user_id="u1",
             conversation_text="The shared launch status changed.",
+            scope_partition_key=None,
             outcome=lambda name, **fields: outcomes.append((name, fields)),
         )
 
@@ -461,6 +497,7 @@ async def test_wiki_curation_skips_empty_replacement(monkeypatch) -> None:
             conversation_id="conv-empty-replacement",
             user_id="u1",
             conversation_text="Update the launch status.",
+            scope_partition_key=None,
             outcome=outcomes.append,
         )
 
@@ -490,7 +527,11 @@ async def test_empty_content_response_is_not_completed_as_unchanged(monkeypatch,
     monkeypatch.setattr(sleep_time_curator, "edit_wiki_page", write)
     outcomes = []
     await run_sleep_time_wiki_curation(
-        conversation_id="conv", user_id="u1", conversation_text="a decision", outcome=outcomes.append
+        conversation_id="conv",
+        user_id="u1",
+        conversation_text="a decision",
+        scope_partition_key=None,
+        outcome=outcomes.append,
     )
     assert outcomes == ["wiki_skipped_empty_response"]
     write.assert_not_awaited()
@@ -511,6 +552,7 @@ async def test_wiki_curation_propagates_failure_before_provider_dispatch(monkeyp
             conversation_id="conv",
             user_id="u1",
             conversation_text="a decision",
+            scope_partition_key=None,
             outcome=outcomes.append,
             on_provider_dispatch=lambda: provider_dispatches.append(None),
         )
@@ -549,6 +591,7 @@ async def test_wiki_curation_attributes_spend_to_main_agent(monkeypatch) -> None
             conversation_id="conv-1",
             user_id="u1",
             conversation_text="user: stable acme policy",
+            scope_partition_key=None,
             outcome=lambda *_args, **_kwargs: None,
         )
 

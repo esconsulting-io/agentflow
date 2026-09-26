@@ -10,13 +10,17 @@ from hashlib import sha256
 import json
 from math import isfinite
 from pathlib import Path
-from typing import Annotated, Any, Literal, Mapping, Self, TypeAlias, get_args
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Mapping, Self, TypeAlias, get_args
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
+from framework.llm.operation_catalog import OPERATION_PRICES
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.response_formats import validate_response_format
 from framework.llm.utils import extract_provider
+
+if TYPE_CHECKING:
+    from framework.extensions.contributions import ExtensionModelPricingProvenance
 
 SamplingParameter: TypeAlias = Literal["temperature", "top_p", "frequency_penalty", "presence_penalty"]
 SAMPLING_PARAMETER_NAMES: tuple[SamplingParameter, ...] = (
@@ -419,6 +423,23 @@ class ReasoningConfig(BaseModel):
         if reasoning_effort == "none":
             return cls(mode="disabled")
         return cls(mode="effort", effort=reasoning_effort)
+
+
+def configured_llm_reasoning(llm_config: Mapping[str, Any]) -> ReasoningConfig | None:
+    """The reasoning intent an agent's ``llm_config`` selects, or ``None`` for the model default.
+
+    ``llm_config`` may carry ``reasoning`` (a :class:`ReasoningConfig` or its
+    payload) or the legacy ``reasoning_effort`` key, never both.
+    """
+    configured = llm_config.get("reasoning")
+    legacy_effort = llm_config.get("reasoning_effort")
+    if configured is not None and legacy_effort is not None:
+        raise ValueError("llm_config.reasoning and legacy reasoning_effort cannot both be supplied")
+    if configured is not None:
+        return configured if isinstance(configured, ReasoningConfig) else ReasoningConfig.model_validate(configured)
+    if legacy_effort is not None:
+        return ReasoningConfig.from_legacy(legacy_effort)
+    return None
 
 
 @dataclass(frozen=True)
@@ -986,7 +1007,12 @@ _EMBEDDING_MODEL_SPECS: dict[str, ModelSpec] = {
         8191,
         "openai",
         "OpenAI text embedding model",
-        cost_per_1k_tokens={"input": Decimal("0.00002"), "output": Decimal("0"), "cached": None, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": OPERATION_PRICES["openai/text-embedding-3-small"].unit_price,
+            "output": Decimal("0"),
+            "cached": None,
+            "cache_write": None,
+        },
         released_at="2024-01-25",
     ),
     "openai/text-embedding-3-large": ModelSpec(
@@ -994,7 +1020,12 @@ _EMBEDDING_MODEL_SPECS: dict[str, ModelSpec] = {
         8191,
         "openai",
         "OpenAI text embedding model",
-        cost_per_1k_tokens={"input": Decimal("0.00013"), "output": Decimal("0"), "cached": None, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": OPERATION_PRICES["openai/text-embedding-3-large"].unit_price,
+            "output": Decimal("0"),
+            "cached": None,
+            "cache_write": None,
+        },
         released_at="2024-01-25",
     ),
     "openai/text-embedding-ada-002": ModelSpec(
@@ -1002,7 +1033,12 @@ _EMBEDDING_MODEL_SPECS: dict[str, ModelSpec] = {
         8191,
         "openai",
         "OpenAI text embedding model",
-        cost_per_1k_tokens={"input": Decimal("0.0001"), "output": Decimal("0"), "cached": None, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": OPERATION_PRICES["openai/text-embedding-ada-002"].unit_price,
+            "output": Decimal("0"),
+            "cached": None,
+            "cache_write": None,
+        },
         released_at="2022-12-15",
     ),
     "bedrock/amazon.titan-embed-text-v2:0": ModelSpec(
@@ -1130,6 +1166,15 @@ def _platform_model_replacements() -> dict[str, str]:
     from framework.extensions.contributions import extension_contribution_registry
 
     return extension_contribution_registry.platform_model_replacements()
+
+
+def get_extension_model_pricing_provenance(
+    model_id: str,
+) -> "ExtensionModelPricingProvenance | None":
+    """Return explicit production ModelSpec pricing authority for an exact model ID."""
+    from framework.extensions.contributions import extension_contribution_registry
+
+    return extension_contribution_registry.production_model_pricing_for_model(model_id)
 
 
 def _code_model_specs() -> dict[str, ModelSpec]:
@@ -1539,7 +1584,9 @@ def get_canonical_model_id(model: str) -> str | None:
     """
     if model in _CANONICAL_REGISTRY:
         return model
-    if model in _extension_model_specs():
+    from framework.extensions.contributions import extension_contribution_registry
+
+    if extension_contribution_registry.platform_model_spec(model) is not None:
         return model
     alias = _MODEL_ID_ALIASES.get(model)
     if alias is not None:
@@ -1839,7 +1886,12 @@ def get_model_spec(model: str) -> ModelSpec | None:
     discovered = _CATALOG_REGISTRY.get(canonical_model)
     if discovered is not None:
         return discovered
-    return _code_model_specs()[canonical_model]
+    from framework.extensions.contributions import extension_contribution_registry
+
+    contributed = extension_contribution_registry.platform_model_spec(canonical_model)
+    if contributed is not None:
+        return contributed
+    return _CANONICAL_REGISTRY.get(canonical_model)
 
 
 def normalize_temperature_for_model(model: str, temperature: float | None) -> float:

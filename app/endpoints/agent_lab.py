@@ -76,6 +76,7 @@ from framework.services.agent_lab_recommendation_jobs import (
     remove_agent_lab_recommendation_evidence,
 )
 from framework.services.agent_lab_recommendations import (
+    AgentLabEvidenceTooLarge,
     agent_lab_auto_state,
     build_evidence_snapshot,
     update_agent_lab_auto_state,
@@ -1417,28 +1418,31 @@ async def _build_agent_lab_recommendation_evidence(
             },
         }
     )
-    return build_evidence_snapshot(
-        session_id=conversation.id,
-        source_conversation_id=source_conversation.id,
-        source_agent_id=source_agent_id,
-        source_agent_name=source_agent.name,
-        source_user_part_id=seed.source_user_part_id,
-        source_assistant_part_id=seed.source_assistant_part_id,
-        source_assistant_call_id=getattr(source_assistant_part, "call_id", None),
-        current_agent_config=current_agent_config,
-        source_trace=source_trace,
-        observed_request_snapshot=observed_request_snapshot,
-        feedback=feedback,
-        messages=evidence_messages,
-        available_options={
-            "models": available_models,
-            "model_details": model_details,
-            "tools": tool_options,
-            "skills": skill_options,
-            "artifacts": artifact_options,
-            "prompt_blocks": prompt_block_options,
-        },
-    )
+    try:
+        return build_evidence_snapshot(
+            session_id=conversation.id,
+            source_conversation_id=source_conversation.id,
+            source_agent_id=source_agent_id,
+            source_agent_name=source_agent.name,
+            source_user_part_id=seed.source_user_part_id,
+            source_assistant_part_id=seed.source_assistant_part_id,
+            source_assistant_call_id=getattr(source_assistant_part, "call_id", None),
+            current_agent_config=current_agent_config,
+            source_trace=source_trace,
+            observed_request_snapshot=observed_request_snapshot,
+            feedback=feedback,
+            messages=evidence_messages,
+            available_options={
+                "models": available_models,
+                "model_details": model_details,
+                "tools": tool_options,
+                "skills": skill_options,
+                "artifacts": artifact_options,
+                "prompt_blocks": prompt_block_options,
+            },
+        )
+    except AgentLabEvidenceTooLarge as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
 
 async def _resolve_agent_lab_effective_config(

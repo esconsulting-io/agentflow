@@ -12,6 +12,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import get_database
+from framework.integrations.custom_api_references import validate_custom_api_references
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import validate_approval_timeout_seconds
 from framework.services.execution_guard import acquire_locks, tool_lock_key
@@ -532,6 +533,7 @@ class ToolService:
             configuration=configuration,
             source=source,
         )
+        await validate_custom_api_references(configuration.get("integration_dependencies", []), session=session)
 
         metadata_payload = {
             "ui_created": True,
@@ -663,6 +665,7 @@ class ToolService:
             configuration=configuration,
             source=source,
         )
+        await validate_custom_api_references(configuration.get("integration_dependencies", []), session=session)
 
         current_version = int((existing.metadata or {}).get("version") or 1)
         metadata_payload = {**(existing.metadata or {}), **(metadata or {})}
@@ -1161,6 +1164,7 @@ class ToolService:
             configuration=updated_configuration,
             source=tool.source,
         )
+        await validate_custom_api_references(updated_configuration.get("integration_dependencies", []), session=session)
         set_parts = [
             "configuration = CAST(:configuration AS jsonb)",
             "extra_metadata = CAST(:metadata AS jsonb)",

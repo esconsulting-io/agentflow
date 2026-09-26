@@ -14,10 +14,9 @@ them because the tests are the durable consumer.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
-
-from framework.artifacts.json_contract import canonical_json_hash
 
 __all__ = [
     "cache_control_positions",
@@ -28,13 +27,15 @@ __all__ = [
 
 
 def digest_json(value: Any) -> str:
-    """SHA-256 of a JSON value under the codebase's canonical encoding.
+    """SHA-256 of a JSON value with its object key order preserved.
 
-    The same bytes ``framework/artifacts/json_contract.py`` produces, so a
-    digest taken here and one taken by a production caller of that contract are
-    comparable rather than accidentally different.
+    A provider renders an object's keys in the order it receives them, so two
+    ``tool_use`` inputs holding the same arguments in a different key order are
+    different prompts and a cached prefix stops at the first of them. A
+    key-sorting digest would report those two requests as identical.
     """
-    return canonical_json_hash(value, coerce_unserializable=True)
+    encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def _block_text_len(block: Any) -> int:

@@ -23,6 +23,7 @@ from framework.observability.usage_context import main_agent_usage_attribution
 from framework.services.system_events import OpenWikiPageSystemEventAction, SystemEventKind, write_system_event
 from framework.wiki.wiki_service import (
     MAX_WIKI_PAGE_CHARS,
+    WikiScopePartition,
     edit_wiki_page,
     get_wiki_page,
     list_relevant_wiki_page_summaries,
@@ -288,11 +289,13 @@ async def run_sleep_time_wiki_curation(
     conversation_id: str,
     user_id: str,
     conversation_text: str,
+    scope_partition_key: str | None,
     outcome: Callable[..., None],
     on_provider_dispatch: Callable[[], None] | None = None,
     maintenance_claim: MaintenanceClaim | None = None,
 ) -> None:
     """Create or update at most one Wiki page after a settled conversation."""
+    partition = WikiScopePartition(scope_partition_key)
     provider_dispatch_started = False
 
     def mark_provider_dispatch_started() -> None:
@@ -306,6 +309,7 @@ async def run_sleep_time_wiki_curation(
             user_id,
             conversation_text,
             limit=MAX_WIKI_CURATOR_PATHS,
+            partition=partition,
         )
         decision = await _call_json_llm(
             _WIKI_DECISION_PROMPT.format(
@@ -330,7 +334,7 @@ async def run_sleep_time_wiki_curation(
             return
 
         path = validate_wiki_page_path(decision.path)
-        current = await get_wiki_page(user_id, path)
+        current = await get_wiki_page(user_id, path, partition=partition)
         if action == "create" and current is not None:
             outcome("wiki_skipped_exists")
             return
@@ -360,7 +364,14 @@ async def run_sleep_time_wiki_curation(
                 outcome("wiki_skipped_oversize", page_chars=len(content))
                 return
             write_kwargs = {"maintenance_claim": maintenance_claim} if maintenance_claim is not None else {}
-            await upsert_wiki_page(user_id, path, content, expected_updated_at=None, **write_kwargs)
+            await upsert_wiki_page(
+                user_id,
+                path,
+                content,
+                expected_updated_at=None,
+                partition=partition,
+                **write_kwargs,
+            )
         else:
             assert current is not None
             excerpt = _select_relevant_page_excerpt(current.content, conversation_text)
@@ -410,6 +421,7 @@ async def run_sleep_time_wiki_curation(
                 old_text,
                 new_text,
                 expected_updated_at=current.updated_at,
+                partition=partition,
                 **write_kwargs,
             )
         await _record_wiki_update_event(conversation_id=conversation_id, path=path, action=action)

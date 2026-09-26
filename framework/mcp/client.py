@@ -195,7 +195,7 @@ class StreamableHttpMcpClient:
             tools.append(
                 DiscoveredMcpTool(
                     remote_tool_name=remote_tool_name,
-                    title=getattr(tool, "title", None),
+                    title=tool.title or (tool.annotations.title if tool.annotations else None),
                     description=description,
                     input_schema=input_schema,
                     output_schema=output_schema,

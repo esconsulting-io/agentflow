@@ -67,7 +67,7 @@ async def test_upload_stream_rejects_oversized_body_without_buffering_the_full_p
         size = None
 
         def __init__(self):
-            self.chunks = [b"1" * (24 * 1024 * 1024), b"2" * (2 * 1024 * 1024)]
+            self.chunks = [b"1" * (1024 * 1024)] * 100 + [b"2", b"unread"]
             self.read_sizes = []
 
         async def read(self, size: int):
@@ -80,8 +80,9 @@ async def test_upload_stream_rejects_oversized_body_without_buffering_the_full_p
         await attachments._write_upload_to_temp(upload, "large.txt")
 
     assert exc_info.value.status_code == 400
-    assert "max: 25MB" in exc_info.value.detail
-    assert upload.read_sizes == [1024 * 1024, 1024 * 1024]
+    assert "max: 100MB" in exc_info.value.detail
+    assert upload.read_sizes == [1024 * 1024] * 101
+    assert upload.chunks == [b"unread"]
 
 
 @pytest.mark.asyncio

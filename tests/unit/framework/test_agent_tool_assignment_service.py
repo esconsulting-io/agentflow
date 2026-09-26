@@ -76,7 +76,7 @@ def _row(agent_id: str, agent_name: str, tool_name: str | None, *, config: dict 
         tool_name=tool_name,
         assignment_config={} if tool_name is not None else None,
         catalog_config=config if tool_name is not None else None,
-        tool_updated_at="v1" if tool_name is not None else None,
+        tool_contract={"source": "system", "function_code": None},
     )
 
 
@@ -92,7 +92,7 @@ async def test_reader_batches_active_assignments_and_keeps_zero_tool_agents() ->
                 tool_name="alpha",
                 assignment_config={},
                 catalog_config={},
-                tool_updated_at="v1",
+                tool_contract={"source": "system", "function_code": None},
             ),
             SimpleNamespace(
                 agent_id="agent-a",
@@ -102,7 +102,7 @@ async def test_reader_batches_active_assignments_and_keeps_zero_tool_agents() ->
                 tool_name="zulu",
                 assignment_config={},
                 catalog_config={},
-                tool_updated_at="v1",
+                tool_contract={"source": "system", "function_code": None},
             ),
             SimpleNamespace(
                 agent_id="agent-b",
@@ -112,7 +112,7 @@ async def test_reader_batches_active_assignments_and_keeps_zero_tool_agents() ->
                 tool_name=None,
                 assignment_config=None,
                 catalog_config=None,
-                tool_updated_at=None,
+                tool_contract={"source": "system", "function_code": None},
             ),
         ]
     )
@@ -207,3 +207,29 @@ async def test_sub_agent_authority_rejects_changed_child_approval_policy() -> No
             ["child"],
             {relationship.child_id: relationship.fingerprint for relationship in original},
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("assignment_config", {"require_approval": True}),
+        ("catalog_config", {"mcp": {"tool_digest": "changed"}}),
+        ("catalog_config", {"mcp": {"catalog_status": "needs_review"}}),
+        ("catalog_config", {"mcp": {"credential_scope_policy": "tenant_required"}}),
+        ("catalog_config", {"extension_policy": {"allowed": False}}),
+        ("tool_contract", {"id": "replacement"}),
+        ("tool_contract", {"source": "custom"}),
+        ("tool_contract", {"description": "Changed callable description"}),
+        ("tool_contract", {"function_code": "return 'changed'"}),
+        ("tool_contract", {"created_by_user_id": "different-owner"}),
+    ],
+)
+async def test_dispatch_authority_rejects_contract_changes_without_timestamp_change(field, value) -> None:
+    row = _row("agent-a", "AgentA", "mcp_sales", config={})
+    db = _Database([row])
+    original = (await get_active_agent_tool_assignments(db, ["agent-a"]))["agent-a"]
+    setattr(row, field, value)
+
+    with pytest.raises(AgentToolAuthorityError, match="mcp_sales"):
+        await require_active_agent_tools(db, "agent-a", ["mcp_sales"], dict(original.tool_fingerprints))

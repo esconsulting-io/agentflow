@@ -153,8 +153,8 @@ def _cached_tool_result_summary(part: Any) -> dict[str, Any] | None:
 
 _HISTORY_CACHE_MAX_SIZE = 500
 _HISTORY_CACHE_TTL_SEC = 1800  # 30 minutes
-_HISTORY_CACHE_SCHEMA_VERSION = 8
-_SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 6
+_HISTORY_CACHE_SCHEMA_VERSION = 9
+_SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 7
 
 _history_cache = SharedCache(
     cache_name="conversation_history",
@@ -280,6 +280,22 @@ def resolve_user_turn_started_at(
        byte-stable.
     """
     return persisted_started_at if persisted_started_at is not None else run_started_at
+
+
+def serialize_tool_call_arguments(arguments: dict[str, Any]) -> str:
+    """Render tool-call arguments as every model-bound copy carries them.
+
+    This is the single rendering site for an assistant ``tool_calls`` entry's
+    ``arguments`` string. The live tool loop routes the model's emitted JSON
+    through it before appending the assistant message, and both history
+    rebuilders route the persisted ``input_data`` through it, so the same tool
+    call renders the same bytes on the turn it was made and on every later
+    rebuild. Persisted arguments live in JSONB, which does not keep the model's
+    key order, and providers differ in separator and non-ASCII escaping; any
+    rendering that depended on either would change the bytes of a replayed turn
+    and cost that turn's prompt-cache read on the next request.
+    """
+    return json.dumps(arguments, ensure_ascii=False, sort_keys=True)
 
 
 def stamp_user_message(message: dict[str, Any], started_at: Any) -> None:
@@ -1434,7 +1450,7 @@ class _HistoryRebuilder:
                 "type": "function",
                 "function": {
                     "name": tp.tool_name or "",
-                    "arguments": json.dumps(tp.input_data, ensure_ascii=False) if tp.input_data else "{}",
+                    "arguments": serialize_tool_call_arguments(tp.input_data) if tp.input_data else "{}",
                 },
             }
             thought_signature = _thought_signature_from_part(tp)
@@ -1780,7 +1796,7 @@ def tool_call_from_request_part(part: Any) -> dict[str, Any] | None:
             },
         )
         arguments = {}
-    arguments_json = json.dumps(arguments, ensure_ascii=False)
+    arguments_json = serialize_tool_call_arguments(arguments)
     tool_call: dict[str, Any] = {
         "id": call_id,
         "type": "function",
