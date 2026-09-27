@@ -69,6 +69,7 @@ from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.extensions import RequestUserProfile
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
+from framework.knowledge.scope_policy import runtime_principal_can_read_owner
 from framework.knowledge.search_models import SearchParams
 from framework.knowledge_bases import list_knowledge_bases
 from framework.memory.auto_recall import (
@@ -705,7 +706,8 @@ async def preview_prospective_system_prompt(
     knowledge_bases = [
         kb
         for kb in knowledge_bases
-        if runtime_resource_is_enabled(
+        if runtime_principal_can_read_owner(current_user, kb.owner_scope)
+        and runtime_resource_is_enabled(
             current_user,
             resource_type="knowledge_base",
             resource_name=kb.name,

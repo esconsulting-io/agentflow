@@ -31,6 +31,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regress
 
 _PRE_OWNER_REVISION = "0227_funder_recovery_role"
 _OWNER_REVISION = "0224_scoped_knowledge_base_ownership"
+_PRE_SCOPE_LOCAL_NAMES_REVISION = "0244_maintenance_claim_scope_partition"
+_SCOPE_LOCAL_NAMES_REVISION = "0245_scope_local_knowledge_base_names"
 
 
 def _sync_url() -> str:
@@ -628,4 +630,172 @@ async def test_owner_downgrade_refuses_quarantine_only_and_creation_intent_only(
             expected_returncode=1,
         )
         assert "refusing to discard classified knowledge-base ownership" in refusal
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_scope_local_name_upgrade_allows_siblings_and_downgrade_refuses_duplicates() -> None:
+    """Same names are valid across owners, but never within one owner or a lossy downgrade."""
+
+    async with _disposable_migration_database() as database_url:
+        await _alembic(database_url, "upgrade", _PRE_SCOPE_LOCAL_NAMES_REVISION)
+        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+        shared_name = f"shared-parking-{uuid4().hex}"
+
+        def insert_kb(connection: sa.Connection, *, scope_id: str | None) -> None:
+            connection.execute(
+                sa.text(
+                    """
+                    INSERT INTO knowledge_bases (
+                        id, name, config, owner_provider, owner_scope_type, owner_scope_id
+                    ) VALUES (
+                        CAST(:id AS uuid), :name, '{}'::jsonb, :provider, :scope_type, :scope_id
+                    )
+                    """
+                ),
+                {
+                    "id": str(uuid4()),
+                    "name": shared_name,
+                    "provider": "xplor" if scope_id is not None else None,
+                    "scope_type": "account" if scope_id is not None else None,
+                    "scope_id": scope_id,
+                },
+            )
+
+        def insert_operation(connection: sa.Connection, *, scope_id: str | None) -> None:
+            operation_id = str(uuid4())
+            connection.execute(
+                sa.text(
+                    """
+                    INSERT INTO kb_creation_operations (
+                        id, tenant_id, target_kb_id, name, normalized_name, source_type,
+                        created_by_user_id, idempotency_key, request_fingerprint, status,
+                        owner_protocol_version, owner_provider, owner_scope_type, owner_scope_id
+                    ) VALUES (
+                        CAST(:id AS uuid), 'tenant-a', CAST(:target_kb_id AS uuid), :name,
+                        :name, 'file', 'user-a', :idempotency_key, :fingerprint, 'staging',
+                        :protocol_version, :provider, :scope_type, :scope_id
+                    )
+                    """
+                ),
+                {
+                    "id": operation_id,
+                    "target_kb_id": str(uuid4()),
+                    "name": shared_name,
+                    "idempotency_key": f"key-{operation_id}",
+                    "fingerprint": uuid4().hex + uuid4().hex,
+                    "protocol_version": 1 if scope_id is not None else None,
+                    "provider": "xplor" if scope_id is not None else None,
+                    "scope_type": "account" if scope_id is not None else None,
+                    "scope_id": scope_id,
+                },
+            )
+
+        with engine.begin() as connection:
+            insert_kb(connection, scope_id="downtown")
+            insert_operation(connection, scope_id="downtown")
+
+        # Model the residue PostgreSQL leaves when a concurrent unique-index
+        # build is cancelled or fails. A retry must remove the INVALID index
+        # instead of letting IF NOT EXISTS accept it as protection.
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+            connection.execute(sa.text("DROP INDEX uq_kb_creation_operations_active_name"))
+        with engine.begin() as connection:
+            insert_operation(connection, scope_id="downtown")
+        with (
+            pytest.raises(sa.exc.IntegrityError),
+            engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection,
+        ):
+            connection.execute(
+                sa.text(
+                    "CREATE UNIQUE INDEX CONCURRENTLY uq_kb_creation_operations_active_scoped_name "
+                    "ON kb_creation_operations "
+                    "(tenant_id, owner_provider, owner_scope_type, owner_scope_id, normalized_name) "
+                    "WHERE owner_provider IS NOT NULL AND dismissed_at IS NULL "
+                    "AND status NOT IN ('ready', 'expired')"
+                )
+            )
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text("DELETE FROM kb_creation_operations WHERE normalized_name = :name"),
+                {"name": shared_name},
+            )
+            insert_operation(connection, scope_id="downtown")
+
+        await _alembic(database_url, "upgrade", _SCOPE_LOCAL_NAMES_REVISION)
+
+        with engine.begin() as connection:
+            insert_kb(connection, scope_id="airport")
+            insert_kb(connection, scope_id=None)
+            insert_operation(connection, scope_id="airport")
+            insert_operation(connection, scope_id=None)
+
+        with pytest.raises(sa.exc.IntegrityError), engine.begin() as connection:
+            insert_kb(connection, scope_id="downtown")
+        with pytest.raises(sa.exc.IntegrityError), engine.begin() as connection:
+            insert_operation(connection, scope_id="downtown")
+
+        refusal = await _alembic(
+            database_url,
+            "downgrade",
+            _PRE_SCOPE_LOCAL_NAMES_REVISION,
+            expected_returncode=1,
+        )
+        assert "cannot restore tenant-global knowledge-base name uniqueness" in refusal
+
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text(
+                    "DELETE FROM kb_creation_operations "
+                    "WHERE normalized_name = :name AND owner_scope_id IS DISTINCT FROM 'downtown'"
+                ),
+                {"name": shared_name},
+            )
+            connection.execute(
+                sa.text(
+                    "DELETE FROM knowledge_bases WHERE name = :name AND owner_scope_id IS DISTINCT FROM 'downtown'"
+                ),
+                {"name": shared_name},
+            )
+
+        # A failed downgrade attempt can leave the legacy replacement index
+        # present but INVALID. The next retry must remove and rebuild it.
+        with engine.begin() as connection:
+            insert_kb(connection, scope_id="airport")
+        with (
+            pytest.raises(sa.exc.IntegrityError),
+            engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection,
+        ):
+            connection.execute(
+                sa.text("CREATE UNIQUE INDEX CONCURRENTLY uq_knowledge_bases_name_restore ON knowledge_bases (name)")
+            )
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text("DELETE FROM knowledge_bases WHERE name = :name AND owner_scope_id = 'airport'"),
+                {"name": shared_name},
+            )
+
+        await _alembic(database_url, "downgrade", _PRE_SCOPE_LOCAL_NAMES_REVISION)
+        with pytest.raises(sa.exc.IntegrityError), engine.begin() as connection:
+            insert_kb(connection, scope_id="airport")
+        with pytest.raises(sa.exc.IntegrityError), engine.begin() as connection:
+            insert_operation(connection, scope_id="airport")
+
+        # Model interruption after the restore index has already been attached
+        # as the global constraint but before scoped indexes are removed. A
+        # repeated downgrade must recognize that partial completion.
+        await _alembic(database_url, "upgrade", _SCOPE_LOCAL_NAMES_REVISION)
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+            connection.execute(
+                sa.text("CREATE UNIQUE INDEX CONCURRENTLY uq_knowledge_bases_name_restore ON knowledge_bases (name)")
+            )
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text(
+                    "ALTER TABLE knowledge_bases ADD CONSTRAINT uq_knowledge_bases_name "
+                    "UNIQUE USING INDEX uq_knowledge_bases_name_restore"
+                )
+            )
+
+        await _alembic(database_url, "downgrade", _PRE_SCOPE_LOCAL_NAMES_REVISION)
         engine.dispose()

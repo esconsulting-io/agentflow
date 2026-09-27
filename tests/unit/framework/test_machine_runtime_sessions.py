@@ -51,7 +51,7 @@ def test_machine_input_rejects_missing_or_malformed_authority(changes):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["partition", "tenant", "database", "config", "budget", "persistence"])
+@pytest.mark.parametrize("failure", ["partition", "tenant", "config", "budget", "persistence"])
 async def test_machine_issuance_fails_closed_before_signing(monkeypatch, failure):
     from contextlib import asynccontextmanager
     from unittest.mock import AsyncMock, Mock
@@ -87,12 +87,6 @@ async def test_machine_issuance_fails_closed_before_signing(monkeypatch, failure
         monkeypatch.setattr(service, "tenant_context", unavailable_tenant)
     monkeypatch.setattr(
         service,
-        "get_database",
-        AsyncMock(side_effect=ConnectionError("database unavailable") if failure == "database" else None),
-    )
-    monkeypatch.setattr(service, "list_unbound_knowledge_base_ids", AsyncMock(return_value=[]))
-    monkeypatch.setattr(
-        service,
         "resolve_budget_context",
         AsyncMock(return_value=None if failure == "budget" else tenant_budget_context("runtime_tenant")),
     )
@@ -103,7 +97,6 @@ async def test_machine_issuance_fails_closed_before_signing(monkeypatch, failure
     expected = {
         "partition": "Machine sessions require active scope partition enforcement.",
         "tenant": "Runtime context resolution is temporarily unavailable.",
-        "database": "Runtime scoped policy could not be resolved.",
         "config": "Runtime scoped policy could not be resolved.",
         "budget": "Runtime budget context could not be resolved.",
         "persistence": "Runtime session issuance is temporarily unavailable.",

@@ -94,6 +94,7 @@ async def test_get_chunk_details_fetches_by_id_without_semantic_search(monkeypat
     monkeypatch.setattr(chunk_details, "ensure_kb_connected", ensure_connected)
 
     result = await chunk_details.get_chunk_details(
+        request=SimpleNamespace(),
         id="kb-id",
         chunk_id="chunk-1",
         current_user=SimpleNamespace(),
@@ -121,7 +122,7 @@ async def test_get_chunk_details_includes_authorized_viewer_locator(monkeypatch)
     monkeypatch.setattr(chunk_details, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
     monkeypatch.setattr(chunk_details, "ensure_kb_connected", AsyncMock())
 
-    result = await chunk_details.get_chunk_details("kb-id", "chunk-url", SimpleNamespace())
+    result = await chunk_details.get_chunk_details(SimpleNamespace(), "kb-id", "chunk-url", SimpleNamespace())
 
     assert result["viewer_locator"] == {
         "source": "knowledge_base",
@@ -138,6 +139,7 @@ async def test_get_chunk_details_returns_not_found_for_missing_chunk(monkeypatch
     monkeypatch.setattr(chunk_details, "ensure_kb_connected", AsyncMock())
 
     result = await chunk_details.get_chunk_details(
+        request=SimpleNamespace(),
         id="kb-id",
         chunk_id="missing",
         current_user=SimpleNamespace(),
@@ -156,6 +158,7 @@ async def test_get_chunk_details_distinguishes_fetch_errors_from_missing_chunks(
     monkeypatch.setattr(chunk_details, "ensure_kb_connected", AsyncMock())
 
     result = await chunk_details.get_chunk_details(
+        request=SimpleNamespace(),
         id="kb-id",
         chunk_id="chunk-1",
         current_user=SimpleNamespace(),

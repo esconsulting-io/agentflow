@@ -53,7 +53,17 @@ async def _initialize_for_registry(knowledge_base: KnowledgeBase, *, load_source
 def _store(knowledge_base: KnowledgeBase) -> None:
     tenant = _tenant_key()
     _knowledge_bases.setdefault(tenant, {})[knowledge_base.id] = knowledge_base
-    _name_to_id.setdefault(tenant, {})[knowledge_base.name] = knowledge_base.id
+    _refresh_name_index(tenant, knowledge_base.name)
+
+
+def _refresh_name_index(tenant: str, name: str) -> None:
+    """Publish a name alias only when it identifies exactly one tenant KB."""
+    matching_ids = [kb_id for kb_id, kb in _knowledge_bases.get(tenant, {}).items() if kb.name == name]
+    tenant_names = _name_to_id.setdefault(tenant, {})
+    if len(matching_ids) == 1:
+        tenant_names[name] = matching_ids[0]
+    else:
+        tenant_names.pop(name, None)
 
 
 def _emit_cache_metric(event: str, lookup: str) -> None:
@@ -128,22 +138,20 @@ def _publish_replacement(stale: KnowledgeBase, fresh: KnowledgeBase) -> None:
 
     tenant = _tenant_key()
     tenant_kbs = _knowledge_bases.setdefault(tenant, {})
-    tenant_names = _name_to_id.setdefault(tenant, {})
 
     tenant_kbs[fresh.id] = fresh
-    tenant_names[fresh.name] = fresh.id
-
     if stale.id != fresh.id and tenant_kbs.get(stale.id) is stale:
         tenant_kbs.pop(stale.id, None)
-    if stale.name != fresh.name and tenant_names.get(stale.name) == stale.id:
-        tenant_names.pop(stale.name, None)
+    _refresh_name_index(tenant, fresh.name)
+    if stale.name != fresh.name:
+        _refresh_name_index(tenant, stale.name)
 
 
 def unregister(kb_id: str, kb_name: str) -> KnowledgeBase | None:
     """Remove a knowledge base from the tenant-scoped registry."""
     tenant = _tenant_key()
     knowledge_base = _knowledge_bases.get(tenant, {}).pop(kb_id, None)
-    _name_to_id.get(tenant, {}).pop(kb_name, None)
+    _refresh_name_index(tenant, kb_name)
     return knowledge_base
 
 
@@ -154,9 +162,7 @@ def unregister_if_current(knowledge_base: KnowledgeBase) -> KnowledgeBase | None
     if tenant_kbs.get(knowledge_base.id) is not knowledge_base:
         return None
     tenant_kbs.pop(knowledge_base.id, None)
-    tenant_names = _name_to_id.get(tenant, {})
-    if tenant_names.get(knowledge_base.name) == knowledge_base.id:
-        tenant_names.pop(knowledge_base.name, None)
+    _refresh_name_index(tenant, knowledge_base.name)
     return knowledge_base
 
 

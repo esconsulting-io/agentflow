@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 from httpx import ASGITransport, AsyncClient
 import pytest
@@ -898,6 +899,18 @@ async def test_budget_patch_rejects_noncanonical_account_ancestry(
     ("method", "path", "request_kwargs"),
     [
         (
+            "GET",
+            "/api/v1/admin/scopes/resource-bindings",
+            {
+                "params": {
+                    "provider_id": "teams",
+                    "scope_type": "account",
+                    "scope_id": "sibling-account",
+                    "resource_type": "knowledge_base",
+                }
+            },
+        ),
+        (
             "PUT",
             "/api/v1/admin/scopes/overrides",
             {
@@ -973,7 +986,18 @@ async def test_scoped_mutations_reject_noncanonical_ancestry(
 @pytest.mark.asyncio
 async def test_resource_binding_list_upsert_and_delete_use_scoped_service(
     scope_api_client: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(
+        admin_scopes,
+        "load_knowledge_base_without_initialization",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                id="kb-account",
+                owner_scope=ScopeRef(provider="teams", scope_type="hq", scope_id="hq-1"),
+            )
+        ),
+    )
     list_response = await scope_api_client.client.get(
         "/api/v1/admin/scopes/resource-bindings",
         params={"provider_id": "teams", "scope_type": "user", "scope_id": "avery"},
@@ -1046,6 +1070,39 @@ async def test_resource_binding_list_upsert_and_delete_use_scoped_service(
     assert scope_api_client.binding_service.deletes == [
         ("teams", "account", "account-1", "knowledge_base", "kb-account")
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resource_type", ["knowledge_base", "knowledge-base"])
+async def test_resource_binding_cannot_grant_sibling_knowledge_base(
+    scope_api_client: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    resource_type: str,
+) -> None:
+    monkeypatch.setattr(
+        admin_scopes,
+        "load_knowledge_base_without_initialization",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                id="kb-sibling",
+                owner_scope=ScopeRef(provider="teams", scope_type="hq", scope_id="hq-2"),
+            )
+        ),
+    )
+
+    response = await scope_api_client.client.put(
+        "/api/v1/admin/scopes/resource-bindings",
+        json={
+            "provider_id": "teams",
+            "scope_type": "account",
+            "scope_id": "account-1",
+            "resource_type": resource_type,
+            "resource_id": "kb-sibling",
+        },
+    )
+
+    assert response.status_code == 404
+    assert scope_api_client.binding_service.upserts == []
 
 
 @pytest.mark.asyncio

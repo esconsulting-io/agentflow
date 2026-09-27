@@ -93,6 +93,7 @@ from framework.guardrails.execution import (
     record_guardrail_run_evaluation,
     resolve_guardrail_execution_plan,
 )
+from framework.knowledge.scope_policy import runtime_principal_can_read_owner
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.llm.litellm_service import (
     _TRACE_DIAGNOSTIC_CHANNEL_KEY,
@@ -1252,7 +1253,8 @@ class Agent(PromptMixin, Executable):
         return [
             knowledge_base
             for knowledge_base in await list_knowledge_bases(db=await get_database(), agent_id=self._db_agent_id)
-            if runtime_resource_is_enabled(
+            if runtime_principal_can_read_owner(get_auth_principal(), knowledge_base.owner_scope)
+            and runtime_resource_is_enabled(
                 get_auth_principal(),
                 resource_type="knowledge_base",
                 resource_name=knowledge_base.name,

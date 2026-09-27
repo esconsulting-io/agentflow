@@ -12,7 +12,7 @@ from typing import Any, TypeVar
 from fastapi import BackgroundTasks, Depends, Form, Header, HTTPException, Request, Response, status
 
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import knowledge_base_binding_target, selected_knowledge_base_scope_path
+from app.endpoints.knowledge_bases.helpers import knowledge_base_binding_target, selected_knowledge_base_creation_scope
 from app.endpoints.knowledge_bases.idempotency import require_idempotency_key
 from app.endpoints.knowledge_bases.processors import (
     parse_field_alphas,
@@ -261,7 +261,7 @@ async def create_kb_from_url(
     from framework.knowledge.creation import creation_operations_enabled
 
     operations_enabled = creation_operations_enabled()
-    selected_scope_path = await selected_knowledge_base_scope_path(request, current_user)
+    selected_scope_path, current_user = await selected_knowledge_base_creation_scope(request, current_user)
     if selected_scope_path is not None and not operations_enabled:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -305,6 +305,7 @@ async def create_kb_from_url(
         overlap_percentage=overlap_percentage,
         vector_db_type=vector_db_type,
         chunking_strategy=chunking_strategy,
+        owner_scope=selected_scope_path[-1] if selected_scope_path is not None else None,
     )
     await validate_kb_embedding_model(embedding_model, current_user.tenant_name)
 
@@ -420,6 +421,7 @@ async def create_kb_from_url(
         is_public=True,
         created_by_user_id=current_user.user_id,
         tenant=current_user.tenant_name,
+        owner_scope=selected_scope_path[-1] if selected_scope_path is not None else None,
         # Source-specific knobs live under source_config[<source_type>].
         source_config={
             "website": {

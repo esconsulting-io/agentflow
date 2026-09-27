@@ -598,6 +598,23 @@ async def test_registry_replace_removes_stale_name_alias():
 
 
 @pytest.mark.asyncio
+async def test_registry_duplicate_names_are_ambiguous_until_one_is_removed():
+    first = _real_kb("kb-1", "Parking Policy", datetime(2026, 5, 16, 12, 0, 0, tzinfo=timezone.utc))
+    second = _real_kb("kb-2", "Parking Policy", datetime(2026, 5, 16, 12, 1, 0, tzinfo=timezone.utc))
+
+    await kb_registry.register(first, auto_initialize=False)
+    await kb_registry.register(second, auto_initialize=False)
+
+    assert kb_registry.get_by_id("kb-1") is first
+    assert kb_registry.get_by_id("kb-2") is second
+    assert kb_registry.get_by_name("Parking Policy") is None
+
+    kb_registry.unregister_if_current(second)
+
+    assert kb_registry.get_by_name("Parking Policy") is first
+
+
+@pytest.mark.asyncio
 async def test_registry_evict_closes_removed_knowledge_base():
     knowledge_base = _real_kb(
         "kb-1",

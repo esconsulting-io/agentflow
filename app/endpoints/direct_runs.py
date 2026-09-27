@@ -706,6 +706,7 @@ async def run_sub_agent_directly(
             agent_id=id,
         )
         user_settings = merge_runtime_effective_settings(user_settings, current_user)
+        requested_kb_ids = request.knowledge_bases
         try:
             apply_runtime_effective_resources_to_request(request, current_user)
         except ValueError as exc:
@@ -889,7 +890,7 @@ async def run_sub_agent_directly(
         allowed_kb_ids = await resolve_requested_agent_knowledge_base_scope(
             agent_db_id=getattr(sub_agent, "_db_agent_id", None),
             agent_name=sub_agent.name,
-            requested_kb_ids=request.knowledge_bases,
+            requested_kb_ids=requested_kb_ids,
             current_user=current_user,
         )
         if allowed_kb_ids is not None:

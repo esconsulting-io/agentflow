@@ -1602,7 +1602,7 @@ class KnowledgeBaseModel(Base):
     __tablename__ = "knowledge_bases"
 
     id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
-    name = Column(String(255), unique=True, nullable=False)
+    name = Column(String(255), nullable=False)
     is_public = Column(Boolean, default=False, nullable=False)
     created_by_user_id = Column(String(255), nullable=True)  # Auth0 user ID string
     description = Column(Text)
@@ -1637,6 +1637,21 @@ class KnowledgeBaseModel(Base):
             "owner_scope_type",
             "owner_scope_id",
             "is_active",
+        ),
+        Index(
+            "uq_knowledge_bases_scoped_name",
+            "owner_provider",
+            "owner_scope_type",
+            "owner_scope_id",
+            "name",
+            unique=True,
+            postgresql_where=sa.text("owner_provider IS NOT NULL"),
+        ),
+        Index(
+            "uq_knowledge_bases_legacy_name",
+            "name",
+            unique=True,
+            postgresql_where=sa.text("owner_provider IS NULL"),
         ),
         CheckConstraint(
             "(owner_provider IS NULL AND owner_scope_type IS NULL AND owner_scope_id IS NULL) OR "
@@ -1709,11 +1724,25 @@ class KBCreationOperationModel(Base):
             "updated_at",
         ),
         Index(
-            "uq_kb_creation_operations_active_name",
+            "uq_kb_creation_operations_active_scoped_name",
+            "tenant_id",
+            "owner_provider",
+            "owner_scope_type",
+            "owner_scope_id",
+            "normalized_name",
+            unique=True,
+            postgresql_where=sa.text(
+                "owner_provider IS NOT NULL AND dismissed_at IS NULL AND status NOT IN ('ready', 'expired')"
+            ),
+        ),
+        Index(
+            "uq_kb_creation_operations_active_legacy_name",
             "tenant_id",
             "normalized_name",
             unique=True,
-            postgresql_where=sa.text("dismissed_at IS NULL AND status NOT IN ('ready', 'expired')"),
+            postgresql_where=sa.text(
+                "owner_provider IS NULL AND dismissed_at IS NULL AND status NOT IN ('ready', 'expired')"
+            ),
         ),
     )
 

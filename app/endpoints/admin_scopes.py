@@ -15,6 +15,8 @@ from app.endpoints.scope_tenant_authorization import require_scope_tenant_mappin
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, AuthenticatedPrincipal, get_current_principal
 from config import settings as config_settings
 from framework.budget.funder_authority import AuthorityUnavailable
+from framework.knowledge.kb_lookup import load_knowledge_base_without_initialization
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
 from framework.plugins.contracts import (
     AuthPrincipal,
     PluginProviderUnavailableError,
@@ -1352,7 +1354,8 @@ async def list_scoped_resource_bindings(
     scope_id: str = Query(..., min_length=1),
     resource_type: str | None = Query(None),
     resource_id: str | None = Query(None),
-    _current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
+    path: list[str] = Query(default_factory=list),
+    current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
     binding_service: ScopedResourceBindingService = Depends(get_scoped_resource_binding_service),
 ) -> ScopedResourceBindingListResponse:
     if resource_id is not None and resource_type is None:
@@ -1361,6 +1364,13 @@ async def list_scoped_resource_bindings(
             detail="resource_type must be provided when resource_id is provided",
         )
     provider_id = _ensure_known_scope_provider(provider_id)
+    await _require_resolved_scope_leaf(
+        provider_id=provider_id,
+        scope_type=scope_type,
+        scope_id=scope_id,
+        principal=_plugin_principal(current_principal),
+        asserted_path=_scope_refs_from_query(provider_id, path),
+    )
     try:
         bindings = await binding_service.list_bindings(
             provider=provider_id,
@@ -1382,13 +1392,23 @@ async def put_scoped_resource_binding(
     binding_service: ScopedResourceBindingService = Depends(get_scoped_resource_binding_service),
 ) -> ScopedResourceBindingResponse:
     provider_id = _ensure_known_scope_provider(request.provider_id)
-    await _require_resolved_scope_leaf(
+    resolved_path = await _require_resolved_scope_leaf(
         provider_id=provider_id,
         scope_type=request.scope_type,
         scope_id=request.scope_id,
         principal=_plugin_principal(current_principal),
         asserted_path=_scope_refs_from_requests(provider_id, request.path),
     )
+    if request.resource_type.strip().lower().replace("-", "_") == "knowledge_base":
+        kb = await load_knowledge_base_without_initialization(request.resource_id)
+        if kb is None:
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{request.resource_id}' not found")
+        # A descendant may narrow or restore visibility for an inherited KB,
+        # but this binding operation never grants lifecycle authority. Direct
+        # KB writes still require exact owner scope in the KB route helpers.
+        authority = KnowledgeBaseScopeAuthority(selected_path=resolved_path)
+        if not authority.can_read_owner(getattr(kb, "owner_scope", None)):
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{request.resource_id}' not found")
     try:
         binding = await binding_service.upsert_binding(
             provider=provider_id,

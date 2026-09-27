@@ -1,10 +1,14 @@
 import asyncio
 from typing import Any
 
-from fastapi import Depends, HTTPException, Path  # type: ignore
+from fastapi import Depends, HTTPException, Path, Request  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database, resolve_history_for_rewrite
+from app.endpoints.knowledge_bases.helpers import (
+    get_authorized_kb_from_database,
+    prepare_knowledge_base_scope_access,
+    resolve_history_for_rewrite,
+)
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseSearchResponse
 from app.endpoints.knowledge_bases.serialization import document_to_chunk, search_documents_payload
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
@@ -67,6 +71,7 @@ from framework.knowledge.search_contract import build_search_contract_metadata, 
     },
 )
 async def search_knowledge_base(
+    http_request: Request,
     search_request: KBSearchRequest,
     id: str = Path(..., description="UUID of the knowledge base to search"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
@@ -83,7 +88,7 @@ async def search_knowledge_base(
     Search results are ranked by relevance and can be filtered using metadata
     with metadata filters for precise control over returned documents.
     """
-    kb = await get_authorized_kb_from_database(id, current_user)
+    kb = await get_authorized_kb_from_database(id, current_user, request=http_request)
 
     history_for_rewrite = await resolve_history_for_rewrite(
         conversation_id=search_request.conversation_id,
@@ -127,23 +132,29 @@ async def search_knowledge_base(
     description="Search across multiple knowledge bases and return a single ranked result set",
 )
 async def search_multiple_knowledge_bases(
+    http_request: Request,
     search_request: MultiKBSearchRequest,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Search across multiple knowledge bases and return ranked results."""
     if len(search_request.kb_ids) == 1:
         return await search_knowledge_base(
+            http_request,
             search_request,
             id=search_request.kb_ids[0],
             current_user=current_user,
         )
+
+    # Prime shared scope state before concurrent loads so one request performs
+    # one effective-config lookup rather than racing one lookup per KB.
+    await prepare_knowledge_base_scope_access(http_request, current_user)
 
     # Load all requested KBs concurrently (bounded to avoid exhausting the DB pool)
     sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
 
     async def _load(kb_id: str):
         async with sem:
-            return await get_authorized_kb_from_database(kb_id, current_user)
+            return await get_authorized_kb_from_database(kb_id, current_user, request=http_request)
 
     kb_results = await asyncio.gather(
         *(_load(kb_id) for kb_id in search_request.kb_ids),

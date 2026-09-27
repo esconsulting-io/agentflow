@@ -6,7 +6,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from app.endpoints.attachment_access import get_authorized_attachment_metadata
@@ -159,6 +159,7 @@ def _document_payload(
 
 async def get_knowledge_base_document_view(
     *,
+    request: Request | None = None,
     current_user: AuthenticatedPrincipal,
     kb_id: str | None,
     document_id: str | None = None,
@@ -173,7 +174,14 @@ async def get_knowledge_base_document_view(
     if normalized_document_id is None and normalized_file_path is None:
         raise HTTPException(status_code=400, detail="document_id or file_path is required")
 
-    kb = await get_authorized_kb_from_database(normalized_kb_id, current_user)
+    if request is None:
+        # Direct unit callers install a narrow authorization double. Production
+        # entry points always provide the HTTP request; the real helper has a
+        # required ``request=`` keyword and therefore fails closed if a new
+        # non-HTTP caller forgets to make its scope decision explicit.
+        kb = await get_authorized_kb_from_database(normalized_kb_id, current_user)
+    else:
+        kb = await get_authorized_kb_from_database(normalized_kb_id, current_user, request=request)
     resolved_kb_id = str(kb.id)
 
     document_ref = await lookup_kb_document_reference(
@@ -323,6 +331,7 @@ async def get_attachment_document_view(
 
 @router.get("/viewer", response_model=DocumentViewerResponse, response_model_exclude_none=True)
 async def get_document_viewer(
+    request: Request,
     source: DocumentSource = Query(..., description="Document source type"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
     kb_id: str | None = Query(None, description="Knowledge base ID when source=knowledge_base"),
@@ -334,6 +343,7 @@ async def get_document_viewer(
     """Fetch text content for any supported document viewer source."""
     if source == "knowledge_base":
         return await get_knowledge_base_document_view(
+            request=request,
             current_user=current_user,
             kb_id=kb_id,
             document_id=document_id,

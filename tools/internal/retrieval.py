@@ -179,6 +179,9 @@ async def _get_available_kbs(
         is_tenant_admin=get_is_tenant_admin(),
     )
     principal = get_auth_principal()
+    from framework.knowledge.scope_policy import runtime_principal_can_read_owner
+
+    all_kbs = [kb for kb in all_kbs if runtime_principal_can_read_owner(principal, getattr(kb, "owner_scope", None))]
     all_kbs = [
         kb
         for kb in all_kbs

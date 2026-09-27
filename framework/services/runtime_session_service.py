@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from datetime import datetime, timezone
 import time
 from typing import Any
@@ -39,7 +39,6 @@ from framework.plugins.contracts import (
 )
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
 from framework.services.scoped_config_effective_service import (
-    EffectiveResourceBinding,
     EffectiveScopedConfig,
     ScopedConfigEffectiveService,
 )
@@ -359,6 +358,7 @@ async def prepare_runtime_context(
     effective_service: ScopedConfigEffectiveService,
     knowledge_base_catalog_loader: RuntimeKnowledgeBaseCatalogLoader,
 ) -> tuple[EffectiveScopedConfig | None, BudgetContext]:
+    _ = knowledge_base_catalog_loader  # Retained as a dependency seam during strict-owner rollout.
     effective_config: EffectiveScopedConfig | None = None
     try:
         async with tenant_context(tenant_name):
@@ -370,23 +370,9 @@ async def prepare_runtime_context(
                     )
                     if not isinstance(effective_config, EffectiveScopedConfig):
                         raise ValueError("Missing runtime effective configuration")
-                    legacy_bindings = tuple(
-                        EffectiveResourceBinding(
-                            resource_type="knowledge_base",
-                            resource_id=resource_id,
-                            binding_document={},
-                            source_type="inherited",
-                            provider=scope_path.segments[0].ref.provider,
-                            scope_type=scope_path.segments[0].ref.scope_type,
-                            scope_id=scope_path.segments[0].ref.scope_id,
-                            binding_id=None,
-                        )
-                        for resource_id in await knowledge_base_catalog_loader()
-                    )
-                    effective_config = replace(
-                        effective_config,
-                        effective_resource_bindings=effective_config.effective_resource_bindings + legacy_bindings,
-                    )
+                    # Ownerless/unbound legacy KBs are quarantined from scoped
+                    # runtime sessions. Visibility requires both an immutable owner
+                    # on the selected path and an explicit effective binding.
                 except Exception as exc:  # noqa: BLE001 - scoped authorization cannot fall back to tenant defaults
                     logger.error(f"Runtime effective config resolution failed: {exc}", exc_info=True)
                     raise RuntimeSessionError(

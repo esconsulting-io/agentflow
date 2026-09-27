@@ -67,6 +67,16 @@ def scope_refs_from_runtime_path(path: object) -> tuple[ScopeRef, ...]:
     return tuple(refs)
 
 
+def runtime_principal_can_read_owner(principal: object, owner_scope: ScopeRef | None) -> bool:
+    """Apply the ownership ceiling for runtime and legacy unscoped callers."""
+    from framework.execution.scoped_runtime import has_runtime_scope_context
+
+    if not has_runtime_scope_context(principal):
+        return owner_scope is None
+    selected_path = scope_refs_from_runtime_path(getattr(principal, "runtime_scope_path", ()))
+    return bool(selected_path) and KnowledgeBaseScopeAuthority(selected_path=selected_path).can_read_owner(owner_scope)
+
+
 @dataclass(frozen=True, slots=True)
 class KnowledgeBaseScopeAuthority:
     """Owner relation at one canonical provider path.
@@ -127,4 +137,5 @@ __all__ = [
     "KnowledgeBaseScopeRelation",
     "owner_scope_from_columns",
     "scope_refs_from_runtime_path",
+    "runtime_principal_can_read_owner",
 ]

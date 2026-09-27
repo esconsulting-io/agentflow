@@ -58,7 +58,10 @@ def test_update_request_rejects_unsupported_animation_type(animation_type: str) 
 async def test_update_endpoint_persists_valid_animation_type(monkeypatch: pytest.MonkeyPatch) -> None:
     kb = _FakeFileKB()
 
-    async def fake_get_authorized_kb_from_database(_id: str, _current_user, *, write: bool = False) -> _FakeFileKB:
+    async def fake_get_authorized_kb_from_database(
+        _id: str, _current_user, *, request: Request, write: bool = False
+    ) -> _FakeFileKB:
+        assert request.url.path == "/api/v1/knowledge-bases/kb-id"
         assert write is True
         return kb
 
@@ -66,6 +69,7 @@ async def test_update_endpoint_persists_valid_animation_type(monkeypatch: pytest
     monkeypatch.setattr(update_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
 
     response = await update_endpoint.update_knowledge_base(
+        Request({"type": "http", "method": "PUT", "path": "/api/v1/knowledge-bases/kb-id", "headers": []}),
         UpdateKnowledgeBaseRequest(animation_type="pulse_default"),
         id="kb-id",
         current_user=_auth_user(),

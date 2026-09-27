@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 from uuid import uuid4
 import zipfile
 
@@ -30,13 +30,18 @@ from app.endpoints.knowledge_bases import (
     list_get as list_get_endpoints,
 )
 from app.middleware import auth0_middleware
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
+from app.middleware.auth0_middleware import (
+    RUNTIME_SESSION_TOKEN_USE,
+    AuthenticatedPrincipal,
+    get_current_principal,
+    get_current_user,
+)
 from framework.knowledge import kb_registry
 from framework.knowledge.base import Document as KBDocument
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 from framework.models.memory_policy import MemoryPolicy
-from framework.plugins import ScopeRef
+from framework.plugins import ScopeOption, ScopePath, ScopeRef
 from framework.services.scoped_config_effective_service import ScopedConfigEffectiveService
 from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding, ScopedResourceBindingService
@@ -636,6 +641,33 @@ def _resolved_downtown_path() -> tuple[ScopeRef, ...]:
     return tuple(ScopeRef(**segment) for segment in _kb_isolation_fixture()["paths"]["downtown"])
 
 
+def _scope_selection(path: tuple[ScopeRef, ...]) -> tuple[str, ScopePath]:
+    return (
+        path[0].provider,
+        ScopePath(
+            segments=tuple(
+                ScopeOption(
+                    ref=ref,
+                    display_name=ref.scope_id,
+                    parent_ref=path[index - 1] if index else None,
+                )
+                for index, ref in enumerate(path)
+            )
+        ),
+    )
+
+
+def _resolved_downtown_selection() -> tuple[str, ScopePath]:
+    return _scope_selection(_resolved_downtown_path())
+
+
+def _fixture_owner(marker: str) -> ScopeRef:
+    policy = next(
+        policy for policy in _kb_isolation_fixture()["knowledgeBaseIsolation"]["policies"] if policy["marker"] == marker
+    )
+    return ScopeRef(**policy["owner"])
+
+
 class _NoScopedOverrides:
     async def get_override(self, **_kwargs):
         return None
@@ -1062,6 +1094,7 @@ async def test_availability_route_enforces_tenant_admin_and_updates_catalog(
         authorize_knowledge_base.assert_awaited_once_with(
             knowledge_base_id,
             admin_user,
+            request=ANY,
             write=True,
         )
     finally:
@@ -1214,17 +1247,19 @@ async def test_selected_account_direct_get_hides_sibling_knowledge_base(
     downtown_kb = kb_catalog["private"]
     airport_kb.name = "Airport parking policy"
     airport_kb.description = "ACCOUNT_AIRPORT_YELLOW"
+    airport_kb.owner_scope = _fixture_owner("ACCOUNT_AIRPORT_YELLOW")
     downtown_kb.name = "Downtown parking policy"
     downtown_kb.description = "ACCOUNT_DOWNTOWN_RED"
+    downtown_kb.owner_scope = _fixture_owner("ACCOUNT_DOWNTOWN_RED")
     await _assert_downtown_owns_local_not_airport(
         monkeypatch,
         downtown_kb_id=downtown_kb.id,
         airport_kb_id=airport_kb.id,
     )
-    scope_resolver = AsyncMock(return_value=_resolved_downtown_path())
+    scope_resolver = AsyncMock(return_value=_resolved_downtown_selection())
     monkeypatch.setattr(
         knowledge_base_helpers,
-        "require_resolved_scope_leaf",
+        "resolve_admin_scope_selection",
         scope_resolver,
     )
 
@@ -1264,6 +1299,7 @@ async def test_selected_account_direct_search_hides_sibling_marker(
     downtown_kb = kb_catalog["private"]
     airport_kb.name = "Airport parking policy"
     airport_kb.description = "ACCOUNT_AIRPORT_YELLOW"
+    airport_kb.owner_scope = _fixture_owner("ACCOUNT_AIRPORT_YELLOW")
     airport_kb.search = AsyncMock(
         return_value=[
             KBDocument(
@@ -1274,6 +1310,7 @@ async def test_selected_account_direct_search_hides_sibling_marker(
         ]
     )
     downtown_kb.name = "Downtown parking policy"
+    downtown_kb.owner_scope = _fixture_owner("ACCOUNT_DOWNTOWN_RED")
     downtown_kb.search = AsyncMock(
         return_value=[
             KBDocument(
@@ -1288,10 +1325,10 @@ async def test_selected_account_direct_search_hides_sibling_marker(
         downtown_kb_id=downtown_kb.id,
         airport_kb_id=airport_kb.id,
     )
-    scope_resolver = AsyncMock(return_value=_resolved_downtown_path())
+    scope_resolver = AsyncMock(return_value=_resolved_downtown_selection())
     monkeypatch.setattr(
         knowledge_base_helpers,
-        "require_resolved_scope_leaf",
+        "resolve_admin_scope_selection",
         scope_resolver,
     )
 
@@ -1332,7 +1369,9 @@ async def test_selected_account_delete_hides_sibling_and_has_no_side_effect(
     airport_kb = kb_catalog["public"]
     downtown_kb = kb_catalog["private"]
     airport_kb.name = "Airport parking policy"
+    airport_kb.owner_scope = _fixture_owner("ACCOUNT_AIRPORT_YELLOW")
     downtown_kb.name = "Downtown parking policy"
+    downtown_kb.owner_scope = _fixture_owner("ACCOUNT_DOWNTOWN_RED")
     await _assert_downtown_owns_local_not_airport(
         monkeypatch,
         downtown_kb_id=downtown_kb.id,
@@ -1342,10 +1381,10 @@ async def test_selected_account_delete_hides_sibling_and_has_no_side_effect(
     invalidate_caches = AsyncMock()
     monkeypatch.setattr(delete_endpoints, "delete_kb_resources", delete_resources)
     monkeypatch.setattr(delete_endpoints, "invalidate_tenant_runtime_caches", invalidate_caches)
-    scope_resolver = AsyncMock(return_value=_resolved_downtown_path())
+    scope_resolver = AsyncMock(return_value=_resolved_downtown_selection())
     monkeypatch.setattr(
         knowledge_base_helpers,
-        "require_resolved_scope_leaf",
+        "resolve_admin_scope_selection",
         scope_resolver,
     )
 
@@ -1399,16 +1438,19 @@ async def test_selected_scope_catalog_matches_real_product_hq_account_binding_in
     paths = {name: tuple(ScopeRef(**segment) for segment in raw_path) for name, raw_path in fixture["paths"].items()}
     effective_service = _fixture_effective_service({policy["id"]: policy["owner"] for policy in policies})
 
-    async def resolve_selected_scope(*, provider_id: str, scope_type: str, scope_id: str, **_kwargs):
+    async def resolve_selected_scope(request, _current_user, **_kwargs):
+        provider_id = request.headers["x-agentflow-scope-provider"]
+        scope_type = request.headers["x-agentflow-scope-type"]
+        scope_id = request.headers["x-agentflow-scope-id"]
         path = next(path for path in paths.values() if path[-1].scope_id == scope_id)
         assert (provider_id, scope_type, scope_id) == (
             path[-1].provider,
             path[-1].scope_type,
             path[-1].scope_id,
         )
-        return path
+        return _scope_selection(path)
 
-    monkeypatch.setattr(knowledge_base_helpers, "require_resolved_scope_leaf", resolve_selected_scope)
+    monkeypatch.setattr(knowledge_base_helpers, "resolve_admin_scope_selection", resolve_selected_scope)
     monkeypatch.setattr(list_get_endpoints, "ScopedConfigEffectiveService", lambda: effective_service)
     monkeypatch.setattr(list_get_endpoints, "get_database", AsyncMock(return_value=fake_db))
 
@@ -1468,8 +1510,8 @@ async def test_selected_account_catalog_excludes_ownerless_legacy_knowledge_base
     monkeypatch.setattr(list_get_endpoints, "get_database", AsyncMock(return_value=fake_db))
     monkeypatch.setattr(
         knowledge_base_helpers,
-        "require_resolved_scope_leaf",
-        AsyncMock(return_value=_resolved_downtown_path()),
+        "resolve_admin_scope_selection",
+        AsyncMock(return_value=_resolved_downtown_selection()),
     )
 
     try:
@@ -1483,14 +1525,6 @@ async def test_selected_account_catalog_excludes_ownerless_legacy_knowledge_base
 
         assert response.status_code == 200, response.text
         visible_ids = {item["id"] for item in response.json()}
-        strict_owner_migration = os.getenv("AGENTFLOW_KB_STRICT_OWNER_MIGRATION_TESTS") == "true"
-        if not strict_owner_migration:
-            assert visible_ids == {selected_policy["id"], legacy_policy["id"]}
-            assert "LEGACY_UNBOUND_BLACK" in response.text
-            pytest.xfail(
-                "Known migration-policy gap: current compatibility intentionally treats ownerless legacy KBs "
-                "as product-global; strict ownership must change admin and runtime catalogs together"
-            )
         assert visible_ids == {selected_policy["id"]}
         assert "LEGACY_UNBOUND_BLACK" not in response.text
     finally:
@@ -1650,6 +1684,7 @@ async def test_browse_kb_content_filters_denied_files_before_count_and_paginatio
     auth_user: AuthenticatedPrincipal,
 ):
     kb = kb_catalog["public"]
+    kb.owner_scope = ScopeRef(provider="fake", scope_type="account", scope_id="athens")
     kb._vector_db = _browse_pgvector_db(
         table_name="kb_documents",
         kb_id=kb.id,
@@ -1682,6 +1717,7 @@ async def test_browse_kb_content_filters_denied_files_before_count_and_paginatio
     )
     scoped_user = auth_user.model_copy(
         update={
+            "token_use": RUNTIME_SESSION_TOKEN_USE,
             "runtime_provider": "fake",
             "runtime_scope_path": ({"provider": "fake", "scopeType": "account", "scopeId": "athens"},),
             "runtime_context": {
@@ -2146,7 +2182,8 @@ async def test_update_kb_chunk_size_null_over_the_wire_switches_to_auto(
 
     kb = _FakeKB()
 
-    async def fake_get_authorized_kb(_id, _user, *, write=False):
+    async def fake_get_authorized_kb(_id, _user, *, request, write=False):
+        _ = request
         return kb
 
     monkeypatch.setattr(update_endpoints, "get_authorized_kb_from_database", fake_get_authorized_kb)

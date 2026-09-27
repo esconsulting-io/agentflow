@@ -2155,8 +2155,9 @@ class KnowledgeBase:
         name: str,
         *,
         include_unavailable: bool = False,
+        owner_scope: ScopeRef | None = None,
     ) -> Optional["KnowledgeBase"]:
-        """Load KB from PostgreSQL by name."""
+        """Load KB from PostgreSQL by name within one owner boundary."""
         db = await get_database()
 
         async with db.async_session_factory() as session:
@@ -2164,6 +2165,18 @@ class KnowledgeBase:
                 KnowledgeBaseModel.name == name,
                 KnowledgeBaseModel.is_active.is_(True),
             )
+            if owner_scope is None:
+                query = query.where(
+                    KnowledgeBaseModel.owner_provider.is_(None),
+                    KnowledgeBaseModel.owner_scope_type.is_(None),
+                    KnowledgeBaseModel.owner_scope_id.is_(None),
+                )
+            else:
+                query = query.where(
+                    KnowledgeBaseModel.owner_provider == owner_scope.provider,
+                    KnowledgeBaseModel.owner_scope_type == owner_scope.scope_type,
+                    KnowledgeBaseModel.owner_scope_id == owner_scope.scope_id,
+                )
             if not include_unavailable:
                 query = query.where(KnowledgeBaseModel.available.is_(True))
             result = await session.execute(query)

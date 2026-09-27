@@ -40,6 +40,7 @@ from framework.database.migration_models import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
+from framework.plugins.contracts import ScopeRef
 
 logger = get_logger()
 _metrics = MetricsClient.get()
@@ -152,7 +153,24 @@ def _allowed_actions(operation: KBCreationOperationModel, attempt: KBCreationAtt
     return actions
 
 
+def _operation_owner_scope(operation: KBCreationOperationModel) -> ScopeRef | None:
+    version = getattr(operation, "owner_protocol_version", None)
+    owner_values = (
+        getattr(operation, "owner_provider", None),
+        getattr(operation, "owner_scope_type", None),
+        getattr(operation, "owner_scope_id", None),
+    )
+    if version is None and all(value is None for value in owner_values):
+        return None
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        raise ValueError("Creation operation owner protocol is invalid")
+    if any(not isinstance(value, str) or not value or value != value.strip() for value in owner_values):
+        raise ValueError("Creation operation owner scope is incomplete")
+    return ScopeRef(provider=owner_values[0], scope_type=owner_values[1], scope_id=owner_values[2])
+
+
 def serialize_operation(operation: KBCreationOperationModel, attempt: KBCreationAttemptModel) -> dict[str, Any]:
+    owner_scope = _operation_owner_scope(operation)
     safe_error = None
     if attempt.safe_error_category:
         safe_error = {
@@ -179,6 +197,14 @@ def serialize_operation(operation: KBCreationOperationModel, attempt: KBCreation
         "created_at": operation.created_at,
         "updated_at": operation.updated_at,
     }
+    if owner_scope is not None:
+        payload.update(
+            {
+                "owner_protocol_version": operation.owner_protocol_version,
+                "owner_intent": "product_global" if owner_scope.scope_type == "product" else "selected_scope",
+                "owner_scope": owner_scope.model_dump(mode="json"),
+            }
+        )
     if operation.status == "ready":
         payload["knowledge_base_id"] = str(operation.target_kb_id)
     return payload
@@ -380,6 +406,24 @@ async def begin_operation(
         await _enforce_tenant_active_operation_budget(session, tenant_id)
 
         now = _now()
+        binding_target = runtime_context.get("knowledge_base_binding")
+        if binding_target is not None and not isinstance(binding_target, dict):
+            raise ValueError("knowledge_base_binding must be an object")
+        owner_scope = None
+        if binding_target is not None:
+            provider = binding_target.get("provider")
+            scope_type = binding_target.get("scope_type")
+            scope_id = binding_target.get("scope_id")
+            if not all(
+                isinstance(value, str) and value and value == value.strip()
+                for value in (provider, scope_type, scope_id)
+            ):
+                raise ValueError("knowledge_base_binding owner scope is incomplete")
+            owner_scope = ScopeRef(
+                provider=provider,
+                scope_type=scope_type,
+                scope_id=scope_id,
+            )
         operation = KBCreationOperationModel(
             id=operation_id,
             tenant_id=tenant_id,
@@ -393,6 +437,10 @@ async def begin_operation(
             status="staging",
             settings=settings,
             runtime_context={"version": 1, **runtime_context},
+            owner_protocol_version=1 if owner_scope is not None else None,
+            owner_provider=owner_scope.provider if owner_scope is not None else None,
+            owner_scope_type=owner_scope.scope_type if owner_scope is not None else None,
+            owner_scope_id=owner_scope.scope_id if owner_scope is not None else None,
             version=1,
             created_at=now,
             updated_at=now,
@@ -415,32 +463,32 @@ async def begin_operation(
         # The ledger rows below FK-reference the attempt, but no ORM
         # relationship links those mappers, so the unit of work will not
         # order the inserts; the parents must land first.
-        await session.flush()
-        for manifest in manifests:
-            session.add(
-                KBCreationSourceManifestModel(
-                    operation_id=operation_id,
-                    source_type=manifest.source_type,
-                    source_definition=manifest.source_definition,
-                    object_key=manifest.object_key,
-                    checksum_sha256=manifest.checksum_sha256,
-                    media_type=manifest.media_type,
-                    size_bytes=manifest.size_bytes,
-                    finalized_at=None,
-                )
-            )
-            if manifest.object_key:
+        try:
+            await session.flush()
+            for manifest in manifests:
                 session.add(
-                    KBCreationResourceLedgerModel(
+                    KBCreationSourceManifestModel(
                         operation_id=operation_id,
-                        attempt_id=attempt_id,
-                        resource_type="source_object",
-                        resource_key=manifest.object_key,
-                        ownership="input",
-                        status="intended",
+                        source_type=manifest.source_type,
+                        source_definition=manifest.source_definition,
+                        object_key=manifest.object_key,
+                        checksum_sha256=manifest.checksum_sha256,
+                        media_type=manifest.media_type,
+                        size_bytes=manifest.size_bytes,
+                        finalized_at=None,
                     )
                 )
-        try:
+                if manifest.object_key:
+                    session.add(
+                        KBCreationResourceLedgerModel(
+                            operation_id=operation_id,
+                            attempt_id=attempt_id,
+                            resource_type="source_object",
+                            resource_key=manifest.object_key,
+                            ownership="input",
+                            status="intended",
+                        )
+                    )
             await session.commit()
         except sa.exc.IntegrityError as exc:
             await session.rollback()
@@ -453,16 +501,27 @@ async def begin_operation(
                 )
             ).scalar_one_or_none()
             if winner is None:
-                winner = (
-                    await session.execute(
-                        sa.select(KBCreationOperationModel).where(
-                            KBCreationOperationModel.tenant_id == tenant_id,
-                            KBCreationOperationModel.normalized_name == _normalize_name(name),
-                            KBCreationOperationModel.dismissed_at.is_(None),
-                            KBCreationOperationModel.status.not_in({"ready", "expired"}),
-                        )
+                name_conflict = sa.select(KBCreationOperationModel).where(
+                    KBCreationOperationModel.tenant_id == tenant_id,
+                    KBCreationOperationModel.normalized_name == _normalize_name(name),
+                    KBCreationOperationModel.dismissed_at.is_(None),
+                    KBCreationOperationModel.status.not_in({"ready", "expired"}),
+                )
+                if owner_scope is None:
+                    name_conflict = name_conflict.where(
+                        KBCreationOperationModel.owner_protocol_version.is_(None),
+                        KBCreationOperationModel.owner_provider.is_(None),
+                        KBCreationOperationModel.owner_scope_type.is_(None),
+                        KBCreationOperationModel.owner_scope_id.is_(None),
                     )
-                ).scalar_one_or_none()
+                else:
+                    name_conflict = name_conflict.where(
+                        KBCreationOperationModel.owner_protocol_version == 1,
+                        KBCreationOperationModel.owner_provider == owner_scope.provider,
+                        KBCreationOperationModel.owner_scope_type == owner_scope.scope_type,
+                        KBCreationOperationModel.owner_scope_id == owner_scope.scope_id,
+                    )
+                winner = (await session.execute(name_conflict)).scalar_one_or_none()
             if winner is None:
                 raise
             if winner.request_fingerprint != fingerprint:
@@ -602,12 +661,43 @@ async def get_operation_owner_id(operation_id: str, tenant_id: str) -> str:
     return owner_id
 
 
+async def get_operation_binding_targets(operation_ids: list[str], tenant_id: str) -> dict[str, dict[str, str] | None]:
+    """Load private scope ownership metadata without exposing it in API envelopes."""
+    if not operation_ids:
+        return {}
+    async with get_async_session() as session:
+        rows = (
+            await session.execute(
+                sa.select(
+                    KBCreationOperationModel.id,
+                    KBCreationOperationModel.owner_provider,
+                    KBCreationOperationModel.owner_scope_type,
+                    KBCreationOperationModel.owner_scope_id,
+                ).where(
+                    KBCreationOperationModel.id.in_(operation_ids),
+                    KBCreationOperationModel.tenant_id == tenant_id,
+                )
+            )
+        ).all()
+    targets: dict[str, dict[str, str] | None] = {}
+    for operation_id, provider, scope_type, scope_id in rows:
+        target = (
+            {"provider": provider, "scope_type": scope_type, "scope_id": scope_id}
+            if all(isinstance(value, str) and value for value in (provider, scope_type, scope_id))
+            else None
+        )
+        targets[str(operation_id)] = target
+    return targets
+
+
 async def list_operations(
     tenant_id: str,
     *,
     cursor: datetime | None = None,
     limit: int = 50,
     created_by_user_id: str | None = None,
+    owner_scope: tuple[str, str, str] | None = None,
+    enforce_owner_scope: bool = False,
 ) -> tuple[list[dict[str, Any]], datetime | None]:
     async with get_async_session() as session:
         query = sa.select(KBCreationOperationModel).where(
@@ -616,6 +706,20 @@ async def list_operations(
         )
         if created_by_user_id is not None:
             query = query.where(KBCreationOperationModel.created_by_user_id == created_by_user_id)
+        if enforce_owner_scope:
+            if owner_scope is None:
+                query = query.where(
+                    KBCreationOperationModel.owner_provider.is_(None),
+                    KBCreationOperationModel.owner_scope_type.is_(None),
+                    KBCreationOperationModel.owner_scope_id.is_(None),
+                )
+            else:
+                provider, scope_type, scope_id = owner_scope
+                query = query.where(
+                    KBCreationOperationModel.owner_provider == provider,
+                    KBCreationOperationModel.owner_scope_type == scope_type,
+                    KBCreationOperationModel.owner_scope_id == scope_id,
+                )
         if cursor is not None:
             query = query.where(KBCreationOperationModel.updated_at < cursor)
         operations = (
@@ -1600,6 +1704,7 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
         lease_acquired = True
         operation, manifests = await operation_execution_context(operation_id, tenant_id)
         from framework.budget.context import BudgetContext, budget_context_scope
+        from framework.context.tool_context import service_principal_context
 
         raw_budget_context = (getattr(operation, "runtime_context", None) or {}).get("budget_context")
         budget_context = BudgetContext.model_validate(raw_budget_context) if raw_budget_context is not None else None
@@ -1658,6 +1763,12 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
         enable_llm_enrichment = create_settings.pop("enable_llm_enrichment", True)
         create_settings["source_paths"] = source_paths
         create_settings["tenant"] = tenant_id
+        if getattr(operation, "owner_provider", None) is not None:
+            create_settings["owner_scope"] = ScopeRef(
+                provider=operation.owner_provider,
+                scope_type=operation.owner_scope_type,
+                scope_id=operation.owner_scope_id,
+            )
         kb = create_kb_instance(**create_settings)
         kb._id = str(operation.target_kb_id)
         await _register_provisional_ledger(operation.id, operation_response["attempt"]["id"], operation.target_kb_id)
@@ -1665,7 +1776,11 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
         await _mark_provisional_present(operation.id, operation.target_kb_id)
 
         source_type = str(settings.get("source_type") or operation.source_type)
-        with budget_context_scope(budget_context):
+        # Durable jobs do not inherit request ContextVars. Bind the same
+        # tenant-scoped service principal used by other background workers so
+        # embedding admission and usage accounting receive the operation's
+        # tenant, while preserving its snapshotted scoped budget attribution.
+        with service_principal_context(tenant_id), budget_context_scope(budget_context):
             await _run_with_lease_heartbeat(rebuild_provisional_kb(kb), operation_id, tenant_id, lease_token, ownership)
         await advance_worker_stage(operation_id, tenant_id, lease_token, "validating")
         await advance_worker_stage(operation_id, tenant_id, lease_token, "publishing")

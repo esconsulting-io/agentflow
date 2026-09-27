@@ -70,6 +70,10 @@ def _operation(*, status: str = "queued", version: int = 2, terminal_intent: str
         target_kb_id=uuid.uuid4(),
         name="Enterprise KB",
         source_type="file",
+        owner_protocol_version=1,
+        owner_provider="xplor",
+        owner_scope_type="product",
+        owner_scope_id="product-1",
         status=status,
         terminal_intent=terminal_intent,
         retention_expires_at=None,
@@ -197,6 +201,36 @@ async def test_list_operations_without_creator_scope_stays_tenant_wide(monkeypat
 
     where_sql = str(session.statements[0].whereclause.compile(compile_kwargs={"literal_binds": True}))
     assert "created_by_user_id" not in where_sql
+
+
+async def test_list_operations_applies_owner_scope_before_paging(monkeypatch) -> None:
+    session = _CapturingSession([_ScalarListResult([]), _ScalarListResult([])])
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+
+    await creation.list_operations(
+        "tenant-1",
+        owner_scope=("xplor", "hq", "hq-1"),
+        enforce_owner_scope=True,
+    )
+
+    where_sql = str(session.statements[0].whereclause.compile(compile_kwargs={"literal_binds": True}))
+    assert "owner_provider" in where_sql
+    assert "owner_scope_type" in where_sql
+    assert "owner_scope_id" in where_sql
+    assert "'xplor'" in where_sql
+    assert "'hq-1'" in where_sql
+
+
+async def test_list_operations_enforces_ownerless_namespace_when_scope_is_omitted(monkeypatch) -> None:
+    session = _CapturingSession([_ScalarListResult([]), _ScalarListResult([])])
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+
+    await creation.list_operations("tenant-1", owner_scope=None, enforce_owner_scope=True)
+
+    where_sql = str(session.statements[0].whereclause.compile(compile_kwargs={"literal_binds": True}))
+    assert "owner_provider IS NULL" in where_sql
+    assert "owner_scope_type IS NULL" in where_sql
+    assert "owner_scope_id IS NULL" in where_sql
 
 
 async def test_get_operation_owner_id_raises_not_found_for_missing_row(monkeypatch) -> None:
@@ -724,6 +758,9 @@ def test_operation_envelope_hides_provisional_id_and_server_authors_actions() ->
         "id",
         "name",
         "source_type",
+        "owner_protocol_version",
+        "owner_intent",
+        "owner_scope",
         "status",
         "terminal_intent",
         "attempt",
@@ -734,6 +771,13 @@ def test_operation_envelope_hides_provisional_id_and_server_authors_actions() ->
         "created_at",
         "updated_at",
     }
+    assert payload["owner_protocol_version"] == 1
+    assert payload["owner_intent"] == "product_global"
+    assert payload["owner_scope"] == {
+        "provider": "xplor",
+        "scope_type": "product",
+        "scope_id": "product-1",
+    }
 
     operation.status = "failed_clean"
     operation.terminal_intent = "failed"
@@ -741,6 +785,28 @@ def test_operation_envelope_hides_provisional_id_and_server_authors_actions() ->
     attempt.status = "failed_clean"
     attempt.stage = "failed_clean"
     assert creation.serialize_operation(operation, attempt)["allowed_actions"] == ["retry", "dismiss"]
+
+
+def test_operation_envelope_rejects_incomplete_owner_scope() -> None:
+    operation = _operation(status="processing")
+    operation.owner_scope_id = None
+
+    with pytest.raises(ValueError, match="owner scope is incomplete"):
+        creation.serialize_operation(operation, _attempt(status="processing"))
+
+
+def test_operation_envelope_preserves_fully_ownerless_legacy_shape() -> None:
+    operation = _operation(status="processing")
+    operation.owner_protocol_version = None
+    operation.owner_provider = None
+    operation.owner_scope_type = None
+    operation.owner_scope_id = None
+
+    payload = creation.serialize_operation(operation, _attempt(status="processing"))
+
+    assert "owner_protocol_version" not in payload
+    assert "owner_intent" not in payload
+    assert "owner_scope" not in payload
 
 
 def test_staging_operation_advertises_cancel_action() -> None:
@@ -848,6 +914,70 @@ async def test_begin_operation_flushes_attempt_before_staging_ledger_rows(monkey
     )
 
 
+@pytest.mark.asyncio
+async def test_begin_operation_maps_an_active_name_conflict_raised_during_flush(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    winner = SimpleNamespace(
+        request_fingerprint="different-input",
+    )
+
+    class _FlushConflictSession:
+        def __init__(self) -> None:
+            self.results = iter(
+                [
+                    _ScalarOneOrNone(None),
+                    _CountResult(),
+                    _ScalarOneOrNone(None),
+                    _ScalarOneOrNone(winner),
+                ]
+            )
+            self.rolled_back = False
+            self.statements: list[object] = []
+
+        async def execute(self, statement):
+            self.statements.append(statement)
+            return next(self.results)
+
+        def add_all(self, _values: list[object]) -> None:
+            return None
+
+        async def flush(self) -> None:
+            raise creation.sa.exc.IntegrityError("INSERT", {}, Exception("duplicate active name"))
+
+        async def rollback(self) -> None:
+            self.rolled_back = True
+
+    session = _FlushConflictSession()
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+    monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
+
+    with pytest.raises(creation.CreationConflictError, match="active creation"):
+        await creation.begin_operation(
+            tenant_id="tenant-a",
+            actor_id="user-a",
+            idempotency_key="new-key",
+            name="existing-kb",
+            source_type="files",
+            settings={},
+            manifests=[_manifest("temp/op/sources/0000_notes.txt")],
+            runtime_context={
+                "knowledge_base_binding": {
+                    "provider": "xplor",
+                    "scope_type": "account",
+                    "scope_id": "downtown",
+                }
+            },
+        )
+
+    assert session.rolled_back is True
+    conflict_sql = str(session.statements[-1].whereclause.compile(compile_kwargs={"literal_binds": True}))
+    assert "owner_provider" in conflict_sql
+    assert "owner_scope_type" in conflict_sql
+    assert "owner_scope_id" in conflict_sql
+    assert "downtown" in conflict_sql
+
+
 class _ScalarOneOrNone:
     def __init__(self, value: object) -> None:
         self._value = value
@@ -946,6 +1076,12 @@ async def test_replay_rejects_a_different_scoped_binding_target(monkeypatch: pyt
         runtime_context={"knowledge_base_binding": {"provider": "xplor", "scope_type": "hq", "scope_id": "hq-1"}},
         **common,
     )
+    assert session.existing.owner_protocol_version == 1
+    assert (session.existing.owner_provider, session.existing.owner_scope_type, session.existing.owner_scope_id) == (
+        "xplor",
+        "hq",
+        "hq-1",
+    )
     with pytest.raises(creation.CreationConflictError):
         await creation.begin_operation(
             runtime_context={
@@ -956,6 +1092,25 @@ async def test_replay_rejects_a_different_scoped_binding_target(monkeypatch: pyt
                 }
             },
             **common,
+        )
+
+
+@pytest.mark.asyncio
+async def test_begin_operation_rejects_an_incomplete_binding_target(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = _ReplaySession()
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+    monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
+
+    with pytest.raises(ValueError, match="owner scope is incomplete"):
+        await creation.begin_operation(
+            tenant_id="tenant-a",
+            actor_id="user-a",
+            idempotency_key="malformed-binding-key",
+            name="malformed-binding-kb",
+            source_type="files",
+            settings={},
+            manifests=[_manifest("temp/op/sources/0000_notes.txt")],
+            runtime_context={"knowledge_base_binding": {"provider": "xplor", "scope_type": "account"}},
         )
 
 

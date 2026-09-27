@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 
+from fastapi import Request
 import pytest
 
 from app.endpoints.knowledge_bases import list_get as list_get_endpoint
@@ -152,7 +153,7 @@ async def test_get_knowledge_base_uses_indexed_website_metadata_for_file_summary
     kb_id = "d4e5f6a7-b8c9-0123-defa-345678901234"
     kb = _FakeWebsiteKB(kb_id)
 
-    async def fake_get_authorized_kb_from_database(_id: str, _current_user) -> _FakeWebsiteKB:
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user, **_kwargs) -> _FakeWebsiteKB:
         return kb
 
     async def fake_ensure_kb_connected(_kb: _FakeWebsiteKB) -> None:
@@ -165,7 +166,9 @@ async def test_get_knowledge_base_uses_indexed_website_metadata_for_file_summary
     monkeypatch.setattr(list_get_endpoint, "ensure_kb_connected", fake_ensure_kb_connected)
     monkeypatch.setattr(list_get_endpoint, "get_database", fake_get_database)
 
-    response = await list_get_endpoint.get_knowledge_base(id=kb_id, current_user=_auth_user())
+    response = await list_get_endpoint.get_knowledge_base(
+        request=Request({"type": "http", "headers": []}), id=kb_id, current_user=_auth_user()
+    )
 
     assert "defaults" not in response
     assert response["file_count"] == 1
@@ -200,7 +203,7 @@ async def test_get_knowledge_base_source_path_fallback_includes_canonical_media_
     kb_id = "d4e5f6a7-b8c9-0123-defa-345678901234"
     kb = _FakeLegacyWebsiteKB(kb_id)
 
-    async def fake_get_authorized_kb_from_database(_id: str, _current_user) -> _FakeLegacyWebsiteKB:
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user, **_kwargs) -> _FakeLegacyWebsiteKB:
         return kb
 
     async def fake_ensure_kb_connected(_kb: _FakeLegacyWebsiteKB) -> None:
@@ -224,7 +227,9 @@ async def test_get_knowledge_base_source_path_fallback_includes_canonical_media_
     monkeypatch.setattr(list_get_endpoint, "get_file_metadata", fake_get_file_metadata)
     monkeypatch.setattr(list_get_endpoint, "get_database", fake_get_database)
 
-    response = await list_get_endpoint.get_knowledge_base(id=kb_id, current_user=_auth_user())
+    response = await list_get_endpoint.get_knowledge_base(
+        request=Request({"type": "http", "headers": []}), id=kb_id, current_user=_auth_user()
+    )
 
     assert response["files"] == [
         {
@@ -254,7 +259,7 @@ async def test_get_knowledge_base_does_not_apply_website_default_to_uploaded_mar
     kb_id = "d4e5f6a7-b8c9-0123-defa-345678901234"
     kb = _FakeUploadedWebsiteKB(kb_id)
 
-    async def fake_get_authorized_kb_from_database(_id: str, _current_user) -> _FakeUploadedWebsiteKB:
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user, **_kwargs) -> _FakeUploadedWebsiteKB:
         return kb
 
     async def fake_ensure_kb_connected(_kb: _FakeUploadedWebsiteKB) -> None:
@@ -267,7 +272,9 @@ async def test_get_knowledge_base_does_not_apply_website_default_to_uploaded_mar
     monkeypatch.setattr(list_get_endpoint, "ensure_kb_connected", fake_ensure_kb_connected)
     monkeypatch.setattr(list_get_endpoint, "get_database", fake_get_database)
 
-    response = await list_get_endpoint.get_knowledge_base(id=kb_id, current_user=_auth_user())
+    response = await list_get_endpoint.get_knowledge_base(
+        request=Request({"type": "http", "headers": []}), id=kb_id, current_user=_auth_user()
+    )
 
     assert response["files"] == [
         {

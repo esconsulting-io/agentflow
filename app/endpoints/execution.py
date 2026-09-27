@@ -2668,6 +2668,7 @@ async def _chat_with_agent_impl(
             )
         stamp_preflight("auth_and_agent", step_at)
         user_settings = merge_runtime_effective_settings(user_settings, current_user)
+        requested_kb_ids = request.knowledge_bases
         apply_runtime_effective_resources_to_request(request, current_user)
 
         # User personalization must be set before the parallel gather below so
@@ -2691,7 +2692,7 @@ async def _chat_with_agent_impl(
             resolve_requested_agent_knowledge_base_scope(
                 agent_db_id=agent._db_agent_id,
                 agent_name=agent.name,
-                requested_kb_ids=request.knowledge_bases,
+                requested_kb_ids=requested_kb_ids,
                 current_user=current_user,
             )
         )
@@ -2699,7 +2700,7 @@ async def _chat_with_agent_impl(
         chat_setup_tasks = [allowed_kb_ids_task, artifact_types_task]
 
         allowed_kb_ids: list[str] | None = None
-        if request.knowledge_bases:
+        if requested_kb_ids:
             # Non-empty KB selections can fail authorization; preserve the
             # contract that denied KBs reject before conversation access or
             # creation. Omitted/empty selections cannot deny and continue to
@@ -2828,7 +2829,7 @@ async def _chat_with_agent_impl(
         )
         stamp_preflight("tool_preflight_sync", step_at)
 
-        if not request.knowledge_bases and not request.stream:
+        if not requested_kb_ids and not request.stream:
             allowed_kb_ids = await allowed_kb_ids_task
             if allowed_kb_ids is not None:
                 set_knowledge_bases(allowed_kb_ids)
@@ -2906,7 +2907,7 @@ async def _chat_with_agent_impl(
                 try:
                     await _ensure_runtime_call_id_available(runtime_call_id)
                     background_allowed_kb_ids = allowed_kb_ids
-                    if not request.knowledge_bases:
+                    if not requested_kb_ids:
                         background_allowed_kb_ids = await allowed_kb_ids_task
                         if background_allowed_kb_ids is not None:
                             set_knowledge_bases(background_allowed_kb_ids)

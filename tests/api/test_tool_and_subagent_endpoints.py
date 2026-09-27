@@ -2090,7 +2090,10 @@ async def test_subagent_run_direct_applies_signed_settings_and_effective_resourc
     assert resp.status_code == 200
     assert captured["settings"]["capabilities"]["memoryEnabled"] is False
     assert captured["request_resources"] == (["kb-scoped"], ["skill-scoped"], ["artifact-scoped"])
-    assert captured["knowledge_bases"] == ["kb-scoped"]
+    # The signed binding is a maximum, not an implicit selection. Omitted KBs
+    # still resolve from the sub-agent's own assignments and are intersected
+    # with the runtime scope by the resolver.
+    assert captured["knowledge_bases"] is None
     assert captured["skills"] == ["skill-scoped"]
     assert captured["artifacts"] == ["artifact-scoped"]
 

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from framework.knowledge.scope_policy import (
     KnowledgeBaseOwnerError,
     KnowledgeBaseScopeAuthority,
     owner_scope_from_columns,
+    runtime_principal_can_read_owner,
     scope_refs_from_runtime_path,
 )
 from framework.plugins.contracts import ScopeRef
@@ -109,3 +112,36 @@ def test_signed_runtime_path_parser_denies_invalid_paths() -> None:
         )
         == ()
     )
+
+
+def test_runtime_owner_ceiling_treats_omitted_scope_as_ownerless_only() -> None:
+    principal = SimpleNamespace(runtime_provider=None, runtime_scope_path=())
+
+    assert runtime_principal_can_read_owner(principal, None) is True
+    assert runtime_principal_can_read_owner(principal, DOWNTOWN) is False
+
+
+def test_runtime_owner_ceiling_allows_ancestors_and_local_but_not_siblings_or_unknowns() -> None:
+    principal = SimpleNamespace(
+        runtime_provider="xplor",
+        runtime_scope_path=(
+            {"provider": "xplor", "scopeType": "product", "scopeId": "product-1"},
+            {"provider": "xplor", "scopeType": "hq", "scopeId": "national-hq"},
+            {"provider": "xplor", "scopeType": "account", "scopeId": "downtown"},
+        ),
+    )
+
+    assert runtime_principal_can_read_owner(principal, PRODUCT) is True
+    assert runtime_principal_can_read_owner(principal, DOWNTOWN) is True
+    assert runtime_principal_can_read_owner(principal, AIRPORT) is False
+    assert runtime_principal_can_read_owner(principal, None) is False
+
+
+def test_runtime_owner_ceiling_denies_a_malformed_nonempty_path() -> None:
+    principal = SimpleNamespace(
+        runtime_provider="xplor",
+        runtime_scope_path=({"provider": "xplor", "scopeType": "account"},),
+    )
+
+    assert runtime_principal_can_read_owner(principal, DOWNTOWN) is False
+    assert runtime_principal_can_read_owner(principal, None) is False

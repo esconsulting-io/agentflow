@@ -12,13 +12,15 @@ from app.endpoints.knowledge_bases.file_metadata import (
     resolve_document_size_bytes,
 )
 from app.endpoints.knowledge_bases.helpers import (
+    can_write_knowledge_base,
     ensure_kb_connected,
     get_authorized_kb_from_database,
     knowledge_base_access_predicate,
+    knowledge_base_owner_scope_path,
     selected_knowledge_base_scope_path,
 )
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentResponse
-from app.endpoints.principal_guards import require_tenant_admin_principal
+from app.endpoints.principal_guards import is_tenant_admin_user_principal, require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_database
 from framework.execution.scoped_runtime import (
@@ -31,6 +33,11 @@ from framework.knowledge.document_source import (
     build_knowledge_base_viewer_locator,
     document_viewer_is_addressable,
     resolve_document_source_type,
+)
+from framework.knowledge.scope_policy import (
+    KnowledgeBaseScopeAuthority,
+    owner_scope_from_columns,
+    scope_refs_from_runtime_path,
 )
 from framework.services.scoped_config_effective_service import ScopedConfigEffectiveService
 from framework.utils.file_utils import get_file_metadata
@@ -72,7 +79,7 @@ async def list_knowledge_bases(
 ):
     selected_scope_path = await selected_knowledge_base_scope_path(request, current_user)
     scoped_kb_ids: list[str] | None = None
-    include_legacy_unbound = False
+    owner_scope_path = selected_scope_path
     if selected_scope_path is not None:
         effective = await ScopedConfigEffectiveService().get_effective_config(
             provider=selected_scope_path[0].provider,
@@ -83,9 +90,9 @@ async def list_knowledge_bases(
             for binding in effective.effective_resource_bindings
             if binding.resource_type == "knowledge_base"
         ]
-        include_legacy_unbound = True
     elif runtime_resource_type_is_governed(current_user, resource_type="knowledge_base"):
         scoped_kb_ids = runtime_effective_resources(current_user).knowledge_bases or []
+        owner_scope_path = scope_refs_from_runtime_path(current_user.runtime_scope_path)
 
     if include_unavailable:
         await require_tenant_admin_principal(
@@ -93,6 +100,10 @@ async def list_knowledge_bases(
             detail="Tenant admin permission required to list unavailable knowledge bases.",
         )
     db = await get_database()
+    is_tenant_admin = await is_tenant_admin_user_principal(
+        current_user,
+        detail="Tenant admin permission required to manage knowledge bases.",
+    )
     async with db.async_session_factory() as session:
         where_clause = "WHERE k.is_active = true"
         if not include_unavailable:
@@ -100,13 +111,23 @@ async def list_knowledge_bases(
         params: dict[str, object] = {"limit": limit, "offset": offset}
         if scoped_kb_ids is not None:
             params["scoped_kb_ids"] = scoped_kb_ids
-            scope_clause = "k.id::text = ANY(CAST(:scoped_kb_ids AS text[]))"
-            if include_legacy_unbound:
-                scope_clause += (
-                    " OR NOT EXISTS (SELECT 1 FROM scoped_resource_bindings binding "
-                    "WHERE binding.resource_type = 'knowledge_base' AND binding.resource_id = k.id::text)"
+            where_clause += " AND k.id::text = ANY(CAST(:scoped_kb_ids AS text[]))"
+        if owner_scope_path is not None:
+            owner_clauses: list[str] = []
+            for index, owner in enumerate(owner_scope_path):
+                params[f"owner_provider_{index}"] = owner.provider
+                params[f"owner_scope_type_{index}"] = owner.scope_type
+                params[f"owner_scope_id_{index}"] = owner.scope_id
+                owner_clauses.append(
+                    f"(k.owner_provider = :owner_provider_{index} "
+                    f"AND k.owner_scope_type = :owner_scope_type_{index} "
+                    f"AND k.owner_scope_id = :owner_scope_id_{index})"
                 )
-            where_clause += f" AND ({scope_clause})"
+            where_clause += f" AND ({' OR '.join(owner_clauses) if owner_clauses else 'false'})"
+        else:
+            # No verified selection addresses only the legacy ownerless
+            # namespace; scoped rows must never become tenant-wide by omission.
+            where_clause += " AND k.owner_provider IS NULL AND k.owner_scope_type IS NULL AND k.owner_scope_id IS NULL"
         if include_unavailable:
             access_clause, access_params = "", {}
         else:
@@ -138,6 +159,9 @@ async def list_knowledge_bases(
                     k.updated_at,
                     k.enrichment_completed_at,
                     k.available,
+                    k.owner_provider,
+                    k.owner_scope_type,
+                    k.owner_scope_id,
                     COUNT(d.id) AS chunk_count,
                     COUNT(DISTINCT d.document_id) AS document_count
                 FROM knowledge_bases k
@@ -146,7 +170,8 @@ async def list_knowledge_bases(
                 GROUP BY
                     k.id, k.name, k.description, k.config, k.is_public,
                     k.created_by_user_id, k.created_at, k.updated_at,
-                    k.enrichment_completed_at, k.available
+                    k.enrichment_completed_at, k.available,
+                    k.owner_provider, k.owner_scope_type, k.owner_scope_id
                 ORDER BY k.created_at DESC
                 LIMIT :limit OFFSET :offset
                 """
@@ -155,6 +180,9 @@ async def list_knowledge_bases(
         )
         rows = result.mappings().all()
 
+    scope_authority = (
+        KnowledgeBaseScopeAuthority(selected_path=owner_scope_path) if owner_scope_path is not None else None
+    )
     kb_info_list = [
         info
         for row in rows
@@ -164,7 +192,13 @@ async def list_knowledge_bases(
             resource_name=str(row["name"]),
             resource_id=str(row["id"]),
         )
-        for info in [_serialize_catalog_row(row)]
+        for info in [
+            _serialize_catalog_row(
+                row,
+                scope_authority=scope_authority,
+                can_write=(row["created_by_user_id"] == current_user.user_id or is_tenant_admin),
+            )
+        ]
     ]
 
     kb_id_list = [info["id"] for info in kb_info_list]
@@ -176,7 +210,29 @@ async def list_knowledge_bases(
     return kb_info_list
 
 
-def _serialize_catalog_row(row: Any) -> dict:
+def _owner_projection(
+    owner_scope: Any,
+    *,
+    scope_authority: KnowledgeBaseScopeAuthority | None,
+    can_write: bool = False,
+) -> dict[str, object]:
+    if scope_authority is not None:
+        fields = scope_authority.owner_fields(owner_scope)
+        fields["can_manage"] = bool(fields["can_manage"]) and can_write
+        return fields
+    return {
+        "owner_scope": owner_scope.model_dump() if owner_scope is not None else None,
+        "scope_relation": "unknown",
+        "can_manage": owner_scope is None and can_write,
+    }
+
+
+def _serialize_catalog_row(
+    row: Any,
+    *,
+    scope_authority: KnowledgeBaseScopeAuthority | None = None,
+    can_write: bool = False,
+) -> dict:
     """Serialize a KB catalog row without constructing a runtime KnowledgeBase."""
     config = row["config"] if isinstance(row["config"], dict) else {}
     source_type = config.get("source_type")
@@ -188,6 +244,11 @@ def _serialize_catalog_row(row: Any) -> dict:
     processing_error = website_cfg.get("processing_error")
     searchable_index_fingerprint = website_cfg.get("searchable_index_fingerprint")
     searchable_index_version = website_cfg.get("searchable_index_version")
+    owner_scope = owner_scope_from_columns(
+        row.get("owner_provider"),
+        row.get("owner_scope_type"),
+        row.get("owner_scope_id"),
+    )
     return {
         "id": row["id"],
         "name": row["name"],
@@ -235,6 +296,7 @@ def _serialize_catalog_row(row: Any) -> dict:
         "is_public": row["is_public"],
         "created_by_user_id": row["created_by_user_id"],
         "available": bool(row["available"]),
+        **_owner_projection(owner_scope, scope_authority=scope_authority, can_write=can_write),
         "capabilities": {
             "search_types": ["semantic", "keyword", "hybrid"],
             "features": {
@@ -251,10 +313,25 @@ def _serialize_catalog_row(row: Any) -> dict:
 
 
 @router.get("/{id}")
-async def get_knowledge_base(id: str = Path(...), current_user: AuthenticatedPrincipal = Depends(get_current_user)):
-    kb = await get_authorized_kb_from_database(id, current_user)
+async def get_knowledge_base(
+    request: Request,
+    id: str = Path(...),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    kb = await get_authorized_kb_from_database(id, current_user, request=request)
     await ensure_kb_connected(kb)
     kb_info = kb.to_dict()
+    owner_scope_path = await knowledge_base_owner_scope_path(request, current_user)
+    scope_authority = (
+        KnowledgeBaseScopeAuthority(selected_path=owner_scope_path) if owner_scope_path is not None else None
+    )
+    kb_info.update(
+        _owner_projection(
+            getattr(kb, "owner_scope", None),
+            scope_authority=scope_authority,
+            can_write=await can_write_knowledge_base(kb, current_user),
+        )
+    )
     kb_stats = await kb.get_stats()
 
     files_data: list[dict] = []

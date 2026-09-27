@@ -1,4 +1,4 @@
-from fastapi import Depends, Path  # type: ignore
+from fastapi import Depends, Path, Request  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import ensure_kb_connected, get_authorized_kb_from_database
@@ -8,11 +8,12 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 
 @router.get("/{id}/chunks/{chunk_id}")
 async def get_chunk_details(
+    request: Request,
     id: str = Path(...),
     chunk_id: str = Path(...),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
-    kb = await get_authorized_kb_from_database(id, current_user)
+    kb = await get_authorized_kb_from_database(id, current_user, request=request)
 
     try:
         await ensure_kb_connected(kb)
