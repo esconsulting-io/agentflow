@@ -1880,6 +1880,8 @@ class KBCreationResourceLedgerModel(Base):
     resource_key = Column(String(1000), nullable=False)
     ownership = Column(String(16), nullable=False, server_default="generated")
     status = Column(String(32), nullable=False, server_default="intended")
+    upload_lease_token = Column(String(64), nullable=True)
+    upload_lease_expires_at = Column(DateTime(timezone=True), nullable=True)
     cleanup_attempts = Column(Integer, nullable=False, server_default="0")
     last_error_category = Column(String(64), nullable=True)
     verified_at = Column(DateTime(timezone=True), nullable=True)
@@ -1890,7 +1892,7 @@ class KBCreationResourceLedgerModel(Base):
         UniqueConstraint("operation_id", "resource_type", "resource_key", name="uq_kb_creation_resource"),
         CheckConstraint("ownership IN ('input','generated')", name="ck_kb_creation_resource_ownership"),
         CheckConstraint(
-            "status IN ('intended','present','cleanup_pending','deleted','absent','failed')",
+            "status IN ('intended','uploading','present','cleanup_pending','deleted','absent','failed')",
             name="ck_kb_creation_resource_status",
         ),
         Index("idx_kb_creation_resource_cleanup", "status", "updated_at"),

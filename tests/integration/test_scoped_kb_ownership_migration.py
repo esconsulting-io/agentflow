@@ -33,6 +33,8 @@ _PRE_OWNER_REVISION = "0227_funder_recovery_role"
 _OWNER_REVISION = "0224_scoped_knowledge_base_ownership"
 _PRE_SCOPE_LOCAL_NAMES_REVISION = "0244_maintenance_claim_scope_partition"
 _SCOPE_LOCAL_NAMES_REVISION = "0245_scope_local_knowledge_base_names"
+_PRE_UPLOAD_CUSTODY_REVISION = "0247_merge_kb_topic_heads"
+_UPLOAD_CUSTODY_REVISION = "0248_kb_upload_custody_lease"
 
 
 def _sync_url() -> str:
@@ -798,4 +800,88 @@ async def test_scope_local_name_upgrade_allows_siblings_and_downgrade_refuses_du
             )
 
         await _alembic(database_url, "downgrade", _PRE_SCOPE_LOCAL_NAMES_REVISION)
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_upload_custody_downgrade_requires_explicit_destructive_override() -> None:
+    async with _disposable_migration_database() as database_url:
+        await _alembic(database_url, "upgrade", _UPLOAD_CUSTODY_REVISION)
+        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+        operation_id = str(uuid4())
+        resource_id = str(uuid4())
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text(
+                    """
+                    INSERT INTO kb_creation_operations (
+                        id, tenant_id, target_kb_id, name, normalized_name, source_type,
+                        created_by_user_id, idempotency_key, request_fingerprint, status,
+                        owner_protocol_version, owner_provider, owner_scope_type, owner_scope_id
+                    ) VALUES (
+                        CAST(:id AS uuid), 'tenant-a', CAST(:target_kb_id AS uuid), :name,
+                        :name, 'file', 'user-a', :idempotency_key, :fingerprint, 'ready',
+                        1, 'xplor', 'account', 'downtown'
+                    )
+                    """
+                ),
+                {
+                    "id": operation_id,
+                    "target_kb_id": str(uuid4()),
+                    "name": f"custody-operation-{operation_id}",
+                    "idempotency_key": f"custody-key-{operation_id}",
+                    "fingerprint": "c" * 64,
+                },
+            )
+            connection.execute(
+                sa.text(
+                    """
+                    INSERT INTO kb_creation_resource_ledger (
+                        id, operation_id, resource_type, resource_key, ownership, status,
+                        upload_lease_token, upload_lease_expires_at
+                    ) VALUES (
+                        CAST(:id AS uuid), CAST(:operation_id AS uuid), 'retained_input',
+                        'uploads/live.txt', 'input', 'uploading', :token, now() + interval '5 minutes'
+                    )
+                    """
+                ),
+                {"id": resource_id, "operation_id": operation_id, "token": "lease-token"},
+            )
+
+        refusal = await _alembic(
+            database_url,
+            "downgrade",
+            _PRE_UPLOAD_CUSTODY_REVISION,
+            expected_returncode=1,
+        )
+        assert "refusing to discard active knowledge-base upload custody" in refusal
+
+        await _alembic(
+            database_url,
+            "downgrade",
+            _PRE_UPLOAD_CUSTODY_REVISION,
+            env_overrides={"ALLOW_DESTRUCTIVE_KB_UPLOAD_CUSTODY_DOWNGRADE": "1"},
+        )
+        with engine.connect() as connection:
+            assert (
+                connection.scalar(
+                    sa.text("SELECT status FROM kb_creation_resource_ledger WHERE id = CAST(:id AS uuid)"),
+                    {"id": resource_id},
+                )
+                == "cleanup_pending"
+            )
+            assert (
+                connection.scalar(
+                    sa.text(
+                        """
+                    SELECT count(*)
+                    FROM information_schema.columns
+                    WHERE table_schema = current_schema()
+                      AND table_name = 'kb_creation_resource_ledger'
+                      AND column_name IN ('upload_lease_token', 'upload_lease_expires_at')
+                    """
+                    )
+                )
+                == 0
+            )
         engine.dispose()
