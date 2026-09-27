@@ -11,7 +11,7 @@ import pytest
 
 from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
 from config.settings import MAIN_AGENT_NAME
-from framework.exceptions import ToolError
+from framework.exceptions import ToolError, ToolValidationError
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.services.prompt_config_service import PromptConfigRevisionConflict
@@ -105,6 +105,32 @@ async def test_tool_contract_requires_framework_approval_and_has_no_confirmation
     assert schema["properties"]["changes"]["maxItems"] == 8
     assert set(schema["properties"]) == {"scope", "changes", "agent_id", "expected_revision"}
     assert "confirm" not in " ".join(schema["properties"]).lower()
+
+
+async def test_agent_id_schema_states_it_applies_only_to_the_agent_scope() -> None:
+    """Fails when the provider-facing agent_id property stops stating the scope it is valid for."""
+    parameters = edit_settings_module.edit_settings.get().get_tool_definition()["function"]["parameters"]
+
+    assert parameters["properties"]["agent_id"] == {
+        "maxLength": 128,
+        "minLength": 1,
+        "type": ["string", "null"],
+        "default": None,
+        "description": (
+            "Exact active-agent ID. Agent scope defaults to the executing agent ID. "
+            "Only valid when scope is 'agent'; otherwise omit it or pass null."
+        ),
+    }
+
+
+async def test_agent_id_outside_agent_scope_is_rejected_at_the_tool_boundary() -> None:
+    """Fails when a user-scope edit carrying agent_id gets past argument validation (mocked eval tools included)."""
+    arguments = {"scope": "user", "changes": [{"path": "general.showReasoning", "value": False}], "agent_id": _AGENT_ID}
+
+    with pytest.raises(ToolValidationError) as exc_info:
+        edit_settings_module.edit_settings.get().validate_parameters(arguments)
+
+    assert [error["error_type"] for error in exc_info.value.details["validation_errors"]] == ["value_error"]
 
 
 async def test_editable_paths_are_visible_through_read_settings_but_read_only_paths_stay_excluded() -> None:
@@ -212,7 +238,6 @@ async def test_change_values_are_strictly_validated_before_execution(path: str, 
     [
         ("user", [("response.voice", "professional")], None, None, "not editable in the user scope"),
         ("agent", [("general.showReasoning", False)], None, None, "not editable in the agent scope"),
-        ("user", [("general.showReasoning", False)], _AGENT_ID, None, "only valid for the agent scope"),
         (
             "agent",
             [("prompts.blockIds", ["role"]), ("response.voice", "professional")],

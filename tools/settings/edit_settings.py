@@ -54,6 +54,7 @@ from framework.services.prompt_config_service import (
 )
 from framework.services.settings_service import SettingsDocument, SettingsPatch, get_settings_service
 from framework.services.subagent_service import validate_artifact_ids, validate_skill_ids, validate_tool_ids
+from framework.tools.clean_validation import AppliesWhen
 
 _TOOL_NAME = "edit_settings"
 _MAX_CHANGES = 8
@@ -338,7 +339,6 @@ EditSettingsResult = EditUserSettingsResult | EditAgentSettingsResult | EditAgen
 
 def _validate_request(
     scope: SettingsScopeName,
-    agent_id: str | None,
     changes: list[EditSettingChange],
     expected_revision: int | None,
 ) -> None:
@@ -350,8 +350,6 @@ def _validate_request(
     invalid_paths = [path for path in paths if path not in allowed_paths]
     if invalid_paths:
         raise ToolError(f"{invalid_paths[0]} is not editable in the {scope} scope.", tool_name=_TOOL_NAME)
-    if scope == "user" and agent_id is not None:
-        raise ToolError("agent_id is only valid for the agent scope.", tool_name=_TOOL_NAME)
 
     edits_prompt_composition = "prompts.blockIds" in paths
     if edits_prompt_composition and len(paths) != 1:
@@ -713,7 +711,7 @@ async def _update_agent_settings(
 async def edit_settings(
     scope: SettingsScopeName,
     changes: EditSettingsChanges,
-    agent_id: AgentId | None = None,
+    agent_id: Annotated[AgentId | None, AppliesWhen("scope", ("agent",))] = None,
     expected_revision: ExpectedRevision | None = None,
     *,
     runtime: ToolRuntimeContext,
@@ -729,7 +727,7 @@ async def edit_settings(
     user_id = runtime.identity.user_id
     if user_id is None:
         raise ToolError("edit_settings requires user_id context", tool_name=_TOOL_NAME)
-    _validate_request(scope, agent_id, changes, expected_revision)
+    _validate_request(scope, changes, expected_revision)
 
     if scope == "user":
         return await _update_user_settings(user_id, changes)

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import re
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import Field, TypeAdapter, ValidationError
 
 from framework import ToolRuntimeContext, tool
 from framework.artifacts.progress import artifact_result_delta_payload
@@ -20,6 +20,7 @@ from framework.exceptions import OptimisticLockError, ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import PlanOperation, StepStatus
 from framework.services.artifact_service import ArtifactService
+from framework.tools.clean_validation import AppliesWhen, ToolArgumentModel
 from tools.internal.cached_result import ARTIFACT_ID_PATTERN
 from tools.internal.plan_contract import (
     MAX_PLAN_STEP_CONTENT_CHARS,
@@ -71,17 +72,13 @@ class UserPlanOpError(Exception):
     """A user-submitted plan op is rejected: wrong artifact type, agent-only op, or malformed."""
 
 
-class PlanStepUpdateFields(BaseModel):
-    """Fields shared by agent and user plan-step mutations."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    step_id: str | None = Field(default=None, max_length=MAX_PLAN_STEP_ID_CHARS, pattern=PLAN_STEP_ID_PATTERN)
-    step_content: str | None = Field(default=None, max_length=MAX_PLAN_STEP_CONTENT_CHARS)
-    new_index: int | None = Field(default=None)
+PlanStepId = Annotated[str, Field(max_length=MAX_PLAN_STEP_ID_CHARS, pattern=PLAN_STEP_ID_PATTERN)]
+PlanStepContent = Annotated[str, Field(max_length=MAX_PLAN_STEP_CONTENT_CHARS)]
+_POSITIONAL_OPERATIONS = (PlanOperation.ADD_STEP.value, PlanOperation.MOVE_STEP.value)
+_CONTENT_OPERATIONS = (PlanOperation.ADD_STEP.value, PlanOperation.UPDATE_STEP.value)
 
 
-class StepUpdate(PlanStepUpdateFields):
+class StepUpdate(ToolArgumentModel):
     """An agent-facing plan update operation."""
 
     operation: Literal[
@@ -92,9 +89,19 @@ class StepUpdate(PlanStepUpdateFields):
         PlanOperation.START_STEP,
         PlanOperation.COMPLETE_STEP,
     ]
+    step_id: Annotated[
+        PlanStepId | None,
+        AppliesWhen(
+            "operation",
+            ("update_step", "remove_step", "move_step", "start_step", "complete_step"),
+            required=True,
+        ),
+    ] = None
+    step_content: Annotated[PlanStepContent | None, AppliesWhen("operation", _CONTENT_OPERATIONS, required=True)] = None
+    new_index: Annotated[int | None, AppliesWhen("operation", _POSITIONAL_OPERATIONS)] = None
 
 
-class UserStepUpdate(PlanStepUpdateFields):
+class UserStepUpdate(ToolArgumentModel):
     """A user-facing plan update operation."""
 
     operation: Literal[
@@ -104,7 +111,13 @@ class UserStepUpdate(PlanStepUpdateFields):
         PlanOperation.MOVE_STEP,
         PlanOperation.SET_STATUS,
     ]
-    status: StepStatus | None = Field(default=None)
+    step_id: Annotated[
+        PlanStepId | None,
+        AppliesWhen("operation", ("update_step", "remove_step", "move_step", "set_status"), required=True),
+    ] = None
+    step_content: Annotated[PlanStepContent | None, AppliesWhen("operation", _CONTENT_OPERATIONS, required=True)] = None
+    new_index: Annotated[int | None, AppliesWhen("operation", _POSITIONAL_OPERATIONS)] = None
+    status: Annotated[StepStatus | None, AppliesWhen("operation", ("set_status",), required=True)] = None
 
 
 PlanUpdates = Annotated[list[StepUpdate], Field(min_length=1, max_length=MAX_PLAN_UPDATES)]
@@ -156,20 +169,19 @@ def _set_step_status(steps: list[dict[str, Any]], step_id: str, status: str) -> 
     _find_step(steps, step_id)["status"] = status
 
 
-def _step_content(update: PlanStepUpdateFields, *, operation: PlanOperation) -> str:
-    step_content = update.step_content
-    if not isinstance(step_content, str) or not step_content.strip():
+def _step_content(update: StepUpdate | UserStepUpdate) -> str:
+    assert update.step_content is not None  # AppliesWhen requires step_content for add_step and update_step
+    content = update.step_content.strip()
+    if not content:
         raise ToolError(
-            tool_name="update_plan",
-            message=f"step_content is required for {operation.value} operation",
-        )
-    content = step_content.strip()
-    if len(content) > MAX_PLAN_STEP_CONTENT_CHARS:
-        raise ToolError(
-            tool_name="update_plan",
-            message=f"step_content cannot exceed {MAX_PLAN_STEP_CONTENT_CHARS} characters",
+            tool_name="update_plan", message=f"step_content is required for {update.operation.value} operation"
         )
     return content
+
+
+def _step_id(update: StepUpdate | UserStepUpdate) -> str:
+    assert update.step_id is not None  # AppliesWhen requires step_id for every operation except add_step
+    return update.step_id
 
 
 def _apply_update(steps: list[dict[str, Any]], update: StepUpdate | UserStepUpdate) -> list[dict[str, Any]]:
@@ -180,17 +192,9 @@ def _apply_update(steps: list[dict[str, Any]], update: StepUpdate | UserStepUpda
     into ``[0, len(steps)]`` (out-of-range is saturated, not rejected).
     """
     op = update.operation
-    step_id = update.step_id
-    step_status = update.status if isinstance(update, UserStepUpdate) else None
-
-    if update.new_index is not None and op not in (PlanOperation.ADD_STEP, PlanOperation.MOVE_STEP):
-        raise ToolError(tool_name="update_plan", message=f"new_index is not valid for {op.value} operation")
-
-    if step_status is not None and op != PlanOperation.SET_STATUS:
-        raise ToolError(tool_name="update_plan", message=f"status is not valid for {op.value} operation")
 
     if op == PlanOperation.ADD_STEP:
-        content = _step_content(update, operation=PlanOperation.ADD_STEP)
+        content = _step_content(update)
         max_id = max(
             (
                 int(sid.split("_", 1)[1])
@@ -215,13 +219,10 @@ def _apply_update(steps: list[dict[str, Any]], update: StepUpdate | UserStepUpda
                 step["order"] = idx
 
     elif op == PlanOperation.UPDATE_STEP:
-        if not step_id:
-            raise ToolError(tool_name="update_plan", message="step_id is required for update_step operation")
-        _find_step(steps, step_id)["content"] = _step_content(update, operation=PlanOperation.UPDATE_STEP)
+        _find_step(steps, _step_id(update))["content"] = _step_content(update)
 
     elif op == PlanOperation.REMOVE_STEP:
-        if not step_id:
-            raise ToolError(tool_name="update_plan", message="step_id is required for remove_step operation")
+        step_id = _step_id(update)
         original_len = len(steps)
         steps = [step for step in steps if step["id"] != step_id]
         if len(steps) == original_len:
@@ -230,8 +231,7 @@ def _apply_update(steps: list[dict[str, Any]], update: StepUpdate | UserStepUpda
             step["order"] = idx
 
     elif op == PlanOperation.MOVE_STEP:
-        if not step_id:
-            raise ToolError(tool_name="update_plan", message="step_id is required for move_step operation")
+        step_id = _step_id(update)
         if update.new_index is None:
             raise ToolError(tool_name="update_plan", message="new_index is required for move_step operation")
         moved_step = _find_step(steps, step_id)
@@ -241,21 +241,14 @@ def _apply_update(steps: list[dict[str, Any]], update: StepUpdate | UserStepUpda
             step["order"] = idx
 
     elif op == PlanOperation.START_STEP:
-        if not step_id:
-            raise ToolError(tool_name="update_plan", message="step_id is required for start_step operation")
-        _set_step_status(steps, step_id, StepStatus.IN_PROGRESS.value)
+        _set_step_status(steps, _step_id(update), StepStatus.IN_PROGRESS.value)
 
     elif op == PlanOperation.COMPLETE_STEP:
-        if not step_id:
-            raise ToolError(tool_name="update_plan", message="step_id is required for complete_step operation")
-        _set_step_status(steps, step_id, StepStatus.COMPLETED.value)
+        _set_step_status(steps, _step_id(update), StepStatus.COMPLETED.value)
 
     elif op == PlanOperation.SET_STATUS:
-        if not step_id:
-            raise ToolError(tool_name="update_plan", message="step_id is required for set_status operation")
-        if step_status is None:
-            raise ToolError(tool_name="update_plan", message="status is required for set_status operation")
-        _set_step_status(steps, step_id, step_status.value)
+        assert isinstance(update, UserStepUpdate) and update.status is not None  # AppliesWhen requires status
+        _set_step_status(steps, _step_id(update), update.status.value)
 
     else:
         raise ToolError(tool_name="update_plan", message=f"Unknown operation: {op}")
@@ -357,12 +350,12 @@ async def update_plan(
         updates: List of step updates to apply atomically. Each update has:
             - operation: "add_step", "update_step", "remove_step", "move_step",
               "start_step", or "complete_step"
-            - step_id: Target step ID in `step_n` format (required for all except add_step)
-            - step_content: New step text (required for add_step and update_step)
-            - new_index: 0-based target position (only for add_step and move_step). For
-              add_step it inserts at that position; omit to append. For move_step it is
-              required and places the step at that index in the list AFTER removal.
-              Out-of-range values clamp to the ends; step ids and statuses are preserved.
+            - step_id: Target step ID in `step_n` format
+            - step_content: New step text
+            - new_index: 0-based target position. For add_step it inserts at that position;
+              omit to append. For move_step it is required and places the step at that index
+              in the list AFTER removal. Out-of-range values clamp to the ends; step ids and
+              statuses are preserved.
 
     Returns:
         Dict containing updated plan with all current steps and metadata

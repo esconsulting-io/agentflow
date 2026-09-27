@@ -505,6 +505,159 @@ def test_wait_until_rejects_unknown_duration_argument_name() -> None:
     assert "wait_type" in message
 
 
+def test_wait_until_schema_states_which_wait_type_each_field_applies_to() -> None:
+    """Fails when the provider-facing wait_until schema stops stating each wait mode's fields."""
+    assert wait_until.get().get_tool_definition()["function"]["parameters"] == {
+        "type": "object",
+        "properties": {
+            "purpose": {
+                "description": (
+                    "User-visible reason the active goal is pausing, without workflow/node implementation details."
+                ),
+                "maxLength": 4000,
+                "minLength": 1,
+                "type": "string",
+            },
+            "wait_type": {
+                "description": "Wait mode: timer, date, or event. Each mode has its own required fields.",
+                "enum": ["timer", "date", "event"],
+                "type": "string",
+            },
+            "duration_value": {
+                "minimum": 1,
+                "type": ["integer", "null"],
+                "default": None,
+                "description": (
+                    "Positive duration value paired with duration_unit. "
+                    "Required when wait_type is 'timer'; otherwise omit it or pass null."
+                ),
+            },
+            "duration_unit": {
+                "enum": ["seconds", "minutes", "hours", "days"],
+                "type": ["string", "null"],
+                "default": None,
+                "description": (
+                    "One of seconds, minutes, hours, or days. "
+                    "Required when wait_type is 'timer'; otherwise omit it or pass null."
+                ),
+            },
+            "target_date": {
+                "minLength": 1,
+                "type": ["string", "null"],
+                "default": None,
+                "description": (
+                    "Future RFC3339 datetime with timezone, for example 2026-07-10T09:00:00-04:00. "
+                    "Required when wait_type is 'date'; otherwise omit it or pass null."
+                ),
+            },
+            "event_id": {
+                "maxLength": 241,
+                "minLength": 3,
+                "type": ["string", "null"],
+                "default": None,
+                "description": (
+                    "Exact catalog event_id copied from list_goal_wait_events, such as calendar.event_updated or "
+                    "slack.message_posted. Use this single field for event waits; do not split it into "
+                    "source/event_type. Required when wait_type is 'event'; otherwise omit it or pass null."
+                ),
+            },
+            "event_filter": {
+                "additionalProperties": True,
+                "type": ["object", "null"],
+                "default": None,
+                "description": (
+                    "Non-empty structured filter evaluated against ingested workflow event payloads. Use "
+                    "list_goal_wait_events for available fields and default filters. "
+                    "Required when wait_type is 'event'; otherwise omit it or pass null."
+                ),
+            },
+            "check_in_after_seconds": {
+                "minimum": 1,
+                "type": ["integer", "null"],
+                "default": None,
+                "description": (
+                    "Optional seconds before the automatic reassessment branch fires for external waits. "
+                    "Defaults to the tenant goal check-in setting. "
+                    "Only valid when wait_type is 'event'; otherwise omit it or pass null."
+                ),
+            },
+            "metadata": {
+                "additionalProperties": True,
+                "type": ["object", "null"],
+                "default": None,
+                "description": "Optional JSON object with semantic context for the wait.",
+            },
+        },
+        "required": ["purpose", "wait_type"],
+    }
+
+
+def test_wait_for_any_branch_schema_states_which_wait_type_each_field_applies_to() -> None:
+    """Fails when wait_for_any branch items stop stating each wait mode's fields."""
+    branch = wait_for_any.get().get_tool_definition()["function"]["parameters"]["properties"]["branches"]["items"]
+    wait_fields = ("duration_value", "duration_unit", "target_date", "event_id", "event_filter")
+    single = wait_until.get().get_tool_definition()["function"]["parameters"]["properties"]
+
+    assert {name: branch["properties"][name] for name in wait_fields} == {name: single[name] for name in wait_fields}
+
+
+_EVENT_FILTER = {"filters": [{"field": "attendee_email", "operator": "eq", "value": "ada@example.com"}]}
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"wait_type": "timer", "duration_unit": "days"},
+        {"wait_type": "timer", "duration_value": 1},
+        {"wait_type": "timer", "duration_value": 1, "duration_unit": "days", "target_date": "2026-07-10T09:00:00Z"},
+        {"wait_type": "timer", "duration_value": 1, "duration_unit": "days", "check_in_after_seconds": 3600},
+        {"wait_type": "date"},
+        {"wait_type": "date", "target_date": "2026-07-10T09:00:00Z", "event_id": "calendar.event_updated"},
+        {"wait_type": "event", "event_filter": _EVENT_FILTER},
+        {"wait_type": "event", "event_id": "calendar.event_updated"},
+        {
+            "wait_type": "event",
+            "event_id": "calendar.event_updated",
+            "event_filter": _EVENT_FILTER,
+            "duration_value": 1,
+        },
+    ],
+)
+def test_wait_until_rejects_fields_of_another_wait_type_at_the_tool_boundary(arguments: dict[str, Any]) -> None:
+    """Fails when a wait missing its mode's field, or carrying another mode's field, passes validation.
+
+    Before AppliesWhen, fields of other modes were silently dropped and check_in_after_seconds on a timer/date wait
+    was ignored with a notice; mocked eval-environment tools never run the tool body at all.
+    """
+    with pytest.raises(ToolValidationError) as exc_info:
+        wait_until.get().validate_parameters({"purpose": "Pause until later", **arguments})
+
+    assert [error["error_type"] for error in exc_info.value.details["validation_errors"]] == ["value_error"]
+
+
+@pytest.mark.parametrize(
+    "branch",
+    [
+        {"id": "timeout", "wait_type": "timer", "duration_value": 2},
+        {"id": "deadline", "wait_type": "date", "target_date": "2026-07-10T09:00:00Z", "duration_value": 2},
+        {"id": "reply", "wait_type": "event", "event_id": "mail.email_received"},
+    ],
+)
+def test_wait_for_any_rejects_branch_fields_of_another_wait_type_at_the_tool_boundary(branch: dict[str, Any]) -> None:
+    """Fails when a wait_for_any branch missing its mode's field, or carrying another mode's field, validates."""
+    arguments = {
+        "purpose": "Wait for a reply or a timeout",
+        "branches": [branch, {"id": "fallback", "wait_type": "timer", "duration_value": 1, "duration_unit": "days"}],
+    }
+
+    with pytest.raises(ToolValidationError) as exc_info:
+        wait_for_any.get().validate_parameters(arguments)
+
+    assert [(error["field"], error["error_type"]) for error in exc_info.value.details["validation_errors"]] == [
+        ("branches.0", "value_error")
+    ]
+
+
 async def test_delay_tool_requests_generated_delay_primitive(monkeypatch: pytest.MonkeyPatch) -> None:
     get_active_goal = AsyncMock(return_value=_snapshot())
     request_primitive = AsyncMock(return_value=_result("Pause until tomorrow morning"))
@@ -695,27 +848,6 @@ async def test_wait_until_uses_agent_selected_check_in_after_seconds(monkeypatch
     assert request_primitive.await_args.kwargs["config"]["branches"][-1]["durationValue"] == 7200
 
 
-async def test_wait_until_ignores_check_in_for_scheduled_wait(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(primitives.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
-    request_primitive = AsyncMock(return_value=_result())
-    monkeypatch.setattr(primitives, "request_goal_workflow_primitive", request_primitive)
-
-    response = await wait_until(
-        purpose="Wait until tomorrow morning",
-        wait_type="timer",
-        duration_value=1,
-        duration_unit="days",
-        check_in_after_seconds=3600,
-        **_runtime_kwargs(),
-    )
-
-    payload = request_primitive.await_args.args[0]
-    assert payload.metadata["ignoredCheckInAfterSeconds"] == 3600
-    assert response["notices"] == [
-        "check_in_after_seconds ignored because this wait already has a scheduled timer/date fire."
-    ]
-
-
 async def test_wait_until_event_requires_event_filter(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(primitives.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
     request_primitive = AsyncMock()
@@ -726,6 +858,7 @@ async def test_wait_until_event_requires_event_filter(monkeypatch: pytest.Monkey
             purpose="Waiting for a calendar event update",
             wait_type="event",
             event_id="calendar.event_updated",
+            event_filter={},
             **_runtime_kwargs(),
         )
 

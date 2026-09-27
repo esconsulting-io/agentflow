@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.context.tool_context import clear_context, set_skills, set_tools
-from framework.exceptions import ToolError
+from framework.exceptions import ToolError, ToolValidationError
 from framework.skills import Skill
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal import load_skill as load_skill_module
@@ -383,20 +383,70 @@ async def test_load_skill_list_action_uses_bound_skills_files():
     assert result == "files for account-magazine"
 
 
-async def test_load_skill_search_requires_query():
-    bound = _skill(id="ccc", name="account-magazine")
+async def test_load_skill_schema_states_when_query_is_required() -> None:
+    """Fails when the provider-facing load_skill schema stops stating that query belongs to action='search'."""
+    assert load_skill_module.load_skill.get().get_tool_definition()["function"]["parameters"] == {
+        "type": "object",
+        "properties": {
+            "skill_name": {
+                "description": "Exact <name> from the current <available_skills> catalog.",
+                "maxLength": load_skill_module.MAX_SKILL_NAME_CHARS,
+                "minLength": 1,
+                "type": "string",
+            },
+            "file_path": {
+                "maxLength": load_skill_module.MAX_SKILL_FILE_PATH_CHARS,
+                "minLength": 1,
+                "type": ["string", "null"],
+                "default": None,
+                "description": (
+                    'File path relative to the skill root. If omitted with\naction="read", loads the main body.'
+                ),
+            },
+            "action": {
+                "default": "read",
+                "description": (
+                    'One of "read" (default), "list", or "search".\n'
+                    "- read: Load a file's content (body if file_path omitted).\n"
+                    "- list: List all files in the skill (or a subdirectory if file_path given).\n"
+                    "- search: Search file contents for a query string."
+                ),
+                "enum": ["read", "list", "search"],
+                "type": "string",
+            },
+            "query": {
+                "maxLength": load_skill_module.MAX_SKILL_SEARCH_QUERY_CHARS,
+                "minLength": 1,
+                "type": ["string", "null"],
+                "default": None,
+                "description": (
+                    "Search term, without leading or trailing whitespace. "
+                    "Required when action is 'search'; otherwise omit it or pass null."
+                ),
+            },
+        },
+        "required": ["skill_name"],
+    }
 
-    async def _list_skills(*, db, agent_id, scope=None):
-        return [bound]
 
-    with (
-        patch.object(load_skill_module, "list_skills", side_effect=_list_skills),
-        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
-        pytest.raises(ToolError) as exc_info,
-    ):
-        await load_skill_module.load_skill("account-magazine", action="search")
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"skill_name": "account-magazine", "action": "search"},
+        {"skill_name": "account-magazine", "action": "search", "query": None},
+        {"skill_name": "account-magazine", "query": "guide"},
+        {"skill_name": "account-magazine", "action": "list", "query": "guide"},
+    ],
+)
+async def test_load_skill_query_outside_search_is_rejected_at_the_tool_boundary(arguments: dict[str, object]) -> None:
+    """Fails when a search without query, or a query without search, gets past argument validation.
 
-    assert "query is required" in str(exc_info.value)
+    Mocked eval-environment tools never run the tool body, so this boundary is the only enforcement there.
+    """
+    with pytest.raises(ToolValidationError) as exc_info:
+        load_skill_module.load_skill.get().validate_parameters(arguments)
+
+    assert [error["error_type"] for error in exc_info.value.details["validation_errors"]] == ["value_error"]
 
 
 async def test_load_skill_rejects_padded_structured_inputs_before_catalog_lookup():
@@ -411,9 +461,7 @@ async def test_load_skill_rejects_padded_structured_inputs_before_catalog_lookup
             await load_skill_module.load_skill(" account-magazine ")
         with pytest.raises(ToolError, match="file_path must be"):
             await load_skill_module.load_skill("account-magazine", file_path=" references/guide.md ")
-        with pytest.raises(ToolError, match="query is only valid"):
-            await load_skill_module.load_skill("account-magazine", query="guide")
-        with pytest.raises(ToolError, match="query is required"):
+        with pytest.raises(ToolError, match="query must have no leading/trailing whitespace"):
             await load_skill_module.load_skill("account-magazine", action="search", query=" guide ")
 
 

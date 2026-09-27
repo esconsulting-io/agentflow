@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.budget import tenant_budget_context
-from framework.exceptions import ToolError
+from framework.exceptions import ToolError, ToolValidationError
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalContinuationData, GoalContractError, GoalRunData, GoalSnapshot
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
@@ -321,6 +321,36 @@ async def test_checkpoint_goal_accepts_nested_json_objects(monkeypatch: pytest.M
     assert checkpoint.criterion_updates[0].criterion_id == "gcrit_1"
     assert checkpoint.criterion_updates[0].metadata == {"phase": "approval"}
     assert response["status"] == "waiting"
+
+
+def test_checkpoint_goal_schema_states_attention_marker_applies_only_to_ask_user() -> None:
+    """Fails when the provider-facing attention_marker_kind property stops stating the outcome it needs."""
+    parameters = checkpoint_goal.get().get_tool_definition()["function"]["parameters"]
+
+    assert parameters["properties"]["attention_marker_kind"] == {
+        "enum": ["needs_approval", "needs_reply", "needs_review"],
+        "type": ["string", "null"],
+        "default": None,
+        "description": "Only valid when outcome is 'ask_user'; otherwise omit it or pass null.",
+    }
+
+
+def test_checkpoint_goal_rejects_attention_marker_outside_ask_user_at_the_tool_boundary() -> None:
+    """Fails when a non-ask_user checkpoint carrying attention_marker_kind gets past argument validation.
+
+    Before AppliesWhen the rule lived only in GoalCheckpoint, after the active-goal lookup, so mocked
+    eval-environment tools (which never run the tool body) accepted it.
+    """
+    arguments = {
+        "outcome": "block",
+        "status_message": "Blocked on CRM access.",
+        "attention_marker_kind": "needs_approval",
+    }
+
+    with pytest.raises(ToolValidationError) as exc_info:
+        checkpoint_goal.get().validate_parameters(arguments)
+
+    assert [error["error_type"] for error in exc_info.value.details["validation_errors"]] == ["value_error"]
 
 
 async def test_complete_goal_accepts_nested_json_objects(monkeypatch: pytest.MonkeyPatch) -> None:
