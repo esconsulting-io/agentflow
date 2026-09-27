@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterable
 import contextlib
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -79,7 +80,6 @@ from framework.llm.model_registry import (
     SupportedModelId,
     get_model_spec,
     resolve_reasoning,
-    supports_json_schema_response_format,
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text, redact_value
@@ -98,6 +98,11 @@ from framework.services.evaluation_run_service import (
     EvaluationRunListItem,
     EvaluationRunReport,
     EvaluationRunService,
+)
+from framework.services.tenant_llm_service import (
+    TenantModelPolicyError,
+    get_tenant_llm_service,
+    resolve_model_access_availability,
 )
 from framework.utils.conversation_stream_notifications import (
     capture_conversation_stream_wake_cursor,
@@ -238,12 +243,22 @@ class EvaluationRunCreateRequest(BaseModel):
 
     @field_validator("candidates")
     @classmethod
-    def validate_candidate_models(
+    def validate_candidate_identities(
         cls, value: list[EvaluationCandidateCreateRequest]
     ) -> list[EvaluationCandidateCreateRequest]:
-        model_ids = [candidate.model_id for candidate in value]
-        if len(set(model_ids)) != len(model_ids):
-            raise ValueError("candidates must not contain duplicate model_id values")
+        # A candidate is a model with one exact reasoning configuration, so one
+        # run can compare reasoning shapes of the same model.
+        identities = {
+            (
+                candidate.model_id,
+                candidate.reasoning.mode,
+                candidate.reasoning.effort,
+                candidate.reasoning.reasoning_budget_tokens,
+            )
+            for candidate in value
+        }
+        if len(identities) != len(value):
+            raise ValueError("candidates must not repeat the same model_id with the same reasoning")
         return value
 
 
@@ -693,12 +708,75 @@ async def _evaluation_judge_config() -> tuple[str, str]:
         raise HTTPException(status_code=503, detail="The evaluation judge agent has invalid persisted identity.")
     if not isinstance(judge_model_id, str) or not judge_model_id or judge_model_id != judge_model_id.strip():
         raise HTTPException(status_code=503, detail="The evaluation judge agent has no configured model.")
-    if not supports_json_schema_response_format(judge_model_id):
-        raise HTTPException(
-            status_code=503,
-            detail="The evaluation judge model does not support strict JSON Schema responses.",
-        )
     return judge_agent_id, judge_model_id
+
+
+async def _require_runnable_evaluation_models(
+    tenant_id: str,
+    *,
+    candidate_model_ids: Iterable[str],
+    judge_model_ids: Iterable[str],
+) -> None:
+    """Refuse to plan attempts that dispatch would refuse before sending them.
+
+    Applies the chat path's own checks: the tenant policy resolution an explicit
+    model override gets (no fallback), and the model access rule shared by the
+    model picker and model enablement.
+    """
+    service = get_tenant_llm_service()
+    policy = await service.get_model_policy(tenant_id)
+
+    async def unavailable_reason(model_id: str, *, judge: bool) -> str | None:
+        try:
+            await service.resolve_model(
+                tenant_id,
+                model_id,
+                allow_fallback=False,
+                require_json_schema=judge,
+                effective_policy=policy,
+            )
+        except TenantModelPolicyError as exc:
+            return str(exc)
+        availability = resolve_model_access_availability(model_id)
+        return None if availability.available else availability.reason
+
+    unavailable_candidates = [
+        {"model_id": model_id, "reason": reason}
+        for model_id in dict.fromkeys(candidate_model_ids)
+        if (reason := await unavailable_reason(model_id, judge=False)) is not None
+    ]
+    if unavailable_candidates:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": "Evaluation models cannot run for this tenant: "
+                + "; ".join(f"{item['model_id']}: {item['reason']}" for item in unavailable_candidates),
+                "models": unavailable_candidates,
+            },
+        )
+    for model_id in dict.fromkeys(judge_model_ids):
+        if (reason := await unavailable_reason(model_id, judge=True)) is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"The evaluation judge model '{model_id}' cannot run for this tenant: {reason}",
+            )
+
+
+async def _owned_run_for_rerun(run_id: str, owner_user_id: str) -> Any:
+    run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"Evaluation run '{run_id}' was not found")
+    return run
+
+
+async def _require_runnable_candidate_reruns(tenant_id: str, sources: list[Any]) -> None:
+    """Check the models a rerun copies: each source candidate's and its latest judge's."""
+    await _require_runnable_evaluation_models(
+        tenant_id,
+        # Legacy agent-based attempts carry no model override to check.
+        candidate_model_ids=[source.model_id for source in sources if source.model_id is not None],
+        judge_model_ids=[source.judge_attempts[-1].model_id for source in sources if source.judge_attempts],
+    )
 
 
 def _parse_judge_verdict(response: dict[str, Any]) -> EvaluationJudgeVerdict:
@@ -1333,6 +1411,11 @@ async def create_evaluation_run(
     current_user = await get_execution_principal(http_request, current_user)
     await _validate_run_agent(request.agent_id)
     judge_agent_id, judge_model_id = await _evaluation_judge_config()
+    await _require_runnable_evaluation_models(
+        current_user.tenant_name,
+        candidate_model_ids=[candidate.model_id for candidate in request.candidates],
+        judge_model_ids=[judge_model_id],
+    )
     try:
         run_id = await EvaluationRunService.create_run(
             owner_user_id=current_user.user_id,
@@ -1461,6 +1544,14 @@ async def rerun_evaluation_candidate_attempt(
     if idempotency_key != idempotency_key.strip():
         raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
+    run = await _owned_run_for_rerun(run_id, current_user.user_id)
+    source = next(
+        (attempt for question in run.questions for attempt in question.candidate_attempts if attempt.id == attempt_id),
+        None,
+    )
+    if source is None:
+        raise HTTPException(status_code=404, detail=f"Evaluation candidate attempt '{attempt_id}' was not found")
+    await _require_runnable_candidate_reruns(current_user.tenant_name, [source])
     try:
         await EvaluationRunService.rerun_candidate_attempt(
             run_id=run_id,
@@ -1490,6 +1581,14 @@ async def rerun_evaluation_question(
     if idempotency_key != idempotency_key.strip():
         raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
+    run = await _owned_run_for_rerun(run_id, current_user.user_id)
+    question = next((item for item in run.questions if item.id == question_id), None)
+    if question is None:
+        raise HTTPException(status_code=404, detail=f"Evaluation question '{question_id}' was not found")
+    await _require_runnable_candidate_reruns(
+        current_user.tenant_name,
+        [attempt for attempt in question.candidate_attempts if attempt.attempt_number == 1],
+    )
     try:
         await EvaluationRunService.rerun_question(
             run_id=run_id,
@@ -1521,6 +1620,22 @@ async def rerun_evaluation_judge_attempt(
     if idempotency_key != idempotency_key.strip():
         raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
+    run = await _owned_run_for_rerun(run_id, current_user.user_id)
+    judge = next(
+        (
+            judge
+            for question in run.questions
+            for attempt in question.candidate_attempts
+            for judge in attempt.judge_attempts
+            if judge.id == judge_attempt_id
+        ),
+        None,
+    )
+    if judge is None:
+        raise HTTPException(status_code=404, detail=f"Evaluation judge attempt '{judge_attempt_id}' was not found")
+    await _require_runnable_evaluation_models(
+        current_user.tenant_name, candidate_model_ids=[], judge_model_ids=[judge.model_id]
+    )
     try:
         await EvaluationRunService.rerun_judge_attempt(
             run_id=run_id,
