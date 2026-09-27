@@ -140,6 +140,8 @@ class _FakeScopeResolver:
     def __init__(self, *, fail: bool = False, reject_validation: bool = False) -> None:
         self.fail = fail
         self.reject_validation = reject_validation
+        self.unavailable = False
+        self.resolved_account_id = "demo-account"
         self.validation_calls: list[tuple[ScopeRef, ...]] = []
 
     async def resolve_scope_path(
@@ -155,7 +157,7 @@ class _FakeScopeResolver:
             display_name="Demo Product",
         )
         account = ScopeOption(
-            ref=ScopeRef(provider="fake", scope_type="account", scope_id="demo-account"),
+            ref=ScopeRef(provider="fake", scope_type="account", scope_id=self.resolved_account_id),
             display_name="Demo Account",
             parent_ref=product.ref,
         )
@@ -168,6 +170,8 @@ class _FakeScopeResolver:
         path: tuple[ScopeRef, ...],
     ) -> ScopePath:
         self.validation_calls.append(path)
+        if self.unavailable:
+            raise PluginProviderUnavailableError("scope directory unavailable")
         if self.reject_validation:
             raise ValueError("scope ancestry changed")
         resolved = await self.resolve_scope_path(principal=principal, scope=path[-1])
@@ -632,6 +636,96 @@ async def test_runtime_refresh_rotates_live_session_without_reusing_external_ass
 
 
 @pytest.mark.asyncio
+async def test_runtime_request_admission_rejects_a_changed_hierarchy(configured_runtime):
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200, exchanged.text
+        configured_runtime.scope_resolver.resolved_account_id = "moved-account"
+        denied = await client.get(
+            "/api/v1/probe",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+
+    assert denied.status_code == 401
+    assert denied.json() == {"detail": "Runtime session scope authority is stale or invalid."}
+
+
+@pytest.mark.asyncio
+async def test_runtime_request_admission_rejects_a_changed_scope_provider(configured_runtime, monkeypatch):
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200, exchanged.text
+        plugin_registry.register_scope_resolver("replacement", _FakeScopeResolver(), replace=True)
+        monkeypatch.setattr(config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "replacement")
+        denied = await client.get(
+            "/api/v1/probe",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+
+    assert denied.status_code == 401
+    assert denied.json() == {"detail": "Runtime session scope authority is stale or invalid."}
+
+
+@pytest.mark.asyncio
+async def test_runtime_request_admission_fails_closed_during_scope_provider_outage(configured_runtime):
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200, exchanged.text
+        configured_runtime.scope_resolver.unavailable = True
+        denied = await client.get(
+            "/api/v1/probe",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+
+    assert denied.status_code == 503
+    assert denied.json() == {"detail": "Runtime session scope verification is temporarily unavailable."}
+
+
+@pytest.mark.asyncio
+async def test_runtime_request_admission_allows_an_explicit_tenant_level_session(configured_runtime):
+    configured_runtime.assert_scope = False
+    configured_runtime.tenant_name = "runtime_tenant"
+    plugin_registry.register_scope_resolver("fake", _FakeScopeResolver(fail=True), replace=True)
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200, exchanged.text
+        admitted = await client.get(
+            "/api/v1/probe",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+
+    assert exchanged.json()["scopedContext"]["scopePath"] == []
+    assert admitted.status_code == 200, admitted.text
+
+
+@pytest.mark.asyncio
+async def test_runtime_request_admission_rejects_a_malformed_scope_path(configured_runtime):
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200, exchanged.text
+        claims = jwt.decode(exchanged.json()["accessToken"], options={"verify_signature": False})
+        snapshot = configured_runtime.snapshot_service.snapshots[uuid.UUID(claims["snapshot_id"])]
+        snapshot.context_document["runtime"]["scopePath"] = {"scopeId": "demo-account"}
+        denied = await client.get(
+            "/api/v1/probe",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+
+    assert denied.status_code == 401
+    assert denied.json() == {"detail": "Runtime session scope authority is stale or invalid."}
+
+
+@pytest.mark.asyncio
 async def test_runtime_refresh_rebuilds_effective_resources_without_reusing_external_assertion(configured_runtime):
     old_binding = _resource_binding(
         binding_id="binding-old",
@@ -845,7 +939,7 @@ async def test_runtime_refresh_rejects_an_invalid_persisted_scope_leaf(configure
         )
 
     assert refreshed.status_code == 401
-    assert refreshed.json() == {"detail": "Runtime session scope authority is invalid."}
+    assert refreshed.json() == {"detail": "Runtime session scope authority is stale or invalid."}
 
 
 @pytest.mark.asyncio

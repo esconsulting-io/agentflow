@@ -72,7 +72,7 @@ async def test_topic_upgrade_keeps_writes_available_and_can_resume(invalid_index
         await asyncio.to_thread(command.upgrade, config, "head")
         with psycopg.connect(url) as connection:
             assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == (
-                "0246_conversation_topic_colors",
+                "0247_merge_kb_topic_heads",
             )
             assert connection.execute("SELECT color FROM conversation_topics WHERE id='other'").fetchone() == (
                 "#616161",

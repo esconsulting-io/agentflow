@@ -329,6 +329,7 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
 
     from app.endpoints.principal_guards import principal_has_scope
     from app.middleware import auth0_middleware as auth
+    from config import settings as config_settings
     from framework.budget.enforcement import reset_reference_data_cache
     from framework.context.tool_context import set_auth_principal
     from framework.database import connection
@@ -338,6 +339,7 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
     from framework.execution.scoped_runtime import merge_runtime_effective_settings
     from framework.extensions import MachineRuntimeSessionRequest, PrincipalRef, issue_machine_runtime_session
     from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+    from framework.plugins.registry import plugin_registry
     from framework.services import _scoped_storage_common, runtime_session_service, tenant_config_service
     from framework.services.scoped_config_override_service import ScopedConfigOverrideService
     from tests.utils.postgresql_helpers import make_postgresql_db
@@ -354,6 +356,22 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
     families = []
     conversation_id = "es384-" + uuid.uuid4().hex
 
+    class _PersistedScopeResolver:
+        async def resolve_scope_path(self, *, principal, scope):
+            return None
+
+        async def resolve_validated_scope_path(self, *, principal, path):
+            return ScopePath(
+                segments=tuple(
+                    ScopeOption(
+                        ref=ref,
+                        display_name=ref.scope_id,
+                        parent_ref=path[index - 1] if index else None,
+                    )
+                    for index, ref in enumerate(path)
+                )
+            )
+
     async def database():
         assert connection.get_current_tenant() == tenant
         return db
@@ -363,8 +381,11 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
     monkeypatch.setattr(_scoped_storage_common, "get_database", database)
     monkeypatch.setattr(runtime_session_service, "get_database", database)
     monkeypatch.setattr(runtime_session_service.config_settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
+    monkeypatch.setattr(config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", provider)
     monkeypatch.setattr(auth.settings, "AGENTFLOW_RUNTIME_SESSION_SECRET", "test-runtime-session-secret-32-bytes")
     monkeypatch.setattr(auth.settings, "AGENTFLOW_RUNTIME_SESSION_SCOPES", "agentflow:*")
+    registry_snapshot = plugin_registry.snapshot()
+    plugin_registry.register_scope_resolver(provider, _PersistedScopeResolver(), replace=True)
     try:
         async with connection.tenant_context(tenant):
             await ScopedConfigOverrideService().upsert_override(
@@ -482,6 +503,7 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
         assert issue_counts[0] > 0
         assert issue_counts[0] == issue_counts[1]
     finally:
+        plugin_registry.restore(registry_snapshot)
         reset_reference_data_cache()
         set_auth_principal(None)
         async with sessions() as session, session.begin():

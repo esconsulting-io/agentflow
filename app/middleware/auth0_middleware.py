@@ -1101,6 +1101,98 @@ async def _load_runtime_snapshot(
         )
 
 
+async def _validate_runtime_snapshot_scope(
+    *,
+    runtime_principal: dict[str, Any],
+    runtime_provider: str,
+    scope_path: list[Any],
+) -> None:
+    """Revalidate persisted hierarchy authority on every runtime request."""
+
+    from config import settings as config_settings
+    from framework.plugins.contracts import (
+        AuthPrincipal as PluginAuthPrincipal,
+        PluginProviderUnavailableError,
+        ScopeRef,
+        ValidatedScopePathResolver,
+    )
+    from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
+
+    # Tenant-level sessions have an explicit empty hierarchy ceiling. There is
+    # no selected provider path to validate and no scoped access to widen.
+    if not scope_path:
+        return
+
+    def required_scope_value(segment: dict[str, Any], key: str) -> str:
+        value = segment.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"scope segment {key} is missing or invalid")
+        return value
+
+    try:
+        refs = tuple(
+            ScopeRef(
+                provider=required_scope_value(segment, "provider"),
+                scope_type=required_scope_value(segment, "scopeType"),
+                scope_id=required_scope_value(segment, "scopeId"),
+            )
+            for segment in scope_path
+            if isinstance(segment, dict)
+        )
+        if len(refs) != len(scope_path) or any(ref.provider != runtime_provider for ref in refs):
+            raise ValueError("scope path is incomplete or belongs to another provider")
+
+        configured_provider = str(config_settings.AGENTFLOW_SCOPE_RESOLVER_PROVIDER or "").strip()
+        if configured_provider != runtime_provider:
+            raise ValueError("runtime scope provider is no longer configured for scope resolution")
+
+        raw_metadata = runtime_principal.get("metadata")
+        metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
+        raw_scopes = runtime_principal.get("scopes")
+        if not isinstance(raw_scopes, list) or not all(isinstance(scope, str) for scope in raw_scopes):
+            raise ValueError("principal scopes are invalid")
+        principal = PluginAuthPrincipal.model_validate(
+            {
+                "provider": runtime_principal.get("provider"),
+                "issuer": runtime_principal.get("issuer"),
+                "subject": runtime_principal.get("subject"),
+                "principal_type": runtime_principal.get("principalType"),
+                "tenant_name": runtime_principal.get("tenantName"),
+                "tenant_id": runtime_principal.get("tenantId"),
+                "user_id": runtime_principal.get("userId"),
+                "email": runtime_principal.get("email"),
+                "display_name": runtime_principal.get("displayName"),
+                "scopes": tuple(raw_scopes),
+                "metadata": metadata,
+                "public_metadata_keys": tuple(metadata),
+                "runtime_metadata_keys": tuple(metadata),
+            }
+        )
+        resolver = plugin_registry.get_scope_resolver(runtime_provider)
+        if not isinstance(resolver, ValidatedScopePathResolver):
+            raise PluginProviderUnavailableError("Runtime request admission requires a validated scope-path resolver.")
+        validated = await resolver.resolve_validated_scope_path(principal=principal, path=refs)
+        if tuple(segment.ref for segment in validated.segments) != refs:
+            raise ValueError("scope hierarchy changed")
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Runtime session scope authority is stale or invalid.",
+        ) from exc
+    except (PluginProviderNotFoundError, PluginProviderUnavailableError) as exc:
+        logger.error(f"Runtime scope authority provider is unavailable: {exc}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Runtime session scope verification is temporarily unavailable.",
+        ) from exc
+    except Exception as exc:  # noqa: BLE001 - dependency outages are retryable, never authorization fallbacks
+        logger.error(f"Runtime scope authority verification failed: {exc}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Runtime session scope verification is temporarily unavailable.",
+        ) from exc
+
+
 async def _build_runtime_session_principal(
     claims: dict,
     *,
@@ -1224,7 +1316,15 @@ async def _build_runtime_session_principal(
     runtime_provider = str(runtime_context.get("provider") or runtime_provider_claim or "").strip() or None
     scope_path = runtime_context.get("scopePath")
     if not isinstance(scope_path, list):
-        scope_path = []
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Runtime session scope authority is stale or invalid.",
+        )
+    await _validate_runtime_snapshot_scope(
+        runtime_principal=runtime_principal,
+        runtime_provider=runtime_provider or "",
+        scope_path=scope_path,
+    )
     # The token is opaque, so rehydrate the scope values downstream code reads
     # from token_claims (storage partitioning, prompt catalog identity). They
     # come from the persisted row, which is session-atomic and tamper-proof.
