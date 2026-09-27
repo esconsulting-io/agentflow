@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.database.base import ArtifactData
+from framework.exceptions import ToolValidationError
 from framework.services.artifact_service import ArtifactService
 from framework.tools.runtime_context import build_tool_runtime_context
 
@@ -165,11 +166,64 @@ async def test_happy_path_single_choice_ballot_tallies_votes():
     assert any("VALID BALLOT OPTIONS:" in message for message in member_messages)
 
 
-async def test_true_false_uses_canonical_options_without_options_arg():
-    from tools.internal.model_election import _require_options
+async def test_model_election_schema_states_options_and_orchestration_rules():
+    """Fails when the schema stops stating when options is required or which mode uses rounds/max_turns."""
+    from tools.internal.model_election import model_election
 
-    assert _require_options("true_false", None) == ["True", "False"]
-    assert _require_options("single_choice", ["A", "B"]) == ["A", "B"]
+    properties = model_election.get().get_tool_definition()["function"]["parameters"]["properties"]
+
+    assert {name: properties[name] for name in ("options", "rounds", "max_turns")} == {
+        "options": {
+            "items": {"type": "string"},
+            "type": ["array", "null"],
+            "default": None,
+            "description": (
+                "The 2-8 exact option strings the panel votes on. A true_false ballot always votes on\n"
+                "['True', 'False']. Required when ballot_type is one of 'single_choice', 'multi_choice'; "
+                "otherwise omit it or pass null."
+            ),
+        },
+        "rounds": {
+            "default": 2,
+            "description": (
+                "Deliberation rounds before voting, 1-4. Used only when orchestration_mode is 'round_robin';\n"
+                "'directed' ignores it."
+            ),
+            "maximum": 4,
+            "minimum": 1,
+            "type": "integer",
+        },
+        "max_turns": {
+            "default": 10,
+            "description": (
+                "Maximum speaker turns before voting. Used only when orchestration_mode is 'directed';\n"
+                "'round_robin' ignores it."
+            ),
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer",
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"question": "Ship?", "ballot_type": "true_false", "options": ["True", "False"]},
+        {"question": "Ship?", "ballot_type": "single_choice"},
+        {"question": "Ship?", "ballot_type": "multi_choice", "options": None},
+    ],
+)
+async def test_model_election_rejects_inapplicable_or_missing_options_at_the_tool_boundary(
+    arguments: dict[str, object],
+) -> None:
+    """Fails when a true_false ballot with options, or a choice ballot without them, passes argument validation."""
+    from tools.internal.model_election import model_election
+
+    with pytest.raises(ToolValidationError) as exc_info:
+        model_election.get().validate_parameters(arguments)
+
+    assert [error["error_type"] for error in exc_info.value.details["validation_errors"]] == ["value_error"]
 
 
 async def test_ballot_errors_when_no_panelist_casts_valid_vote():

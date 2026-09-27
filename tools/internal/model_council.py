@@ -113,34 +113,11 @@ CouncilSize = Annotated[
     int,
     Field(ge=_COUNCIL_SIZE_MIN, le=_COUNCIL_SIZE_MAX, description="Number of council members to convene."),
 ]
-RoundCount = Annotated[
-    int,
-    Field(ge=_ROUNDS_MIN, le=_ROUNDS_MAX, description="Number of debate rounds to run."),
-]
-MaxTurns = Annotated[
-    int,
-    Field(
-        ge=_MAX_TURNS_MIN,
-        le=_MAX_TURNS_MAX,
-        description="Maximum directed-orchestration speaker turns before the panel must move to synthesis.",
-    ),
-]
-OrchestrationMode = Annotated[
-    Literal["round_robin", "directed", "independent"],
-    Field(
-        description=(
-            "Speaker scheduling mode. round_robin hears every council member for each requested round. directed uses "
-            "a hidden Director to choose the next speaker and optionally convene the panel early. independent has each "
-            "member analyze the question alone in parallel — no cross-talk, single pass — before synthesis reconciles "
-            "their separate answers. As each mode ignores the others' knobs, independent ignores both rounds and "
-            "max_turns: it is always a single pass, one turn per member."
-        )
-    ),
-]
-# Single source of truth for the allowed orchestration modes — derived from the
-# OrchestrationMode Literal so the runtime validation check can't drift from the
-# annotated type. (Annotated[Literal[...], Field] → unwrap Annotated, then Literal.)
-ORCHESTRATION_MODES: tuple[str, ...] = get_args(get_args(OrchestrationMode)[0])
+RoundCount = Annotated[int, Field(ge=_ROUNDS_MIN, le=_ROUNDS_MAX)]
+MaxTurns = Annotated[int, Field(ge=_MAX_TURNS_MIN, le=_MAX_TURNS_MAX)]
+OrchestrationMode = Literal["round_robin", "directed", "independent"]
+# Derived from the Literal so the runtime validation check can't drift from the annotated type.
+ORCHESTRATION_MODES: tuple[str, ...] = get_args(OrchestrationMode)
 DeliberationStyle = Annotated[
     Literal[
         "balanced",
@@ -1576,7 +1553,8 @@ async def model_council(
         council_size: How many council members to convene. Must be between 2 and 5. Default 3.
         rounds: How many debate rounds. Must be between 1 and 4. Default 3. Each
             round, each council member speaks once, in order. The final round nudges
-            them toward convergence.
+            them toward convergence. Used only when orchestration_mode is 'round_robin';
+            'directed' and 'independent' ignore it.
         deliberation_style: Council-level debate posture. The casting model uses
             it as the center of gravity while assigning each speaker an explicit
             deliberation_style from the same enum.
@@ -1593,11 +1571,9 @@ async def model_council(
             only who speaks next and when to convene the panel for synthesis.
             "independent" has each council member analyze the question alone, in
             parallel, with no visibility into the others — a single pass — and
-            then synthesis reconciles their separate answers. "independent"
-            ignores both rounds and max_turns (single pass, one turn per member),
-            just as "round_robin" ignores max_turns and "directed" ignores rounds.
-        max_turns: Maximum speaker turns in directed orchestration mode. Ignored
-            by round_robin and independent.
+            then synthesis reconciles their separate answers.
+        max_turns: Maximum speaker turns before synthesis. Used only when
+            orchestration_mode is 'directed'; 'round_robin' and 'independent' ignore it.
 
     Returns:
         The Chair's synthesis plus ``artifact_ids`` containing the full persisted transcript.
