@@ -780,7 +780,6 @@ async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separ
     cancel_mock.assert_awaited_once_with(
         "judge-conversation",
         tenant=principal.tenant_name,
-        user_id=principal.user_id,
         origin_type=EXPERIMENT_ORIGIN_TYPE,
     )
 
@@ -1291,7 +1290,6 @@ async def test_candidate_failure_is_unknown_and_does_not_stop_sibling_attempt(mo
         cancel_mock.assert_awaited_once_with(
             "failed-candidate-conversation",
             tenant=principal.tenant_name,
-            user_id=principal.user_id,
             origin_type=EXPERIMENT_ORIGIN_TYPE,
         )
     else:
@@ -1368,7 +1366,6 @@ async def test_judge_timeout_cleanup_failure_does_not_stop_sibling_judge(monkeyp
     cancel_mock.assert_awaited_once_with(
         "timed-out-judge",
         tenant=principal.tenant_name,
-        user_id=principal.user_id,
         origin_type=EXPERIMENT_ORIGIN_TYPE,
     )
 
@@ -1507,6 +1504,7 @@ async def test_eval_worker_pages_durable_items_and_caps_live_calls(monkeypatch) 
     monkeypatch.setattr(evals.EvaluationRunService, "start_candidate_attempt", AsyncMock(return_value=True))
     monkeypatch.setattr(evals.EvaluationRunService, "start_judge_attempt", AsyncMock(return_value=True))
     monkeypatch.setattr(evals.EvaluationRunService, "record_attempt_conversation_id", AsyncMock())
+    monkeypatch.setattr(evals.EvaluationRunService, "close_cancelled_run", AsyncMock(return_value=False))
 
     async def record_candidate(**kwargs):
         attempt = attempts_by_id[kwargs["outcome"].attempt_id]

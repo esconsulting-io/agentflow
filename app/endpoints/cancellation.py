@@ -612,36 +612,11 @@ async def cancel_background_task(
 
     status = str(job.get("status") or "")
     if metadata.get("operation") == "evaluation_run":
-        config = metadata.get("config")
-        run_id = config.get("run_id") if isinstance(config, dict) else None
-        if not isinstance(run_id, str) or not run_id:
-            raise HTTPException(status_code=409, detail="Evaluation job is missing its run ID")
-        from framework.services.evaluation_run_service import EvaluationRunService
-
-        try:
-            cancelled = await EvaluationRunService.cancel_run(run_id=run_id, job_id=task_id)
-        except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        if not cancelled:
-            fresh = await get_status(task_id)
-            fresh_status = str(fresh.get("status") or "unknown") if fresh else "unknown"
-            if fresh_status == "cancelled":
-                return {
-                    "success": True,
-                    "task_id": task_id,
-                    "status": "cancelled",
-                    "message": f"Evaluation run '{run_id}' has been cancelled",
-                }
-            raise HTTPException(
-                status_code=409, detail=f"Evaluation job could not be cancelled from state '{fresh_status}'"
-            )
-        return {
-            "success": True,
-            "task_id": task_id,
-            "status": "cancelled",
-            "message": f"Evaluation run '{run_id}' has been cancelled",
-        }
-
+        # Cancelling the job alone would strand its run and leave its in-flight chats running.
+        raise HTTPException(
+            status_code=409,
+            detail="Evaluation runs are cancelled with POST /api/v1/evals/runs/{run_id}/cancel",
+        )
     if status == "cancelled":
         return {
             "success": True,

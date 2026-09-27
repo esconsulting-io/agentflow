@@ -46,7 +46,6 @@ def cancellation_harness(monkeypatch):
         "mark_cancelled_default": True,
         "mark_cancelled_map": {},
         "mark_cancelled_calls": [],
-        "evaluation_cancel_calls": [],
         "update_execution_status_calls": [],
         "mark_children_calls": [],
         "mark_children_confirmed": True,
@@ -531,30 +530,6 @@ async def test_cancel_background_task_queued_updates_execution_status(api_client
     assert payload["status"] == "cancelled"
     assert cancellation_harness["mark_cancelled_calls"] == ["job-queued"]
     assert cancellation_harness["update_execution_status_calls"] == [{"part_id": "tool-call-1", "status": "cancelled"}]
-
-
-async def test_cancel_evaluation_run_uses_atomic_run_cancellation(
-    api_client: AsyncClient, cancellation_harness, monkeypatch
-):
-    from framework.services import evaluation_run_service
-
-    cancellation_harness["job_responses"]["eval-job"] = {
-        "status": "queued",
-        "metadata": {"operation": "evaluation_run", "config": {"run_id": "eval-run"}},
-    }
-
-    async def _cancel_run(*, run_id: str, job_id: str) -> bool:
-        cancellation_harness["evaluation_cancel_calls"].append((run_id, job_id))
-        return True
-
-    monkeypatch.setattr(evaluation_run_service.EvaluationRunService, "cancel_run", staticmethod(_cancel_run))
-
-    response = await api_client.post("/api/v1/cancel/background-task/eval-job")
-
-    assert response.status_code == 200
-    assert response.json()["status"] == "cancelled"
-    assert cancellation_harness["evaluation_cancel_calls"] == [("eval-run", "eval-job")]
-    assert cancellation_harness["mark_cancelled_calls"] == []
 
 
 async def test_cancel_background_task_queued_conflict_includes_fresh_status(
