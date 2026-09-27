@@ -48,6 +48,9 @@ _metrics = MetricsClient.get()
 ACTIVE_STATUSES = frozenset({"staging", "queued", "processing", "validating", "publishing", "cleanup_pending"})
 EXECUTION_STATUSES = frozenset({"queued", "processing", "validating", "publishing"})
 TERMINAL_STATUSES = frozenset({"ready", "failed_clean", "escalated", "expired"})
+RETAINED_INPUT_ALREADY_PRESENT = "__agentflow_retained_input_already_present__"
+RETAINED_INPUT_UPLOAD_LEASE_SECONDS = max(1, KB_CREATION_STALE_SECONDS // 3)
+RETAINED_INPUT_UPLOAD_RENEW_SECONDS = max(1, min(60, RETAINED_INPUT_UPLOAD_LEASE_SECONDS // 3))
 ATTEMPT_PROGRESS = {"staging": 0, "queued": 5, "processing": 25, "validating": 75, "publishing": 90, "ready": 100}
 ALLOWED_FORWARD = {
     "staging": {"queued", "cleanup_pending"},
@@ -1169,44 +1172,281 @@ async def _delete_retained_input(manifest: KBCreationSourceManifestModel, tenant
     await get_s3_service(tenant_id).delete_file(manifest.object_key)
 
 
+async def claim_retained_input_upload(operation_id: str, tenant_id: str, object_key: str) -> str | None:
+    """Claim a short upload lease, or report content already in durable custody."""
+    lease_token = uuid.uuid4().hex
+    now = _now()
+    async with get_async_session() as session:
+        claimed = (
+            await session.execute(
+                sa.update(KBCreationResourceLedgerModel)
+                .where(
+                    KBCreationResourceLedgerModel.operation_id == operation_id,
+                    KBCreationResourceLedgerModel.resource_key == object_key,
+                    KBCreationResourceLedgerModel.ownership == "input",
+                    sa.or_(
+                        KBCreationResourceLedgerModel.status == "intended",
+                        sa.and_(
+                            KBCreationResourceLedgerModel.status == "uploading",
+                            KBCreationResourceLedgerModel.upload_lease_expires_at < now,
+                        ),
+                    ),
+                    sa.exists(
+                        sa.select(KBCreationSourceManifestModel.id)
+                        .join(KBCreationOperationModel)
+                        .where(
+                            KBCreationSourceManifestModel.operation_id == KBCreationResourceLedgerModel.operation_id,
+                            KBCreationSourceManifestModel.object_key == object_key,
+                            KBCreationSourceManifestModel.deleted_at.is_(None),
+                            KBCreationOperationModel.tenant_id == tenant_id,
+                        )
+                    ),
+                )
+                .values(
+                    status="uploading",
+                    upload_lease_token=lease_token,
+                    upload_lease_expires_at=now + timedelta(seconds=RETAINED_INPUT_UPLOAD_LEASE_SECONDS),
+                )
+                .returning(KBCreationResourceLedgerModel.id)
+            )
+        ).scalar_one_or_none()
+        if claimed is None:
+            ledger = (
+                await session.execute(
+                    sa.select(KBCreationResourceLedgerModel)
+                    .join(KBCreationOperationModel)
+                    .where(
+                        KBCreationResourceLedgerModel.operation_id == operation_id,
+                        KBCreationResourceLedgerModel.resource_key == object_key,
+                        KBCreationResourceLedgerModel.ownership == "input",
+                        KBCreationOperationModel.tenant_id == tenant_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            already_present = ledger is not None and ledger.status == "present" and ledger.upload_lease_token is None
+        else:
+            already_present = False
+            await session.execute(
+                sa.update(KBCreationAttemptModel)
+                .where(
+                    KBCreationAttemptModel.operation_id == operation_id,
+                    KBCreationAttemptModel.status == "staging",
+                )
+                .values(updated_at=now, heartbeat_at=now)
+            )
+        await session.commit()
+    if claimed is not None:
+        return lease_token
+    if already_present:
+        return RETAINED_INPUT_ALREADY_PRESENT
+    return None
+
+
+async def renew_retained_input_upload(
+    operation_id: str,
+    tenant_id: str,
+    object_key: str,
+    lease_token: str,
+) -> bool:
+    """Renew one live upload lease and its staging-attempt heartbeat."""
+    now = _now()
+    async with get_async_session() as session:
+        renewed = (
+            await session.execute(
+                sa.update(KBCreationResourceLedgerModel)
+                .where(
+                    KBCreationResourceLedgerModel.operation_id == operation_id,
+                    KBCreationResourceLedgerModel.resource_key == object_key,
+                    KBCreationResourceLedgerModel.ownership == "input",
+                    KBCreationResourceLedgerModel.status.in_({"uploading", "cleanup_pending"}),
+                    KBCreationResourceLedgerModel.upload_lease_token == lease_token,
+                    KBCreationResourceLedgerModel.upload_lease_expires_at > now,
+                    sa.exists(
+                        sa.select(KBCreationOperationModel.id).where(
+                            KBCreationOperationModel.id == KBCreationResourceLedgerModel.operation_id,
+                            KBCreationOperationModel.tenant_id == tenant_id,
+                        )
+                    ),
+                )
+                .values(upload_lease_expires_at=now + timedelta(seconds=RETAINED_INPUT_UPLOAD_LEASE_SECONDS))
+                .returning(KBCreationResourceLedgerModel.id)
+            )
+        ).scalar_one_or_none()
+        if renewed is not None:
+            await session.execute(
+                sa.update(KBCreationAttemptModel)
+                .where(
+                    KBCreationAttemptModel.operation_id == operation_id,
+                    KBCreationAttemptModel.status == "staging",
+                )
+                .values(updated_at=now, heartbeat_at=now)
+            )
+        await session.commit()
+    return renewed is not None
+
+
+async def finish_retained_input_upload(
+    operation_id: str,
+    tenant_id: str,
+    object_key: str,
+    lease_token: str,
+    *,
+    succeeded: bool,
+    executor_settled: bool = False,
+) -> bool | None:
+    """Finish a claim and report whether durable custody accepted the object.
+
+    ``True`` means the object is accepted and must not be deleted. ``False``
+    means cleanup owns deletion. ``None`` means the caller must not settle or
+    delete yet: either another writer superseded this lease, or this lease's
+    failed executor has not definitively stopped writing and must retry with
+    ``executor_settled=True`` once it has.
+
+    A failed upload keeps its lease only while its blocking executor may still
+    write. Once the executor definitively settles, cleanup can proceed.
+    """
+    async with get_async_session() as session:
+        ledger = (
+            await session.execute(
+                sa.select(KBCreationResourceLedgerModel)
+                .join(KBCreationOperationModel)
+                .where(
+                    KBCreationResourceLedgerModel.operation_id == operation_id,
+                    KBCreationResourceLedgerModel.resource_key == object_key,
+                    KBCreationResourceLedgerModel.ownership == "input",
+                    KBCreationOperationModel.tenant_id == tenant_id,
+                )
+                .with_for_update(of=KBCreationResourceLedgerModel)
+            )
+        ).scalar_one_or_none()
+        if ledger is None:
+            return False
+        if ledger.upload_lease_token != lease_token:
+            if ledger.status in {"intended", "uploading", "present"}:
+                # A replacement writer or accepted same-key object owns custody.
+                return None
+            return False
+
+        preserve_failed_upload_lease = ledger.status == "uploading" and not succeeded and not executor_settled
+        if ledger.status == "uploading":
+            if succeeded:
+                ledger.status = "present"
+                accepted: bool | None = True
+            elif executor_settled:
+                ledger.status = "intended"
+                accepted = False
+            else:
+                accepted = None
+        elif ledger.status == "present":
+            # Durable custody already accepted this content-stable object.
+            accepted = True
+        else:
+            accepted = False
+        if not preserve_failed_upload_lease:
+            ledger.upload_lease_token = None
+            ledger.upload_lease_expires_at = None
+        await session.execute(
+            sa.update(KBCreationAttemptModel)
+            .where(
+                KBCreationAttemptModel.operation_id == operation_id,
+                KBCreationAttemptModel.status == "staging",
+            )
+            .values(updated_at=_now(), heartbeat_at=_now())
+        )
+        await session.commit()
+        return accepted
+
+
 async def release_retained_inputs(operation_id: str, tenant_id: str) -> None:
     """Delete operation-owned source custody after ready/expiry."""
     operation, manifests = await operation_execution_context(operation_id, tenant_id)
-    failures = 0
+    object_keys = [manifest.object_key for manifest in manifests if manifest.object_key]
+    deferred_keys: set[str] = set()
+    now = _now()
+    async with get_async_session() as session:
+        ledgers = (
+            (
+                await session.execute(
+                    sa.select(KBCreationResourceLedgerModel)
+                    .join(KBCreationOperationModel)
+                    .where(
+                        KBCreationResourceLedgerModel.operation_id == operation.id,
+                        KBCreationResourceLedgerModel.ownership == "input",
+                        KBCreationResourceLedgerModel.resource_key.in_(object_keys),
+                        KBCreationOperationModel.tenant_id == tenant_id,
+                    )
+                    .with_for_update(of=KBCreationResourceLedgerModel)
+                )
+            )
+            .scalars()
+            .all()
+            if object_keys
+            else []
+        )
+        for ledger in ledgers:
+            active_upload = (
+                ledger.upload_lease_token is not None
+                and ledger.upload_lease_expires_at is not None
+                and ledger.upload_lease_expires_at > now
+            )
+            if ledger.status == "uploading":
+                ledger.status = "cleanup_pending"
+            if ledger.status == "cleanup_pending" and active_upload:
+                deferred_keys.add(ledger.resource_key)
+                continue
+            ledger.status = "cleanup_pending"
+            ledger.upload_lease_token = None
+            ledger.upload_lease_expires_at = None
+            ledger.last_error_category = None
+        await session.commit()
+
+    deleted_manifest_ids: list[uuid.UUID] = []
+    deleted_keys: list[str] = []
+    failed_keys: list[str] = []
     for manifest in manifests:
+        if manifest.object_key in deferred_keys:
+            continue
         try:
             await _delete_retained_input(manifest, tenant_id)
         except Exception:  # noqa: BLE001 - ledger records the retryable custody failure.
-            failures += 1
+            if manifest.object_key:
+                failed_keys.append(manifest.object_key)
             continue
+        deleted_manifest_ids.append(manifest.id)
+        if manifest.object_key:
+            deleted_keys.append(manifest.object_key)
+
+    if deleted_manifest_ids or failed_keys:
+        settled_at = _now()
         async with get_async_session() as session:
-            await session.execute(
-                sa.update(KBCreationSourceManifestModel)
-                .where(KBCreationSourceManifestModel.id == manifest.id)
-                .values(deleted_at=_now())
-            )
-            await session.execute(
-                sa.update(KBCreationResourceLedgerModel)
-                .where(
-                    KBCreationResourceLedgerModel.operation_id == operation.id,
-                    KBCreationResourceLedgerModel.ownership == "input",
-                    KBCreationResourceLedgerModel.resource_key == manifest.object_key,
+            if deleted_manifest_ids:
+                await session.execute(
+                    sa.update(KBCreationSourceManifestModel)
+                    .where(KBCreationSourceManifestModel.id.in_(deleted_manifest_ids))
+                    .values(deleted_at=settled_at)
                 )
-                .values(status="absent", verified_at=_now(), last_error_category=None)
-            )
-            await session.commit()
-    if failures:
-        async with get_async_session() as session:
-            await session.execute(
-                sa.update(KBCreationResourceLedgerModel)
-                .where(
-                    KBCreationResourceLedgerModel.operation_id == operation.id,
-                    KBCreationResourceLedgerModel.ownership == "input",
-                    KBCreationResourceLedgerModel.status == "present",
+                await session.execute(
+                    sa.update(KBCreationResourceLedgerModel)
+                    .where(
+                        KBCreationResourceLedgerModel.operation_id == operation.id,
+                        KBCreationResourceLedgerModel.ownership == "input",
+                        KBCreationResourceLedgerModel.resource_key.in_(deleted_keys),
+                    )
+                    .values(status="absent", verified_at=settled_at, last_error_category=None)
                 )
-                .values(status="cleanup_pending", last_error_category="input_cleanup_delayed")
-            )
+            if failed_keys:
+                await session.execute(
+                    sa.update(KBCreationResourceLedgerModel)
+                    .where(
+                        KBCreationResourceLedgerModel.operation_id == operation.id,
+                        KBCreationResourceLedgerModel.ownership == "input",
+                        KBCreationResourceLedgerModel.resource_key.in_(failed_keys),
+                    )
+                    .values(status="cleanup_pending", last_error_category="input_cleanup_delayed")
+                )
             await session.commit()
+
+    if deferred_keys or failed_keys:
         raise RuntimeError("One or more retained inputs could not be removed")
 
 
@@ -1875,10 +2115,13 @@ __all__ = [
     "CreationLimitError",
     "CreationNotFoundError",
     "ManifestInput",
+    "RETAINED_INPUT_ALREADY_PRESENT",
+    "RETAINED_INPUT_UPLOAD_RENEW_SECONDS",
     "advance_worker_stage",
     "audit_legacy_kb_readiness",
     "begin_operation",
     "cancel_operation",
+    "claim_retained_input_upload",
     "complete_cleanup",
     "compensate_operation",
     "creation_operations_enabled",
@@ -1886,6 +2129,7 @@ __all__ = [
     "fail_operation",
     "finalize_ready_operation",
     "finalize_staging_operation",
+    "finish_retained_input_upload",
     "get_operation",
     "get_operation_owner_id",
     "lease_operation",
@@ -1893,6 +2137,7 @@ __all__ = [
     "operation_execution_context",
     "publish_operation",
     "release_retained_inputs",
+    "renew_retained_input_upload",
     "process_kb_creation_job",
     "recover_creation_operations",
     "request_fingerprint",

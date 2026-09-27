@@ -48,6 +48,9 @@ class _ScalarResult:
     def scalar_one(self) -> object:
         return self.value
 
+    def scalar_one_or_none(self) -> object:
+        return self.value
+
 
 class _ScalarListResult:
     def __init__(self, values: list[object]) -> None:
@@ -602,6 +605,221 @@ async def test_delete_retained_input_rejects_unknown_storage(tmp_path) -> None:
         await creation._delete_retained_input(manifest, "tenant-1")
 
     assert local_file.exists()
+
+
+async def test_retained_input_upload_claim_is_a_short_committed_lease(monkeypatch) -> None:
+    session = _CapturingSession([_ScalarResult(uuid.uuid4())])
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+
+    token = await creation.claim_retained_input_upload(
+        "00000000-0000-0000-0000-000000000001",
+        "tenant-1",
+        "temp/kb_creation_operations/operation-1/sources/source.txt",
+    )
+
+    compiled = session.statements[0].compile()
+    sql = str(compiled)
+    assert token is not None
+    assert "UPDATE kb_creation_resource_ledger" in sql
+    assert "kb_creation_resource_ledger.status = " in sql
+    assert "kb_creation_resource_ledger.upload_lease_expires_at < " in sql
+    assert "EXISTS" in sql
+    assert "tenant-1" in compiled.params.values()
+
+
+async def test_retained_input_upload_claim_skips_content_already_present(monkeypatch) -> None:
+    ledger = SimpleNamespace(status="present", upload_lease_token=None)
+    session = _CapturingSession([_ScalarResult(None), _ScalarResult(ledger)])
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+
+    claim = await creation.claim_retained_input_upload(
+        "00000000-0000-0000-0000-000000000001",
+        "tenant-1",
+        "temp/kb_creation_operations/operation-1/sources/source.txt",
+    )
+
+    assert claim == creation.RETAINED_INPUT_ALREADY_PRESENT
+
+
+async def test_retained_input_upload_renewal_heartbeats_staging_attempt(monkeypatch) -> None:
+    session = _CapturingSession([_ScalarResult(uuid.uuid4())])
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+
+    renewed = await creation.renew_retained_input_upload(
+        "00000000-0000-0000-0000-000000000001",
+        "tenant-1",
+        "temp/kb_creation_operations/operation-1/sources/source.txt",
+        "lease-1",
+    )
+
+    assert renewed
+    assert len(session.statements) == 2
+    assert "upload_lease_expires_at" in str(session.statements[0])
+    assert "upload_lease_expires_at > " in str(session.statements[0])
+    assert "heartbeat_at" in str(session.statements[1])
+
+
+@pytest.mark.parametrize(
+    ("status", "succeeded", "executor_settled", "expected", "expected_status", "keeps_lease"),
+    [
+        ("uploading", True, False, True, "present", False),
+        ("uploading", False, False, None, "uploading", True),
+        ("uploading", False, True, False, "intended", False),
+        ("cleanup_pending", True, False, False, "cleanup_pending", False),
+        ("present", True, False, True, "present", False),
+        ("present", False, False, True, "present", False),
+    ],
+)
+async def test_retained_input_upload_finish_fences_custody(
+    monkeypatch,
+    status: str,
+    succeeded: bool,
+    executor_settled: bool,
+    expected: bool | None,
+    expected_status: str,
+    keeps_lease: bool,
+) -> None:
+    ledger = SimpleNamespace(
+        status=status,
+        upload_lease_token="lease-1",
+        upload_lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+    )
+    session = _CapturingSession([_ScalarResult(ledger)])
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+
+    accepted = await creation.finish_retained_input_upload(
+        "00000000-0000-0000-0000-000000000001",
+        "tenant-1",
+        "temp/kb_creation_operations/operation-1/sources/source.txt",
+        "lease-1",
+        succeeded=succeeded,
+        executor_settled=executor_settled,
+    )
+
+    assert accepted is expected
+    assert ledger.status == expected_status
+    assert (ledger.upload_lease_token is not None) is keeps_lease
+    assert (ledger.upload_lease_expires_at is not None) is keeps_lease
+
+
+@pytest.mark.parametrize("status", ["intended", "uploading", "present"])
+async def test_upload_finish_does_not_disturb_a_replacement_lease(monkeypatch, status: str) -> None:
+    ledger = SimpleNamespace(
+        status=status,
+        upload_lease_token="replacement-lease" if status != "intended" else None,
+        upload_lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+    )
+    session = _CapturingSession([_ScalarResult(ledger)])
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+
+    accepted = await creation.finish_retained_input_upload(
+        "00000000-0000-0000-0000-000000000001",
+        "tenant-1",
+        "temp/kb_creation_operations/operation-1/sources/source.txt",
+        "expired-lease",
+        succeeded=True,
+    )
+
+    assert accepted is None
+    assert ledger.status == status
+
+
+async def test_retained_input_release_batches_database_work_around_external_deletes(monkeypatch) -> None:
+    events: list[str] = []
+    operation = _operation(status="ready")
+    manifests = [
+        SimpleNamespace(
+            id=uuid.uuid4(),
+            object_key=f"temp/kb_creation_operations/operation-1/sources/source-{index}.txt",
+        )
+        for index in range(3)
+    ]
+
+    class _OrderedSession(_CapturingSession):
+        async def commit(self) -> None:
+            events.append("commit")
+
+    fence_session = _OrderedSession([_ScalarListResult([])])
+    settlement_session = _OrderedSession()
+    sessions = iter([fence_session, settlement_session])
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(next(sessions)))
+    monkeypatch.setattr(
+        creation,
+        "operation_execution_context",
+        AsyncMock(return_value=(operation, manifests)),
+    )
+
+    async def _delete(manifest, _tenant_id) -> None:
+        events.append(f"delete:{manifest.object_key}")
+
+    monkeypatch.setattr(creation, "_delete_retained_input", _delete)
+
+    await creation.release_retained_inputs(str(operation.id), "tenant-1")
+
+    assert events == ["commit", *(f"delete:{manifest.object_key}" for manifest in manifests), "commit"]
+    assert len(fence_session.statements) == 1
+    assert len(settlement_session.statements) == 2
+
+
+async def test_retained_input_release_records_only_failed_deletes_for_retry(monkeypatch) -> None:
+    operation = _operation(status="ready")
+    succeeded = SimpleNamespace(id=uuid.uuid4(), object_key="temp/operation/succeeded.txt")
+    failed = SimpleNamespace(id=uuid.uuid4(), object_key="temp/operation/failed.txt")
+    fence_session = _CapturingSession([_ScalarListResult([])])
+    settlement_session = _CapturingSession()
+    sessions = iter([fence_session, settlement_session])
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(next(sessions)))
+    monkeypatch.setattr(
+        creation,
+        "operation_execution_context",
+        AsyncMock(return_value=(operation, [succeeded, failed])),
+    )
+
+    async def _delete(manifest, _tenant_id) -> None:
+        if manifest.id == failed.id:
+            raise RuntimeError("object store unavailable")
+
+    monkeypatch.setattr(creation, "_delete_retained_input", _delete)
+
+    with pytest.raises(RuntimeError, match="retained inputs"):
+        await creation.release_retained_inputs(str(operation.id), "tenant-1")
+
+    assert len(settlement_session.statements) == 3
+    deleted_manifest_update, absent_ledger_update, failed_ledger_update = settlement_session.statements
+    assert [succeeded.id] in deleted_manifest_update.compile().params.values()
+    assert [succeeded.object_key] in absent_ledger_update.compile().params.values()
+    failed_params = failed_ledger_update.compile().params
+    assert [failed.object_key] in failed_params.values()
+    assert "cleanup_pending" in failed_params.values()
+    assert "input_cleanup_delayed" in failed_params.values()
+
+
+async def test_retained_input_release_defers_while_upload_lease_is_live(monkeypatch) -> None:
+    operation = _operation(status="cleanup_pending")
+    manifest = SimpleNamespace(id=uuid.uuid4(), object_key="temp/operation/source.txt")
+    ledger = SimpleNamespace(
+        resource_key=manifest.object_key,
+        status="uploading",
+        upload_lease_token="lease-1",
+        upload_lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+        last_error_category=None,
+    )
+    session = _CapturingSession([_ScalarListResult([ledger])])
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+    monkeypatch.setattr(
+        creation,
+        "operation_execution_context",
+        AsyncMock(return_value=(operation, [manifest])),
+    )
+    delete_input = AsyncMock()
+    monkeypatch.setattr(creation, "_delete_retained_input", delete_input)
+
+    with pytest.raises(RuntimeError, match="retained inputs"):
+        await creation.release_retained_inputs(str(operation.id), "tenant-1")
+
+    assert ledger.status == "cleanup_pending"
+    assert ledger.upload_lease_token == "lease-1"
+    delete_input.assert_not_awaited()
 
 
 async def test_failure_rejects_a_replaced_worker_lease(monkeypatch) -> None:

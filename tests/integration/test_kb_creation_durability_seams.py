@@ -24,6 +24,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import get_async_session, set_current_tenant
+from framework.knowledge import creation
 from framework.knowledge.creation import CreationConflictError, ManifestInput, begin_operation
 
 pytestmark = [
@@ -215,5 +216,93 @@ async def test_scoped_binding_intent_survives_persistence_and_idempotent_replay(
                     },
                 },
             )
+    finally:
+        await _delete_operation(operation_id)
+
+
+async def test_upload_custody_lease_fences_cleanup_and_late_settlement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A live uploader owns custody until settlement releases its exact lease."""
+    marker = uuid.uuid4().hex[:10]
+    object_key = f"temp/kb_creation_operations/{marker}/sources/0000-{marker}_notes.txt"
+    operation = await begin_operation(
+        tenant_id=TENANT,
+        actor_id="integration-seams",
+        idempotency_key=f"seam-upload-custody-{marker}",
+        name=f"seam-upload-custody-kb-{marker}",
+        source_type="files",
+        settings={"chunk_size": None},
+        manifests=[_manifest(object_key=object_key)],
+        runtime_context={},
+    )
+    operation_id = uuid.UUID(operation["id"])
+    deleted: list[str] = []
+
+    async def _delete(manifest, _tenant_id: str) -> None:
+        deleted.append(manifest.object_key)
+
+    monkeypatch.setattr(creation, "_delete_retained_input", _delete)
+    try:
+        first_lease_token = await creation.claim_retained_input_upload(str(operation_id), TENANT, object_key)
+        assert first_lease_token not in {None, creation.RETAINED_INPUT_ALREADY_PRESENT}
+        assert await creation.claim_retained_input_upload(str(operation_id), TENANT, object_key) is None
+        assert not await creation.renew_retained_input_upload(
+            str(operation_id), TENANT, object_key, "stale-lease-token"
+        )
+
+        async with get_async_session() as session:
+            await session.execute(
+                sa.text(
+                    "UPDATE kb_creation_resource_ledger "
+                    "SET upload_lease_expires_at = now() - interval '1 second' "
+                    "WHERE operation_id = :id AND resource_key = :key"
+                ),
+                {"id": str(operation_id), "key": object_key},
+            )
+            await session.commit()
+        assert not await creation.renew_retained_input_upload(str(operation_id), TENANT, object_key, first_lease_token)
+        lease_token = await creation.claim_retained_input_upload(str(operation_id), TENANT, object_key)
+        assert lease_token not in {None, creation.RETAINED_INPUT_ALREADY_PRESENT, first_lease_token}
+        assert not await creation.renew_retained_input_upload(str(operation_id), TENANT, object_key, first_lease_token)
+        assert await creation.renew_retained_input_upload(str(operation_id), TENANT, object_key, lease_token)
+
+        with pytest.raises(RuntimeError, match="retained inputs"):
+            await creation.release_retained_inputs(str(operation_id), TENANT)
+        assert deleted == []
+
+        async with get_async_session() as session:
+            status, persisted_token = (
+                await session.execute(
+                    sa.text(
+                        "SELECT status, upload_lease_token FROM kb_creation_resource_ledger "
+                        "WHERE operation_id = :id AND resource_key = :key"
+                    ),
+                    {"id": str(operation_id), "key": object_key},
+                )
+            ).one()
+        assert (status, persisted_token) == ("cleanup_pending", lease_token)
+
+        assert not await creation.finish_retained_input_upload(
+            str(operation_id),
+            TENANT,
+            object_key,
+            lease_token,
+            succeeded=True,
+        )
+        await creation.release_retained_inputs(str(operation_id), TENANT)
+        assert deleted == [object_key]
+
+        async with get_async_session() as session:
+            status, persisted_token = (
+                await session.execute(
+                    sa.text(
+                        "SELECT status, upload_lease_token FROM kb_creation_resource_ledger "
+                        "WHERE operation_id = :id AND resource_key = :key"
+                    ),
+                    {"id": str(operation_id), "key": object_key},
+                )
+            ).one()
+        assert (status, persisted_token) == ("absent", None)
     finally:
         await _delete_operation(operation_id)
