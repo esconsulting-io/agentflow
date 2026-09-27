@@ -15,6 +15,7 @@ from pathlib import Path
 import sys
 import types
 import types as _types_mod
+from urllib.parse import urlsplit, urlunsplit
 import uuid
 import warnings
 
@@ -517,6 +518,16 @@ def pytest_configure(config):
     # Register custom marks used in repo to avoid PytestUnknownMarkWarning
     config.addinivalue_line("markers", "sub_agents: custom mark for sub-agent tests")
     config.addinivalue_line("markers", "streaming: custom mark for streaming tests")
+
+    # Budget fixtures share one tenant name ("es268-disposable"), so their Redis
+    # user counters share keys and one test's cleanup deletes another's. Postgres
+    # state is per-test already; give each xdist worker its own Redis database.
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    redis_url = os.environ.get("BUDGET_TEST_REDIS_URL")
+    if worker and redis_url:
+        parsed = urlsplit(redis_url)
+        database = int(parsed.path.lstrip("/") or 0) + int(worker.removeprefix("gw"))
+        os.environ["BUDGET_TEST_REDIS_URL"] = urlunsplit(parsed._replace(path=f"/{database}"))
 
 
 def pytest_runtest_setup(item):
