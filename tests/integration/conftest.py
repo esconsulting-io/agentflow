@@ -11,6 +11,7 @@ import uuid
 import pytest
 import pytest_asyncio
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import JSONB
 
 from framework.database.connection import (
     _tenant_database_registry,
@@ -22,6 +23,7 @@ from framework.database.connection import (
 from framework.database.tenant_provisioning import TenantProvisioner
 
 _PROCESSING_TENANT_PREFIX = "processing-test-"
+_MODEL_POLICY_COLUMNS = "llm_disabled_providers, llm_enabled_models, llm_disabled_models"
 
 
 @pytest_asyncio.fixture
@@ -152,9 +154,24 @@ async def processing_tenant(
         db = await get_database()
         async with db.async_session_factory() as session:
             current_database = await session.scalar(sa.text("SELECT current_database()"))
+            model_policy = (await session.execute(sa.text(f"SELECT {_MODEL_POLICY_COLUMNS} FROM tenant_config"))).one()
         if current_database != disposable_processing_tenant:
             raise RuntimeError(
                 f"Refusing ownership test write: expected {disposable_processing_tenant!r}, "
                 f"connected to {current_database!r}"
             )
         yield disposable_processing_tenant
+        # The processing database outlives the test; a model policy one test narrows
+        # must not refuse the models the next test's run creation checks.
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(
+                sa.text(
+                    "UPDATE tenant_config SET llm_disabled_providers = :disabled_providers, "
+                    "llm_enabled_models = :enabled_models, llm_disabled_models = :disabled_models"
+                ).bindparams(
+                    sa.bindparam("disabled_providers", type_=JSONB),
+                    sa.bindparam("enabled_models", type_=JSONB),
+                    sa.bindparam("disabled_models", type_=JSONB),
+                ),
+                dict(zip(("disabled_providers", "enabled_models", "disabled_models"), model_policy, strict=True)),
+            )
