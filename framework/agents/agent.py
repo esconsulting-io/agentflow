@@ -2640,6 +2640,7 @@ class Agent(PromptMixin, Executable):
                 if processed_buffer and context.persist_trace_phases
                 else None
             )
+            completion_phase_handed_off = False
             try:
                 if turn_completion_phase is not None:
                     yield turn_completion_phase.start_event(), None
@@ -2660,6 +2661,10 @@ class Agent(PromptMixin, Executable):
                 # inline artifacts from RichContent markers, including after timeline
                 # refreshes from durable conversation parts. The structured artifact
                 # events are still emitted for future first-class event rendering.
+                completion_phase = turn_completion_phase
+                # ``_process_chat_turn`` closes this generator after receiving the
+                # payload; the outer turn loop owns completion from that handoff.
+                completion_phase_handed_off = completion_phase is not None
                 yield (
                     None,
                     ChatTurnPayload(
@@ -2673,15 +2678,16 @@ class Agent(PromptMixin, Executable):
                             artifact_middleware_ref.streamed_artifact_ids if artifact_middleware_ref is not None else []
                         ),
                         stream_diagnostics=stream_diagnostics,
-                        turn_completion_phase=turn_completion_phase,
+                        turn_completion_phase=completion_phase,
                     ),
                 )
-                if turn_completion_phase is not None:
-                    turn_completion_end = turn_completion_phase.end_event(context)
+                if completion_phase is not None:
+                    turn_completion_end = completion_phase.end_event(context)
                     queue_trace_phase_persistence(context, turn_completion_end)
                     yield turn_completion_end, None
             except BaseException as exc:
-                _persist_aborted_phase(turn_completion_phase, exc)
+                if not (completion_phase_handed_off and isinstance(exc, GeneratorExit)):
+                    _persist_aborted_phase(turn_completion_phase, exc)
                 raise
 
     def _processed_content_events(

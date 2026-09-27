@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager
-from datetime import datetime
+from datetime import date, datetime
 import json
 from typing import TYPE_CHECKING, Any, cast as typing_cast
 import uuid
@@ -98,6 +98,7 @@ from framework.database.migration_models import (
     ConversationMarker,
     ConversationPart,
     ConversationRun,
+    ConversationTopicAssignment,
     ConversationUserState,
     ExecutionMetric,
     Memory,
@@ -388,6 +389,9 @@ class PostgreSQLDatabase(
         owner_user_ids: Sequence[str] | None = None,
         agent_id: str | None = None,
         feedback: str | None = None,
+        topic_id: str | None = None,
+        created_from: date | None = None,
+        created_before: date | None = None,
         origin_type: str | None = None,
         metadata_key: str | None = None,
         metadata_contains: dict[str, Any] | None = None,
@@ -402,6 +406,10 @@ class PostgreSQLDatabase(
     ) -> list[Any]:
         """Shared filters for list/count conversation queries."""
         filters: list[Any] = [Conversation.is_active]
+        if created_from is not None:
+            filters.append(Conversation.created_at >= created_from)
+        if created_before is not None:
+            filters.append(Conversation.created_at < created_before)
         if scope_partition_key is not None:
             filters.append(Conversation.scope_partition_key == scope_partition_key)
         included_origin_types = validate_conversation_origin_type_filter(origin_type)
@@ -427,6 +435,14 @@ class PostgreSQLDatabase(
 
         if agent_id:
             filters.append(Conversation.agent_id == agent_id)
+
+        if topic_id is not None:
+            filters.append(
+                exists().where(
+                    ConversationTopicAssignment.conversation_id == Conversation.id,
+                    ConversationTopicAssignment.topic_id == topic_id,
+                )
+            )
 
         if feedback is not None:
             positive_feedback = exists().where(
@@ -1182,6 +1198,9 @@ class PostgreSQLDatabase(
         owner_user_id: str | None = None,
         owner_user_ids: Sequence[str] | None = None,
         feedback: str | None = None,
+        topic_id: str | None = None,
+        created_from: date | None = None,
+        created_before: date | None = None,
         scope_partition_key: str | None = None,
     ) -> list[ConversationData]:
         """List conversations with pagination, optionally filtered by grant-visible user."""
@@ -1194,6 +1213,9 @@ class PostgreSQLDatabase(
                         owner_user_ids=owner_user_ids,
                         agent_id=agent_id,
                         feedback=feedback,
+                        topic_id=topic_id,
+                        created_from=created_from,
+                        created_before=created_before,
                         origin_type=origin_type,
                         metadata_key=metadata_key,
                         metadata_contains=metadata_contains,
@@ -1239,6 +1261,9 @@ class PostgreSQLDatabase(
         owner_user_id: str | None = None,
         owner_user_ids: Sequence[str] | None = None,
         feedback: str | None = None,
+        topic_id: str | None = None,
+        created_from: date | None = None,
+        created_before: date | None = None,
         scope_partition_key: str | None = None,
     ) -> int:
         """Count conversations matching list_conversations filters."""
@@ -1254,6 +1279,9 @@ class PostgreSQLDatabase(
                             owner_user_ids=owner_user_ids,
                             agent_id=agent_id,
                             feedback=feedback,
+                            topic_id=topic_id,
+                            created_from=created_from,
+                            created_before=created_before,
                             origin_type=origin_type,
                             metadata_key=metadata_key,
                             metadata_contains=metadata_contains,

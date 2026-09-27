@@ -21,7 +21,7 @@ from app.endpoints.conversation_title_generation import (
     log_title_generation_error,
     title_service,
 )
-from app.endpoints.principal_guards import require_tenant_admin_principal
+from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
 from app.endpoints.shared import AgentRuntimeOverrides, InlinePromptBlock
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.agents.agent_factory import AgentFactory
@@ -530,6 +530,21 @@ def _agent_lab_should_auto_title(conversation: ConversationData) -> bool:
     return _conversation_title(conversation).strip() in {_DEFAULT_CONVERSATION_TITLE, _DEFAULT_AGENT_LAB_TITLE}
 
 
+def _agent_lab_list_title(conversation: ConversationData, first_prompt: str | None) -> str:
+    """Use a persisted first prompt to identify an auto-titled lab in lists."""
+    title = _conversation_title(conversation).strip()
+    payload = _agent_lab_payload(conversation)
+    if payload.get("title_mode") == _TITLE_MODE_MANUAL:
+        return title or _DEFAULT_AGENT_LAB_TITLE
+    if title and title not in {_DEFAULT_CONVERSATION_TITLE, _DEFAULT_AGENT_LAB_TITLE, "Compare agents"}:
+        return title
+
+    prompt = " ".join(first_prompt.split()) if isinstance(first_prompt, str) else ""
+    if prompt:
+        return prompt[:_TITLE_MAX_CHARS].rstrip()
+    return title or _DEFAULT_AGENT_LAB_TITLE
+
+
 async def _schedule_agent_lab_title_generation(
     conversation: ConversationData,
     seed_message: str,
@@ -867,11 +882,6 @@ async def _load_agent_lab_seed(
     await require_tenant_admin_principal(
         current_user,
         detail="Tenant admin permission required to test responses in Agent Lab.",
-    )
-    await require_conversation_access(
-        request.source_conversation_id,
-        current_user.user_id,
-        required_access_level="viewer",
     )
     source_conversation = await ConversationService.get_conversation(request.source_conversation_id)
     if source_conversation is None:
@@ -1266,11 +1276,8 @@ async def _build_agent_lab_recommendation_evidence(
     source_conversation = await ConversationService.get_conversation(seed.source_conversation_id)
     if source_conversation is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source conversation not found")
-    await require_conversation_access(
-        source_conversation.id,
-        current_user.user_id,
-        required_access_level="viewer",
-    )
+    if not await is_tenant_admin_principal(current_user, detail="Tenant admin permission required"):
+        await require_conversation_access(source_conversation.id, current_user.user_id, required_access_level="viewer")
     source_agent_id = source_conversation.agent_id or seed.source_agent_id
     tenant_id = getattr(current_user, "tenant_name", None)
     if not isinstance(tenant_id, str) or not tenant_id:
@@ -2147,21 +2154,36 @@ async def list_agent_lab_sessions(
             viewer_user_id=current_user.user_id,
         ),
     )
+    first_prompts = await ConversationService.get_first_conversation_part_contents(
+        [conversation.id for conversation in sessions],
+        part_type="system_event",
+        extra_metadata_contains={_AGENT_LAB_EVENT_KEY: _AGENT_LAB_MESSAGE_EVENT},
+        content_limit=_TITLE_MAX_CHARS,
+    )
     candidate_agent_ids = {
         candidate.agent_id for conversation in sessions for candidate in _stored_candidates(conversation)
     }
     db = await get_database()
     assignments_by_agent_id = await get_active_agent_tool_assignments(db, candidate_agent_ids)
     available_agent_ids = await _available_agent_lab_agent_ids()
-    return AgentLabSessionListResponse(
-        sessions=[
+    response_sessions = []
+    for conversation in sessions:
+        response_sessions.append(
             _conversation_to_session(
                 conversation,
                 assignments_by_agent_id,
                 available_agent_ids=available_agent_ids,
+            ).model_copy(
+                update={
+                    "title": _agent_lab_list_title(
+                        conversation,
+                        first_prompts.get(conversation.id),
+                    ),
+                }
             )
-            for conversation in sessions
-        ],
+        )
+    return AgentLabSessionListResponse(
+        sessions=response_sessions,
         total=total,
         limit=limit,
         offset=offset,

@@ -584,6 +584,7 @@ async def test_models_equals_tenant_enabled_catalog_subset(client_with_stub_regi
     assert body[0]["assignedHelpers"] == [
         "autocomplete",
         "conversation_title",
+        "conversation_topics",
         "follow_up_suggestions",
         "welcome_intro",
     ]

@@ -22,6 +22,12 @@ from sqlalchemy import text
 from config import settings
 from framework.database.connection import get_async_session
 from framework.utils.async_tasks import await_cancellation_safe
+from framework.utils.background_retry import (
+    BACKOFF_SECONDS_SQL as _BACKOFF_SECONDS_SQL,
+    MAX_NO_PROGRESS_STREAK,
+    NO_PROGRESS_BACKOFF_BASE_SECONDS,
+    NO_PROGRESS_BACKOFF_CAP_SECONDS,
+)
 
 Operation = Literal["memory", "wiki"]
 logger = logging.getLogger(__name__)
@@ -31,9 +37,6 @@ OPERATIONS: frozenset[str] = frozenset(get_args(Operation))
 # then stop rather than pay for the same failure on every conversation event.
 # ES-290's circuit only covers the one deterministic missing-embedding-price
 # case; these bounds are generic and apply to any recurring failure.
-MAX_NO_PROGRESS_STREAK = 8
-NO_PROGRESS_BACKOFF_BASE_SECONDS = 300
-NO_PROGRESS_BACKOFF_CAP_SECONDS = 21600
 
 # Outcomes that deliberately decline to advance the cursor without anything
 # having failed. They neither reset nor advance the failure streak. Every other
@@ -73,8 +76,6 @@ APPLICATION_OUTCOMES: dict[Operation, frozenset[str]] = {
 # it before it is reported as stuck. This counts observations, never elapsed
 # time, and it authorizes no action: a stuck claim stays exactly as claimed.
 STUCK_CLAIM_OBSERVATIONS = 3
-
-_BACKOFF_SECONDS_SQL = "LEAST(:backoff_base * power(2, LEAST(p.failure_streak, 16)), :backoff_cap)"
 
 # Every statement that puts a claim down — completion, abandonment, and
 # reconciliation's release — applies the same no-progress accounting, so the

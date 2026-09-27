@@ -99,6 +99,7 @@ async def test_persisted_helper_assignment_survives_catalog_availability_drift()
         "conversation_title": None,
         "follow_up_suggestions": None,
         "welcome_intro": None,
+        "conversation_topics": None,
     }
     row = ("platform", [], [], [], ["bedrock/amazon.titan-embed-text-v2:0"], drifted, None, None)
     session = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [row])))

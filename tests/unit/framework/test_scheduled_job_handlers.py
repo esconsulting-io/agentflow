@@ -544,7 +544,8 @@ async def test_extension_scheduled_job_specs_and_handlers_compose_deterministica
         extension_contribution_registry.restore(snapshot)
 
 
-def test_extension_scheduled_jobs_cannot_replace_builtins(monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize("job_type", ["kb_processing_reaper", "conversation_topics"])
+def test_extension_scheduled_jobs_cannot_replace_builtins(monkeypatch: pytest.MonkeyPatch, job_type):
     from framework.bootstrap.startup import Application
     from framework.extensions import ExtensionContributionError, register_extension_scheduled_job
     from framework.extensions.contributions import extension_contribution_registry
@@ -556,13 +557,11 @@ def test_extension_scheduled_jobs_cannot_replace_builtins(monkeypatch: pytest.Mo
     snapshot = extension_contribution_registry.snapshot()
     handler_snapshot = dict(scheduled_job_worker._HANDLERS)
     try:
-        register_extension_scheduled_job(
-            "kb_processing_reaper", schedule="0 8 * * *", timezone="UTC", handler=replacement
-        )
+        register_extension_scheduled_job(job_type, schedule="0 8 * * *", timezone="UTC", handler=replacement)
 
-        with pytest.raises(ExtensionContributionError, match="collide.*kb_processing_reaper"):
+        with pytest.raises(ExtensionContributionError, match=f"collide.*{job_type}"):
             handlers.get_scheduled_job_specs()
-        with pytest.raises(ExtensionContributionError, match="collide.*kb_processing_reaper"):
+        with pytest.raises(ExtensionContributionError, match=f"collide.*{job_type}"):
             handlers.register_all_handlers()
 
         tool_defaults = import_module("agents.tool_defaults")
@@ -573,7 +572,7 @@ def test_extension_scheduled_jobs_cannot_replace_builtins(monkeypatch: pytest.Mo
         monkeypatch.setattr(integration_manifests, "validate_integration_manifest_agent_bindings", lambda _agents: None)
         monkeypatch.setattr(integration_probes, "validate_integration_probe_bindings", lambda: None)
         monkeypatch.setattr(artifact_defaults, "load_artifact_defaults", lambda **_kwargs: [])
-        with pytest.raises(ExtensionContributionError, match="collide.*kb_processing_reaper"):
+        with pytest.raises(ExtensionContributionError, match=f"collide.*{job_type}"):
             Application._validate_composed_registries({})
     finally:
         scheduled_job_worker._HANDLERS.clear()
@@ -649,7 +648,10 @@ def test_default_scheduled_jobs_cover_all_registered_handlers():
     handlers.register_all_handlers()
 
     seeded_types = {spec["job_type"] for spec in handlers.get_scheduled_job_specs()}
-    assert seeded_types == set(scheduled_job_worker._HANDLERS.keys())
+    # Optional topics dispatch is registered, but only its settings may create
+    # or enable its job. Generic catalog seeding/repair must leave it alone.
+    assert "conversation_topics" not in seeded_types
+    assert seeded_types | {"conversation_topics"} == set(scheduled_job_worker._HANDLERS.keys())
 
 
 @pytest.mark.asyncio

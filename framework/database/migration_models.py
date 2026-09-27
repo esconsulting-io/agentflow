@@ -371,6 +371,12 @@ class Conversation(Base):
         ),
         Index("idx_conversations_agent_id", "agent_id"),
         Index("idx_conversations_created_at", "created_at"),
+        Index(
+            "conversation_topic_eligible_idx",
+            "last_message_at",
+            "id",
+            postgresql_where=sa.text("is_active AND owner_user_id IS NOT NULL AND scope_partition_key IS NULL"),
+        ),
         Index("idx_conversations_is_active", "is_active"),
         Index("idx_conversations_owner_user_id", "owner_user_id"),
         Index("idx_conversations_owner_updated", "owner_user_id", "updated_at"),
@@ -4203,3 +4209,70 @@ class ScheduledJobExecution(Base):
             postgresql_where=sa.text("status IN ('queued', 'running')"),
         ),
     )
+
+
+class ConversationTopicSettings(Base):
+    __tablename__ = "conversation_topic_settings"
+    singleton = Column(Boolean, primary_key=True, server_default=sa.true())
+    enabled = Column(Boolean, nullable=False, server_default=sa.false())
+    cadence = Column(Text, nullable=False, server_default="daily")
+    allow_creation = Column(Boolean, nullable=False, server_default=sa.true())
+    max_topics = Column(Integer, nullable=False, server_default="30")
+    revision = Column(BigInteger, nullable=False, server_default="0")
+    last_run_at = Column(DateTime(timezone=True))
+    last_error = Column(Text)
+    last_result = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    __table_args__ = (
+        CheckConstraint("singleton"),
+        CheckConstraint("cadence IN ('daily', 'weekly')"),
+        CheckConstraint("max_topics BETWEEN 1 AND 100"),
+    )
+
+
+class ConversationTopic(Base):
+    __tablename__ = "conversation_topics"
+    id = Column(Text, primary_key=True)
+    name = Column(Text, nullable=False, unique=True)
+    description = Column(Text, nullable=False)
+    active = Column(Boolean, nullable=False, server_default=sa.true())
+    color = Column(Text, nullable=False, server_default="#4285F4")
+    source = Column(Text, nullable=False)
+    __table_args__ = (
+        CheckConstraint("color ~ '^#[0-9A-Fa-f]{6}$'", name="conversation_topic_color_check"),
+        CheckConstraint("length(name) BETWEEN 1 AND 80"),
+        CheckConstraint("length(description) BETWEEN 1 AND 500"),
+        CheckConstraint("source IN ('system', 'admin', 'model')"),
+        CheckConstraint("id <> 'other' OR (name = 'Other' AND active AND source = 'system')"),
+    )
+
+
+class ConversationTopicProgress(Base):
+    __tablename__ = "conversation_topic_progress"
+    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
+    status = Column(Text, nullable=False)
+    claim_token = Column(postgresql.UUID, nullable=False)
+    failure_streak = Column(Integer, nullable=False, server_default="0")
+    retry_not_before = Column(DateTime(timezone=True))
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=sa.func.now())
+    source_digest = Column(Text)
+    source_ids = Column(JSONB)
+    model = Column(Text)
+    catalog_revision = Column(BigInteger)
+    prompt_version = Column(Integer, nullable=False, server_default="1")
+    error = Column(Text)
+    __table_args__ = (
+        CheckConstraint("status IN ('claimed','dispatching','succeeded','retry','failed','too_large')"),
+        CheckConstraint("failure_streak >= 0"),
+        Index(
+            "conversation_topic_retry_idx",
+            "retry_not_before",
+            "updated_at",
+            postgresql_where=sa.text("status = 'retry'"),
+        ),
+    )
+
+
+class ConversationTopicAssignment(Base):
+    __tablename__ = "conversation_topic_assignments"
+    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
+    topic_id = Column(Text, ForeignKey("conversation_topics.id"), primary_key=True)

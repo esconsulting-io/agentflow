@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 from typing import Annotated, Any, Literal, TypeVar, cast
@@ -2120,9 +2120,14 @@ async def list_all_conversations(
         Query(description="Comma-separated canonical principal IDs to filter by conversation owner"),
     ] = None,
     agent_id: str | None = Query(None, description="Filter by agent ID"),
+    created_from: Annotated[date | None, Query(description="Inclusive UTC creation date")] = None,
+    created_before: Annotated[date | None, Query(description="Exclusive UTC creation date")] = None,
+    topic_id: Annotated[
+        str | None, Query(min_length=1, max_length=100, description="Filter by topic (tenant scope only)")
+    ] = None,
     feedback: Literal["positive", "negative", "none"] | None = Query(
         None,
-        description="Filter by response feedback: positive, negative, or none",
+        description="Filter conversations by positive, negative, or absent feedback.",
     ),
     scope: Literal["visible", "tenant"] = Query(
         "visible",
@@ -2178,6 +2183,8 @@ async def list_all_conversations(
         await _require_tenant_scope_conversation_access(current_user)
     else:
         _require_conversation_api_access(current_user)
+    if topic_id is not None and scope != "tenant":
+        raise HTTPException(status_code=400, detail="Topic filters require tenant scope")
     try:
         owner_user_id = _validate_owner_user_id_filter(owner_user_id)
         validated_owner_user_ids = _validate_owner_user_ids_filter(owner_user_ids)
@@ -2212,6 +2219,14 @@ async def list_all_conversations(
         "unread": unread,
         "viewer_user_id": current_user.user_id,
     }
+    if created_from is not None and created_before is not None and created_from >= created_before:
+        raise HTTPException(422, detail="created_before must be after created_from")
+    if created_from is not None:
+        list_kwargs["created_from"] = created_from
+    if created_before is not None:
+        list_kwargs["created_before"] = created_before
+    if topic_id is not None:
+        list_kwargs["topic_id"] = topic_id
     count_kwargs: dict[str, Any] = {key: value for key, value in list_kwargs.items() if key not in {"limit", "offset"}}
     if validated_owner_user_ids is not None:
         list_kwargs["owner_user_ids"] = validated_owner_user_ids
@@ -2381,13 +2396,15 @@ async def get_conversation(
 async def get_conversation_info_view(
     conversation_id: Annotated[str, Path(description="The conversation ID")],
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_conversation_principal)],
+    scope: Literal["visible", "tenant"] = Query("visible"),
 ) -> ConversationInfoResponse:
     """Return compact admin-only conversation diagnostics."""
     await require_tenant_admin_principal(
         current_user,
         detail="Tenant admin permission required for conversation info.",
     )
-    await require_conversation_access(conversation_id, current_user.user_id)
+    if scope == "visible":
+        await require_conversation_access(conversation_id, current_user.user_id)
     info = await get_conversation_info(conversation_id)
     if info is None:
         raise HTTPException(status_code=404, detail="Conversation not found")

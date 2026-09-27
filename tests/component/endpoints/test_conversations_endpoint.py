@@ -875,9 +875,12 @@ def test_list_tenant_scope_conversations_supports_multiple_owner_filters():
             params={
                 "scope": "tenant",
                 "owner_user_ids": ",".join(owner_user_ids),
+                "topic_id": "other",
             },
         )
 
+    assert mock_list.await_args.kwargs["topic_id"] == "other"
+    assert mock_count.await_args.kwargs["topic_id"] == "other"
     assert response.status_code == 200
     assert mock_list.await_args.kwargs["owner_user_ids"] == owner_user_ids
     assert mock_count.await_args.kwargs["owner_user_ids"] == owner_user_ids
@@ -3919,7 +3922,8 @@ def test_get_conversation_llm_format_returns_messages_and_raw_parts():
     assert body["raw_parts"][0]["part_type"] == "user"
 
 
-def test_get_conversation_info_returns_admin_summary():
+@pytest.mark.parametrize("scope", ["visible", "tenant"])
+def test_get_conversation_info_returns_admin_summary(scope):
     app = _build_test_app(_test_admin_user)
     client = TestClient(app)
     exact_cost = Decimal("0.1234567891234567890123456789")
@@ -3937,7 +3941,7 @@ def test_get_conversation_info_returns_admin_summary():
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
         patch.object(conversations, "get_conversation_info", new=AsyncMock(return_value=info)) as info_mock,
     ):
-        response = client.get("/conversations/conv_info/info")
+        response = client.get("/conversations/conv_info/info", params={"scope": scope})
 
     assert response.status_code == 200
     assert response.json() == {
@@ -3950,11 +3954,15 @@ def test_get_conversation_info_returns_admin_summary():
         "duration_seconds": 1122,
     }
     assert f'"total_cost_usd":"{exact_cost}"' in response.text
-    access_mock.assert_awaited_once_with("conv_info", _test_admin_user().user_id)
+    if scope == "visible":
+        access_mock.assert_awaited_once_with("conv_info", _test_admin_user().user_id)
+    else:
+        access_mock.assert_not_awaited()
     info_mock.assert_awaited_once_with("conv_info")
 
 
-def test_get_conversation_info_requires_tenant_admin():
+@pytest.mark.parametrize("scope", ["visible", "tenant"])
+def test_get_conversation_info_requires_tenant_admin(scope):
     app = _build_test_app(_test_plain_user)
     client = TestClient(app)
 
@@ -3966,7 +3974,7 @@ def test_get_conversation_info_requires_tenant_admin():
         ),
         patch.object(conversations, "get_conversation_info", new=AsyncMock()) as info_mock,
     ):
-        response = client.get("/conversations/conv_info/info")
+        response = client.get("/conversations/conv_info/info", params={"scope": scope})
 
     assert response.status_code == 403
     info_mock.assert_not_awaited()
@@ -5396,3 +5404,13 @@ def test_snapshot_signature_changes_on_status_transition() -> None:
     assert conversations._conversation_snapshot_signature(running) != conversations._conversation_snapshot_signature(
         completed
     )
+
+
+def test_topic_filter_requires_tenant_scope():
+    client = TestClient(_build_test_app(_test_user))
+    response = client.get("/conversations", params={"topic_id": "other"})
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Topic filters require tenant scope"
+    invalid = client.get("/conversations", params={"topic_id": "", "scope": "tenant"})
+    assert invalid.status_code == 422
+    assert invalid.json()["detail"][0]["loc"] == ["query", "topic_id"]
