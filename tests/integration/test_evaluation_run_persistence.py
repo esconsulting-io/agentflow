@@ -2077,7 +2077,15 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
     assert [(item["id"], Decimal(item["max_cost_usd"])) for item in listed] == [(run_id, Decimal("0.60"))]
     async with database.async_session_factory() as session:
         phases = dict(
-            (await session.execute(text("SELECT phase, count(*) FROM provider_attempt_evidence GROUP BY phase"))).all()
+            (
+                await session.execute(
+                    text(
+                        "SELECT phase, count(*) FROM provider_attempt_evidence"
+                        " WHERE evidence #>> '{dispatch_evidence,funding,run_budget,run_id}' = :run_id GROUP BY phase"
+                    ),
+                    {"run_id": run_id},
+                )
+            ).all()
         )
     # Two admitted calls (one settled late, one still held) and two run-cap denials; nothing else dispatched.
     assert phases == {"settled": 1, "dispatchable": 1, "rejected": 2}
@@ -2156,7 +2164,8 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
     await get_tenant_llm_service().set_model_availability(
         processing_tenant,
         disabled_providers=[],
-        enabled_models=list(plans),
+        # The judge model too: run creation refuses a judge the tenant has disabled.
+        enabled_models=[*plans, "openai/gpt-5.4-mini"],
         updated_by=principal.user_id,
     )
     monkeypatch.setattr(evals_endpoint, "get_execution_principal", AsyncMock(return_value=principal))
