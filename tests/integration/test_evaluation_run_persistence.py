@@ -1707,8 +1707,13 @@ async def test_run_preflight_reports_planned_slots_and_live_admission_headroom(
     }
     database = await get_database()
     async with database.async_session_factory() as session:
-        assert await session.scalar(text("SELECT count(*) FROM evaluation_runs")) == 0
-        assert await session.scalar(text("SELECT count(*) FROM batch_jobs")) == 0
+        owner = {"owner": owner_user_id}
+        assert (
+            await session.scalar(text("SELECT count(*) FROM evaluation_runs WHERE owner_user_id = :owner"), owner) == 0
+        )
+        assert (
+            await session.scalar(text("SELECT count(*) FROM batch_jobs WHERE created_by_user_id = :owner"), owner) == 0
+        )
 
 
 async def test_concurrent_runs_for_two_tenants_progress_together_within_the_fan_out_bound(monkeypatch) -> None:
