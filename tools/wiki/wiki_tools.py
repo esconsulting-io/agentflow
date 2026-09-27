@@ -123,7 +123,8 @@ async def load_wiki(
     cursor: WikiCursor | None = None,
     limit: WikiLimit = 20,
 ) -> str:
-    """
+    """Read, list, or search the current user's wiki pages.
+
     Args:
         action: One of "read", "list", or "search".
         path: Page path for read, or directory path for list/search. If omitted with action="read", reads home.md.
@@ -233,7 +234,8 @@ async def write_wiki(
     content: WikiContent,
     expected_updated_at: WikiExpectedUpdatedAt | None = None,
 ) -> str:
-    """
+    """Create or replace one wiki page.
+
     Args:
         path: Markdown page path relative to the wiki root, such as "projects/acme.md".
         content: Complete replacement content for the page.
@@ -273,7 +275,8 @@ async def edit_wiki(
     new_text: WikiContent,
     expected_updated_at: WikiExpectedUpdatedAt,
 ) -> str:
-    """
+    """Replace one exact text span in a wiki page.
+
     Args:
         path: Markdown page path relative to the wiki root.
         old_text: Exact text to replace. Must appear exactly once.
@@ -322,7 +325,8 @@ async def move_wiki(
     destination_path: WikiPath,
     expected_updated_at: WikiExpectedUpdatedAt,
 ) -> str:
-    """
+    """Move one wiki page to a new path.
+
     Args:
         source_path: Existing markdown page path relative to the wiki root.
         destination_path: New markdown page path relative to the wiki root.
@@ -375,7 +379,8 @@ async def delete_wiki(
     path: WikiPath,
     expected_updated_at: WikiExpectedUpdatedAt,
 ) -> str:
-    """
+    """Delete one wiki page.
+
     Args:
         path: Markdown page path relative to the wiki root.
         expected_updated_at: Timestamp returned by load_wiki(read).

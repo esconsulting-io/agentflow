@@ -46,6 +46,7 @@ import docstring_parser
 
 from framework.artifacts.defaults import normalize_progress_phrases
 from framework.base_client import get_client_dependencies, set_client_dependencies
+from framework.exceptions import MalformedSchemaError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
 from framework.models.core_models import RetryConfig
@@ -80,53 +81,26 @@ def _raw_docstring_description(docstring: str, func_name: str) -> str:
     return first_line or f"Tool: {func_name}"
 
 
-def extract_param_descriptions(docstring: str) -> dict[str, str]:
-    """
-    Extract parameter descriptions from docstring using docstring_parser.
+_DOCSTRING_ARGS_SECTION = re.compile(r"^Args:\s*$", re.MULTILINE)
 
-    Args:
-        docstring: Function docstring to parse
 
-    Returns:
-        Dictionary mapping parameter names to descriptions
+def extract_param_descriptions(docstring: str, *, tool_name: str) -> dict[str, str]:
+    """Return the Google-style ``Args:`` descriptions that become provider-facing parameter descriptions.
+
+    Raises:
+        MalformedSchemaError: The docstring has an ``Args:`` section but no parameter parses from it.
+            ``docstring_parser`` reads a docstring that opens with ``Args:`` (no summary line) as reST with no
+            parameters, which silently removed every parameter description from the tool schema.
     """
     if not docstring:
         return {}
-
-    try:
-        parsed = docstring_parser.parse(docstring)
-
-        # Extract parameter descriptions
-        return {
-            param.arg_name: param.description.strip() for param in parsed.params if param.arg_name and param.description
-        }
-
-    except (ValueError, TypeError, RuntimeError) as e:
-        logger.debug(f"Failed to parse docstring with docstring_parser: {e}")
-        # Fallback to basic parsing if library fails
-        return _fallback_param_extraction(docstring)
-
-
-def _fallback_param_extraction(docstring: str) -> dict[str, str]:
-    """Fallback parameter extraction for malformed docstrings."""
-    param_descriptions = {}
-
-    # Simple fallback pattern for Args: sections
-    args_match = re.search(
-        r"Args:(.*?)(?:Returns:|Yields:|Raises:|$)",
-        docstring,
-        re.DOTALL | re.IGNORECASE,
-    )
-
-    if args_match:
-        args_text = args_match.group(1).strip()
-        # Parse param: description lines
-        param_lines = re.findall(r"^\s*(\w+):\s*(.+?)(?=\n\s*\w+:|$)", args_text, re.MULTILINE | re.DOTALL)
-
-        for param_name, description in param_lines:
-            param_descriptions[param_name.strip()] = description.strip()
-
-    return param_descriptions
+    params = docstring_parser.parse(docstring).params
+    if not params and _DOCSTRING_ARGS_SECTION.search(docstring):
+        raise MalformedSchemaError(
+            f"Tool '{tool_name}' docstring has an Args section that parses to no parameters; "
+            "start the docstring with a summary line before Args."
+        )
+    return {param.arg_name: param.description.strip() for param in params if param.arg_name and param.description}
 
 
 class DecoratedToolFunction(Generic[P, R]):
@@ -393,7 +367,7 @@ def tool(
             func_description = f"Tool: {func_name}"
 
         # Extract parameter descriptions from docstring
-        param_descriptions = extract_param_descriptions(docstring)
+        param_descriptions = extract_param_descriptions(docstring, tool_name=func_name)
 
         # Process approval configuration
         approval_config = _process_approval_config(require_approval, func_name)

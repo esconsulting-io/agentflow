@@ -193,7 +193,7 @@ def test_signature_schema_prefers_docstring_then_annotated_descriptions():
     model = create_model_from_signature(
         schema_source,
         "schema_source",
-        param_descriptions=extract_param_descriptions(schema_source.__doc__ or ""),
+        param_descriptions=extract_param_descriptions(schema_source.__doc__ or "", tool_name="schema_source"),
     )
     assert model is not None
 
@@ -202,6 +202,12 @@ def test_signature_schema_prefers_docstring_then_annotated_descriptions():
     assert properties["annotated_value"]["description"] == "Annotated count description survives without docstring."
     assert "description" not in properties["bare_value"]
     assert _placeholder_schema_paths(properties, "schema_source.properties") == []
+
+
+def test_tool_docstring_args_without_summary_fail_instead_of_dropping_descriptions():
+    """Fails when an Args-first docstring again yields a schema with no parameter descriptions (load_wiki did)."""
+    with pytest.raises(MalformedSchemaError, match="'args_first'"):
+        extract_param_descriptions("Args:\n    query: Search term.", tool_name="args_first")
 
 
 def test_signature_schema_uses_effective_nested_annotated_description():

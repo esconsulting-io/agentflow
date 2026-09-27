@@ -139,7 +139,8 @@ async def save_memory(
     *,
     runtime: ToolRuntimeContext,
 ) -> str:
-    """
+    """Save one durable memory for the current user.
+
     Args:
         content: One memory to save.
         kind: Either 'core' (durable, eligible for automatic context within the memory budget) or
@@ -189,7 +190,8 @@ async def save_memory(
     icon="sparkles",
 )
 async def forget_memory(memory_id: MemoryId) -> str:
-    """
+    """Delete one memory by id.
+
     Args:
         memory_id: Stable memory row ID returned by save_memory or recall_memory.
     """
@@ -231,7 +233,8 @@ async def forget_memory(memory_id: MemoryId) -> str:
     icon="sparkles",
 )
 async def recall_memory(query: MemoryQuery = "") -> str:
-    """
+    """Recall the current user's memories matching a query.
+
     Args:
         query: Search text for archival memory (semantic + keyword). Core memory is also
             returned; an empty string returns the default view-all result.
