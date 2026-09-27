@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import importlib
 import json
 
 import pytest
@@ -13,6 +14,7 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.integrations.shared_transport import execute_shared_integration_rest_json
 from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import EventType
+from framework.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.tools.tool import Tool
 from tests.unit.framework.eval_environment_test_support import (
@@ -231,19 +233,57 @@ async def test_argument_mismatch_and_exhaustion_fail_closed():
     )
     assert mismatch[-1].content["error_type"] == "EVAL_ENVIRONMENT_ARGUMENT_MISMATCH"
 
-    await _events(
-        tool,
-        context=environment_context,
-        conversation_id="environment-exhausted",
-        input={"action": "read", "path": "projects/launch.md"},
+    dispatcher._environment_cache["ordered-test"] = dispatcher.EvalEnvironment(
+        eval_environment="ordered-test",
+        format_version=1,
+        initial_state={},
+        interactions=(dispatcher.EvalInteraction(tool="read_status", arguments={}, result="ok", access="read"),),
+        known_tools=frozenset({"read_status"}),
     )
-    exhausted = await _events(
-        tool,
-        context=environment_context,
-        conversation_id="environment-exhausted",
-        input={"action": "read", "path": "projects/launch.md"},
+    ordered_call = {
+        "eval_environment": "ordered-test",
+        "conversation_id": "environment-exhausted",
+        "tool_name": "read_status",
+        "arguments": {},
+    }
+    assert await dispatcher.dispatch_eval_environment_tool(**ordered_call) == "ok"
+    with pytest.raises(dispatcher.EvalEnvironmentDispatchError) as exhausted:
+        await dispatcher.dispatch_eval_environment_tool(**ordered_call)
+    assert exhausted.value.error_type == "EVAL_ENVIRONMENT_EXHAUSTED"
+
+
+@pytest.mark.asyncio
+async def test_mocked_load_wiki_returns_the_live_validation_error_then_matches_the_corrected_call():
+    """Run eval_444f64fceabc420d8df77b46: GPT-5.4-mini read a page with query/cursor set to "." and "/".
+
+    The live tool rejects those arguments; the mock answered with an opaque environment mismatch instead, so the
+    model never learned the fix and gave up. The mock must reject them with the live tool's own error.
+    """
+    importlib.import_module("tools.wiki.wiki_tools")
+    load_wiki = tool_registry.get_tool("load_wiki")
+    assert load_wiki is not None
+
+    for call in (
+        {"action": "read", "path": "projects/launch.md", "query": ".", "cursor": "."},
+        {"action": "read", "path": "projects/launch.md", "cursor": "/"},
+    ):
+        live = await _events(load_wiki, context=RuntimeContext(), conversation_id="wiki-call", input=call)
+        mocked = await _events(
+            load_wiki,
+            context=RuntimeContext(eval_environment="demo"),
+            conversation_id="wiki-call",
+            input=call,
+        )
+        assert live[-1].content["error_type"] == "WIKI_MEMORY_ERROR"
+        assert mocked[-1].content == live[-1].content
+
+    corrected = await _events(
+        load_wiki,
+        context=RuntimeContext(eval_environment="demo"),
+        conversation_id="wiki-call",
+        input={"action": "read", "path": "projects/launch.md", "query": None, "cursor": None},
     )
-    assert exhausted[-1].content["error_type"] == "EVAL_ENVIRONMENT_EXHAUSTED"
+    assert corrected[1].content == dispatcher._load_environment("demo").interactions[0].result
 
 
 @pytest.mark.asyncio

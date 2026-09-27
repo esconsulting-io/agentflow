@@ -431,6 +431,8 @@ class Tool(Executable):
         progress_updates: "tuple[Any, ...] | list[Any]" = (),
         progress_update_interval_seconds: float = 4.0,
         randomize_progress: bool = False,
+        # Pure pre-I/O argument check; eval-environment mocks run it before lookup.
+        argument_validator: Callable[[dict[str, Any]], object] | None = None,
         strict_runtime_contract: bool = False,
         **kwargs,
     ):
@@ -550,6 +552,7 @@ class Tool(Executable):
             )
         self.progress_update_interval_seconds = float(progress_update_interval_seconds)
         self.randomize_progress = bool(randomize_progress)
+        self.argument_validator = argument_validator
         self.strict_runtime_contract = strict_runtime_contract
 
         # Validate function or code
@@ -1155,11 +1158,14 @@ class Tool(Executable):
                 )
             from framework.evals.dispatcher import dispatch_eval_environment_tool
 
+            arguments = self._eval_environment_arguments(validated_args)
+            if self.argument_validator is not None:
+                self.argument_validator(arguments)
             return await dispatch_eval_environment_tool(
                 eval_environment=eval_environment,
                 conversation_id=runtime.conversation.conversation_id,
                 tool_name=self.name,
-                arguments=self._eval_environment_arguments(validated_args),
+                arguments=arguments,
             )
         return await self._execute_live_with_retry(
             validated_args,

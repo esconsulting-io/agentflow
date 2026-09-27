@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal, NoReturn
+from typing import Annotated, Any, Literal, NoReturn
 
 from pydantic import Field
 
@@ -99,6 +99,31 @@ def _format_page(path: str, content: str, updated_at: datetime) -> str:
     return f"path: {path}\nupdated_at: {_format_updated_at(updated_at)}\n\n{content}"
 
 
+def _validate_load_wiki_arguments(inputs: dict[str, Any]) -> int:
+    """Reject load_wiki argument combinations before any wiki I/O; returns the validated limit."""
+    action = inputs["action"]
+    path = inputs["path"]
+    query = inputs["query"]
+    if action not in WIKI_LOAD_ACTIONS:
+        _raise_tool_error("load_wiki", f"action must be one of: {', '.join(WIKI_LOAD_ACTIONS)}.", inputs)
+    if action != "search" and query is not None:
+        _raise_tool_error("load_wiki", "query is only valid when action='search'.", inputs)
+    if action == "search" and (not isinstance(query, str) or not query.strip()):
+        _raise_tool_error("load_wiki", "query is required for action='search'.", inputs)
+    if action == "read" and inputs["cursor"] is not None:
+        _raise_tool_error("load_wiki", "cursor is only valid when action='list' or action='search'.", inputs)
+    if action == "read" and path is not None and not path.endswith(".md"):
+        _raise_tool_error(
+            "load_wiki",
+            "path for action='read' must end with .md; use action='list' to browse a directory.",
+            inputs,
+        )
+    try:
+        return validate_wiki_search_limit(inputs["limit"])
+    except ValueError as e:
+        _raise_tool_error("load_wiki", str(e), inputs)
+
+
 @tool(
     name="load_wiki",
     label="Load Wiki",
@@ -115,6 +140,7 @@ def _format_page(path: str, content: str, updated_at: datetime) -> str:
     icon="book",
     show_in_timeline=False,
     evictable=True,
+    argument_validator=_validate_load_wiki_arguments,
 )
 async def load_wiki(
     action: WikiLoadAction = "read",
@@ -132,25 +158,7 @@ async def load_wiki(
         limit: Maximum list/search rows to return. Must be between 1 and 50.
     """
     inputs = {"action": action, "path": path, "query": query, "cursor": cursor, "limit": limit}
-    if action not in WIKI_LOAD_ACTIONS:
-        _raise_tool_error("load_wiki", f"action must be one of: {', '.join(WIKI_LOAD_ACTIONS)}.", inputs)
-    if action != "search" and query is not None:
-        _raise_tool_error("load_wiki", "query is only valid when action='search'.", inputs)
-    if action == "search" and (not isinstance(query, str) or not query.strip()):
-        _raise_tool_error("load_wiki", "query is required for action='search'.", inputs)
-    if action == "read" and cursor is not None:
-        _raise_tool_error("load_wiki", "cursor is only valid when action='list' or action='search'.", inputs)
-    if action == "read" and path is not None and not path.endswith(".md"):
-        _raise_tool_error(
-            "load_wiki",
-            "path for action='read' must end with .md; use action='list' to browse a directory.",
-            inputs,
-        )
-    try:
-        validated_limit = validate_wiki_search_limit(limit)
-    except ValueError as e:
-        _raise_tool_error("load_wiki", str(e), inputs)
-
+    validated_limit = _validate_load_wiki_arguments(inputs)
     user_id = _require_user_id("load_wiki", inputs)
     try:
         if action == "list":
