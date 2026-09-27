@@ -10,6 +10,7 @@ This module provides simple, robust validation:
 """
 
 import ast
+from dataclasses import dataclass
 import inspect
 import json
 import re
@@ -27,6 +28,7 @@ from pydantic import (
     StrictStr,
     ValidationError,
     create_model,
+    model_validator,
 )
 from pydantic.fields import FieldInfo
 
@@ -119,6 +121,56 @@ def _type_hint_resolution_error(func_name: str, sig: inspect.Signature, error: E
         f"Failed to resolve type hints for {func_name}: {type(error).__name__}: {error}",
         details=details,
     )
+
+
+@dataclass(frozen=True)
+class AppliesWhen:
+    """Parameter metadata: accept a non-null value only while ``param`` is one of ``values``.
+
+    Declare it on an optional parameter, e.g.
+    ``query: Annotated[str | None, AppliesWhen("action", ("search",), required=True)] = None``.
+    The generated argument model rejects a value outside the condition (and, with ``required``, a missing value
+    inside it) at the tool boundary, and the same rule is appended to the provider-facing parameter description,
+    so the schema a model sees states the contract the tool enforces.
+    """
+
+    param: str
+    values: tuple[str, ...]
+    required: bool = False
+
+    @property
+    def condition(self) -> str:
+        if len(self.values) == 1:
+            return f"{self.param} is {self.values[0]!r}"
+        return f"{self.param} is one of {', '.join(repr(value) for value in self.values)}"
+
+    @property
+    def description(self) -> str:
+        applicability = "Required" if self.required else "Only valid"
+        return f"{applicability} when {self.condition}; otherwise omit it or pass null."
+
+
+def _applies_when(annotation: Any) -> AppliesWhen | None:
+    if get_origin(annotation) is not Annotated:
+        return None
+    rules = [metadata for metadata in get_args(annotation)[1:] if isinstance(metadata, AppliesWhen)]
+    if len(rules) > 1:
+        raise ValueError("A parameter may declare at most one AppliesWhen rule")
+    return rules[0] if rules else None
+
+
+def _applicability_validator(rules: dict[str, AppliesWhen]) -> Any:
+    def enforce_applicability(model: BaseModel) -> BaseModel:
+        for param_name, rule in rules.items():
+            value = getattr(model, param_name)
+            applies = getattr(model, rule.param) in rule.values
+            if value is not None and not applies:
+                raise ValueError(f"{param_name} is only valid when {rule.condition}")
+            if value is None and applies and rule.required:
+                raise ValueError(f"{param_name} is required when {rule.condition}")
+        return model
+
+    return model_validator(mode="after")(enforce_applicability)
 
 
 def _inline_local_refs(node: Any, defs: dict[str, Any], ref_stack: tuple[str, ...] = ()) -> Any:
@@ -434,6 +486,7 @@ def create_model_from_signature(
     excluded = exclude_parameters or set()
 
     fields: dict[str, tuple[Any, FieldInfo]] = {}
+    applicability_rules: dict[str, AppliesWhen] = {}
 
     for param_name, param in sig.parameters.items():
         # Skip self, cls, *args, **kwargs
@@ -449,6 +502,12 @@ def create_model_from_signature(
             description = param_descriptions[param_name]
         else:
             description = _field_description_from_annotation(param_type)
+        rule = _applies_when(param_type)
+        if rule is not None:
+            if param.default is not None:
+                raise ValueError(f"AppliesWhen parameter '{param_name}' must default to None")
+            applicability_rules[param_name] = rule
+            description = f"{description} {rule.description}" if description else rule.description
         field_kwargs = {"description": description} if description else {}
 
         if param.default is param.empty:
@@ -458,6 +517,10 @@ def create_model_from_signature(
 
     if not fields:
         return None
+    unknown_conditions = sorted({rule.param for rule in applicability_rules.values()} - set(fields))
+    if unknown_conditions:
+        raise ValueError(f"AppliesWhen references unknown parameter(s): {', '.join(unknown_conditions)}")
+    validators = {"_applicability": _applicability_validator(applicability_rules)} if applicability_rules else {}
 
     # Pydantic emits a UserWarning at class creation when a field shadows a
     # parent attribute (e.g. `schema` shadows `BaseModel.schema()`); that's
@@ -471,7 +534,12 @@ def create_model_from_signature(
                 message=r'Field name ".*" in ".*" shadows an attribute in parent "BaseModel"',
                 category=UserWarning,
             )
-            return create_model(f"{func_name}Parameters", __config__=ConfigDict(extra="forbid"), **fields)
+            return create_model(
+                f"{func_name}Parameters",
+                __config__=ConfigDict(extra="forbid"),
+                __validators__=validators,
+                **fields,
+            )
     except (ValueError, TypeError, RuntimeError) as e:
         raise MalformedSchemaError(f"Failed to create parameter model for {func_name}: {e}") from e
 
@@ -539,6 +607,8 @@ def validate_parameters_clean(args: dict[str, Any], param_model: type[BaseModel]
                 error_messages.append(f"Unknown parameter '{detail['field']}'. Valid parameters: {valid_fields}")
             elif detail["error_type"] == "type_error":
                 error_messages.append(f"Parameter '{detail['field']}' has wrong type: {detail['message']}")
+            elif not detail["field"]:
+                error_messages.append(detail["message"])
             else:
                 error_messages.append(f"Parameter '{detail['field']}': {detail['message']}")
 
