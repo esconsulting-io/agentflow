@@ -25,7 +25,15 @@ from framework.execution.scoped_runtime import apply_runtime_effective_resources
 from framework.extensions import register_budget_primary_context_provider
 from framework.extensions.budget_context import restore_budget_contributions, snapshot_budget_contributions
 from framework.identity.principal import PrincipalRef
-from framework.plugins.contracts import AuthPrincipal, ScopeOption, ScopePath, ScopeRef, TenantMapping
+from framework.plugins.contracts import (
+    AuthPrincipal,
+    PluginProviderUnavailableError,
+    ScopeOption,
+    ScopePath,
+    ScopeRef,
+    TenantMapping,
+)
+from framework.plugins.defaults import register_default_providers
 from framework.plugins.registry import plugin_registry
 from framework.services import runtime_session_service as runtime_sessions
 from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition, policy_digest
@@ -50,6 +58,7 @@ class _FakeRuntimeAuthProvider:
         self.calls: list[dict[str, Any]] = []
         self.scopes = ("agentflow:admin", "agentflow:conversations", "agentflow:agent:chat")
         self.assert_scope = True
+        self.tenant_name: str | None = None
 
     async def authenticate(self, *, token: str | None, headers=None, metadata=None) -> AuthPrincipal | None:
         self.calls.append({"token": token, "headers": dict(headers or {}), "metadata": dict(metadata or {})})
@@ -69,6 +78,7 @@ class _FakeRuntimeAuthProvider:
             issuer="https://issuer.example",
             subject="runtime|user-1",
             principal_type="user",
+            tenant_name=self.tenant_name,
             user_id="plugin-mapped-user-99",
             email="runtime@example.com",
             display_name="Runtime User",
@@ -81,6 +91,7 @@ class _FakeRuntimeAuthProvider:
             # The provider owns its vocabulary and declares its own public surface.
             # source_token and untrusted_internal_value are deliberately undeclared.
             public_metadata_keys=("product_id", "account_id", "account_name"),
+            runtime_metadata_keys=("product_id", "account_id"),
             metadata={
                 "product_id": "demo-product",
                 "account_id": "demo-account",
@@ -92,16 +103,35 @@ class _FakeRuntimeAuthProvider:
 
 
 class _FakeTenantMappingProvider:
+    def __init__(
+        self,
+        tenant_name: str = "runtime_tenant",
+        *,
+        unavailable: bool = False,
+        generic_failure: bool = False,
+        missing: bool = False,
+    ) -> None:
+        self.tenant_name = tenant_name
+        self.unavailable = unavailable
+        self.generic_failure = generic_failure
+        self.missing = missing
+
     async def resolve_tenant_mapping(
         self,
         *,
         principal: AuthPrincipal,
         scope: ScopeRef | None = None,
     ) -> TenantMapping | None:
+        if self.unavailable:
+            raise PluginProviderUnavailableError("tenant directory unavailable")
+        if self.generic_failure:
+            raise TimeoutError("tenant directory timed out")
+        if self.missing:
+            return None
         return TenantMapping(
             provider="fake",
             scope=ScopeRef(provider="fake", scope_type="product", scope_id="demo-product"),
-            tenant_name="runtime_tenant",
+            tenant_name=self.tenant_name,
             metadata={"mapping_id": "mapping-1"},
         )
 
@@ -110,6 +140,7 @@ class _FakeScopeResolver:
     def __init__(self, *, fail: bool = False, reject_validation: bool = False) -> None:
         self.fail = fail
         self.reject_validation = reject_validation
+        self.validation_calls: list[tuple[ScopeRef, ...]] = []
 
     async def resolve_scope_path(
         self,
@@ -136,6 +167,7 @@ class _FakeScopeResolver:
         principal: AuthPrincipal,
         path: tuple[ScopeRef, ...],
     ) -> ScopePath:
+        self.validation_calls.append(path)
         if self.reject_validation:
             raise ValueError("scope ancestry changed")
         resolved = await self.resolve_scope_path(principal=principal, scope=path[-1])
@@ -307,9 +339,11 @@ def configured_runtime(monkeypatch: pytest.MonkeyPatch, registry_snapshot):
     monkeypatch.setattr(config_settings.settings, "AGENTFLOW_RUNTIME_SESSION_SCOPES", "")
     plugin_registry.register_runtime_auth_provider("fake", auth_provider, replace=True)
     plugin_registry.register_tenant_mapping_provider("fake", _FakeTenantMappingProvider(), replace=True)
-    plugin_registry.register_scope_resolver("fake", _FakeScopeResolver(), replace=True)
+    scope_resolver = _FakeScopeResolver()
+    plugin_registry.register_scope_resolver("fake", scope_resolver, replace=True)
     snapshot_service = _FakeSnapshotService()
     auth_provider.snapshot_service = snapshot_service
+    auth_provider.scope_resolver = scope_resolver
     monkeypatch.setattr(runtime_sessions, "_persist_runtime_snapshot", snapshot_service.persist)
     monkeypatch.setattr(auth0_middleware, "_load_runtime_snapshot", snapshot_service.load)
     return auth_provider
@@ -443,6 +477,7 @@ async def test_runtime_exchange_issues_scoped_session_for_existing_principal(
     assert "source_token" not in persisted_runtime["metadata"]
     assert "source_token" not in persisted_runtime["principal"]["metadata"]
     assert "untrusted_internal_value" not in persisted_runtime["metadata"]
+    assert "account_name" not in persisted_runtime["principal"]["metadata"]
     claims = jwt.decode(body["accessToken"], options={"verify_signature": False})
     assert "runtime" not in claims
     assert "budgetContext" not in body["scopedContext"]
@@ -594,6 +629,266 @@ async def test_runtime_refresh_rotates_live_session_without_reusing_external_ass
     assert current.status_code == 200
     claims = jwt.decode(refreshed.json()["accessToken"], options={"verify_signature": False})
     assert claims["generation"] == 2
+
+
+@pytest.mark.asyncio
+async def test_runtime_refresh_rebuilds_effective_resources_without_reusing_external_assertion(configured_runtime):
+    old_binding = _resource_binding(
+        binding_id="binding-old",
+        scope_type="account",
+        scope_id="demo-account",
+        resource_type="knowledge_base",
+        resource_id="kb-old",
+        binding_action="add",
+    )
+    effective_service = _FakeEffectiveConfigService(
+        resource_bindings=(old_binding,),
+        effective_resource_bindings=(
+            EffectiveResourceBinding(
+                resource_type="knowledge_base",
+                resource_id="kb-old",
+                binding_document={},
+                source_type="local",
+                provider="fake",
+                scope_type="account",
+                scope_id="demo-account",
+                binding_id="binding-old",
+            ),
+        ),
+        resource_binding_sources=(_resource_binding_source(old_binding),),
+    )
+    app = _test_app(effective_service)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200, exchanged.text
+
+        new_binding = _resource_binding(
+            binding_id="binding-new",
+            scope_type="account",
+            scope_id="demo-account",
+            resource_type="knowledge_base",
+            resource_id="kb-new",
+            binding_action="add",
+        )
+        effective_service.resource_bindings = (new_binding,)
+        effective_service.effective_resource_bindings = (
+            EffectiveResourceBinding(
+                resource_type="knowledge_base",
+                resource_id="kb-new",
+                binding_document={},
+                source_type="local",
+                provider="fake",
+                scope_type="account",
+                scope_id="demo-account",
+                binding_id="binding-new",
+            ),
+        )
+        effective_service.resource_binding_sources = (_resource_binding_source(new_binding),)
+
+        refreshed = await client.post(
+            "/api/v1/auth/runtime/refresh",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+        assert refreshed.status_code == 200, refreshed.text
+        probe = await client.post(
+            "/api/v1/probe/chat",
+            headers={"Authorization": f"Bearer {refreshed.json()['accessToken']}"},
+            json={"message": "Use current policy.", "message_id": "b1ffba1d-4bb3-4de9-9486-f9d86e6da145"},
+        )
+
+    assert probe.status_code == 200
+    assert probe.json()["knowledgeBases"] == ["kb-new"]
+    assert len(configured_runtime.calls) == 1
+    assert configured_runtime.scope_resolver.validation_calls
+
+
+@pytest.mark.asyncio
+async def test_runtime_refresh_rejects_changed_tenant_mapping(configured_runtime):
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200, exchanged.text
+        plugin_registry.register_tenant_mapping_provider(
+            "fake",
+            _FakeTenantMappingProvider("moved_runtime_tenant"),
+            replace=True,
+        )
+        refreshed = await client.post(
+            "/api/v1/auth/runtime/refresh",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+
+    assert refreshed.status_code == 401
+    assert refreshed.json() == {"detail": "Runtime session tenant authority changed."}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("replacement_provider", "expected_status", "expected_detail"),
+    [
+        (
+            _FakeTenantMappingProvider(unavailable=True),
+            503,
+            "Runtime tenant mapping is temporarily unavailable.",
+        ),
+        (
+            _FakeTenantMappingProvider(generic_failure=True),
+            503,
+            "Runtime tenant mapping is temporarily unavailable.",
+        ),
+        (
+            _FakeTenantMappingProvider(missing=True),
+            401,
+            "Runtime session tenant authority is unavailable.",
+        ),
+    ],
+)
+async def test_scoped_refresh_requires_current_tenant_mapping_authority(
+    configured_runtime,
+    replacement_provider: _FakeTenantMappingProvider,
+    expected_status: int,
+    expected_detail: str,
+):
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200, exchanged.text
+        plugin_registry.register_tenant_mapping_provider("fake", replacement_provider, replace=True)
+        refreshed = await client.post(
+            "/api/v1/auth/runtime/refresh",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+
+    assert refreshed.status_code == expected_status
+    assert refreshed.json() == {"detail": expected_detail}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("replacement_provider", "expected_status", "expected_detail"),
+    [
+        (
+            _FakeTenantMappingProvider(generic_failure=True),
+            503,
+            "Runtime tenant mapping is temporarily unavailable.",
+        ),
+        (
+            _FakeTenantMappingProvider(missing=True),
+            401,
+            "Runtime session tenant authority is unavailable.",
+        ),
+    ],
+)
+async def test_tenant_level_refresh_requires_current_mapping_authority(
+    configured_runtime,
+    replacement_provider: _FakeTenantMappingProvider,
+    expected_status: int,
+    expected_detail: str,
+):
+    configured_runtime.assert_scope = False
+    plugin_registry.register_scope_resolver("fake", _FakeScopeResolver(fail=True), replace=True)
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200, exchanged.text
+        assert exchanged.json()["scopedContext"]["scopePath"] == []
+        plugin_registry.register_tenant_mapping_provider("fake", replacement_provider, replace=True)
+        refreshed = await client.post(
+            "/api/v1/auth/runtime/refresh",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+
+    assert refreshed.status_code == expected_status
+    assert refreshed.json() == {"detail": expected_detail}
+
+
+@pytest.mark.asyncio
+async def test_tenant_level_refresh_supports_builtin_noop_tenant_mapper(configured_runtime, monkeypatch):
+    configured_runtime.assert_scope = False
+    configured_runtime.tenant_name = "runtime_tenant"
+    register_default_providers(plugin_registry)
+    plugin_registry.register_scope_resolver("fake", _FakeScopeResolver(fail=True), replace=True)
+    monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "default")
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200, exchanged.text
+        refreshed = await client.post(
+            "/api/v1/auth/runtime/refresh",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+
+    assert exchanged.json()["scopedContext"]["scopePath"] == []
+    assert refreshed.status_code == 200, refreshed.text
+    assert refreshed.json()["tenant"] == "runtime_tenant"
+    assert refreshed.json()["scopedContext"]["scopePath"] == []
+
+
+@pytest.mark.asyncio
+async def test_runtime_refresh_rejects_an_invalid_persisted_scope_leaf(configured_runtime):
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        assert exchanged.status_code == 200, exchanged.text
+        claims = jwt.decode(exchanged.json()["accessToken"], options={"verify_signature": False})
+        snapshot = configured_runtime.snapshot_service.snapshots[uuid.UUID(claims["snapshot_id"])]
+        del snapshot.context_document["runtime"]["scopePath"][-1]["scopeId"]
+        refreshed = await client.post(
+            "/api/v1/auth/runtime/refresh",
+            headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
+        )
+
+    assert refreshed.status_code == 401
+    assert refreshed.json() == {"detail": "Runtime session scope authority is invalid."}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider_name", "expected_status", "expected_detail"),
+    [
+        ("fake-failure", 503, "Runtime tenant mapping is temporarily unavailable."),
+        ("missing-provider", 503, "Runtime tenant mapping is temporarily unavailable."),
+        ("missing-mapping", 401, "Runtime session tenant authority is unavailable."),
+    ],
+)
+async def test_scoped_exchange_fails_closed_without_current_tenant_mapping_authority(
+    configured_runtime,
+    monkeypatch,
+    provider_name: str,
+    expected_status: int,
+    expected_detail: str,
+):
+    configured_runtime.tenant_name = "runtime_tenant"
+    if provider_name == "fake-failure":
+        plugin_registry.register_tenant_mapping_provider(
+            "fake",
+            _FakeTenantMappingProvider(generic_failure=True),
+            replace=True,
+        )
+    elif provider_name == "missing-mapping":
+        plugin_registry.register_tenant_mapping_provider(
+            "fake",
+            _FakeTenantMappingProvider(missing=True),
+            replace=True,
+        )
+    else:
+        monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "missing-mapper")
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/auth/runtime/exchange",
+            json={"token": "external-runtime-token"},
+        )
+
+    assert response.status_code == expected_status
+    assert response.json() == {"detail": expected_detail}
 
 
 @pytest.mark.asyncio

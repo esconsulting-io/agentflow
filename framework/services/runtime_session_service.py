@@ -114,14 +114,16 @@ def _account_id(principal: AuthPrincipal, scope_path: ScopePath | None) -> str |
 
 
 def _runtime_principal_metadata(principal: AuthPrincipal) -> dict[str, Any]:
-    """Return provider metadata that is safe to embed in a browser session.
+    """Return provider identity metadata safe for a server-owned snapshot.
 
-    The provider declares which of its own metadata keys are public. Core does
-    not interpret provider vocabulary, so a provider that declares nothing
-    exposes nothing rather than inheriting another provider's allowlist.
+    Runtime metadata can be narrower than the provider's public metadata. The
+    public allowlist remains a compatibility fallback for existing providers.
     """
     metadata = dict(principal.metadata or {})
-    return {key: metadata[key] for key in principal.public_metadata_keys if key in metadata}
+    keys = principal.runtime_metadata_keys
+    if keys is None:
+        keys = principal.public_metadata_keys
+    return {key: metadata[key] for key in keys if key in metadata}
 
 
 def _principal_payload(principal: AuthPrincipal) -> dict[str, Any]:
@@ -248,6 +250,8 @@ async def resolve_runtime_context(
     requested_scope: ScopeRef | None,
     effective_service: ScopedConfigEffectiveService,
     knowledge_base_catalog_loader: RuntimeKnowledgeBaseCatalogLoader,
+    mapping_failure_is_fatal: bool = False,
+    require_tenant_mapping: bool = False,
 ) -> tuple[
     str,
     TenantMapping | None,
@@ -271,6 +275,12 @@ async def resolve_runtime_context(
         )
         mapping = await mapping_provider.resolve_tenant_mapping(principal=principal, scope=authoritative_scope)
     except PluginProviderNotFoundError as exc:
+        if authoritative_scope is not None or mapping_failure_is_fatal:
+            logger.error(f"Runtime tenant mapping provider is unavailable: {exc}")
+            raise RuntimeSessionError(
+                status_code=503,
+                detail="Runtime tenant mapping is temporarily unavailable.",
+            ) from exc
         warnings.append("tenant_mapping_provider_not_configured")
         logger.warning(str(exc))
     except PluginProviderUnavailableError as exc:
@@ -280,8 +290,20 @@ async def resolve_runtime_context(
             detail="Runtime tenant mapping is temporarily unavailable.",
         ) from exc
     except Exception as exc:  # noqa: BLE001 - auth succeeded; tenant fallback remains useful when available
+        if authoritative_scope is not None or mapping_failure_is_fatal:
+            logger.error(f"Runtime tenant mapping failed without a safe fallback: {exc}", exc_info=True)
+            raise RuntimeSessionError(
+                status_code=503,
+                detail="Runtime tenant mapping is temporarily unavailable.",
+            ) from exc
         warnings.append("tenant_mapping_failed")
         logger.warning(f"Runtime tenant mapping failed, falling back when possible: {exc}", exc_info=True)
+
+    if (require_tenant_mapping or authoritative_scope is not None) and mapping is None:
+        raise RuntimeSessionError(
+            status_code=401,
+            detail="Runtime session tenant authority is unavailable.",
+        )
 
     tenant_name = (mapping.tenant_name if mapping is not None else principal.tenant_name) or ""
     if not tenant_name.strip():

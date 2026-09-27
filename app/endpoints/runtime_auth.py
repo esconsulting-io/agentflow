@@ -261,6 +261,7 @@ def _refresh_principal(
                 "scopes": tuple(raw_scopes),
                 "metadata": metadata,
                 "public_metadata_keys": tuple(metadata),
+                "runtime_metadata_keys": tuple(metadata),
             }
         )
         session_family = uuid.UUID(str(current_principal.token_claims["session_family"]))
@@ -331,14 +332,77 @@ async def exchange_runtime_auth(
 )
 async def refresh_runtime_auth(
     current_principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    effective_service: Annotated[ScopedConfigEffectiveService, Depends(get_scoped_config_effective_service)],
+    knowledge_base_catalog_loader: Annotated[
+        RuntimeKnowledgeBaseCatalogLoader, Depends(get_runtime_knowledge_base_catalog_loader)
+    ],
 ) -> RuntimeAuthExchangeResponse:
-    """Rotate a live user runtime session. Machines receive 403 and must externally re-exchange."""
+    """Revalidate mapped tenant and scope authority, then rotate a live user session.
 
-    principal, scoped_context, budget_context, session_family = _refresh_principal(current_principal)
+    The upstream identity assertion is intentionally not persisted, so refresh
+    does not re-authenticate the user at the identity provider. Deployments that
+    require an absolute IdP liveness boundary must force periodic re-exchange.
+    """
+
+    principal, prior_scoped_context, _prior_budget_context, session_family = _refresh_principal(current_principal)
+    raw_scope_path = prior_scoped_context.get("scopePath")
+    if not isinstance(raw_scope_path, list):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Runtime session scope authority is unavailable.",
+        )
+    requested_scope: ScopeRef | None = None
+    if raw_scope_path:
+        try:
+            raw_leaf = raw_scope_path[-1]
+            if not isinstance(raw_leaf, dict):
+                raise ValueError("scope leaf must be an object")
+            requested_scope = RuntimeScopeRefRequest.model_validate(
+                {
+                    "provider": raw_leaf.get("provider"),
+                    "scopeType": raw_leaf.get("scopeType"),
+                    "scopeId": raw_leaf.get("scopeId"),
+                }
+            ).to_scope_ref(default_provider=principal.provider)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Runtime session scope authority is invalid.",
+            ) from exc
+
+    (
+        tenant_name,
+        mapping,
+        scope_path,
+        effective_config,
+        budget_context,
+        warnings,
+    ) = await runtime_sessions.resolve_runtime_context(
+        principal=principal,
+        requested_scope=requested_scope,
+        effective_service=effective_service,
+        knowledge_base_catalog_loader=knowledge_base_catalog_loader,
+        mapping_failure_is_fatal=not raw_scope_path,
+        require_tenant_mapping=prior_scoped_context.get("tenantMapping") is not None,
+    )
+    if tenant_name != current_principal.tenant_name:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Runtime session tenant authority changed.",
+        )
+    scoped_context = runtime_sessions.build_runtime_scoped_context(
+        principal=principal,
+        tenant_name=tenant_name,
+        mapping=mapping,
+        scope_path=scope_path,
+        effective_config=effective_config,
+        budget_context=budget_context,
+        warnings=warnings,
+    )
     return _exchange_response(
         await runtime_sessions.issue_runtime_session(
             principal=principal,
-            tenant_name=current_principal.tenant_name,
+            tenant_name=tenant_name,
             scoped_context=scoped_context,
             budget_context=budget_context,
             session_family=session_family,
