@@ -10,6 +10,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from framework.database._catalog_mixin import _ContentCatalogMixin
 from framework.database.base import asyncpg_pgbouncer_connect_args, with_pgbouncer_dialect_args
 from framework.execution.runtime_sessions import (
     RuntimeSessionReplayError,
@@ -195,6 +196,120 @@ async def test_rotation_atomically_invalidates_the_previous_snapshot() -> None:
                 )
     finally:
         async with sessions() as session, session.begin():
+            await session.execute(
+                sa.text(
+                    """
+                    DELETE FROM runtime_session_generations
+                    WHERE principal_key = :principal_key AND session_family = :session_family
+                    """
+                ),
+                {"principal_key": principal_key, "session_family": family},
+            )
+        await engine.dispose()
+
+
+async def test_kb_availability_change_revokes_owner_scope_snapshot_in_same_transaction() -> None:
+    engine = create_async_engine(
+        _database_url(),
+        pool_size=2,
+        max_overflow=0,
+        connect_args=asyncpg_pgbouncer_connect_args(True),
+    )
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+
+    class _Database(_ContentCatalogMixin):
+        async_session_factory = sessions
+
+    kb_id = uuid.uuid4()
+    account_id = f"account-{uuid.uuid4().hex}"
+    family = uuid.uuid4()
+    principal_key = runtime_principal_key(
+        provider="integration",
+        issuer="https://issuer.integration.test",
+        subject=f"availability-{uuid.uuid4().hex}",
+    )
+    principal_id = f"principal-{uuid.uuid4().hex}"
+    scope_path = [
+        {
+            "provider": "integration",
+            "scopeType": "account",
+            "scopeId": account_id,
+            "displayName": "Availability account",
+        }
+    ]
+    context = {"runtime": {"provider": "integration", "scopePath": scope_path}}
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(
+                sa.text(
+                    """
+                    INSERT INTO knowledge_bases (
+                        id, name, is_public, config, available, is_active,
+                        owner_provider, owner_scope_type, owner_scope_id
+                    ) VALUES (
+                        :id, :name, false, CAST('{}' AS jsonb), true, true,
+                        'integration', 'account', :account_id
+                    )
+                    """
+                ),
+                {"id": kb_id, "name": f"availability-{kb_id}", "account_id": account_id},
+            )
+            snapshot = await issue_runtime_snapshot_in_session(
+                session,
+                principal_key=principal_key,
+                session_family=family,
+                context_document=context,
+                expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
+                tenant_name="budget_lab",
+                principal_id=principal_id,
+                principal_type="user",
+                provider="integration",
+                canonical_partition_key=f"integration:{account_id}",
+                policy_revision=uuid.uuid4(),
+                policy_digest="a" * 64,
+                scope_path=scope_path,
+                resource_keys=[f"knowledge_base:{kb_id}"],
+            )
+
+        async with sessions() as session:
+            loaded = await load_runtime_snapshot_in_session(
+                session,
+                snapshot_id=snapshot.snapshot_id,
+                principal_key=principal_key,
+                session_family=family,
+                generation=snapshot.generation,
+                context_digest=snapshot.context_digest,
+                tenant_name="budget_lab",
+                principal_id=principal_id,
+                principal_type="user",
+                expected_provider="integration",
+            )
+        assert loaded.context_document == context
+
+        updated = await _Database().set_db_knowledge_base_available(str(kb_id), False)
+        assert updated is not None and updated["available"] is False
+
+        async with sessions() as session:
+            with pytest.raises(RuntimeSessionReplayError, match="stale or unavailable"):
+                await load_runtime_snapshot_in_session(
+                    session,
+                    snapshot_id=snapshot.snapshot_id,
+                    principal_key=principal_key,
+                    session_family=family,
+                    generation=snapshot.generation,
+                    context_digest=snapshot.context_digest,
+                    tenant_name="budget_lab",
+                    principal_id=principal_id,
+                    principal_type="user",
+                    expected_provider="integration",
+                )
+            assert (
+                await session.scalar(sa.text("SELECT available FROM knowledge_bases WHERE id = :id"), {"id": kb_id})
+                is False
+            )
+    finally:
+        async with sessions() as session, session.begin():
+            await session.execute(sa.text("DELETE FROM knowledge_bases WHERE id = :id"), {"id": kb_id})
             await session.execute(
                 sa.text(
                     """

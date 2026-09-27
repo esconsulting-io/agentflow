@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
+from framework.knowledge.scope_policy import owner_scope_from_columns
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -55,7 +56,7 @@ class _ContentCatalogMixin:
                 result = await session.execute(
                     text(
                         "WITH target AS ("
-                        "  SELECT id, name, available "
+                        "  SELECT id, name, available, owner_provider, owner_scope_type, owner_scope_id "
                         "  FROM knowledge_bases "
                         "  WHERE id = CAST(:id AS uuid) AND is_active = true "
                         "  FOR UPDATE"
@@ -65,18 +66,46 @@ class _ContentCatalogMixin:
                         "  FROM target "
                         "  WHERE kb.id = target.id "
                         "    AND target.available IS DISTINCT FROM :available "
-                        "  RETURNING kb.id::text, kb.name, kb.available, true AS changed"
+                        "  RETURNING kb.id::text, kb.name, kb.available, "
+                        "    target.owner_provider, target.owner_scope_type, target.owner_scope_id, true AS changed"
                         ") "
-                        "SELECT id::text, name, available, false AS changed FROM target "
+                        "SELECT id::text, name, available, owner_provider, owner_scope_type, owner_scope_id, "
+                        "  false AS changed FROM target "
                         "WHERE NOT EXISTS (SELECT 1 FROM updated) "
                         "UNION ALL "
-                        "SELECT id, name, available, changed FROM updated"
+                        "SELECT id, name, available, owner_provider, owner_scope_type, owner_scope_id, changed "
+                        "FROM updated"
                     ),
                     {"id": knowledge_base_id, "available": available},
                 )
                 row = result.mappings().first()
+                if row and row["changed"]:
+                    from framework.execution.runtime_sessions import (
+                        revoke_runtime_snapshots_for_scope_in_session,
+                    )
+
+                    owner = owner_scope_from_columns(
+                        row["owner_provider"],
+                        row["owner_scope_type"],
+                        row["owner_scope_id"],
+                    )
+                    if owner is not None:
+                        await revoke_runtime_snapshots_for_scope_in_session(
+                            session,
+                            provider=owner.provider,
+                            scope_type=owner.scope_type,
+                            scope_id=owner.scope_id,
+                        )
+                    # Ownerless KBs cannot enter a signed runtime projection,
+                    # so they have no runtime authority to revoke.
                 await session.commit()
-                return dict(row) if row else None
+                if not row:
+                    return None
+                response = dict(row)
+                response.pop("owner_provider", None)
+                response.pop("owner_scope_type", None)
+                response.pop("owner_scope_id", None)
+                return response
         except SQLAlchemyError as e:
             logger.error(f"Failed to set knowledge base {knowledge_base_id!r} available={available}: {e}")
             if available and _database_constraint_name(e) == "knowledge_base_quarantine_enablement":
