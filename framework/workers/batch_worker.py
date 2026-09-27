@@ -409,15 +409,13 @@ class BatchJobWorker(PollingWorker):
             if operation == "evaluation_run":
                 config = metadata.get("config") if isinstance(metadata, dict) else None
                 run_id = config.get("run_id") if isinstance(config, dict) else None
-                owner_user_id = job.get("created_by_user_id")
-                if isinstance(run_id, str) and isinstance(owner_user_id, str):
+                if isinstance(run_id, str):
 
                     async def fail_evaluation_run(error: str) -> bool:
                         from framework.services.evaluation_run_service import EvaluationRunService
 
                         return await EvaluationRunService.fail_run(
                             run_id=run_id,
-                            owner_user_id=owner_user_id,
                             job_id=job_id,
                             error=redact_text(error, max_chars=500),
                             failed_claim_generation=claim_generation,

@@ -29,7 +29,7 @@ pytestmark = [
 ]
 
 
-async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(processing_tenant: str) -> None:
+async def test_question_sets_are_tenant_shared_and_run_questions_are_snapshotted(processing_tenant: str) -> None:
     database = await get_database()
     owner_user_id = canonical_test_user_id(f"eval-question-set-{uuid4().hex}")
     other_user_id = canonical_test_user_id(f"eval-question-set-other-{uuid4().hex}")
@@ -73,32 +73,19 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(pr
             owner_user_id=other_user_id,
             question_set=EvaluationQuestionSetInput(
                 name="Other user's set",
-                questions=[EvaluationQuestionInput(question="Private?", expected_answer="Yes.")],
+                questions=[EvaluationQuestionInput(question="Shared?", expected_answer="Yes.")],
             ),
         )
         question_set_ids.append(other_question_set_id)
 
         question_set = await EvaluationRunService.get_question_set(
             question_set_id=question_set_id,
-            owner_user_id=owner_user_id,
         )
         assert question_set is not None
         assert [item.question for item in question_set.questions] == [item.question for item in questions]
-        assert (
-            await EvaluationRunService.get_question_set(
-                question_set_id=other_question_set_id,
-                owner_user_id=owner_user_id,
-            )
-            is None
-        )
-
-        owner_sets, total = await EvaluationRunService.list_question_sets(
-            owner_user_id=owner_user_id,
-            limit=50,
-            offset=0,
-        )
-        assert total == 2
-        assert {item.id for item in owner_sets} == {question_set_id, second_question_set_id}
+        tenant_sets, total = await EvaluationRunService.list_question_sets(limit=50, offset=0)
+        assert total == 3
+        assert {item.id for item in tenant_sets} == {question_set_id, second_question_set_id, other_question_set_id}
 
         other_tenant = f"eval-isolation-{uuid4().hex[:12]}"
         provisioner = TenantProvisioner()
@@ -133,8 +120,7 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(pr
                 raise RuntimeError(f"Disposable evaluation tenant was not dropped: {other_tenant}")
 
         run_id = await EvaluationRunService.create_run(
-            owner_user_id=owner_user_id,
-            question_set_ids=[question_set_id, second_question_set_id, packaged.id],
+            question_set_ids=[question_set_id, second_question_set_id, other_question_set_id, packaged.id],
             agent_id="agent-a",
             candidates=[
                 EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig()),
@@ -145,12 +131,11 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(pr
             execution_principal=principal,
             idempotency_key=f"question-set-snapshot-{uuid4().hex}",
         )
-        queued_run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
+        queued_run = await EvaluationRunService.get_run(run_id=run_id)
         assert queued_run is not None
         job_id = queued_run.active_job_id
 
         replaced = await EvaluationRunService.replace_question_set(
-            owner_user_id=owner_user_id,
             question_set_id=question_set_id,
             question_set=EvaluationQuestionSetInput(
                 name="Launch review v2",
@@ -166,27 +151,29 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(pr
 
         updated_set = await EvaluationRunService.get_question_set(
             question_set_id=question_set_id,
-            owner_user_id=owner_user_id,
         )
         assert updated_set is not None
         assert updated_set.name == "Launch review v2"
         assert [item.expected_answer for item in updated_set.questions] == ["Review the candidate conversations first."]
 
-        run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
+        run = await EvaluationRunService.get_run(run_id=run_id)
         assert run is not None
-        assert run.question_set_ids == [question_set_id, second_question_set_id, packaged.id]
+        assert run.question_set_ids == [question_set_id, second_question_set_id, other_question_set_id, packaged.id]
         assert [item.question for item in run.questions] == [
             *(item.question for item in questions),
             "Safe?",
+            "Shared?",
             *(question for question, _ in packaged.questions),
         ]
         assert [item.eval_environment for item in run.questions] == [
             *(["demo"] * len(questions)),
             "core",
+            None,
             *([packaged.eval_environment] * len(packaged.questions)),
         ]
         assert [item.expected_answer for item in run.questions] == [
             *(item.expected_answer for item in questions),
+            "Yes.",
             "Yes.",
             *(answer for _, answer in packaged.questions),
         ]
@@ -196,31 +183,26 @@ async def test_question_set_is_owner_scoped_and_run_questions_are_snapshotted(pr
 
         assert (
             await EvaluationRunService.delete_question_set(
-                question_set_id=other_question_set_id,
-                owner_user_id=owner_user_id,
-            )
-            is False
-        )
-        assert (
-            await EvaluationRunService.delete_question_set(
                 question_set_id=question_set_id,
-                owner_user_id=owner_user_id,
             )
             is True
         )
         assert (
             await EvaluationRunService.get_question_set(
                 question_set_id=question_set_id,
-                owner_user_id=owner_user_id,
             )
             is None
         )
-        remaining_run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
+        remaining_run = await EvaluationRunService.get_run(run_id=run_id)
         assert remaining_run is not None
-        assert remaining_run.question_set_ids == [question_set_id, second_question_set_id, packaged.id]
+        assert remaining_run.question_set_ids == [
+            question_set_id,
+            second_question_set_id,
+            other_question_set_id,
+            packaged.id,
+        ]
         with pytest.raises(EvaluationQuestionSetNotFoundError):
             await EvaluationRunService.create_run(
-                owner_user_id=owner_user_id,
                 question_set_ids=[question_set_id],
                 agent_id="agent-a",
                 candidates=[EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],

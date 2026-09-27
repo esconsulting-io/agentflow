@@ -543,8 +543,8 @@ async def test_cancel_evaluation_run_uses_atomic_run_cancellation(
         "metadata": {"operation": "evaluation_run", "config": {"run_id": "eval-run"}},
     }
 
-    async def _cancel_run(*, run_id: str, owner_user_id: str, job_id: str) -> bool:
-        cancellation_harness["evaluation_cancel_calls"].append((run_id, owner_user_id, job_id))
+    async def _cancel_run(*, run_id: str, job_id: str) -> bool:
+        cancellation_harness["evaluation_cancel_calls"].append((run_id, job_id))
         return True
 
     monkeypatch.setattr(evaluation_run_service.EvaluationRunService, "cancel_run", staticmethod(_cancel_run))
@@ -553,9 +553,7 @@ async def test_cancel_evaluation_run_uses_atomic_run_cancellation(
 
     assert response.status_code == 200
     assert response.json()["status"] == "cancelled"
-    assert cancellation_harness["evaluation_cancel_calls"] == [
-        ("eval-run", canonical_test_user_id("auth0|cancel-test-user"), "eval-job")
-    ]
+    assert cancellation_harness["evaluation_cancel_calls"] == [("eval-run", "eval-job")]
     assert cancellation_harness["mark_cancelled_calls"] == []
 
 

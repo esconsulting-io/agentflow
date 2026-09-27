@@ -619,11 +619,7 @@ async def cancel_background_task(
         from framework.services.evaluation_run_service import EvaluationRunService
 
         try:
-            cancelled = await EvaluationRunService.cancel_run(
-                run_id=run_id,
-                owner_user_id=current_user.user_id,
-                job_id=task_id,
-            )
+            cancelled = await EvaluationRunService.cancel_run(run_id=run_id, job_id=task_id)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         if not cancelled:

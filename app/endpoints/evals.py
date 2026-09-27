@@ -22,12 +22,10 @@ from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.conversations import ConversationListResponse, ConversationSummary, _conversation_summary_payload
 from app.endpoints.execution import _chat_with_agent_impl
 from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.principal_guards import require_user_principal
+from app.endpoints.principal_guards import is_tenant_admin_principal, require_user_principal
 from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.shared import (
     BaseAgentRequest,
-    ConversationAccessPolicy,
-    ConversationAccessShare,
     _existing_chat_response_payload,
     get_agent_registry,
 )
@@ -50,7 +48,7 @@ from framework.batch.job_store import (
 from framework.budget.context import BudgetContext
 from framework.context.tool_context import EVALUATION_SERVICE_IDENTITY, clear_context
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
-from framework.database.migration_models import EvaluationQuestionSet
+from framework.database.migration_models import EvaluationQuestionSet, EvaluationRun
 from framework.evals.builtin_environments import register_builtin_eval_environments
 from framework.evals.dispatcher import eval_environment_mocked_tools
 from framework.evals.judge_input import build_judge_message, curated_judge_trace
@@ -313,6 +311,7 @@ class EvaluationQuestionResponse(BaseModel):
 
 class EvaluationRunResponse(BaseModel):
     id: str
+    owner_user_id: str = Field(description="Canonical principal ID of the tenant member who launched the run.")
     status: EvaluationRunStatus
     created_at: datetime
     updated_at: datetime
@@ -334,6 +333,7 @@ class EvaluationReportMetricResponse(BaseModel):
 
 class EvaluationRunListItemResponse(BaseModel):
     id: str
+    owner_user_id: str = Field(description="Canonical principal ID of the tenant member who launched the run.")
     status: EvaluationRunStatus
     created_at: datetime
     updated_at: datetime
@@ -398,6 +398,7 @@ class EvaluationRunReportResponse(BaseModel):
 def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
     return EvaluationRunResponse(
         id=run.id,
+        owner_user_id=run.owner_user_id,
         status=run.status,
         created_at=run.created_at,
         updated_at=run.updated_at,
@@ -455,6 +456,7 @@ def _evaluation_run_list_item_response(
 ) -> EvaluationRunListItemResponse:
     return EvaluationRunListItemResponse(
         id=run.id,
+        owner_user_id=run.owner_user_id,
         status=run.status,
         created_at=run.created_at,
         updated_at=run.updated_at,
@@ -523,6 +525,9 @@ class EvaluationQuestionSetResponse(BaseModel):
     id: str
     name: str
     source: Literal["packaged", "user"]
+    owner_user_id: str | None = Field(
+        description="Canonical principal ID of the tenant member who created the set; null for packaged sets."
+    )
     eval_environment: str | None
     created_at: datetime | None
     updated_at: datetime | None
@@ -576,6 +581,7 @@ def _evaluation_question_set_response(
             id=question_set.id,
             name=question_set.name,
             source="packaged",
+            owner_user_id=None,
             eval_environment=question_set.eval_environment,
             created_at=None,
             updated_at=None,
@@ -588,6 +594,7 @@ def _evaluation_question_set_response(
         id=question_set.id,
         name=question_set.name,
         source="user",
+        owner_user_id=question_set.owner_user_id,
         eval_environment=question_set.eval_environment,
         created_at=question_set.created_at,
         updated_at=question_set.updated_at,
@@ -596,6 +603,32 @@ def _evaluation_question_set_response(
             for item in question_set.questions
         ],
     )
+
+
+async def require_tenant_evaluation_run(run_id: str, current_user: AuthenticatedPrincipal) -> EvaluationRun:
+    """Return a run the caller may read and act on: view, report, rerun or cancel.
+
+    Evaluations are shared by tenant: any user of the tenant sees and acts on every run, whoever launched it. The
+    caller's tenant database is the only place the run is looked up, so another tenant's run is not found (404).
+    """
+    require_user_principal(current_user, detail="Evaluation runs require a user principal.")
+    run = await EvaluationRunService.get_run(run_id=run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"Evaluation run '{run_id}' was not found")
+    return run
+
+
+async def _require_question_set_editor(question_set_id: str, current_user: AuthenticatedPrincipal) -> None:
+    """Allow a question set's creator or a tenant admin to edit or delete it; every user may read it."""
+    require_user_principal(current_user, detail="Evaluation question sets require a user principal.")
+    question_set = await EvaluationRunService.get_question_set(question_set_id=question_set_id)
+    if question_set is None:
+        raise HTTPException(status_code=404, detail=f"Evaluation question set '{question_set_id}' was not found")
+    if question_set.owner_user_id == current_user.user_id:
+        return
+    detail = "Only a question set's creator or a tenant admin may change it."
+    if not await is_tenant_admin_principal(current_user, detail=detail):
+        raise HTTPException(status_code=403, detail=detail)
 
 
 async def _validate_run_agent(agent_id: str) -> None:
@@ -700,7 +733,6 @@ async def _cancel_timed_out_evaluation_chat(
 async def _execute_evaluation_run(
     *,
     run_id: str,
-    owner_user_id: str,
     current_user: AuthenticatedPrincipal,
     pending_items: list[PendingJobItem],
     ownership: BatchJobOwnership,
@@ -723,7 +755,6 @@ async def _execute_evaluation_run(
 
     candidate_contexts, judge_contexts = await EvaluationRunService.get_work_item_contexts(
         run_id=run_id,
-        owner_user_id=owner_user_id,
         candidate_attempt_ids=candidate_attempt_ids,
         judge_attempt_ids=judge_attempt_ids,
     )
@@ -748,14 +779,12 @@ async def _execute_evaluation_run(
     async def record_judge_failure(judge: Any, exc: Exception) -> None:
         if not await EvaluationRunService.start_judge_attempt(
             run_id=run_id,
-            owner_user_id=owner_user_id,
             ownership=ownership,
             judge_attempt_id=judge.id,
         ):
             return
         await EvaluationRunService.record_judge_attempt(
             run_id=run_id,
-            owner_user_id=owner_user_id,
             ownership=ownership,
             outcome=EvaluationJudgeAttemptUpdate(
                 judge_attempt_id=judge.id,
@@ -768,7 +797,6 @@ async def _execute_evaluation_run(
     async def execute_judge(question: Any, attempt: Any, judge: Any, candidate_answer: str) -> None:
         if not await EvaluationRunService.start_judge_attempt(
             run_id=run_id,
-            owner_user_id=owner_user_id,
             ownership=ownership,
             judge_attempt_id=judge.id,
         ):
@@ -827,7 +855,6 @@ async def _execute_evaluation_run(
                     judge_conversation_id = submitted_conversation_id
                     await EvaluationRunService.record_attempt_conversation_id(
                         run_id=run_id,
-                        owner_user_id=owner_user_id,
                         ownership=ownership,
                         attempt_id=judge.id,
                         attempt_type="judge",
@@ -864,7 +891,6 @@ async def _execute_evaluation_run(
             )
         await EvaluationRunService.record_judge_attempt(
             run_id=run_id,
-            owner_user_id=owner_user_id,
             ownership=ownership,
             outcome=outcome,
         )
@@ -876,18 +902,12 @@ async def _execute_evaluation_run(
     ) -> None:
         if await EvaluationRunService.start_candidate_attempt(
             run_id=run_id,
-            owner_user_id=owner_user_id,
             ownership=ownership,
             attempt_id=attempt.id,
         ):
             conversation_id: str | None = None
             dispatch_attempted = False
             try:
-                candidate_access = None
-                if question.eval_environment is not None:
-                    candidate_access = ConversationAccessPolicy(
-                        shares=[ConversationAccessShare(user_id=owner_user_id, access_level="viewer")]
-                    )
                 async with asyncio.timeout(EVALUATION_CHAT_TIMEOUT_SECONDS):
                     candidate_request = BaseAgentRequest(
                         message=question.question,
@@ -896,7 +916,6 @@ async def _execute_evaluation_run(
                         automated=True,
                         model=attempt.model_id,
                         reasoning=ReasoningConfig.model_validate(attempt.reasoning),
-                        conversation_access=candidate_access,
                         title=f"Candidate · {attempt.model_id}",
                     )
                     dispatch_attempted = True
@@ -915,7 +934,6 @@ async def _execute_evaluation_run(
                         conversation_id = submitted_conversation_id
                         await EvaluationRunService.record_attempt_conversation_id(
                             run_id=run_id,
-                            owner_user_id=owner_user_id,
                             ownership=ownership,
                             attempt_id=attempt.id,
                             attempt_type="candidate",
@@ -937,7 +955,6 @@ async def _execute_evaluation_run(
                     await _cancel_timed_out_evaluation_chat(conversation_id, current_user)
                 await EvaluationRunService.record_candidate_attempt(
                     run_id=run_id,
-                    owner_user_id=owner_user_id,
                     ownership=ownership,
                     outcome=EvaluationCandidateAttemptUpdate(
                         attempt_id=attempt.id,
@@ -955,7 +972,6 @@ async def _execute_evaluation_run(
             attempt.conversation_id = conversation_id
             await EvaluationRunService.record_candidate_attempt(
                 run_id=run_id,
-                owner_user_id=owner_user_id,
                 ownership=ownership,
                 outcome=EvaluationCandidateAttemptUpdate(
                     attempt_id=attempt.id,
@@ -1072,7 +1088,6 @@ async def process_evaluation_run_job(
                 found_work = True
                 await _execute_evaluation_run(
                     run_id=run_id,
-                    owner_user_id=user_id,
                     current_user=principal,
                     pending_items=pending_items,
                     ownership=ownership,
@@ -1092,11 +1107,10 @@ async def process_evaluation_run_job(
             and job is not None
             and job.get("status") == "cancelled"
         ):
-            await EvaluationRunService.cancel_run(run_id=run_id, owner_user_id=user_id, job_id=job_id)
+            await EvaluationRunService.cancel_run(run_id=run_id, job_id=job_id)
         elif isinstance(run_id, str) and isinstance(user_id, str) and job is not None and job.get("status") == "failed":
             await EvaluationRunService.fail_run(
                 run_id=run_id,
-                owner_user_id=user_id,
                 job_id=job_id,
                 error="Evaluation worker stopped before the run completed.",
                 failed_claim_generation=ownership.generation,
@@ -1109,7 +1123,6 @@ async def process_evaluation_run_job(
         if isinstance(run_id, str) and isinstance(user_id, str):
             await EvaluationRunService.fail_run(
                 run_id=run_id,
-                owner_user_id=user_id,
                 job_id=job_id,
                 error=error,
                 ownership=ownership,
@@ -1138,10 +1151,7 @@ async def create_evaluation_question_set(
             eval_environment=request.eval_environment,
         ),
     )
-    question_set = await EvaluationRunService.get_question_set(
-        question_set_id=question_set_id,
-        owner_user_id=current_user.user_id,
-    )
+    question_set = await EvaluationRunService.get_question_set(question_set_id=question_set_id)
     if question_set is None:
         raise RuntimeError(f"Evaluation question set '{question_set_id}' disappeared after creation")
     return _evaluation_question_set_response(question_set)
@@ -1161,7 +1171,6 @@ async def list_evaluation_question_sets(
         limit=min(limit, packaged_count - packaged_offset),
     )
     user_question_sets, user_total = await EvaluationRunService.list_question_sets(
-        owner_user_id=current_user.user_id,
         limit=max(1, limit - len(packaged_question_sets)),
         offset=max(0, offset - packaged_count),
     )
@@ -1197,10 +1206,7 @@ async def get_evaluation_question_set(
     packaged_question_set = find_packaged_question_set(question_set_id)
     if packaged_question_set is not None:
         return _evaluation_question_set_response(packaged_question_set)
-    question_set = await EvaluationRunService.get_question_set(
-        question_set_id=question_set_id,
-        owner_user_id=current_user.user_id,
-    )
+    question_set = await EvaluationRunService.get_question_set(question_set_id=question_set_id)
     if question_set is None:
         raise HTTPException(status_code=404, detail=f"Evaluation question set '{question_set_id}' was not found")
     return _evaluation_question_set_response(question_set)
@@ -1212,9 +1218,8 @@ async def replace_evaluation_question_set(
     question_set_id: str = Path(..., min_length=1),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationQuestionSetResponse:
-    require_user_principal(current_user, detail="Evaluation question sets require a user principal.")
+    await _require_question_set_editor(question_set_id, current_user)
     replaced = await EvaluationRunService.replace_question_set(
-        owner_user_id=current_user.user_id,
         question_set_id=question_set_id,
         question_set=EvaluationQuestionSetInput(
             name=request.name,
@@ -1227,10 +1232,7 @@ async def replace_evaluation_question_set(
     )
     if not replaced:
         raise HTTPException(status_code=404, detail=f"Evaluation question set '{question_set_id}' was not found")
-    question_set = await EvaluationRunService.get_question_set(
-        question_set_id=question_set_id,
-        owner_user_id=current_user.user_id,
-    )
+    question_set = await EvaluationRunService.get_question_set(question_set_id=question_set_id)
     if question_set is None:
         raise RuntimeError(f"Evaluation question set '{question_set_id}' disappeared after update")
     return _evaluation_question_set_response(question_set)
@@ -1241,11 +1243,8 @@ async def delete_evaluation_question_set(
     question_set_id: str = Path(..., min_length=1),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> Response:
-    require_user_principal(current_user, detail="Evaluation question sets require a user principal.")
-    deleted = await EvaluationRunService.delete_question_set(
-        question_set_id=question_set_id,
-        owner_user_id=current_user.user_id,
-    )
+    await _require_question_set_editor(question_set_id, current_user)
+    deleted = await EvaluationRunService.delete_question_set(question_set_id=question_set_id)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Evaluation question set '{question_set_id}' was not found")
     return Response(status_code=204)
@@ -1268,7 +1267,6 @@ async def create_evaluation_run(
     judge_agent_id, judge_model_id = await _evaluation_judge_config()
     try:
         run_id = await EvaluationRunService.create_run(
-            owner_user_id=current_user.user_id,
             question_set_ids=request.question_set_ids,
             agent_id=request.agent_id,
             candidates=[
@@ -1285,7 +1283,7 @@ async def create_evaluation_run(
             status_code=404,
             detail=f"Evaluation question set '{exc.args[0]}' was not found",
         ) from exc
-    run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=current_user.user_id)
+    run = await EvaluationRunService.get_run(run_id=run_id)
     if run is None:
         raise RuntimeError(f"Evaluation run '{run_id}' disappeared after queueing")
     return _evaluation_run_response(run)
@@ -1298,11 +1296,7 @@ async def list_evaluation_runs(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationRunListResponse:
     require_user_principal(current_user, detail="Evaluation runs require a user principal.")
-    runs, total = await EvaluationRunService.list_runs(
-        owner_user_id=current_user.user_id,
-        limit=limit,
-        offset=offset,
-    )
+    runs, total = await EvaluationRunService.list_runs(limit=limit, offset=offset)
     return EvaluationRunListResponse(
         runs=[_evaluation_run_list_item_response(run) for run in runs],
         total=total,
@@ -1317,11 +1311,7 @@ async def get_evaluation_run(
     run_id: str = Path(..., min_length=1),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationRunResponse:
-    require_user_principal(current_user, detail="Evaluation runs require a user principal.")
-    run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=current_user.user_id)
-    if run is None:
-        raise HTTPException(status_code=404, detail=f"Evaluation run '{run_id}' was not found")
-    return _evaluation_run_response(run)
+    return _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
 
 
 @router.post(
@@ -1334,7 +1324,7 @@ async def rerun_evaluation_candidate_attempt(
     attempt_id: str = Path(..., min_length=1),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationRunResponse:
-    require_user_principal(current_user, detail="Evaluation reruns require a user principal.")
+    await require_tenant_evaluation_run(run_id, current_user)
     _require_evaluation_budget_enforcement()
     if idempotency_key != idempotency_key.strip():
         raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
@@ -1342,17 +1332,13 @@ async def rerun_evaluation_candidate_attempt(
     try:
         await EvaluationRunService.rerun_candidate_attempt(
             run_id=run_id,
-            owner_user_id=current_user.user_id,
             source_attempt_id=attempt_id,
             execution_principal=current_user,
             idempotency_key=idempotency_key,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=current_user.user_id)
-    if run is None:
-        raise HTTPException(status_code=404, detail=f"Evaluation run '{run_id}' was not found")
-    return _evaluation_run_response(run)
+    return _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
 
 
 @router.post("/runs/{run_id}/questions/{question_id}/rerun", response_model=EvaluationRunResponse, status_code=202)
@@ -1363,7 +1349,7 @@ async def rerun_evaluation_question(
     question_id: str = Path(..., min_length=1),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationRunResponse:
-    require_user_principal(current_user, detail="Evaluation reruns require a user principal.")
+    await require_tenant_evaluation_run(run_id, current_user)
     _require_evaluation_budget_enforcement()
     if idempotency_key != idempotency_key.strip():
         raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
@@ -1371,17 +1357,13 @@ async def rerun_evaluation_question(
     try:
         await EvaluationRunService.rerun_question(
             run_id=run_id,
-            owner_user_id=current_user.user_id,
             question_id=question_id,
             execution_principal=current_user,
             idempotency_key=idempotency_key,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=current_user.user_id)
-    if run is None:
-        raise HTTPException(status_code=404, detail=f"Evaluation run '{run_id}' was not found")
-    return _evaluation_run_response(run)
+    return _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
 
 
 @router.post(
@@ -1394,7 +1376,7 @@ async def rerun_evaluation_judge_attempt(
     judge_attempt_id: str = Path(..., min_length=1),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationRunResponse:
-    require_user_principal(current_user, detail="Evaluation reruns require a user principal.")
+    await require_tenant_evaluation_run(run_id, current_user)
     _require_evaluation_budget_enforcement()
     if idempotency_key != idempotency_key.strip():
         raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
@@ -1402,17 +1384,13 @@ async def rerun_evaluation_judge_attempt(
     try:
         await EvaluationRunService.rerun_judge_attempt(
             run_id=run_id,
-            owner_user_id=current_user.user_id,
             source_judge_attempt_id=judge_attempt_id,
             execution_principal=current_user,
             idempotency_key=idempotency_key,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=current_user.user_id)
-    if run is None:
-        raise HTTPException(status_code=404, detail=f"Evaluation run '{run_id}' was not found")
-    return _evaluation_run_response(run)
+    return _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
 
 
 @router.get("/runs/{run_id}/report", response_model=EvaluationRunReportResponse)
@@ -1420,11 +1398,8 @@ async def get_evaluation_run_report(
     run_id: str = Path(..., min_length=1),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationRunReportResponse:
-    require_user_principal(current_user, detail="Evaluation reports require a user principal.")
-    report = await EvaluationRunService.get_report(run_id=run_id, owner_user_id=current_user.user_id)
-    if report is None:
-        raise HTTPException(status_code=404, detail=f"Evaluation run '{run_id}' was not found")
-    return _evaluation_run_report_response(report)
+    run = await require_tenant_evaluation_run(run_id, current_user)
+    return _evaluation_run_report_response((await EvaluationRunService.get_reports([run]))[run.id])
 
 
 @router.post("/{id}/chat")
@@ -1460,7 +1435,7 @@ async def list_evaluation_conversations(
     offset: int = Query(0, ge=0),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> ConversationListResponse:
-    """List the caller's persisted evaluation conversations."""
+    """List the tenant's evaluation conversations; every tenant user reads all of them."""
     require_user_principal(
         current_user,
         detail="Evaluation conversations require a user principal.",
