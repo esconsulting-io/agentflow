@@ -58,6 +58,7 @@ static_block(
         "model": DEFAULT_GOAL_JUDGE_LLM_MODEL,
         "temperature": 0,
         "max_tokens": DEFAULT_GOAL_JUDGE_MAX_TOKENS,
+        "reasoning": {"mode": "effort", "effort": "low"},
     },
     verbosity="low",
 )
