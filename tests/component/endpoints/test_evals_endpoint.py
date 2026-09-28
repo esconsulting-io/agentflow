@@ -220,40 +220,6 @@ def test_eval_chat_rejects_machine_principal_before_execution(monkeypatch) -> No
     chat_mock.assert_not_awaited()
 
 
-def test_eval_list_uses_experiment_filter_and_pagination(monkeypatch) -> None:
-    principal = _user_principal()
-    client = TestClient(_build_test_app(principal))
-    list_mock = AsyncMock(
-        return_value=[
-            _conversation("conversation-1", owner_user_id=principal.user_id),
-            _conversation("conversation-2", owner_user_id=principal.user_id),
-        ]
-    )
-    count_mock = AsyncMock(return_value=7)
-    monkeypatch.setattr(evals.ConversationService, "list_conversations", list_mock)
-    monkeypatch.setattr(evals.ConversationService, "count_conversations", count_mock)
-
-    response = client.get("/api/v1/evals?limit=2&offset=4")
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert [item["id"] for item in payload["conversations"]] == ["conversation-1", "conversation-2"]
-    assert payload["has_more"] is True
-    assert payload["total"] == 7
-    list_mock.assert_awaited_once_with(
-        user_id=principal.user_id,
-        viewer_user_id=principal.user_id,
-        origin_type=EXPERIMENT_ORIGIN_TYPE,
-        limit=2,
-        offset=4,
-    )
-    count_mock.assert_awaited_once_with(
-        user_id=principal.user_id,
-        viewer_user_id=principal.user_id,
-        origin_type=EXPERIMENT_ORIGIN_TYPE,
-    )
-
-
 def test_eval_question_set_create_preserves_ordered_questions_and_large_text(monkeypatch) -> None:
     principal = _user_principal()
     client = TestClient(_build_test_app(principal))

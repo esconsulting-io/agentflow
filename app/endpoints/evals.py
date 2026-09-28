@@ -60,7 +60,7 @@ from framework.budget.funder_admission import AdmissionLimit, read_admission_hea
 from framework.budget.funder_authority import AuthorityUnavailable
 from framework.budget.funder_runtime import runtime_authority
 from framework.budget.run_budget import RunBudget
-from framework.context.tool_context import clear_context
+from framework.context.tool_context import EVALUATION_SERVICE_IDENTITY, clear_context
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.database.connection import get_async_session
 from framework.database.migration_models import EvaluationQuestionSet
@@ -1721,6 +1721,7 @@ async def list_evaluation_conversations(
         ConversationService.list_conversations(
             user_id=current_user.user_id,
             viewer_user_id=current_user.user_id,
+            owner_user_id=EVALUATION_SERVICE_IDENTITY.user_id,
             origin_type=EXPERIMENT_ORIGIN_TYPE,
             limit=limit,
             offset=offset,
@@ -1728,6 +1729,7 @@ async def list_evaluation_conversations(
         ConversationService.count_conversations(
             user_id=current_user.user_id,
             viewer_user_id=current_user.user_id,
+            owner_user_id=EVALUATION_SERVICE_IDENTITY.user_id,
             origin_type=EXPERIMENT_ORIGIN_TYPE,
         ),
     )

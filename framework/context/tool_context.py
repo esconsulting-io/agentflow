@@ -672,6 +672,17 @@ def build_service_principal(*, tenant_id: str) -> AuthenticatedPrincipal:
     )
 
 
+# Owns every evaluation candidate and judge conversation. It never executes or funds a turn: the run owner still
+# funds dispatch and the eval-environment persona still acts for tools; humans read these conversations only
+# through the viewer share each evaluation dispatch grants.
+EVALUATION_SERVICE_IDENTITY = PrincipalRef(
+    provider="agentflow",
+    issuer="agentflow://evaluations",
+    subject="evaluation-runner",
+    kind="service",
+)
+
+
 @contextmanager
 def service_principal_context(tenant_id: str) -> Iterator[None]:
     """Scope a block to a tenant service principal, restoring prior context on exit.

@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 import json
 import os
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -17,28 +18,35 @@ from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
 import litellm
 import pytest
-from sqlalchemy import delete, event, text
+from sqlalchemy import delete, event, select, text
 
-from app.endpoints import evals as evals_endpoint
+from app.endpoints import conversations as conversations_endpoint, evals as evals_endpoint
 from app.endpoints.execution import _error_info
+from app.middleware.auth0_middleware import get_current_principal
 from config import settings as config_settings
+from framework.agents import shared_registry
+from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.batch import job_store
 from framework.batch.job_store import (
     BatchJobClaimLost,
+    get_status,
     mark_completed,
     mark_processing,
+    parse_metadata_dict,
     recover_stale_async_jobs,
     save_results,
 )
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt, record_provider_dispatch_unknown
+from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget import funder_runtime
 from framework.budget.funder_delivery import deliver_funder_events
 from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
 from framework.budget.run_budget import RunCounter, RunRedisCounter
 from framework.budget.user_redis import UserCounter, UserRedisCounter
-from framework.context.tool_context import current_auth_principal
+from framework.context.tool_context import EVALUATION_SERVICE_IDENTITY, current_auth_principal
+from framework.database.base import CONVERSATION_ORIGIN_TYPES
 from framework.database.connection import (
     close_database,
     get_current_tenant,
@@ -47,13 +55,21 @@ from framework.database.connection import (
     set_current_tenant,
     tenant_context,
 )
-from framework.database.migration_models import Conversation, ConversationPart, ConversationRun, ExecutionMetric
+from framework.database.migration_models import (
+    Conversation,
+    ConversationGrant,
+    ConversationPart,
+    ConversationRun,
+    ExecutionMetric,
+)
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.evals.actor import eval_actor_identity
+from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.evals.question_sets import packaged_question_set_page
 from framework.llm import litellm_service as llm
 from framework.llm.model_registry import ReasoningConfig
 from framework.observability.usage_context import LLMUsageContext
-from framework.services import evaluation_run_service, outbox_service
+from framework.services import ServiceRegistry, evaluation_run_service, outbox_service
 from framework.services.evaluation_run_service import (
     EvaluationCandidateAttemptUpdate,
     EvaluationCandidateConfig,
@@ -64,10 +80,13 @@ from framework.services.evaluation_run_service import (
 )
 from framework.services.outbox_service import drain_outbox
 from framework.services.tenant_llm_service import get_tenant_llm_service
+from framework.workers.batch_worker import _request_payload_from_job
+from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.component.llm.test_litellm_service_core import _local_charge_plan
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_durable_attempt_evidence import record
 from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
+from tests.utils.mock_services import MockLLMService
 
 pytestmark = [
     pytest.mark.integration,
@@ -2629,3 +2648,266 @@ async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_ref
                 )
         await close_database()
         set_current_tenant(None)
+
+
+_LINK_QUESTION = "Share this conversation link."
+_SEARCH_QUESTION = "Search this conversation for the word ready."
+
+
+class _OwnershipScriptedLLM(MockLLMService):
+    """Each candidate calls one live tool that reads its own conversation as the acting principal."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tool_call_ids: list[str] = []
+
+    def _get_intelligent_response(self, messages, tools):
+        user_text = "\n".join(str(message.get("content")) for message in messages if message.get("role") == "user")
+        if JUDGE_INSTRUCTIONS.splitlines()[0] in user_text:
+            return json.dumps({"verdict": "pass", "reason": "The answer matches."}), None
+        if any(message.get("role") == "tool" for message in messages):
+            return "ready", None
+        tool, arguments = (
+            ("get_current_conversation_link", {"label": "Evaluation"})
+            if _LINK_QUESTION in user_text
+            else ("search_current_conversation", {"query": "ready"})
+        )
+        # Conversation part ids derive from provider tool-call ids, so every call needs its own.
+        self.tool_call_ids.append(f"call_{uuid4().hex}")
+        return None, [
+            SimpleNamespace(
+                id=self.tool_call_ids[-1], function=SimpleNamespace(name=tool, arguments=json.dumps(arguments))
+            )
+        ]
+
+
+async def test_evaluation_conversations_are_owned_by_the_evaluation_service(
+    requires_database: str,  # noqa: ARG001 - prerequisite gate
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a candidate or judge conversation (first run or rerun) is owned by the run owner or the eval
+    persona, when the run owner cannot read it through the evals route, when another tenant user can, when it
+    shows up in the run owner's conversation list/search/counts under any origin filter, when an environment
+    question's turn stops running as the environment persona, or when a candidate's own tools lose access to it."""
+    register_runtime_catalog_modules()
+    db = await get_database()
+    await bootstrap_tenant(db)
+    agent = await db.get_agent_by_name("MainAgent")
+    assert agent is not None
+    monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    monkeypatch.setenv("AGENTFLOW_WEB_BASE_URL", "https://app.agentflow.test")
+    llm = _OwnershipScriptedLLM()
+    ServiceRegistry.register("llm_service", llm)
+    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
+
+    tenant = os.environ["TENANT"]
+    run_owner = authenticated_principal_fixture(
+        user_id=canonical_test_user_id(f"eval-owner-{uuid4().hex}"), tenant_name=tenant
+    )
+    other_user = authenticated_principal_fixture(
+        user_id=canonical_test_user_id(f"eval-other-{uuid4().hex}"), tenant_name=tenant
+    )
+    caller = {"principal": run_owner}
+    app = FastAPI()
+    app.include_router(evals_endpoint.router, prefix="/api/v1")
+    app.include_router(conversations_endpoint.router, prefix="/api/v1")
+    app.dependency_overrides[get_current_principal] = lambda: caller["principal"]
+    evaluation_owner = EVALUATION_SERVICE_IDENTITY.user_id
+    persona = eval_actor_identity().user_id
+
+    async def process_active_job(client: AsyncClient, run_id: str) -> dict:
+        run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=run_owner.user_id)
+        assert run is not None
+        job = await get_status(run.active_job_id)
+        assert job is not None
+        metadata = parse_metadata_dict(job["metadata"])
+        assert metadata is not None
+        await evals_endpoint.process_evaluation_run_job(
+            job_id=job["id"],
+            request_payload=_request_payload_from_job(job, metadata),
+            budget_context=metadata["budget_context"],
+            tenant_id=tenant,
+            user_id=job["created_by_user_id"],
+        )
+        response = await client.get(f"/api/v1/evals/runs/{run_id}")
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            control = await client.post("/api/v1/conversations", json={"title": "ready control"})
+            assert control.status_code == 200, control.text
+            control_id = control.json()["conversation"]["id"]
+            question_set_ids = []
+            for eval_environment, question, expected in (
+                ("core", _LINK_QUESTION, "A conversation link."),
+                (None, _SEARCH_QUESTION, "ready"),
+            ):
+                response = await client.post(
+                    "/api/v1/evals/question-sets",
+                    json={
+                        "name": f"Ownership {uuid4().hex}",
+                        "eval_environment": eval_environment,
+                        "questions": [{"question": question, "expected_answer": expected}],
+                    },
+                )
+                assert response.status_code == 201, response.text
+                question_set_ids.append(response.json()["id"])
+            response = await client.post(
+                "/api/v1/evals/runs",
+                headers={"Idempotency-Key": f"ownership-{uuid4().hex}"},
+                json={
+                    "question_set_ids": question_set_ids,
+                    "agent_id": agent.id,
+                    "candidates": [{"model_id": "openai/gpt-5.4-mini", "reasoning": {"mode": "omitted"}}],
+                },
+            )
+            assert response.status_code == 202, response.text
+            run_id = response.json()["id"]
+            run = await process_active_job(client, run_id)
+            (environment_attempt,) = run["questions"][0]["candidate_attempts"]
+            response = await client.post(
+                f"/api/v1/evals/runs/{run_id}/candidate-attempts/{environment_attempt['id']}/rerun",
+                headers={"Idempotency-Key": f"ownership-rerun-{uuid4().hex}"},
+            )
+            assert response.status_code == 202, response.text
+            run = await process_active_job(client, run_id)
+
+            environment_attempts = run["questions"][0]["candidate_attempts"]
+            (plain_attempt,) = run["questions"][1]["candidate_attempts"]
+            attempts = [*environment_attempts, plain_attempt]
+            assert [attempt["status"] for attempt in attempts] == ["completed", "completed", "completed"]
+            assert [judge["status"] for attempt in attempts for judge in attempt["judge_attempts"]] == [
+                "completed",
+                "completed",
+                "completed",
+            ]
+            environment_ids = [attempt["conversation_id"] for attempt in environment_attempts]
+            judge_ids = [attempt["judge_attempts"][0]["conversation_id"] for attempt in attempts]
+            evaluation_ids = sorted([*environment_ids, plain_attempt["conversation_id"], *judge_ids])
+
+            timeline_status = {}
+            for principal in (run_owner, other_user):
+                caller["principal"] = principal
+                for conversation_id in evaluation_ids:
+                    response = await client.get(f"/api/v1/conversations/{conversation_id}/timeline")
+                    timeline_status[(principal.user_id, conversation_id)] = response.status_code
+            caller["principal"] = run_owner
+            all_origins = ",".join(sorted(CONVERSATION_ORIGIN_TYPES))
+            listed = {}
+            for params in (
+                {},
+                {"origin_type": "experiment"},
+                {"origin_type": all_origins},
+                {"exclude_origin_type": "user_chat"},
+            ):
+                response = await client.get("/api/v1/conversations", params=params)
+                assert response.status_code == 200, response.text
+                listed[params.get("origin_type", params.get("exclude_origin_type", "default"))] = sorted(
+                    item["id"] for item in response.json()["conversations"]
+                )
+            counts = await client.get("/api/v1/conversations/counts", params={"origin_type": all_origins})
+            search = await client.get(
+                "/api/v1/conversations/search", params={"q": "ready", "exclude_origin_type": "system_chat"}
+            )
+            evals_route = await client.get("/api/v1/evals")
+
+        assert timeline_status == {
+            **{(run_owner.user_id, conversation_id): 200 for conversation_id in evaluation_ids},
+            **{(other_user.user_id, conversation_id): 404 for conversation_id in evaluation_ids},
+        }
+        assert listed == {
+            "default": [control_id],
+            "experiment": [],
+            all_origins: [control_id],
+            "user_chat": [],
+        }
+        assert counts.json()["all"] == 1
+        assert [item["id"] for item in search.json()["conversations"]] == [control_id]
+        assert sorted(item["id"] for item in evals_route.json()["conversations"]) == evaluation_ids
+
+        async with db.async_session_factory() as session:
+            owners = dict(
+                (
+                    await session.execute(
+                        select(Conversation.id, Conversation.owner_user_id).where(Conversation.id.in_(evaluation_ids))
+                    )
+                ).all()
+            )
+            grants = (
+                await session.execute(
+                    select(
+                        ConversationGrant.conversation_id, ConversationGrant.grantee_id, ConversationGrant.access_level
+                    ).where(
+                        ConversationGrant.conversation_id.in_(evaluation_ids), ConversationGrant.revoked_at.is_(None)
+                    )
+                )
+            ).all()
+            actors = dict(
+                (
+                    await session.execute(
+                        select(ConversationRun.conversation_id, ConversationRun.user_id).where(
+                            ConversationRun.conversation_id.in_(evaluation_ids)
+                        )
+                    )
+                ).all()
+            )
+            tool_results = (
+                await session.execute(
+                    select(
+                        ConversationPart.conversation_id,
+                        ConversationPart.tool_name,
+                        ConversationPart.status,
+                        ConversationPart.output_data,
+                    ).where(
+                        ConversationPart.call_id.in_(llm.tool_call_ids), ConversationPart.part_type == "tool_response"
+                    )
+                )
+            ).all()
+
+        assert owners == dict.fromkeys(evaluation_ids, evaluation_owner)
+        readers = {conversation_id: set() for conversation_id in evaluation_ids}
+        for conversation_id, grantee_id, access_level in grants:
+            readers[conversation_id].add((grantee_id, access_level))
+        shared = {(evaluation_owner, "owner"), (run_owner.user_id, "viewer")}
+        assert readers == {
+            conversation_id: shared | ({(persona, "viewer")} if conversation_id in environment_ids else set())
+            for conversation_id in evaluation_ids
+        }
+        # Environment questions run as the persona; everything else runs as the run owner.
+        assert actors == {
+            conversation_id: persona if conversation_id in environment_ids else run_owner.user_id
+            for conversation_id in evaluation_ids
+        }
+        # Each candidate's live tool reads its own conversation as the acting principal, through that principal's share.
+        tool_reads = {
+            conversation_id: (
+                tool_name,
+                status,
+                [output["conversation_id"]]
+                if tool_name == "get_current_conversation_link"
+                else re.findall(r' id="([^"]+)"', output["result"]),
+            )
+            for conversation_id, tool_name, status, output in tool_results
+        }
+        plain_id = plain_attempt["conversation_id"]
+        assert tool_reads == {
+            **{
+                conversation_id: ("get_current_conversation_link", "completed", [conversation_id])
+                for conversation_id in environment_ids
+            },
+            plain_id: ("search_current_conversation", "completed", [plain_id]),
+        }
+    finally:
+        async with db.async_session_factory() as session, session.begin():
+            owner = {"owner": run_owner.user_id}
+            await session.execute(text("DELETE FROM batch_jobs WHERE created_by_user_id = :owner"), owner)
+            await session.execute(text("DELETE FROM evaluation_runs WHERE owner_user_id = :owner"), owner)
+            await session.execute(
+                text(
+                    "DELETE FROM conversations WHERE id IN "
+                    "(SELECT conversation_id FROM conversation_grants WHERE grantee_id = :owner)"
+                ),
+                owner,
+            )
+            await session.execute(text("DELETE FROM evaluation_question_sets WHERE owner_user_id = :owner"), owner)
