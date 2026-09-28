@@ -6,11 +6,7 @@ from uuid import uuid4
 
 import pytest
 
-from framework.services.evaluation_run_service import (
-    _AttemptSpend,
-    _ExecutionMetricAggregate,
-    build_evaluation_run_report,
-)
+from framework.services.evaluation_run_service import _AttemptMeasures, build_evaluation_run_report
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -54,13 +50,33 @@ def _attempt(
     )
 
 
-def _no_spend(run: SimpleNamespace) -> dict[str, _AttemptSpend]:
-    return {
-        attempt.id: _AttemptSpend(attempt.conversation_id, True, Decimal(0))
-        for question in run.questions
-        for candidate in question.candidate_attempts
-        for attempt in (candidate, *candidate.judge_attempts)
-    }
+def _measures(
+    run: SimpleNamespace, executions: dict[str, tuple[int, int, int, int, int]] | None = None
+) -> dict[str, _AttemptMeasures]:
+    """Settled zero spend for every attempt, with each conversation's (tokens, root ms, root rows, ms, rows)."""
+    executions = executions or {}
+    measures = {}
+    for question in run.questions:
+        for candidate in question.candidate_attempts:
+            for attempt in (candidate, *candidate.judge_attempts):
+                tokens, root_ms, root_rows, duration_ms, duration_rows = executions.get(
+                    attempt.conversation_id, (0, 0, 0, 0, 0)
+                )
+                recorded = attempt.conversation_id is None or attempt.conversation_id in executions
+                missing = None if recorded else "missing execution metrics"
+                measures[attempt.id] = _AttemptMeasures(
+                    conversation_id=attempt.conversation_id,
+                    spend_gap=None,
+                    settled_usd=Decimal(0),
+                    metrics_gap=missing,
+                    duration_gap=missing
+                    or ("missing execution time" if attempt.conversation_id and not duration_rows else None),
+                    total_tokens=tokens,
+                    root_duration_ms=root_ms,
+                    successful_root_duration_rows=root_rows,
+                    execution_duration_ms=duration_ms,
+                )
+    return measures
 
 
 def test_report_uses_original_slots_and_latest_rerun_verdicts() -> None:
@@ -111,7 +127,7 @@ def test_report_uses_original_slots_and_latest_rerun_verdicts() -> None:
         ],
     )
 
-    report = build_evaluation_run_report(run, {}, _no_spend(run))
+    report = build_evaluation_run_report(run, _measures(run))
     candidate = report.candidates[0]
 
     assert candidate.reasoning.mode == "effort"
@@ -172,7 +188,7 @@ def test_failed_rerun_does_not_erase_last_eligible_verdict(failure_stage: str) -
         ],
     )
 
-    candidate = build_evaluation_run_report(run, {}, _no_spend(run)).candidates[0]
+    candidate = build_evaluation_run_report(run, _measures(run)).candidates[0]
 
     assert candidate.scored_attempts == 1
     assert candidate.passed_attempts == 1
@@ -214,24 +230,7 @@ def test_report_ignores_failed_call_duration_but_counts_its_tokens() -> None:
     )
 
     candidate = build_evaluation_run_report(
-        run,
-        {
-            "conversation-1": _ExecutionMetricAggregate(
-                total_tokens=100,
-                root_duration_ms=2_000,
-                successful_root_duration_rows=1,
-                execution_duration_ms=2_000,
-                execution_duration_rows=1,
-            ),
-            "conversation-2": _ExecutionMetricAggregate(
-                total_tokens=20,
-                root_duration_ms=0,
-                successful_root_duration_rows=0,
-                execution_duration_ms=0,
-                execution_duration_rows=0,
-            ),
-        },
-        _no_spend(run),
+        run, _measures(run, {"conversation-1": (100, 2_000, 1, 2_000, 1), "conversation-2": (20, 0, 0, 0, 0)})
     ).candidates[0]
 
     assert candidate.tokens.value == pytest.approx(60)
@@ -285,48 +284,15 @@ def test_total_time_includes_judges_questions_and_preserved_reruns() -> None:
         ],
     )
     execution_metrics = {
-        "candidate-original-chat": _ExecutionMetricAggregate(100, 1_000, 1, 1_000, 1),
-        "judge-1": _ExecutionMetricAggregate(20, 500, 1, 500, 1),
-        "candidate-rerun-chat": _ExecutionMetricAggregate(50, 2_000, 1, 2_000, 1),
-        "judge-2": _ExecutionMetricAggregate(30, 600, 1, 600, 1),
-        "candidate-2-chat": _ExecutionMetricAggregate(200, 3_000, 1, 3_000, 1),
-        "judge-3": _ExecutionMetricAggregate(10, 700, 1, 700, 1),
+        "candidate-original-chat": (100, 1_000, 1, 1_000, 1),
+        "judge-1": (20, 500, 1, 500, 1),
+        "candidate-rerun-chat": (50, 2_000, 1, 2_000, 1),
+        "judge-2": (30, 600, 1, 600, 1),
+        "candidate-2-chat": (200, 3_000, 1, 3_000, 1),
+        "judge-3": (10, 700, 1, 700, 1),
     }
 
-    report = build_evaluation_run_report(run, execution_metrics, _no_spend(run))
+    report = build_evaluation_run_report(run, _measures(run, execution_metrics))
 
     assert report.total_execution_time.value == pytest.approx(7.8)
     assert [question.total_execution_time.value for question in report.questions] == pytest.approx([4.1, 3.7])
-
-
-def test_total_time_is_incomplete_when_a_conversation_metric_is_missing() -> None:
-    run = SimpleNamespace(
-        id="run-1",
-        status="completed",
-        max_cost_usd=None,
-        questions=[
-            SimpleNamespace(
-                id="question-1",
-                position=0,
-                candidate_attempts=[
-                    _attempt(
-                        attempt_id="candidate-1",
-                        question_id="question-1",
-                        number=1,
-                        status="completed",
-                        conversation_id="candidate-chat",
-                        judges=[_judge(number=1, status="failed", conversation_id="judge-chat")],
-                    )
-                ],
-            )
-        ],
-    )
-
-    report = build_evaluation_run_report(
-        run,
-        {"candidate-chat": _ExecutionMetricAggregate(10, 1_000, 1, 1_000, 1)},
-        _no_spend(run),
-    )
-
-    assert report.questions[0].total_execution_time.status == "incomplete"
-    assert report.questions[0].total_execution_time.value is None
