@@ -2786,7 +2786,7 @@ class ArtifactInstance(Base):
 
 # Tool arguments, tool results, model text, and artifact payloads land in these
 # rows verbatim, and Postgres rejects NUL in both text and jsonb.
-for _model_output_model in (ConversationPart, ArtifactInstance):
+for _model_output_model in (ConversationPart, ArtifactInstance, EvaluationCandidateAttempt, EvaluationJudgeAttempt):
     event.listen(_model_output_model, "before_insert", replace_nul_characters_in_row)
     event.listen(_model_output_model, "before_update", replace_nul_characters_in_row)
 
