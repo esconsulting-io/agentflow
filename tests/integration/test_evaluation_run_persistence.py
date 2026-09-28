@@ -555,7 +555,14 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
         assert candidate_report.latency.value == pytest.approx(2)
         assert report.total_cost.status == "incomplete"
         assert report.total_cost.value is None
-        assert report.total_execution_time.status == "incomplete"
+        # Every root execution of the measured conversations counts; the unknown rerun stays out of the total.
+        total_time = report.total_execution_time
+        assert (total_time.status, total_time.value, total_time.covered_attempts, total_time.total_attempts) == (
+            "partial",
+            12.1,
+            10,
+            11,
+        )
         assert report.questions[0].total_cost.status == "incomplete"
         assert report.questions[1].total_cost.value == 0
 
@@ -774,8 +781,9 @@ async def test_evaluation_report_cost_is_the_settled_usage_ledger(
     Catches the report summing in-memory ``execution_metrics.total_cost`` (audit C4): a
     provider call whose stream broke keeps its hold as an ``unknown`` attempt while the
     candidate still answers, and a charge that settles later has not reached the ledger
-    yet. Either way candidate, question and run cost must all be incomplete together
-    (audit C1), and once the ledger holds every charge they must sum it to the cent.
+    yet. Either way no total may include that attempt (audit C1): the candidate's cost is
+    incomplete and question, run and run-list cost are partial over the judge's settled charge.
+    Once the ledger holds every charge they must sum it to the cent.
     Every attempt passes real funder admission, and its conversation link is the one
     production dispatch evidence records.
     """
@@ -886,7 +894,7 @@ async def test_evaluation_report_cost_is_the_settled_usage_ledger(
         listed_runs, _total = await EvaluationRunService.list_runs(limit=50, offset=0)
         (listed,) = [item for item in listed_runs if item.id == run_id]
         return tuple(
-            (metric.status, metric.value, metric.denominator, metric.provenance)
+            (metric.status, metric.value, metric.denominator, metric.covered_attempts, metric.total_attempts)
             for metric in (
                 report.candidates[0].cost,
                 report.questions[0].total_cost,
@@ -895,7 +903,9 @@ async def test_evaluation_report_cost_is_the_settled_usage_ledger(
             )
         )
 
-    unsettled = ("incomplete", None, 1, "usage_ledger"), *[("incomplete", None, 2, "usage_ledger")] * 3
+    # The candidate's only attempt is unsettled, so nothing is known about its spend; question, run and run list
+    # total the judge's exact charge alone and count the candidate as not settled.
+    unsettled = ("incomplete", None, 0, 0, 1), *[("partial", 0.0305, 1, 1, 2)] * 3
     await _deliver_usage()
     assert await costs() == unsettled
 
@@ -905,10 +915,7 @@ async def test_evaluation_report_cost_is_the_settled_usage_ledger(
     assert await costs() == unsettled
 
     await _deliver_usage()
-    assert await costs() == (
-        ("available", 0.1335, 1, "usage_ledger"),
-        *[("available", 0.164, 2, "usage_ledger")] * 3,
-    )
+    assert await costs() == (("available", 0.1335, 1, 1, 1), *[("available", 0.164, 2, 2, 2)] * 3)
     report = (await EvaluationRunService.get_reports([await EvaluationRunService.get_run(run_id=run_id)]))[run_id]
     assert (report.total_execution_time.value, report.total_execution_time.provenance) == (1.65, "execution_metrics")
     assert (report.candidates[0].tokens.value, report.candidates[0].tokens.provenance) == (120, "execution_metrics")
@@ -1515,29 +1522,75 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
         assert first_pass[(0, 3, 1)]["candidate_answer"] == "The release changed."
 
         report = (await client.get(f"/api/v1/evals/runs/{run['id']}/report")).json()
+
+        def coverage(metric: dict) -> tuple:
+            return (
+                metric["status"],
+                metric["value"],
+                metric["numerator"],
+                metric["denominator"],
+                metric["covered_attempts"],
+                metric["total_attempts"],
+            )
+
         quality = {
             candidate["candidate_position"]: (
                 candidate["scored_attempts"],
                 candidate["planned_task_success"]["status"],
-                candidate["conditional_accuracy"]["value"],
+                coverage(candidate["conditional_accuracy"]),
                 candidate["scoring_coverage"]["value"],
-                candidate["cost"]["status"],
-                candidate["cost"]["value"],
             )
             for candidate in report["candidates"]
         }
         assert quality == {
-            0: (2, "available", 0.5, 1.0, "available", 0.15265),
-            1: (0, "incomplete", None, 0.0, "incomplete", None),
-            2: (0, "incomplete", None, 0.0, "available", 0.0),
-            3: (0, "incomplete", None, 0.0, "incomplete", None),
+            0: (2, "available", ("available", 0.5, 1.0, 2, 2, 2), 1.0),
+            1: (0, "incomplete", ("unavailable", None, None, None, 0, 2), 0.0),
+            2: (0, "incomplete", ("unavailable", None, None, None, 0, 2), 0.0),
+            3: (0, "incomplete", ("unavailable", None, None, None, 0, 2), 0.0),
         }
-        # Question 0 holds the budget refusal (a conversation, no dispatch): a known zero.
+        # Catches one unknown attempt hiding a candidate's exact settled spend and metrics: candidate 3 answered
+        # question 0 for exactly $0.3001 and lost question 1 after dispatch, so its mean covers the settled
+        # attempt only. Candidate 1's settled attempt never executed, so nothing is known about its spend.
+        assert {
+            candidate["candidate_position"]: tuple(
+                coverage(candidate[metric]) for metric in ("cost", "tokens", "latency")
+            )
+            for candidate in report["candidates"]
+        } == {
+            0: (
+                ("available", 0.15265, 0.3053, 2, 2, 2),
+                ("available", 100.0, 200.0, 2, 2, 2),
+                ("available", 1.0, 2.0, 2, 2, 2),
+            ),
+            1: (
+                ("incomplete", None, None, 0, 1, 2),
+                ("incomplete", None, None, 0, 1, 2),
+                ("incomplete", None, None, 0, 1, 2),
+            ),
+            2: (
+                ("available", 0.0, 0.0, 2, 2, 2),
+                ("available", 100.0, 200.0, 2, 2, 2),
+                ("unavailable", None, None, 0, 2, 2),
+            ),
+            3: (
+                ("partial", 0.3001, 0.3001, 1, 1, 2),
+                ("partial", 100.0, 100.0, 1, 1, 2),
+                ("partial", 1.0, 1.0, 1, 1, 2),
+            ),
+        }
+        # Question 0 holds the budget refusal (a conversation, no dispatch): a known zero. Question 1 totals the
+        # settled answer, its judge, and the refusal; its two unknown attempts stay out of the value.
         assert [
-            (question["total_cost"]["status"], question["total_cost"]["value"], question["total_cost"]["denominator"])
+            (coverage(question["total_cost"]), coverage(question["total_execution_time"]))
             for question in report["questions"]
-        ] == [("available", 0.4455, 5), ("incomplete", None, 4)]
-        assert (report["total_cost"]["status"], report["total_cost"]["value"]) == ("incomplete", None)
+        ] == [
+            (("available", 0.4455, 0.4455, 5, 8, 8), ("available", 5.0, 5.0, 5, 8, 8)),
+            (("partial", 0.2223, 0.2223, 3, 6, 8), ("partial", 3.0, 3.0, 3, 6, 8)),
+        ]
+        assert (coverage(report["total_cost"]), coverage(report["total_execution_time"])) == (
+            ("partial", 0.6678, 0.6678, 8, 14, 16),
+            ("partial", 8.0, 8.0, 8, 14, 16),
+        )
 
         candidate_source = first_pass[(0, 1, 1)]
         for _ in range(2):
@@ -2418,7 +2471,19 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
         (broken_stream_model, None): ("incomplete", None),
         (settled_then_refused_model, None): ("available", pytest.approx(float(receipt))),
     }
-    assert (report["total_cost"]["status"], report["total_cost"]["value"]) == ("incomplete", None)
+    # The run total is exactly the settled attempts' ledger charges; unsettled attempts stay out of it.
+    attempt_costs = [
+        attempt["metrics"]["cost"]
+        for candidate in finished["questions"][0]["candidate_attempts"]
+        for attempt in (candidate, *candidate["judge_attempts"])
+    ]
+    settled = [cost["value"] for cost in attempt_costs if cost["status"] == "available"]
+    assert (
+        report["total_cost"]["status"],
+        report["total_cost"]["value"],
+        report["total_cost"]["covered_attempts"],
+        report["total_cost"]["total_attempts"],
+    ) == ("partial", pytest.approx(sum(settled)), len(settled), len(attempt_costs))
 
 
 @pytest.mark.skipif(not os.getenv("TENANT"), reason="TENANT required for the tenant model policy")
@@ -3270,7 +3335,25 @@ async def test_cancelled_run_stops_dispatch_keeps_results_and_survives_worker_re
             "available",
         ]
         assert report["questions"][3]["total_cost"]["value"] == 0
-        assert report["total_cost"]["status"] == "incomplete"
+        # The run total is Q1's exact settled spend; the two cancelled in-flight candidates stay out of it.
+        question_costs = [question["total_cost"] for question in report["questions"]]
+        assert (
+            report["total_cost"]["status"],
+            report["total_cost"]["value"],
+            report["total_cost"]["covered_attempts"],
+            report["total_cost"]["total_attempts"],
+        ) == (
+            "partial",
+            question_costs[0]["value"],
+            sum(cost["covered_attempts"] for cost in question_costs),
+            sum(cost["total_attempts"] for cost in question_costs),
+        )
+        assert [(cost["covered_attempts"], cost["total_attempts"]) for cost in question_costs] == [
+            (2, 2),
+            (1, 2),
+            (1, 2),
+            (2, 2),
+        ]
         (candidate_report,) = report["candidates"]
         assert (candidate_report["scored_attempts"], candidate_report["passed_attempts"]) == (1, 1)
         assert (candidate_report["scoring_coverage"]["status"], candidate_report["scoring_coverage"]["value"]) == (

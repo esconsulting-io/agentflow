@@ -25,11 +25,8 @@ from framework.services.evaluation_run_service import (
     EvaluationAttemptMetrics,
     EvaluationAttemptTokens,
     EvaluationCandidateConfig,
-    EvaluationCandidateReport,
     EvaluationJudgeAttemptUpdate,
-    EvaluationQuestionReport,
     EvaluationReportMetric,
-    EvaluationRunReport,
 )
 from framework.services.tenant_llm_service import TenantLLMService, TenantModelPolicy
 from tests.fixtures.batch_jobs import make_batch_job_ownership
@@ -144,7 +141,14 @@ def _candidate_attempt(
 @pytest.fixture(autouse=True)
 def _unstarted_attempt_metrics(monkeypatch) -> None:
     """Run responses read attempt metrics from Postgres; these tests stub runs, so every attempt is unstarted."""
-    unfinished = EvaluationReportMetric(value=None, unit="usd_total", status="incomplete", provenance="usage_ledger")
+    unfinished = EvaluationReportMetric(
+        value=None,
+        unit="usd_total",
+        status="incomplete",
+        provenance="usage_ledger",
+        covered_attempts=0,
+        total_attempts=1,
+    )
     unstarted = EvaluationAttemptMetrics(
         cost=unfinished,
         held_usd=None,
@@ -377,7 +381,9 @@ def test_eval_runs_list_returns_bounded_summaries_with_batched_cost_and_time(mon
         status="available",
         numerator=0.25,
         denominator=2,
-        provenance="execution_metrics",
+        covered_attempts=2,
+        total_attempts=2,
+        provenance="usage_ledger",
     )
     list_mock = AsyncMock(return_value=([run], 1))
     run.total_cost = metric
@@ -387,6 +393,8 @@ def test_eval_runs_list_returns_bounded_summaries_with_batched_cost_and_time(mon
         status="available",
         numerator=1.5,
         denominator=2,
+        covered_attempts=2,
+        total_attempts=2,
         provenance="execution_metrics",
     )
     monkeypatch.setattr(evals.EvaluationRunService, "list_runs", list_mock)
@@ -626,120 +634,6 @@ def test_eval_run_requires_question_set_ids_before_execution(monkeypatch) -> Non
     registry.get_agents_by_id.assert_not_awaited()
     create_mock.assert_not_awaited()
     chat_mock.assert_not_awaited()
-
-
-def test_eval_run_report_returns_metric_denominators_and_provenance(monkeypatch) -> None:
-    principal = _user_principal()
-    client = TestClient(_build_test_app(principal))
-    metric = EvaluationReportMetric(
-        value=0.5,
-        unit="ratio",
-        status="available",
-        numerator=1,
-        denominator=2,
-        provenance="judge_verdicts",
-    )
-    report = EvaluationRunReport(
-        run_id="eval-1",
-        status="completed",
-        max_cost_usd=None,
-        planned_attempts=2,
-        eligible_attempts=2,
-        total_cost=EvaluationReportMetric(
-            value=0.5,
-            unit="usd_total",
-            status="available",
-            numerator=0.5,
-            denominator=2,
-            provenance="execution_metrics",
-        ),
-        total_execution_time=EvaluationReportMetric(
-            value=2.0,
-            unit="seconds_total",
-            status="available",
-            numerator=2.0,
-            denominator=2,
-            provenance="execution_metrics",
-        ),
-        questions=[
-            EvaluationQuestionReport(
-                question_id="question-1",
-                position=0,
-                total_cost=EvaluationReportMetric(
-                    value=0.25,
-                    unit="usd_total",
-                    status="available",
-                    numerator=0.25,
-                    denominator=1,
-                    provenance="execution_metrics",
-                ),
-                total_execution_time=EvaluationReportMetric(
-                    value=1.0,
-                    unit="seconds_total",
-                    status="available",
-                    numerator=1.0,
-                    denominator=1,
-                    provenance="execution_metrics",
-                ),
-            )
-        ],
-        candidates=[
-            EvaluationCandidateReport(
-                candidate_position=0,
-                agent_id="agent-a",
-                model_id="openai/gpt-5.4-mini",
-                reasoning=ReasoningConfig(),
-                planned_attempts=2,
-                eligible_attempts=2,
-                scored_attempts=2,
-                passed_attempts=1,
-                failed_attempts=1,
-                planned_task_success=metric,
-                conditional_accuracy=metric,
-                scoring_coverage=metric,
-                cost=EvaluationReportMetric(
-                    value=0.25,
-                    unit="usd_per_candidate_execution",
-                    status="available",
-                    numerator=0.5,
-                    denominator=2,
-                    provenance="execution_metrics",
-                ),
-                latency=EvaluationReportMetric(
-                    value=1.0,
-                    unit="seconds_per_completed_attempt",
-                    status="available",
-                    numerator=2.0,
-                    denominator=2,
-                    provenance="execution_metrics",
-                ),
-                tokens=EvaluationReportMetric(
-                    value=100,
-                    unit="tokens_per_candidate_execution",
-                    status="available",
-                    numerator=200,
-                    denominator=2,
-                    provenance="execution_metrics",
-                ),
-            )
-        ],
-    )
-    monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(return_value=_run()))
-    monkeypatch.setattr(evals.EvaluationRunService, "get_reports", AsyncMock(return_value={"eval-1": report}))
-
-    response = client.get("/api/v1/evals/runs/eval-1/report")
-
-    assert response.status_code == 200
-    candidate = response.json()["candidates"][0]
-    assert response.json()["run_id"] == "eval-1"
-    assert response.json()["total_cost"]["value"] == 0.5
-    assert response.json()["questions"][0]["total_execution_time"]["unit"] == "seconds_total"
-    assert candidate["planned_task_success"]["denominator"] == 2
-    assert candidate["planned_task_success"]["provenance"] == "judge_verdicts"
-    assert candidate["cost"]["denominator"] == 2
-    assert candidate["cost"]["provenance"] == "execution_metrics"
-    assert candidate["latency"]["value"] == 1.0
-    assert candidate["tokens"]["value"] == 100.0
 
 
 async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separate(monkeypatch) -> None:

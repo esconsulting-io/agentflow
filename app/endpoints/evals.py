@@ -98,6 +98,7 @@ from framework.services.evaluation_run_service import (
     EvaluationQuestionSetInput,
     EvaluationQuestionSetNotFoundError,
     EvaluationReportMetric,
+    EvaluationReportMetricStatus,
     EvaluationReportMetricUnit,
     EvaluationRunListItem,
     EvaluationRunReport,
@@ -385,13 +386,24 @@ class EvaluationRunPreflightResponse(BaseModel):
 
 
 class EvaluationReportMetricResponse(BaseModel):
+    """One report value and the attempts it covers.
+
+    ``partial`` means some attempts have no known measure: ``value`` aggregates the ``covered_attempts`` only (never
+    a hold or an estimate for the others) and ``reason`` counts the rest by cause. ``incomplete`` means no covered
+    attempt executed, so ``value`` is null.
+    """
+
     model_config = ConfigDict(extra="forbid")
 
     value: float | None
     unit: EvaluationReportMetricUnit
-    status: Literal["available", "incomplete", "unavailable"]
+    status: EvaluationReportMetricStatus
     numerator: float | None
     denominator: int | None
+    covered_attempts: int = Field(
+        description="Attempts whose measure is known and included in value; judged attempts for judge metrics."
+    )
+    total_attempts: int = Field(description="Attempts the metric is about, covered or not.")
     provenance: Literal["judge_verdicts", "execution_metrics", "usage_ledger"]
     reason: str | None
 
@@ -616,6 +628,8 @@ def _evaluation_report_metric_response(metric: EvaluationReportMetric) -> Evalua
         status=metric.status,
         numerator=metric.numerator,
         denominator=metric.denominator,
+        covered_attempts=metric.covered_attempts,
+        total_attempts=metric.total_attempts,
         provenance=metric.provenance,
         reason=metric.reason,
     )
