@@ -5,6 +5,7 @@ from __future__ import annotations
 from itertools import combinations
 import json
 from pathlib import Path
+import re
 from typing import Any, Callable
 
 from framework.evals.eval_accounts import eval_account_key_to_uuid
@@ -141,13 +142,12 @@ def _account_intelligence_interactions(
             continue
         risk_level, health_score = _HEALTH_BY_FLAG[health_flag]
         drivers = account.get("churn_drivers", [])
-        account_uuid = eval_account_key_to_uuid(account_id)
         renewal_date = account.get("renewal_date")
         interactions.append(
             read_interaction(
                 "get_account_health",
                 {
-                    "account_id": account_uuid,
+                    "account_id": account_id,
                     "risk_level": risk_level,
                     "health_score": health_score,
                     "assessment": f"{account['name']} is at {health_flag} health"
@@ -180,7 +180,7 @@ def _account_intelligence_interactions(
                 }
             )
         payload = {
-            "account_id": account_uuid,
+            "account_id": account_id,
             "account_name": account["name"],
             "recommendations": recommendations,
             "generated_at": generated_at,
@@ -417,6 +417,42 @@ def _opportunity_record_payload(opp_id: str, opp: dict[str, Any]) -> dict[str, A
         "stage": opp["stage"],
         "amount": opp["amount"],
     }
+
+
+# Fields the environment's write interactions accept: account notes (update_record) and opportunity stage
+# (update_record, describe_picklist).
+_WRITABLE_RECORD_FIELDS = {"accounts": ("notes",), "contacts": (), "opportunities": ("stage",)}
+_ACCOUNT_METRIC_FIELD = {
+    "id": "meetings_60d",
+    "name": "meetings_60d",
+    "label": "Meetings (60d)",
+    "type": "number",
+    "readonly": True,
+    "is_metric": True,
+}
+
+
+def _record_fields_results(
+    accounts: dict[str, Any], contacts: dict[str, Any], opportunities: dict[str, Any]
+) -> dict[str, dict[str, Any]]:
+    """Return, per object type, a get_record_fields result listing every field that type's record payloads carry."""
+    payloads = {
+        "accounts": [_account_record_payload(key, account) for key, account in accounts.items()],
+        "contacts": [_contact_record_payload(key, contact) for key, contact in contacts.items()],
+        "opportunities": [_opportunity_record_payload(key, opp) for key, opp in opportunities.items()],
+    }
+    results: dict[str, dict[str, Any]] = {}
+    for object_type, records in payloads.items():
+        writable = _WRITABLE_RECORD_FIELDS[object_type]
+        names = dict.fromkeys([name for payload in records for name in payload if name != "id"] + list(writable))
+        results[object_type] = {
+            "object_type": object_type,
+            "built_in_fields": [{"name": name, "writable": name in writable} for name in names],
+            "fields": [],
+            "metric_fields": [_ACCOUNT_METRIC_FIELD] if object_type == "accounts" else [],
+            "writable_field_names": list(writable),
+        }
+    return results
 
 
 def _account_information_payload(
@@ -1306,29 +1342,10 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
 
     interactions.extend(
         [
-            read_interaction(
-                "get_record_fields",
-                {
-                    "object_type": "accounts",
-                    "built_in_fields": [
-                        {"name": "healthFlag"},
-                        {"name": "notes", "writable": True, "label": "Notes"},
-                    ],
-                    "fields": [],
-                    "metric_fields": [
-                        {
-                            "id": "meetings_60d",
-                            "name": "meetings_60d",
-                            "label": "Meetings (60d)",
-                            "type": "number",
-                            "readonly": True,
-                            "is_metric": True,
-                        }
-                    ],
-                    "writable_field_names": ["notes"],
-                },
-                is_default=True,
-            ),
+            *[
+                read_interaction("get_record_fields", result, match_arguments={"object_type": object_type})
+                for object_type, result in _record_fields_results(accounts, contacts, opportunities).items()
+            ],
             read_interaction(
                 "list_views",
                 {"views": config["list_views"], "count": len(config["list_views"])},
@@ -1398,12 +1415,11 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
 
     adams_id = next(account_id for account_id, account in accounts.items() if account.get("churn_likelihood"))
     adams = accounts[adams_id]
-    adams_account_id = eval_account_key_to_uuid(adams_id)
     interactions.append(
         read_interaction(
             "get_churn_likelihood",
             {
-                "account_id": adams_account_id,
+                "account_id": adams_id,
                 "churn_likelihood": adams["churn_likelihood"],
                 "drivers": adams["churn_drivers"],
             },
@@ -2658,7 +2674,37 @@ def build_mention_context_interactions(
     ]
 
 
+def _hand_out_account_uuids(value: Any, account_key: re.Pattern[str]) -> Any:
+    if isinstance(value, str):
+        return account_key.sub(lambda match: eval_account_key_to_uuid(match.group(0)), value)
+    if isinstance(value, dict):
+        return {key: _hand_out_account_uuids(item, account_key) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_hand_out_account_uuids(item, account_key) for item in value]
+    return value
+
+
 def build_core_interactions(read_interaction: ReadInteraction) -> list[dict[str, Any]]:
+    """Build the core interactions; every account id they hand out is the account's canonical Syncly UUID.
+
+    Syncly account tools accept only UUID account ids, so results and written state carry the UUID while initial
+    state, collection keys, and match rules keep the readable key (the environment's key resolver maps UUIDs back).
+    """
+    account_key = re.compile(r"\b(?:" + "|".join(re.escape(key) for key in load_record_objects()["accounts"]) + r")\b")
+    return [
+        {
+            **interaction,
+            **{
+                field: _hand_out_account_uuids(interaction[field], account_key)
+                for field in ("result", "data_updates")
+                if field in interaction
+            },
+        }
+        for interaction in _core_interactions(read_interaction)
+    ]
+
+
+def _core_interactions(read_interaction: ReadInteraction) -> list[dict[str, Any]]:
     return [
         *build_record_interactions(load_record_objects(), read_interaction),
         *build_mention_context_interactions(load_record_objects(), load_meeting_objects(), read_interaction),

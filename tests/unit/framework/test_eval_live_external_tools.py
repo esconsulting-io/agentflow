@@ -283,7 +283,7 @@ async def test_environment_account_key_satisfies_a_uuid_pattern_account_id_and_r
     )
 
     assert dispatched == [{"account_id": eval_account_key_to_uuid("acc-adams-001")}]
-    assert events[1].content["account"]["id"] == "acc-adams-001"
+    assert events[1].content["account"]["id"] == eval_account_key_to_uuid("acc-adams-001")
 
 
 @pytest.mark.asyncio
@@ -310,7 +310,7 @@ async def test_environment_account_key_stays_raw_for_an_account_id_without_a_pat
     )
 
     assert dispatched == [{"account_id": "acc-adams-001"}]
-    assert events[1].content["account"]["id"] == "acc-adams-001"
+    assert events[1].content["account"]["id"] == eval_account_key_to_uuid("acc-adams-001")
 
 
 @pytest.mark.asyncio

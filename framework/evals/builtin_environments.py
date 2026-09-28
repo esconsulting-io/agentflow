@@ -19,58 +19,70 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _REFERENCE_DATETIME = datetime(2026, 7, 15, 12, 0, 0, tzinfo=timezone.utc)
 
 
-# Arguments that carry an environment record key, the initial-state collection that owns the key, and whether a
-# named-account lookup applies. Both phases use this one table so every key mapped to a UUID before validation is
-# mapped back for the interaction lookup.
-_RECORD_KEY_ARGUMENTS = (
-    ("account_id", "accounts", True),
-    ("record_id", "accounts", True),
-    ("contact_id", "contacts", False),
-)
+# Arguments that carry an environment record key and the initial-state collection that owns the key. A `record_id`
+# belongs to the collection its call's `object_type` names; the tools whose `record_id` has no `object_type`
+# (record_metric_drilldown, search_meetings) take an account.
+_RECORD_KEY_COLLECTIONS = {"account_id": "accounts", "contact_id": "contacts"}
+_RECORD_COLLECTIONS = ("accounts", "contacts", "opportunities")
+
+
+def _record_key_collection(argument_name: str, arguments: Mapping[str, object]) -> object:
+    if argument_name == "record_id":
+        return arguments.get("object_type", "accounts")
+    return _RECORD_KEY_COLLECTIONS.get(argument_name)
+
+
+def _record_keys(collection: object, initial_state: Mapping[str, object]) -> Mapping[str, object]:
+    records = initial_state.get(collection) if isinstance(collection, str) else None
+    return records if isinstance(records, dict) else {}
+
+
+def _environment_key(value: object, keys_by_uuid: Mapping[str, str]) -> object:
+    if isinstance(value, str):
+        return keys_by_uuid.get(value, value)
+    if isinstance(value, list):
+        return [_environment_key(item, keys_by_uuid) for item in value]
+    return value
 
 
 def _resolve_customer_environment_keys(request: EvalEnvironmentArgumentRequest) -> Mapping[str, object]:
     from framework.evals.eval_accounts import (
-        resolve_eval_record_key,
+        eval_account_key_to_uuid,
         resolve_eval_record_uuid,
         resolve_named_account_key,
     )
 
     arguments = dict(request.arguments)
     if request.phase == EvalEnvironmentArgumentPhase.PRE_VALIDATION:
-        for argument_name, collection, _named_account in _RECORD_KEY_ARGUMENTS:
-            value = arguments.get(argument_name)
-            records = request.initial_state.get(collection)
-            if (
-                isinstance(value, str)
-                and isinstance(records, dict)
-                and value in records
-                and argument_name in request.argument_schemas
-            ):
+        for argument_name, value in request.arguments.items():
+            records = _record_keys(_record_key_collection(argument_name, arguments), request.initial_state)
+            if isinstance(value, str) and value in records and argument_name in request.argument_schemas:
                 arguments[argument_name] = resolve_eval_record_uuid(
                     value, argument_schema=request.argument_schemas[argument_name]
                 )
         return arguments
+
+    # Account ids the environment hands out, and keys mapped to UUIDs before validation, arrive as canonical UUIDs.
+    # Interactions match on the keys, so every argument naming a record UUID is mapped back to that record's key.
+    keys_by_uuid = {
+        eval_account_key_to_uuid(key): key
+        for collection in _RECORD_COLLECTIONS
+        for key in _record_keys(collection, request.initial_state)
+    }
+    arguments = {name: _environment_key(value, keys_by_uuid) for name, value in arguments.items()}
 
     if request.tool_name == "record_metric_drilldown":
         account_id = arguments.get("account_id")
         if isinstance(account_id, str) and not arguments.get("record_id"):
             arguments["record_id"] = account_id
 
-    for argument_name, collection, named_account in _RECORD_KEY_ARGUMENTS:
-        raw_records = request.initial_state.get(collection)
-        if not isinstance(raw_records, dict):
-            continue
+    accounts = dict(_record_keys("accounts", request.initial_state))
+    for argument_name in ("account_id", "record_id"):
         value = arguments.get(argument_name)
-        if not isinstance(value, str):
+        if not isinstance(value, str) or _record_key_collection(argument_name, arguments) != "accounts":
             continue
-        resolved = (
-            resolve_named_account_key(value, accounts=raw_records)
-            if named_account
-            else resolve_eval_record_key(value, records=raw_records)
-        )
-        if resolved is not None:
-            arguments[argument_name] = resolved
+        if (account_key := resolve_named_account_key(value, accounts=accounts)) is not None:
+            arguments[argument_name] = account_key
     return arguments
 
 
