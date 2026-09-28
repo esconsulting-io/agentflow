@@ -12,8 +12,10 @@ from pydantic import BaseModel, ValidationError
 import pytest
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL, DEFAULT_TOOL_LLM_MODEL
+from framework.llm import model_catalog
 import framework.llm.model_registry as model_registry
 from framework.llm.model_registry import (
+    NO_REASONING_CONTROLS,
     LLMGenerationConfig,
     ModelSpec,
     ReasoningCapabilities,
@@ -216,13 +218,6 @@ def test_openrouter_reasoning_capabilities_do_not_require_a_gateway_default_effo
         assert effective.reasoning.default_effort is None
     finally:
         clear_spec_overrides()
-
-
-def test_curated_qwen_thinking_route_exposes_canonical_reasoning_controls() -> None:
-    spec = model_registry.get_code_model_spec("openrouter/qwen/qwen3-235b-a22b-thinking-2507")
-    assert spec.reasoning is not None
-    assert spec.reasoning.effort_support == "all"
-    assert spec.reasoning.supports_max_tokens is True
 
 
 def test_reasoning_config_rejects_ambiguous_and_legacy_shapes() -> None:
@@ -544,6 +539,28 @@ def test_static_catalog_digest_and_pi_provenance_are_verifiable() -> None:
     license_bytes = catalog_path.with_name(payload["source"]["attribution_file"]).read_bytes()
     assert sha256(license_bytes).hexdigest() == payload["source"]["license_sha256"]
     assert license_bytes.startswith(b"MIT License")
+
+
+def test_curated_openrouter_reasoning_matches_openrouter_published_metadata() -> None:
+    """Catches a curated OpenRouter route whose reasoning contract drifts from what OpenRouter publishes.
+
+    The 2026-09-03 catalog marked every open-weight reasoning route (DeepSeek V4, GLM 5.2, Kimi K3,
+    Qwen 3.7 Max, MiniMax M3) unsupported, so evals and chat refused their reasoning controls, and
+    overclaimed selectable efforts on the mandatory-reasoning Qwen3 235B thinking route.
+    """
+    fixture = Path(__file__).parents[2] / "fixtures" / "openrouter_catalog_models_20260927.json"
+    published = {entry["id"]: entry for entry in json.loads(fixture.read_text())["data"]}
+    curated = [model_id for model_id in get_supported_model_ids() if model_id.startswith("openrouter/")]
+
+    def published_reasoning(model_id: str) -> ReasoningCapabilities:
+        entry = published.get(model_id.removeprefix("openrouter/"))
+        if entry is None or "reasoning" not in entry["supported_parameters"]:
+            return NO_REASONING_CONTROLS
+        return model_catalog._openrouter_reasoning_capabilities(entry)
+
+    assert {model_id: model_registry.get_code_model_spec(model_id).reasoning for model_id in curated} == {
+        model_id: published_reasoning(model_id) for model_id in curated
+    }
 
 
 def _assert_json_field_survives_model_spec(field_name: str, raw_value: object, actual_value: object) -> None:
@@ -901,7 +918,6 @@ def test_openrouter_curated_models_are_owned_by_openrouter() -> None:
     assert spec is not None
     assert spec.provider == "openrouter"
     assert spec.thinking_mechanism is None
-    assert spec.reasoning.state == "unsupported"
     assert supports_json_schema_response_format("openrouter/openai/gpt-5.4-nano") is True
     assert get_model_provider("openrouter/openai/gpt-5.4-nano") == "openrouter"
     assert get_canonical_model_id("openrouter/openai/gpt-5.4-nano") == "openrouter/openai/gpt-5.4-nano"

@@ -19,13 +19,19 @@ def test_openrouter_provider_option_visible() -> None:
     assert option.display_name == "OpenRouter"
 
 
-def test_openrouter_model_option_is_chat_only() -> None:
-    option = llm_endpoint._model_option_from_id("openrouter/openai/gpt-5.4-nano")
+def test_curated_open_weight_reasoning_route_publishes_its_effort_picker() -> None:
+    """Catches both model pickers offering no reasoning control for DeepSeek V4 Flash, whose
+    efforts OpenRouter publishes (high, xhigh) and whose reasoning can be turned off."""
+    option = llm_endpoint._model_option_from_id("openrouter/deepseek/deepseek-v4-flash")
+    available_model = meta._model_info_dict("openrouter/deepseek/deepseek-v4-flash")
 
     assert option.provider == "openrouter"
     assert option.category == "chat"
     assert option.supports_tools is True
-    assert option.supported_reasoning_efforts is None
+    assert option.supported_reasoning_efforts == ["high", "xhigh"]
+    assert option.reasoning["supports_disabled"] is True
+    assert available_model is not None
+    assert available_model["supportedReasoningEfforts"] == ["high", "xhigh"]
 
 
 @pytest.mark.parametrize(

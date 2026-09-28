@@ -103,7 +103,7 @@ ReasoningEffortSupport: TypeAlias = Literal["unknown", "none", "allowlist", "all
 ModelCategory: TypeAlias = Literal["chat", "embedding", "rerank"]
 REASONING_EFFORT_VALUES: frozenset[str] = frozenset(get_args(ReasoningEffortValue))
 DEFAULT_REASONING_EFFORT = "low"
-_REASONING_EFFORT_ORDER: tuple[ReasoningEffortValue, ...] = get_args(ReasoningEffortValue)
+REASONING_EFFORT_ORDER: tuple[ReasoningEffortValue, ...] = get_args(ReasoningEffortValue)
 _REASONING_EFFORT_RANK: dict[str, int] = {
     "none": 0,
     "minimal": 1,
@@ -520,7 +520,7 @@ def request_reasoning_efforts(capabilities: ReasoningCapabilities | None) -> lis
     if capabilities is None or capabilities.effort_support in {"none", "unknown"}:
         return None
     if capabilities.effort_support == "all":
-        return [effort for effort in _REASONING_EFFORT_ORDER if effort != "none"]
+        return [effort for effort in REASONING_EFFORT_ORDER if effort != "none"]
     return [effort for effort in capabilities.supported_efforts if effort != "none"]
 
 
@@ -566,7 +566,7 @@ def supported_reasoning_efforts_payload(capabilities: ReasoningCapabilities | No
         return None
     if capabilities.effort_support == "allowlist":
         return list(capabilities.supported_efforts)
-    return [effort for effort in _REASONING_EFFORT_ORDER if effort != "none" or capabilities.supports_disabled]
+    return [effort for effort in REASONING_EFFORT_ORDER if effort != "none" or capabilities.supports_disabled]
 
 
 BACKGROUND_REASONING_EFFORT: ReasoningEffortValue = "low"

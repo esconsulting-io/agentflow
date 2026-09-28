@@ -738,13 +738,13 @@ def test_validate_applied_chat_configuration_changes_accepts_a_canonical_reasoni
     request = execution_module.BaseAgentRequest(
         message="Continue",
         message_id="msg-1",
-        model="openrouter/qwen/qwen3-235b-a22b-thinking-2507",
+        model="openrouter/qwen/qwen3.7-max",
         reasoning={"mode": "enabled"},
         chat_configuration_changes=[
             {
                 "kind": "model",
-                "from_id": "openrouter/qwen/qwen3-235b-a22b-thinking-2507",
-                "to_id": "openrouter/qwen/qwen3-235b-a22b-thinking-2507",
+                "from_id": "openrouter/qwen/qwen3.7-max",
+                "to_id": "openrouter/qwen/qwen3.7-max",
                 "from_reasoning": {"mode": "disabled"},
                 "to_reasoning": {"mode": "enabled"},
             },
