@@ -80,9 +80,13 @@ def _core_reference_guidance() -> EvalEnvironmentReferenceGuidance:
             "- CRM account notes: when the user asks to add a note to a CRM account, call `update_record` "
             "on the account's writable `notes` field after confirming it with `get_record_fields`. Do not "
             "use crm_change artifacts or refuse the write because notes are prose.\n"
-            "- Company filings: `get_company_filings_sec` is the dedicated SEC/EDGAR tool. "
-            "`search_web` queries about SEC filings also return the environment filing rows for that company; "
-            "do not conclude filings are unavailable from general Tesla/Nvidia news hits.\n"
+            "- Company filings: SEC filings come from `get_company_filings_sec`; call it rather than rephrasing "
+            "`search_web` queries, which return the same environment filing rows for that company. Do not conclude "
+            "filings are unavailable from general Tesla/Nvidia news hits.\n"
+            "- CRM schema: field lists and picklist values such as opportunity stages come from `get_record_fields` "
+            "and `describe_picklist`, which RecordsAgent holds; delegate to RecordsAgent for them.\n"
+            "- Errors: repeating a call with identical arguments after an error returns the same error. Change the "
+            "arguments, use the tool the error names, or explain the failure.\n"
             "</eval_environment_mode>"
         ),
     )
