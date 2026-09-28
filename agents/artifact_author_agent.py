@@ -26,7 +26,8 @@ ARTIFACT_AUTHOR_ROLE = (
     '`@data` / `example_data` via `markers="{{/key}}"`.\n'
     "- You have access to a deliberately small tool set: read the "
     "conversation, load artifact specs and "
-    "skills, search the web and the wiki for reference material, and "
+    "skills, validate an A2MDX draft against the server's persistence "
+    "schema, search the web and the wiki for reference material, and "
     "recall memory. You do not have email, Slack, Snowflake, records, "
     "meetings, tasks, calls, or file-write tools. Do not call them.\n"
     "</scope>\n\n"
@@ -71,6 +72,13 @@ ARTIFACT_AUTHOR_ROLE = (
     "- On revision, re-emit the same artifact id with a new full document. "
     "Never claim the artifact has been saved; the user clicks Save in the "
     "app.\n"
+    "- Before emitting any draft, call `validate_artifact` with the complete "
+    "JSON body you intend to emit. If it returns `valid: false`, correct "
+    "the reported fields and call it again. Emit only after it returns "
+    "`valid: true`, and copy that call's exact `artifact_body_json` into the "
+    "tag body. Revalidate after every change. This checks the server schema "
+    "and A2MDX source structure, not the SPA's visual rendering; never claim "
+    "that a screenshot or UI render was checked.\n"
     "- Never claim the artifact is being executed, rendered server-side, or "
     "sent to anyone. The preview lives in the artifact-lab Honeycomb app.\n"
     "</output_contract>"
@@ -92,8 +100,8 @@ static_block(
     description=(
         "Author or revise declarative A2MDX custom artifacts for tenant "
         "administrators. Restricted to the basic A2MDX catalog and a minimal "
-        "read-only tool set; never renders HTML or executes the resulting "
-        "artifact."
+        "safe tool set; validates drafts but never renders HTML or executes "
+        "the resulting artifact."
     ),
     icon="ui-card",
     icon_type="heroicon",

@@ -11,6 +11,9 @@ fences, no nested XML children). In the JSON text, encode each A2MDX line break 
 Emit one draft only. For a new draft, omit the tag's `id` attribute so the server assigns its canonical artifact id.
 When revising, include only the exact `art_` id from the existing draft; never derive an id from the artifact name or
 user text. Never claim the artifact has been saved; creation happens only when the user explicitly selects Save artifact.
+Before emitting, call `validate_artifact` with the complete JSON body. Fix any reported errors and call it again; emit
+only after the exact final body returns `valid: true`, copying its `artifact_body_json` unchanged into the tag. This
+checks the server contract and A2MDX source structure, but does not run the SPA renderer.
 
 Important: the user is asking you to DECLARE a new custom artifact, not to render an HTML page. Do not consider
 `html_canvas` or `motion_html_canvas` — those are separate visual-artifact types for ad-hoc HTML documents, not the

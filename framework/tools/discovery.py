@@ -110,6 +110,7 @@ def import_internal_tool_modules(*, raise_on_failure: bool = True) -> ToolDiscov
         "tools.internal.ask_question",
         "tools.internal.load_skill",
         "tools.internal.load_artifact_spec",
+        "tools.internal.validate_artifact",
         "tools.internal.cached_result",
     ):
         _import_module(module, result)
