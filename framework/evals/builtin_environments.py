@@ -157,6 +157,7 @@ def builtin_eval_environments() -> tuple[EvalEnvironmentContribution, ...]:
             environment_root=environment_root / "core",
             datasets=(
                 EvalEnvironmentDataset(id="core_100", scenario_file=dataset_root / "core_100.json"),
+                EvalEnvironmentDataset(id="cross_source", scenario_file=dataset_root / "cross_source.json"),
                 EvalEnvironmentDataset(id="core_workflows"),
                 EvalEnvironmentDataset(id="automated_evals"),
             ),

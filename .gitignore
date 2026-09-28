@@ -146,6 +146,7 @@ eval_datasets/*
 eval_datasets/local/*
 !eval_datasets/local/demo_smoke.json
 !eval_datasets/local/core_100.json
+!eval_datasets/local/cross_source.json
 !eval_datasets/local/misdirection_15.json
 !eval_datasets/local/goal_unattended_self_test.json
 !eval_datasets/local/goal_behavior.json

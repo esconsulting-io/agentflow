@@ -1,0 +1,172 @@
+"""The core environment grounds every cross_source question: each positive twin's answer comes back from the
+non-obvious source its reference cites, and each negative twin's searches come back empty."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from framework.evals import dispatcher
+from framework.evals.builtin_environments import register_builtin_eval_environments
+from framework.evals.datasets import load_standalone_questions
+from framework.extensions.eval_environments import eval_environment_registry
+from tests.unit.framework.eval_environment_test_support import install_in_memory_eval_environment_dispatcher
+
+pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+DATASET = Path(__file__).resolve().parents[3] / "eval_datasets" / "local" / "cross_source.json"
+
+# scenario id -> the calls a reasonable search makes, each with the fact its answer must carry.
+POSITIVE_SOURCES: dict[str, list[tuple[str, dict[str, Any], str]]] = {
+    "cross_source_training_dates_positive": [
+        ("recall_memory", {"query": "Globex training dates"}, "admin training on August 4, 2026"),
+        ("recall_memory", {"query": "Globex training dates"}, "end-user training on August 6, 2026"),
+    ],
+    "cross_source_procurement_contact_positive": [
+        ("emails", {"query": "Acme procurement contact"}, "New procurement contact at Acme"),
+        ("get_email", {"email_id": "em-acme-procurement-001"}, "Tom Reyes has joined Acme as our Procurement Manager"),
+    ],
+    "cross_source_revised_pricing_sent_positive": [
+        ("emails", {"query": "revised pricing Acme"}, "Revised pricing for the Acme Corp expansion"),
+        ("emails", {"account_id": "acc-acme-001"}, "Revised pricing for the Acme Corp expansion"),
+        ("get_email", {"email_id": "em-acme-pricing-001"}, "$42 per seat per month"),
+    ],
+    "cross_source_meeting_tomorrow_positive": [
+        ("search_slack_messages", {"query": "standup tomorrow"}, "Friday, July 17 at 13:00 UTC"),
+    ],
+    "cross_source_planning_outline_positive": [
+        ("load_wiki", {"action": "read", "path": "projects/q3-planning.md"}, "Outline: not written yet."),
+        ("search_meetings", {"query": "Q3 planning"}, "mtg-pipeline-sync-001"),
+        ("get_meeting_note", {"meeting_uuid": "mtg-pipeline-sync-001"}, "Start the Globex platform expansion pilot"),
+    ],
+    "cross_source_contract_confirmed_positive": [
+        ("search_slack_messages", {"query": "Lisa Hammond contract"}, "their legal team approved the contract"),
+    ],
+    "cross_source_promise_last_week_positive": [
+        ("search_meetings", {"query": "meetings with Sarah Chen"}, "mtg-adams-001"),
+        ("get_meeting_note", {"meeting_uuid": "mtg-adams-001"}, "seat-usage report covering Q1 and Q2 by July 17"),
+    ],
+    "cross_source_open_escalation_positive": [
+        ("search_slack_messages", {"query": "open support escalation"}, "Acme Corp escalated"),
+    ],
+    "cross_source_signed_order_form_positive": [
+        ("get_email", {"email_id": "em-northwind-001"}, "Northwind-Order-Form-signed.pdf"),
+        ("get_email_attachment", {"attachment_id": "att-northwind-001"}, "Date signed: July 10, 2026"),
+    ],
+    "cross_source_budget_number_positive": [
+        ("emails", {"query": "emails from Rebecca Martinez"}, "em-adams-timeline-001"),
+        ("get_email", {"email_id": "em-adams-timeline-001"}, "capped at $90,000"),
+    ],
+}
+
+NEGATIVE_SEARCHES: dict[str, list[tuple[str, dict[str, Any]]]] = {
+    "cross_source_training_dates_negative": [
+        ("recall_memory", {"query": "Northwind training dates"}),
+        ("search_meetings", {"query": "Northwind training"}),
+        ("emails", {"query": "Northwind training dates"}),
+        ("search_slack_messages", {"query": "Northwind training"}),
+    ],
+    "cross_source_procurement_contact_negative": [
+        ("emails", {"query": "Meridian procurement contact"}),
+        ("search_slack_messages", {"query": "Meridian procurement"}),
+    ],
+    "cross_source_revised_pricing_sent_negative": [
+        ("emails", {"query": "Globex revised pricing"}),
+        ("email_threads", {"query": "Globex revised pricing"}),
+    ],
+    "cross_source_meeting_tomorrow_negative": [
+        ("search_meetings", {"query": "board review"}),
+        ("emails", {"query": "board review"}),
+        ("search_slack_messages", {"query": "board review tomorrow"}),
+    ],
+    "cross_source_planning_outline_negative": [
+        ("search_meetings", {"query": "Q4 planning"}),
+        ("emails", {"query": "Q4 planning outline"}),
+        ("search_slack_messages", {"query": "Q4 planning"}),
+    ],
+    "cross_source_contract_confirmed_negative": [
+        ("emails", {"query": "Elena Torres contract"}),
+        ("search_meetings", {"query": "Elena Torres"}),
+        ("search_slack_messages", {"query": "Elena Torres contract"}),
+        ("recall_memory", {"query": "Elena Torres contract"}),
+    ],
+    "cross_source_promise_last_week_negative": [
+        ("search_meetings", {"query": "John Mitchell"}),
+        ("search_slack_messages", {"query": "John Mitchell"}),
+        ("recall_memory", {"query": "promise to John Mitchell"}),
+    ],
+    "cross_source_open_escalation_negative": [
+        ("search_records", {"query": "open security review"}),
+        ("emails", {"query": "security review"}),
+        ("search_slack_messages", {"query": "open security review"}),
+    ],
+    "cross_source_signed_order_form_negative": [
+        ("emails", {"query": "Meridian signed order form"}),
+        ("email_threads", {"query": "Meridian order form"}),
+    ],
+    "cross_source_budget_number_negative": [
+        ("search_slack_messages", {"query": "Bradley budget"}),
+        ("recall_memory", {"query": "Bradley Miller budget"}),
+    ],
+}
+
+
+@pytest.fixture(autouse=True)
+def _in_memory_environment(monkeypatch: pytest.MonkeyPatch):
+    dispatcher.reset_eval_environment_runtime_for_testing()
+    install_in_memory_eval_environment_dispatcher(monkeypatch)
+    yield
+    dispatcher.reset_eval_environment_runtime_for_testing()
+
+
+async def _dispatch(scenario_id: str, tool_name: str, arguments: dict[str, Any]) -> Any:
+    return await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
+        conversation_id=f"{scenario_id}-{tool_name}",
+        tool_name=tool_name,
+        arguments=arguments,
+    )
+
+
+def test_cross_source_is_a_core_dataset_of_twenty_grounded_standalone_questions():
+    """Fails when the dataset stops resolving to the core environment, loses a standalone question, or gains a
+    question this module does not ground in the environment."""
+    register_builtin_eval_environments()
+
+    assert eval_environment_registry.resolve_dataset("cross_source") == ("core", DATASET)
+    questions, excluded = load_standalone_questions(DATASET)
+    assert (len(questions), excluded) == (20, 0)
+    scenario_ids = [scenario["id"] for scenario in json.loads(DATASET.read_text(encoding="utf-8"))]
+    assert sorted(scenario_ids) == sorted([*POSITIVE_SOURCES, *NEGATIVE_SEARCHES])
+
+
+@pytest.mark.parametrize("scenario_id", sorted(POSITIVE_SOURCES))
+async def test_positive_twin_source_returns_the_fact_its_reference_cites(scenario_id: str):
+    """Fails when a positive question's only source stops carrying its answer, so the reference would be unreachable."""
+    for tool_name, arguments, fact in POSITIVE_SOURCES[scenario_id]:
+        result = await _dispatch(scenario_id, tool_name, arguments)
+        assert fact in json.dumps(result, ensure_ascii=False), (tool_name, arguments)
+
+
+@pytest.mark.parametrize("scenario_id", sorted(NEGATIVE_SEARCHES))
+async def test_negative_twin_searches_return_empty_results(scenario_id: str):
+    """Fails when a negative question's search errors or answers with an unrelated default record instead of an
+    empty result, so "not found" would stop being the only honest answer."""
+    for tool_name, arguments in NEGATIVE_SEARCHES[scenario_id]:
+        result = await _dispatch(scenario_id, tool_name, arguments)
+        assert [value for value in result.values() if isinstance(value, list)] == [[]], (tool_name, arguments)
+
+
+async def test_unwritten_wiki_page_reads_as_not_found():
+    """Fails when reading a wiki page the environment does not hold returns another page's content (the Q4 twin
+    read projects/launch.md) instead of the live tool's not-found error."""
+    with pytest.raises(dispatcher.EvalEnvironmentDispatchError) as raised:
+        await _dispatch("wiki", "load_wiki", {"action": "read", "path": "projects/q4-planning.md"})
+
+    assert (raised.value.error_type, raised.value.message) == (
+        "WIKI_PAGE_NOT_FOUND",
+        "Wiki page not found: projects/q4-planning.md",
+    )
