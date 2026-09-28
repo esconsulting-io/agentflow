@@ -486,7 +486,11 @@ DEFAULT_ENABLE_SEMANTIC_CACHE = True
 REDIS_URL: str | None = os.getenv("REDIS_URL")
 
 # ============ AGENT EXECUTION DEFAULTS ============
-DEFAULT_MAX_TURNS = 10
+# Per-run tool-calling turn budget for agents that do not set their own. The
+# agents.max_turns server default, tenant bootstrap, sub-agent service, and
+# agent-catalog upsert all reference this constant (migration 0249 moved
+# persisted rows from the previous default of 10).
+DEFAULT_MAX_TURNS = 20
 TURN_BUDGET_WARNING_REMAINING_TURNS = 2
 DEFAULT_ENABLE_REFLECTION = False
 # Single source of truth for the per-agent reflection attempt default. Matches

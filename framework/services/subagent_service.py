@@ -487,7 +487,6 @@ class SubAgentService:
             llm_config=build_llm_config(llm_config or {}, defaults=DEFAULT_AGENT_LLM_CONFIG),
             memory_policy=memory_policy if memory_policy is not None else MemoryPolicy(),
             additional_context=None,
-            max_turns=10,
             voice=voice,
             style=style,
             verbosity=verbosity,

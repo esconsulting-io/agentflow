@@ -1,4 +1,5 @@
 from agents import register_agent_implementations
+from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent
 from framework.bootstrap.tenant_bootstrap import _build_agent_data, _merge_existing_agent_metadata
@@ -18,6 +19,18 @@ def test_mainagent_relationship_sync_uses_explicit_parent_agent_metadata():
         child_names.append(agent_data["name"])
 
     assert {"DefaultSubAgent", "ResearchAgent", "SlackAgent"} <= set(child_names)
+
+
+def test_agents_default_to_twenty_turns_and_system_agents_seed_it():
+    """A 10-turn default cut multi-step tasks short; agents that set no budget must get 20, seeded rows included."""
+    register_agent_implementations()
+    seeded = {
+        name: _build_agent_data(name, cls._agent_config.model_dump())["max_turns"]
+        for name, cls in AgentFactory.list_implementations().items()
+    }
+
+    assert Agent(name="DefaultBudgetAgent").config.max_turns == 20
+    assert set(seeded.values()) == {20}
 
 
 def test_agent_bootstrap_persists_capability_flags():
