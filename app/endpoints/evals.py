@@ -151,8 +151,11 @@ def _require_completed_evaluation_chat(response: dict[str, Any], *, role: str) -
     )
     error_type = error.get("error_type") if isinstance(error, dict) else None
     status_code = error.get("status_code") if isinstance(error, dict) else None
+    # A stopped run persists no error of its own; its status is the evidence.
     error_category = (
-        "provider_timeout"
+        "request_cancelled"
+        if run_status == "cancelled"
+        else "provider_timeout"
         if error_type in {"TimeoutError", "LiteLLMTimeout"}
         else classify_agent_chat_error(
             error_type=error_type if isinstance(error_type, str) else None,
@@ -843,24 +846,18 @@ async def _await_evaluation_chat_response(response: Any) -> dict[str, Any]:
                 await wait_for_conversation_stream_change(wake_cursor, timeout_seconds=0.25)
 
 
-async def _cancel_timed_out_evaluation_chat(
-    conversation_id: str | None,
-    current_user: AuthenticatedPrincipal,
-) -> None:
-    """Stop an experiment-originated chat whose evaluator wait timed out."""
-    if conversation_id is None:
-        return
+async def _cancel_evaluation_chat(conversation_id: str, *, tenant: str) -> None:
+    """Stop an evaluation chat's provider calls through the ordinary conversation cancellation path.
+
+    Access to the run authorized this. The chat's registered actor is the run's launcher, or the eval-environment
+    persona for environment questions, so the cancellation is scoped to the tenant, not matched to one user.
+    """
     try:
-        await cancel_active_runs_for_conversation(
-            conversation_id,
-            tenant=current_user.tenant_name,
-            user_id=current_user.user_id,
-            origin_type=EXPERIMENT_ORIGIN_TYPE,
-        )
-    except Exception as exc:  # noqa: BLE001 - cleanup failure must not suppress timeout accounting
+        await cancel_active_runs_for_conversation(conversation_id, tenant=tenant, origin_type=EXPERIMENT_ORIGIN_TYPE)
+    except Exception as exc:  # noqa: BLE001 - a failed stop must not suppress the attempt's accounting
         logger.error(
-            "Timed-out evaluation conversation cancellation failed",
-            event="evaluation.timeout_cancellation_failed",
+            "Evaluation conversation cancellation failed",
+            event="evaluation.chat_cancellation_failed",
             data={
                 "conversation_id": conversation_id,
                 "error_type": type(exc).__name__,
@@ -991,13 +988,14 @@ async def _execute_evaluation_run(
                 submitted_conversation_id = submitted.get("conversation_id") if isinstance(submitted, dict) else None
                 if isinstance(submitted_conversation_id, str):
                     judge_conversation_id = submitted_conversation_id
-                    await EvaluationRunService.record_attempt_conversation_id(
+                    if not await EvaluationRunService.record_attempt_conversation_id(
                         run_id=run_id,
                         ownership=ownership,
                         attempt_id=judge.id,
                         attempt_type="judge",
                         conversation_id=judge_conversation_id,
-                    )
+                    ):
+                        await _cancel_evaluation_chat(judge_conversation_id, tenant=current_user.tenant_name)
                 judge_response = await _await_evaluation_chat_response(submitted)
                 chat_running = False
                 _require_completed_evaluation_chat(judge_response, role="judge")
@@ -1015,8 +1013,8 @@ async def _execute_evaluation_run(
         except BatchJobClaimLost:
             raise
         except Exception as exc:  # noqa: BLE001 - keep judge failures separate from candidate outcomes
-            if isinstance(exc, TimeoutError):
-                await _cancel_timed_out_evaluation_chat(judge_conversation_id, current_user)
+            if isinstance(exc, TimeoutError) and judge_conversation_id is not None:
+                await _cancel_evaluation_chat(judge_conversation_id, tenant=current_user.tenant_name)
             outcome = EvaluationJudgeAttemptUpdate(
                 judge_attempt_id=judge.id,
                 status=await failure_status(exc, armed, chat_running=chat_running),
@@ -1069,13 +1067,14 @@ async def _execute_evaluation_run(
                     )
                     if isinstance(submitted_conversation_id, str):
                         conversation_id = submitted_conversation_id
-                        await EvaluationRunService.record_attempt_conversation_id(
+                        if not await EvaluationRunService.record_attempt_conversation_id(
                             run_id=run_id,
                             ownership=ownership,
                             attempt_id=attempt.id,
                             attempt_type="candidate",
                             conversation_id=conversation_id,
-                        )
+                        ):
+                            await _cancel_evaluation_chat(conversation_id, tenant=current_user.tenant_name)
                     response = await _await_evaluation_chat_response(submitted)
                     chat_running = False
                 response_conversation_id = response.get("conversation_id")
@@ -1089,8 +1088,8 @@ async def _execute_evaluation_run(
             except Exception as exc:  # noqa: BLE001 - isolate provider failures to this attempt
                 if isinstance(exc, BatchJobClaimLost):
                     raise
-                if isinstance(exc, TimeoutError):
-                    await _cancel_timed_out_evaluation_chat(conversation_id, current_user)
+                if isinstance(exc, TimeoutError) and conversation_id is not None:
+                    await _cancel_evaluation_chat(conversation_id, tenant=current_user.tenant_name)
                 await EvaluationRunService.record_candidate_attempt(
                     run_id=run_id,
                     ownership=ownership,
@@ -1220,9 +1219,15 @@ async def process_evaluation_run_job(
         if principal.tenant_name != tenant_id or principal.user_id != user_id:
             raise ValueError("Evaluation job principal does not match its tenant and owner")
 
-        async def process_pending_work() -> None:
+        async def process_pending_work() -> bool:
+            """Run page after page; stop claiming slots once the run is cancelled and return ``True``."""
             found_work = False
-            while pending_items := await get_pending_items(job_id, limit=EVALUATION_CANDIDATE_CONCURRENCY_LIMIT):
+            while not await EvaluationRunService.close_cancelled_run(run_id=run_id, ownership=ownership):
+                pending_items = await get_pending_items(job_id, limit=EVALUATION_CANDIDATE_CONCURRENCY_LIMIT)
+                if not pending_items:
+                    if not found_work:
+                        raise ValueError("Evaluation job has no pending work items")
+                    return False
                 found_work = True
                 await _execute_evaluation_run(
                     run_id=run_id,
@@ -1230,23 +1235,15 @@ async def process_evaluation_run_job(
                     pending_items=pending_items,
                     ownership=ownership,
                 )
-            if not found_work:
-                raise ValueError("Evaluation job has no pending work items")
+            return True
 
         await set_request_tool_context(current_user=principal, credentials=None)
-        await run_with_processing_lease(process_pending_work(), ownership)
-        if not await mark_completed(ownership):
+        cancelled = await run_with_processing_lease(process_pending_work(), ownership)
+        if not cancelled and not await mark_completed(ownership):
             raise BatchJobClaimLost(f"Evaluation worker lost ownership before completing batch job {job_id!r}")
     except asyncio.CancelledError:
         job = await get_status(job_id)
-        if (
-            isinstance(run_id, str)
-            and isinstance(user_id, str)
-            and job is not None
-            and job.get("status") == "cancelled"
-        ):
-            await EvaluationRunService.cancel_run(run_id=run_id, job_id=job_id)
-        elif isinstance(run_id, str) and isinstance(user_id, str) and job is not None and job.get("status") == "failed":
+        if isinstance(run_id, str) and isinstance(user_id, str) and job is not None and job.get("status") == "failed":
             await EvaluationRunService.fail_run(
                 run_id=run_id,
                 job_id=job_id,
@@ -1507,6 +1504,32 @@ async def get_evaluation_run(
     run_id: str = Path(..., min_length=1),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationRunResponse:
+    return _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
+
+
+@router.post("/runs/{run_id}/cancel", response_model=EvaluationRunResponse)
+async def cancel_evaluation_run(
+    run_id: str = Path(..., min_length=1),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> EvaluationRunResponse:
+    """Stop a queued or running run and keep everything it has already produced.
+
+    Any user of the tenant may cancel any run. Slots not yet started become ``not_run`` and are never sent.
+    In-flight candidate and judge chats are cancelled through the conversation cancellation path; their worker
+    records each outcome. A cancelled run is final: cancelling it again returns it unchanged, and every rerun is
+    refused.
+    """
+    await require_tenant_evaluation_run(run_id, current_user)
+    try:
+        conversation_ids = await EvaluationRunService.cancel_run(run_id=run_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    await asyncio.gather(
+        *(
+            _cancel_evaluation_chat(conversation_id, tenant=current_user.tenant_name)
+            for conversation_id in conversation_ids
+        )
+    )
     return _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
 
 

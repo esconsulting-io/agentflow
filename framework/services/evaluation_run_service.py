@@ -751,6 +751,49 @@ class EvaluationRunService:
         return result is not None
 
     @staticmethod
+    async def _transition_run_attempts(
+        session: Any,
+        *,
+        run_id: str,
+        from_status: Literal["pending", "running"],
+        to_status: Literal["not_run", "unknown"],
+        candidate_error: str,
+        judge_error: str,
+        now: datetime,
+    ) -> None:
+        """Move every candidate and judge attempt of a run from one status to a terminal one."""
+        error_category = "unknown_outcome" if to_status == "unknown" else None
+        question_ids = select(EvaluationQuestion.id).where(EvaluationQuestion.run_id == run_id)
+        await session.execute(
+            update(EvaluationCandidateAttempt)
+            .where(
+                EvaluationCandidateAttempt.question_id.in_(question_ids),
+                EvaluationCandidateAttempt.status == from_status,
+            )
+            .values(status=to_status, error=candidate_error, error_category=error_category, updated_at=now)
+        )
+        await session.execute(
+            update(EvaluationJudgeAttempt)
+            .where(
+                EvaluationJudgeAttempt.candidate_attempt_id.in_(
+                    select(EvaluationCandidateAttempt.id).where(
+                        EvaluationCandidateAttempt.question_id.in_(question_ids)
+                    )
+                ),
+                EvaluationJudgeAttempt.status == from_status,
+            )
+            .values(status=to_status, error=judge_error, error_category=error_category, updated_at=now)
+        )
+
+    @staticmethod
+    def _require_rerunnable(run: EvaluationRun) -> None:
+        run_status = cast(str, run.status)
+        if run_status in {"queued", "running"}:
+            raise ValueError("An evaluation rerun cannot be queued while its run is active")
+        if run_status == "cancelled":
+            raise ValueError("A cancelled evaluation run is final and cannot be rerun")
+
+    @staticmethod
     async def _refresh_run_status(session: Any, run: EvaluationRun) -> None:
         if run.status in {"cancelled", "failed"}:
             return
@@ -1293,51 +1336,23 @@ class EvaluationRunService:
                 if job_was_already_failed:
                     return False
                 raise ValueError("Evaluation run no longer matches the job being failed")
-            question_ids = select(EvaluationQuestion.id).where(EvaluationQuestion.run_id == run_id)
-            candidate_ids = select(EvaluationCandidateAttempt.id).where(
-                EvaluationCandidateAttempt.question_id.in_(question_ids)
+            await EvaluationRunService._transition_run_attempts(
+                session,
+                run_id=run_id,
+                from_status="running",
+                to_status="unknown",
+                candidate_error="Worker stopped after candidate execution may have reached the provider.",
+                judge_error="Worker stopped after judge execution may have reached the provider.",
+                now=now,
             )
-            await session.execute(
-                update(EvaluationCandidateAttempt)
-                .where(
-                    EvaluationCandidateAttempt.question_id.in_(question_ids),
-                    EvaluationCandidateAttempt.status == "running",
-                )
-                .values(
-                    status="unknown",
-                    error="Worker stopped after candidate execution may have reached the provider.",
-                    error_category="unknown_outcome",
-                    updated_at=now,
-                )
-            )
-            await session.execute(
-                update(EvaluationJudgeAttempt)
-                .where(
-                    EvaluationJudgeAttempt.candidate_attempt_id.in_(candidate_ids),
-                    EvaluationJudgeAttempt.status == "running",
-                )
-                .values(
-                    status="unknown",
-                    error="Worker stopped after judge execution may have reached the provider.",
-                    error_category="unknown_outcome",
-                    updated_at=now,
-                )
-            )
-            await session.execute(
-                update(EvaluationCandidateAttempt)
-                .where(
-                    EvaluationCandidateAttempt.question_id.in_(question_ids),
-                    EvaluationCandidateAttempt.status == "pending",
-                )
-                .values(status="not_run", error=error, error_category=None, updated_at=now)
-            )
-            await session.execute(
-                update(EvaluationJudgeAttempt)
-                .where(
-                    EvaluationJudgeAttempt.candidate_attempt_id.in_(candidate_ids),
-                    EvaluationJudgeAttempt.status == "pending",
-                )
-                .values(status="not_run", error=error, error_category=None, updated_at=now)
+            await EvaluationRunService._transition_run_attempts(
+                session,
+                run_id=run_id,
+                from_status="pending",
+                to_status="not_run",
+                candidate_error=error,
+                judge_error=error,
+                now=now,
             )
             run.status = "failed"
             run.active_job_id = None
@@ -1345,91 +1360,105 @@ class EvaluationRunService:
             return True
 
     @staticmethod
-    async def cancel_run(*, run_id: str, job_id: str) -> bool:
+    async def cancel_run(*, run_id: str) -> list[str]:
+        """Stop a queued or running run; return the conversations of its attempts still in flight.
+
+        Every attempt not yet started becomes ``not_run`` and the run is ``cancelled`` at once. A job a worker
+        has claimed stays with that worker, which records its in-flight attempts after their chats are
+        cancelled and then closes the job (``close_cancelled_run``). An unclaimed job is closed here; any
+        attempt an earlier worker left ``running`` may have reached its provider and becomes ``unknown``.
+        Cancelling a cancelled run changes nothing and returns its in-flight conversations again, so a retry
+        re-delivers their cancellation. A completed or failed run cannot be cancelled.
+        """
         now = utc_now_naive()
         database = await get_database()
         async with database.async_session_factory() as session, session.begin():
-            job_status = await session.scalar(
-                text("SELECT status FROM batch_jobs WHERE id = :job_id FOR UPDATE"),
-                {"job_id": job_id},
+            job_id = await session.scalar(select(EvaluationRun.active_job_id).where(EvaluationRun.id == run_id))
+            # Lock the job before the run: the order every worker transition takes.
+            job_status = (
+                await session.scalar(
+                    text("SELECT status FROM batch_jobs WHERE id = :job_id FOR UPDATE"), {"job_id": job_id}
+                )
+                if job_id is not None
+                else None
             )
-            if job_status is None:
-                return False
-            if job_status in {"queued", "processing", "submitted"}:
-                if not await mark_cancelled_in_session(session, job_id):
-                    return False
-            elif job_status != "cancelled":
-                return False
-
             run = await EvaluationRunService._locked_run(session, run_id=run_id)
+            if cast(str | None, run.active_job_id) != job_id:
+                raise ValueError(f"Evaluation run '{run_id}' changed while it was being cancelled; retry")
             run_status = cast(str, run.status)
-            active_job_id = cast(str | None, run.active_job_id)
-            if active_job_id != job_id or run_status not in {"queued", "running"}:
-                if job_status == "cancelled" and run_status == "cancelled" and active_job_id is None:
-                    return True
-                if job_status != "cancelled":
-                    raise ValueError("Evaluation run no longer matches the job being cancelled")
-                return False
+            if run_status in {"completed", "failed"}:
+                raise ValueError(f"Evaluation run '{run_id}' is already {run_status} and cannot be cancelled")
             question_ids = select(EvaluationQuestion.id).where(EvaluationQuestion.run_id == run_id)
-            candidate_ids = select(EvaluationCandidateAttempt.id).where(
-                EvaluationCandidateAttempt.question_id.in_(question_ids)
-            )
-            await session.execute(
-                update(EvaluationCandidateAttempt)
-                .where(
+            in_flight = union(
+                select(EvaluationCandidateAttempt.conversation_id).where(
                     EvaluationCandidateAttempt.question_id.in_(question_ids),
                     EvaluationCandidateAttempt.status == "running",
+                    EvaluationCandidateAttempt.conversation_id.is_not(None),
+                ),
+                select(EvaluationJudgeAttempt.conversation_id)
+                .join(
+                    EvaluationCandidateAttempt,
+                    EvaluationCandidateAttempt.id == EvaluationJudgeAttempt.candidate_attempt_id,
                 )
-                .values(
-                    status="unknown",
-                    error="Run cancelled during candidate execution.",
-                    error_category="unknown_outcome",
-                    updated_at=now,
-                )
-            )
-            await session.execute(
-                update(EvaluationCandidateAttempt)
                 .where(
                     EvaluationCandidateAttempt.question_id.in_(question_ids),
-                    EvaluationCandidateAttempt.status == "pending",
-                )
-                .values(
-                    status="not_run",
-                    error="Run cancelled before candidate execution.",
-                    error_category=None,
-                    updated_at=now,
-                )
-            )
-            await session.execute(
-                update(EvaluationJudgeAttempt)
-                .where(
-                    EvaluationJudgeAttempt.candidate_attempt_id.in_(candidate_ids),
                     EvaluationJudgeAttempt.status == "running",
-                )
-                .values(
-                    status="unknown",
-                    error="Run cancelled during judge execution.",
-                    error_category="unknown_outcome",
-                    updated_at=now,
-                )
+                    EvaluationJudgeAttempt.conversation_id.is_not(None),
+                ),
             )
-            await session.execute(
-                update(EvaluationJudgeAttempt)
-                .where(
-                    EvaluationJudgeAttempt.candidate_attempt_id.in_(candidate_ids),
-                    EvaluationJudgeAttempt.status == "pending",
-                )
-                .values(
-                    status="not_run",
-                    error="Run cancelled before judge execution.",
-                    error_category=None,
-                    updated_at=now,
-                )
+            conversation_ids = sorted((await session.scalars(in_flight)).all())
+            if run_status == "cancelled":
+                return conversation_ids
+            if job_status not in {"queued", "processing"}:
+                raise ValueError(f"Evaluation run '{run_id}' no longer matches its job")
+            await EvaluationRunService._transition_run_attempts(
+                session,
+                run_id=run_id,
+                from_status="pending",
+                to_status="not_run",
+                candidate_error="Run cancelled before candidate execution.",
+                judge_error="Run cancelled before judge execution.",
+                now=now,
             )
+            if job_status == "queued":
+                await EvaluationRunService._close_cancelled_job(session, run=run, job_id=job_id, now=now)
             run.status = "cancelled"
-            run.active_job_id = None
+            run.updated_at = now
+            return conversation_ids
+
+    @staticmethod
+    async def close_cancelled_run(*, run_id: str, ownership: BatchJobOwnership) -> bool:
+        """Close the worker's job when its run was cancelled; return whether it was.
+
+        The worker calls this between pages, once none of its own attempts is in flight, so an attempt still
+        ``running`` was left by an earlier worker whose provider call may have been sent.
+        """
+        now = utc_now_naive()
+        database = await get_database()
+        async with database.async_session_factory() as session, session.begin():
+            await EvaluationRunService._require_processing_claim(session, ownership)
+            run = await EvaluationRunService._locked_run(session, run_id=run_id)
+            # A run that completed has already released its job.
+            if cast(str, run.status) != "cancelled" or cast(str | None, run.active_job_id) != ownership.job_id:
+                return False
+            await EvaluationRunService._close_cancelled_job(session, run=run, job_id=ownership.job_id, now=now)
             run.updated_at = now
             return True
+
+    @staticmethod
+    async def _close_cancelled_job(session: Any, *, run: EvaluationRun, job_id: str, now: datetime) -> None:
+        await EvaluationRunService._transition_run_attempts(
+            session,
+            run_id=cast(str, run.id),
+            from_status="running",
+            to_status="unknown",
+            candidate_error="Run cancelled during candidate execution.",
+            judge_error="Run cancelled during judge execution.",
+            now=now,
+        )
+        if not await mark_cancelled_in_session(session, job_id, "Evaluation run cancelled"):
+            raise ValueError(f"Evaluation job '{job_id}' could not be cancelled")
+        run.active_job_id = None
 
     @staticmethod
     async def rerun_candidate_attempt(
@@ -1457,8 +1486,7 @@ class EvaluationRunService:
         try:
             async with database.async_session_factory() as session, session.begin():
                 run = await EvaluationRunService._locked_run(session, run_id=run_id)
-                if cast(str, run.status) in {"queued", "running"}:
-                    raise ValueError("An evaluation rerun cannot be queued while its run is active")
+                EvaluationRunService._require_rerunnable(run)
                 source = await EvaluationRunService._owned_candidate(
                     session,
                     run_id=run_id,
@@ -1556,8 +1584,7 @@ class EvaluationRunService:
         try:
             async with database.async_session_factory() as session, session.begin():
                 run = await EvaluationRunService._locked_run(session, run_id=run_id)
-                if cast(str, run.status) in {"queued", "running"}:
-                    raise ValueError("An evaluation rerun cannot be queued while its run is active")
+                EvaluationRunService._require_rerunnable(run)
                 question = await session.scalar(
                     select(EvaluationQuestion)
                     .where(EvaluationQuestion.id == question_id, EvaluationQuestion.run_id == run_id)
@@ -1683,8 +1710,7 @@ class EvaluationRunService:
         try:
             async with database.async_session_factory() as session, session.begin():
                 run = await EvaluationRunService._locked_run(session, run_id=run_id)
-                if run.status in {"queued", "running"}:
-                    raise ValueError("An evaluation rerun cannot be queued while its run is active")
+                EvaluationRunService._require_rerunnable(run)
                 source = await EvaluationRunService._owned_judge(
                     session,
                     run_id=run_id,
@@ -1821,8 +1847,11 @@ class EvaluationRunService:
         attempt_id: str,
         attempt_type: Literal["candidate", "judge"],
         conversation_id: str,
-    ) -> None:
-        """Persist chat identity as soon as execution creates a conversation."""
+    ) -> bool:
+        """Persist chat identity as soon as execution creates a conversation.
+
+        Returns ``False`` when the run has been cancelled, so the caller stops the chat it just started.
+        """
         if not conversation_id:
             raise ValueError("Evaluation conversation ID is required")
         database = await get_database()
@@ -1840,6 +1869,7 @@ class EvaluationRunService:
                 raise ValueError(f"Evaluation {attempt_type} attempt '{attempt_id}' is not running")
             attempt.conversation_id = conversation_id
             attempt.updated_at = utc_now_naive()
+            return cast(str, run.status) != "cancelled"
 
     @staticmethod
     async def get_reports(runs: Sequence[EvaluationRun]) -> dict[str, EvaluationRunReport]:

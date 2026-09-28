@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
+from collections.abc import Callable
 import contextlib
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -20,9 +22,14 @@ import litellm
 import pytest
 from sqlalchemy import delete, event, select, text
 
-from app.endpoints import conversations as conversations_endpoint, evals as evals_endpoint
+from app.endpoints import (
+    batches as batches_endpoint,
+    cancellation as cancellation_endpoint,
+    conversations as conversations_endpoint,
+    evals as evals_endpoint,
+)
 from app.endpoints.execution import _error_info
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from config import settings as config_settings
 from framework.agents import shared_registry
 from framework.agents.database_registry import DatabaseBackedRegistry
@@ -47,7 +54,8 @@ from framework.budget.funder_policy_changes import deliver_funder_policy_change,
 from framework.budget.providers import tenant_budget_context
 from framework.budget.run_budget import RunCounter, RunRedisCounter
 from framework.budget.user_redis import UserCounter, UserRedisCounter
-from framework.context.tool_context import EVALUATION_SERVICE_IDENTITY, current_auth_principal
+from framework.cancellation import OperationCancelled, await_with_cancellation
+from framework.context.tool_context import EVALUATION_SERVICE_IDENTITY, current_auth_principal, get_tenant_id
 from framework.database.base import CONVERSATION_ORIGIN_TYPES
 from framework.database.connection import (
     _tenant_database_registry,
@@ -86,6 +94,7 @@ from framework.services.evaluation_run_service import (
 )
 from framework.services.outbox_service import drain_outbox
 from framework.services.tenant_llm_service import get_tenant_llm_service
+from framework.utils import redis_pool
 from framework.workers.batch_worker import _request_payload_from_job
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.component.llm.test_litellm_service_core import _local_charge_plan
@@ -93,6 +102,8 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 from tests.integration.test_durable_attempt_evidence import record
 from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
 from tests.utils.mock_services import MockLLMService
+
+_CONFIGURED_REDIS_URL = os.getenv("REDIS_URL")
 
 pytestmark = [
     pytest.mark.integration,
@@ -584,11 +595,8 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
                 text("UPDATE evaluation_runs SET active_job_id = NULL WHERE id = :run_id"),
                 {"run_id": cancellation_run_id},
             )
-        with pytest.raises(ValueError, match="no longer matches the job"):
-            await EvaluationRunService.cancel_run(
-                run_id=cancellation_run_id,
-                job_id=cancellation_job_id,
-            )
+        with pytest.raises(ValueError, match="no longer matches its job"):
+            await EvaluationRunService.cancel_run(run_id=cancellation_run_id)
         async with database.async_session_factory() as session:
             assert (
                 await session.scalar(
@@ -602,22 +610,9 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
                 text("UPDATE evaluation_runs SET active_job_id = :job_id WHERE id = :run_id"),
                 {"job_id": cancellation_job_id, "run_id": cancellation_run_id},
             )
-        # Cancel mid-page: one candidate may already have reached its provider, the other has not started.
-        cancellation_ownership = await mark_processing(cancellation_job_id)
-        assert cancellation_ownership is not None
-        assert await EvaluationRunService.start_candidate_attempt(
-            run_id=cancellation_run_id,
-            ownership=cancellation_ownership,
-            attempt_id=cancellation_run.questions[0].candidate_attempts[0].id,
-        )
-        assert await EvaluationRunService.cancel_run(
-            run_id=cancellation_run_id,
-            job_id=cancellation_job_id,
-        )
-        assert await EvaluationRunService.cancel_run(
-            run_id=cancellation_run_id,
-            job_id=cancellation_job_id,
-        )
+        # An unclaimed job is closed by the cancellation itself; cancelling again changes nothing.
+        assert await EvaluationRunService.cancel_run(run_id=cancellation_run_id) == []
+        assert await EvaluationRunService.cancel_run(run_id=cancellation_run_id) == []
         async with database.async_session_factory() as session:
             states = (
                 await session.execute(
@@ -649,7 +644,7 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
         assert states.active_job_id is None
         assert states.job_status == "cancelled"
         assert states.processed_items == len(item_statuses) == 2
-        assert states.candidate_statuses == ["not_run", "unknown"]
+        assert states.candidate_statuses == ["not_run"]
         assert states.judge_statuses == ["not_run"]
         assert item_statuses == ["cancelled", "cancelled"]
     finally:
@@ -2987,3 +2982,367 @@ async def test_evaluations_are_shared_by_every_user_of_the_tenant(
             )
         if not dropped.database_dropped:
             raise RuntimeError(f"Disposable evaluation tenant was not dropped: {other_tenant}")
+
+
+class _SlowProviderLLM(MockLLMService):
+    """The provider boundary behind real dispatch admission.
+
+    Every call first reserves its hold in the real Redis budget authority. A candidate asked to answer
+    "slowly" never returns, so only cancellation ends it and its uncertain hold is kept; every other call
+    answers at once and settles an exact 0.25 USD receipt.
+    """
+
+    def __init__(self, markers: tuple[str, ...]) -> None:
+        super().__init__()
+        self.markers = markers
+        self.requests: list[str] = []
+        self.interrupted: list[str] = []
+        self.attempts: dict[str, str] = {}
+
+    def _label(self, messages) -> tuple[str, bool]:
+        user_text = "\n".join(str(message.get("content")) for message in messages if message.get("role") == "user")
+        judge = JUDGE_INSTRUCTIONS.splitlines()[0] in user_text
+        marker = next(marker for marker in self.markers if marker in user_text)
+        return f"{'judge' if judge else 'candidate'}:{marker}", not judge and "slowly" in user_text
+
+    def _get_intelligent_response(self, messages, tools):
+        label, _ = self._label(messages)
+        if label.startswith("judge:"):
+            return json.dumps({"verdict": "pass", "reason": "The answer is 42."}), None
+        return "42", None
+
+    async def create_response(self, messages, model, temperature, stream=True, context=None, **kwargs):
+        label, slow = self._label(messages)
+        self.requests.append(label)
+        attempt = await llm.arm_provider_dispatch_accounting(
+            tenant_id=get_tenant_id(),
+            model="openai/gpt-5.4-mini",
+            usage_event_key=uuid4().hex,
+            budget_reservations=None,
+            price_snapshot=_price_snapshot(),
+            charge_plan=replace(
+                _local_charge_plan("openai/gpt-5.4-mini"),
+                billing_scope_id="local-development",
+                credential_version_id="local-development",
+            ),
+            request_params={"messages": [{"role": "user", "content": label}], "max_tokens": 125000},
+            context=context,
+        )
+        self.attempts[label] = attempt.attempt_id
+        if slow:
+            # Like the real provider stream, a pending response is raced against the turn's cancellation token.
+            try:
+                await await_with_cancellation(
+                    asyncio.Event().wait(), cancellation_token=context.cancellation_token, call_id=context.call_id
+                )
+            except OperationCancelled:
+                self.interrupted.append(label)
+                raise
+        await record(attempt)
+        return await super().create_response(
+            messages=messages, model=model, temperature=temperature, stream=stream, context=context, **kwargs
+        )
+
+
+async def _eventually(condition: Callable[[], object], *, timeout: float = 30) -> None:
+    async with asyncio.timeout(timeout):
+        while not await condition() if asyncio.iscoroutinefunction(condition) else not condition():
+            await asyncio.sleep(0.05)
+
+
+async def test_cancelled_run_stops_dispatch_keeps_results_and_survives_worker_restart(
+    funded_processing_tenant, monkeypatch
+) -> None:
+    """Fails when cancelling a run lets it keep paying: when a not-yet-started slot is dispatched, an in-flight
+    candidate's provider call is not stopped (an eval-environment candidate running as the persona, a chat whose
+    conversation is recorded only after the cancel, a chat cancelled by another user of the tenant), completed
+    results are lost, a rerun reopens the run, a generic job cancel strands it, or a restarted worker resumes it.
+    Holds must end as exactly the ceilings of the calls cancelled mid-flight."""
+    from config import settings as config
+
+    context, fence, authority = funded_processing_tenant
+    tenant = get_current_tenant()
+    # Cancellation delivery and run completion callbacks cross requests through Redis, as deployed.
+    if not _CONFIGURED_REDIS_URL:
+        pytest.fail("REDIS_URL is required for evaluation cancellation integration tests")
+    monkeypatch.setenv("REDIS_URL", _CONFIGURED_REDIS_URL)
+    monkeypatch.setattr(config, "REDIS_URL", _CONFIGURED_REDIS_URL)
+    await redis_pool.close_shared_redis()
+    register_runtime_catalog_modules()
+    database = await get_database()
+    await bootstrap_tenant(database)
+    agent = await database.get_agent_by_name("MainAgent")
+    assert agent is not None
+    monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 3)
+    monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
+    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
+    provider = _SlowProviderLLM(("Q1", "Q2", "Q3", "Q4", "Q5"))
+    ServiceRegistry.register("llm_service", provider)
+    owner = authenticated_principal_fixture(
+        user_id=canonical_test_user_id(f"eval-cancel-{uuid4().hex}"), tenant_name=tenant, runtime_budget_context=context
+    )
+    app = FastAPI()
+    for router in (evals_endpoint.router, cancellation_endpoint.router, batches_endpoint.router):
+        app.include_router(router, prefix="/api/v1")
+    colleague = authenticated_principal_fixture(
+        user_id=canonical_test_user_id(f"eval-cancel-colleague-{uuid4().hex}"), tenant_name=tenant
+    )
+    caller = {"principal": owner}
+    app.dependency_overrides[get_current_principal] = lambda: caller["principal"]
+    app.dependency_overrides[get_current_user] = lambda: caller["principal"]
+
+    async def process_active_job(run_id: str) -> None:
+        run = await EvaluationRunService.get_run(run_id=run_id)
+        assert run is not None
+        job = await get_status(run.active_job_id)
+        assert job is not None
+        metadata = parse_metadata_dict(job["metadata"])
+        async with tenant_context(tenant):
+            await evals_endpoint.process_evaluation_run_job(
+                job_id=job["id"],
+                request_payload=_request_payload_from_job(job, metadata),
+                budget_context=metadata["budget_context"],
+                tenant_id=tenant,
+                user_id=job["created_by_user_id"],
+            )
+
+    def slots(run: dict) -> list[tuple]:
+        return [
+            (
+                attempt["status"],
+                attempt["error_category"],
+                attempt["candidate_answer"],
+                [(judge["status"], judge["verdict"]) for judge in attempt["judge_attempts"]],
+            )
+            for question in run["questions"]
+            for attempt in question["candidate_attempts"]
+        ]
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        question_set_ids = []
+        for eval_environment, questions in (
+            (None, ["Q1: what is six times seven?", "Q2: answer slowly, what is six times seven?"]),
+            ("core", ["Q3: answer slowly, what is six times seven?", "Q4: what is six times seven?"]),
+        ):
+            response = await client.post(
+                "/api/v1/evals/question-sets",
+                json={
+                    "name": f"Cancellation {uuid4().hex}",
+                    "eval_environment": eval_environment,
+                    "questions": [{"question": question, "expected_answer": "42"} for question in questions],
+                },
+            )
+            assert response.status_code == 201, response.text
+            question_set_ids.append(response.json()["id"])
+        created = await client.post(
+            "/api/v1/evals/runs",
+            headers={"Idempotency-Key": f"cancel-{uuid4().hex}"},
+            json={
+                "question_set_ids": question_set_ids,
+                "agent_id": agent.id,
+                "candidates": [{"model_id": "openai/gpt-5.4-mini", "reasoning": {"mode": "omitted"}}],
+            },
+        )
+        assert created.status_code == 202, created.text
+        run_id = created.json()["id"]
+
+        # Page one (Q1-Q3) is claimed. Q1 and its judge finish; Q2 and the environment's Q3 hang at the provider.
+        # Q3's conversation is recorded only after the cancel commits, so only its worker can find and stop it.
+        record_conversation = EvaluationRunService.record_attempt_conversation_id
+        cancel_committed = asyncio.Event()
+        q3_attempt_id = created.json()["questions"][2]["candidate_attempts"][0]["id"]
+
+        async def record_q3_after_cancel(**kwargs) -> bool:
+            if kwargs["attempt_id"] == q3_attempt_id:
+                await cancel_committed.wait()
+            return await record_conversation(**kwargs)
+
+        monkeypatch.setattr(EvaluationRunService, "record_attempt_conversation_id", record_q3_after_cancel)
+        worker = asyncio.create_task(process_active_job(run_id))
+
+        async def page_in_flight() -> bool:
+            run = (await client.get(f"/api/v1/evals/runs/{run_id}")).json()
+            q1, q2, _, _ = (question["candidate_attempts"][0] for question in run["questions"])
+            return (
+                q1["judge_attempts"][0]["status"] == "completed"
+                and q2["conversation_id"] is not None
+                and sorted(provider.requests) == ["candidate:Q1", "candidate:Q2", "candidate:Q3", "judge:Q1"]
+            )
+
+        await _eventually(page_in_flight)
+        cancelled = await client.post(f"/api/v1/evals/runs/{run_id}/cancel")
+        assert cancelled.status_code == 200, cancelled.text
+        assert cancelled.json()["status"] == "cancelled"
+        cancel_committed.set()
+        await asyncio.wait_for(worker, timeout=30)
+
+        run = (await client.get(f"/api/v1/evals/runs/{run_id}")).json()
+        pass_verdict = {"verdict": "pass", "reason": "The answer is 42."}
+        cancelled_chat = ("unknown", "request_cancelled", None, [("not_run", None)])
+        assert run["status"] == "cancelled"
+        assert slots(run) == [
+            ("completed", None, "42", [("completed", pass_verdict)]),
+            cancelled_chat,
+            cancelled_chat,
+            ("not_run", None, None, [("not_run", None)]),
+        ]
+        # The cancelled chats were stopped at the provider; the unstarted Q4 never reached it.
+        assert sorted(provider.interrupted) == ["candidate:Q2", "candidate:Q3"]
+        assert Counter(provider.requests) == Counter(["candidate:Q1", "judge:Q1", "candidate:Q2", "candidate:Q3"])
+
+        # Cancelling again returns the same record; every rerun route refuses the final run.
+        again = await client.post(f"/api/v1/evals/runs/{run_id}/cancel")
+        assert (again.status_code, again.json()) == (200, run)
+        q1_attempt, _, _, q4_attempt = (question["candidate_attempts"][0] for question in run["questions"])
+        reruns = [
+            await client.post(path, headers={"Idempotency-Key": f"cancelled-rerun-{uuid4().hex}"})
+            for path in (
+                f"/api/v1/evals/runs/{run_id}/candidate-attempts/{q4_attempt['id']}/rerun",
+                f"/api/v1/evals/runs/{run_id}/questions/{run['questions'][3]['id']}/rerun",
+                f"/api/v1/evals/runs/{run_id}/judge-attempts/{q1_attempt['judge_attempts'][0]['id']}/rerun",
+            )
+        ]
+        assert [response.status_code for response in reruns] == [409, 409, 409]
+        assert (await client.get(f"/api/v1/evals/runs/{run_id}")).json() == run
+
+        report = (await client.get(f"/api/v1/evals/runs/{run_id}/report")).json()
+        assert (report["status"], report["planned_attempts"], report["eligible_attempts"]) == ("cancelled", 4, 1)
+        assert [question["total_cost"]["status"] for question in report["questions"]] == [
+            "available",
+            "incomplete",
+            "incomplete",
+            "available",
+        ]
+        assert report["questions"][3]["total_cost"]["value"] == 0
+        assert report["total_cost"]["status"] == "incomplete"
+        (candidate_report,) = report["candidates"]
+        assert (candidate_report["scored_attempts"], candidate_report["passed_attempts"]) == (1, 1)
+        assert (candidate_report["scoring_coverage"]["status"], candidate_report["scoring_coverage"]["value"]) == (
+            "available",
+            0.25,
+        )
+
+        # Second run. The generic job-cancel routes refuse to strand it; then its worker dies with Q5 in flight.
+        response = await client.post(
+            "/api/v1/evals/question-sets",
+            json={
+                "name": f"Cancellation restart {uuid4().hex}",
+                "questions": [{"question": "Q5: answer slowly, what is six times seven?", "expected_answer": "42"}],
+            },
+        )
+        assert response.status_code == 201, response.text
+        created = await client.post(
+            "/api/v1/evals/runs",
+            headers={"Idempotency-Key": f"cancel-restart-{uuid4().hex}"},
+            json={
+                "question_set_ids": [response.json()["id"]],
+                "agent_id": agent.id,
+                "candidates": [{"model_id": "openai/gpt-5.4-mini", "reasoning": {"mode": "omitted"}}],
+            },
+        )
+        assert created.status_code == 202, created.text
+        restart_run_id = created.json()["id"]
+        restart_job_id = (await EvaluationRunService.get_run(run_id=restart_run_id)).active_job_id
+        generic_cancels = [
+            await client.post(f"/api/v1/cancel/background-task/{restart_job_id}"),
+            await client.post(f"/api/v1/batches/{restart_job_id}/cancel"),
+        ]
+        assert [response.status_code for response in generic_cancels] == [409, 409]
+        assert (await get_status(restart_job_id))["status"] == "queued"
+        worker = asyncio.create_task(process_active_job(restart_run_id))
+
+        async def q5_in_flight() -> bool:
+            run = (await client.get(f"/api/v1/evals/runs/{restart_run_id}")).json()
+            return (
+                run["questions"][0]["candidate_attempts"][0]["conversation_id"] is not None
+                and "candidate:Q5" in provider.requests
+            )
+
+        await _eventually(q5_in_flight)
+        worker.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await worker
+        assert (await get_status(restart_job_id))["status"] == "processing"
+
+        # Another user of the tenant cancels the run; its launcher's chat is still stopped.
+        caller["principal"] = colleague
+        cancelled = await client.post(f"/api/v1/evals/runs/{restart_run_id}/cancel")
+        caller["principal"] = owner
+        assert cancelled.status_code == 200, cancelled.text
+        assert slots(cancelled.json()) == [("running", None, None, [("not_run", None)])]
+        await _eventually(lambda: "candidate:Q5" in provider.interrupted)
+
+        async with database.async_session_factory() as session, session.begin():
+            await session.execute(
+                text("UPDATE batch_jobs SET lease_expires_at = now() - interval '1 second' WHERE id = :id"),
+                {"id": restart_job_id},
+            )
+        assert await recover_stale_async_jobs(tenant_id=tenant) == 1
+        assert (await get_status(restart_job_id))["status"] == "queued"
+        await process_active_job(restart_run_id)
+        restarted = (await client.get(f"/api/v1/evals/runs/{restart_run_id}")).json()
+
+    assert restarted["status"] == "cancelled"
+    assert slots(restarted) == [("unknown", "unknown_outcome", None, [("not_run", None)])]
+    assert Counter(provider.requests) == Counter(
+        ["candidate:Q1", "judge:Q1", "candidate:Q2", "candidate:Q3", "candidate:Q5"]
+    )
+    async with database.async_session_factory() as session:
+        jobs = (
+            await session.execute(
+                text(
+                    """
+                    SELECT run.id, run.active_job_id, job.status, array_agg(item.status ORDER BY item.item_index)
+                    FROM evaluation_runs AS run
+                    JOIN batch_jobs AS job ON job.metadata->'config'->>'run_id' = run.id
+                    JOIN batch_job_items AS item ON item.job_id = job.id
+                    WHERE run.id IN (:run_id, :restart_run_id)
+                    GROUP BY run.id, run.active_job_id, job.status
+                    """
+                ),
+                {"run_id": run_id, "restart_run_id": restart_run_id},
+            )
+        ).all()
+        evidence = {
+            row.attempt_id: (row.phase, row.reserved_ceiling_usd)
+            for row in await session.execute(
+                text(
+                    "SELECT attempt_id::text AS attempt_id, phase, reserved_ceiling_usd "
+                    "FROM provider_attempt_evidence WHERE attempt_id::text = ANY(:ids)"
+                ),
+                {"ids": list(provider.attempts.values())},
+            )
+        }
+    assert sorted(tuple(row) for row in jobs) == sorted(
+        [
+            (run_id, None, "cancelled", ["completed", "completed", "completed", "cancelled"]),
+            (restart_run_id, None, "cancelled", ["cancelled"]),
+        ]
+    )
+    # Answered calls settled; every call cancelled mid-flight keeps its hold, unresolved.
+    phases = {label: evidence[attempt_id][0] for label, attempt_id in provider.attempts.items()}
+    assert phases == {
+        "candidate:Q1": "settled",
+        "judge:Q1": "settled",
+        "candidate:Q2": "dispatchable",
+        "candidate:Q3": "dispatchable",
+        "candidate:Q5": "dispatchable",
+    }
+
+    def held(*labels: str) -> Decimal:
+        return sum((evidence[provider.attempts[label]][1] for label in labels), Decimal(0))
+
+    async with tenant_context(tenant):
+        await deliver_funder_events(database.async_session_factory, authority, tenant_id=tenant)
+    funder = await authority.read(fence)
+    _, owner_settled, owner_held = await UserRedisCounter(authority.redis).read(
+        UserCounter(fence.shard, fence.period_start, owner.user_id)
+    )
+    assert (funder.settled_usd, funder.reserved_usd) == (
+        Decimal("0.50"),
+        held("candidate:Q2", "candidate:Q3", "candidate:Q5"),
+    )
+    # Q3 ran as the environment persona, so the owner's own counter holds Q2 and Q5 only.
+    assert (owner_settled, owner_held) == (Decimal("0.50"), held("candidate:Q2", "candidate:Q5"))
