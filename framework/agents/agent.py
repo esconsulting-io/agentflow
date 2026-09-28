@@ -122,6 +122,7 @@ from framework.models.agent_models import AgentConfig, ReflectionResult
 from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, USER_TURN_STARTED_AT_KEY, ExecutionType, MessageRole
 from framework.models.executable import (
     RESULT_SEGMENT_BOUNDARY_KEY,
+    RESULT_SEGMENT_DISCARD_KEY,
     Event,
     EventMetadata,
     EventType,
@@ -140,7 +141,7 @@ from framework.prompts.context_aggregation import defer_next_attached_document
 from framework.prompts.templates import REFINEMENT_PROMPT, REFINEMENT_PROMPT_NO_CRITIQUE
 from framework.security.redaction import redact_text
 from framework.services import ServiceRegistry
-from framework.services.artifact_service import artifact_creator_part_id
+from framework.services.artifact_service import ArtifactPresentationContractError, artifact_creator_part_id
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import terminal_outcome_from_metadata
 from framework.services.execution_service import ExecutionService
@@ -4745,16 +4746,7 @@ class Agent(PromptMixin, Executable):
                         "turn": ts.turn,
                     },
                 )
-                failed_part_id = context.assistant_message_state_part_id
-                if failed_part_id == attempt_start_assistant_part_id:
-                    failed_part_id = None
-                if failed_part_id:
-                    try:
-                        await ExecutionService.supersede_assistant_message_state(failed_part_id)
-                    except Exception as cleanup_exc:  # noqa: BLE001 — retry cleanup must not mask the stream error
-                        _record_context_error(context, "Agent.supersede retried stream failure row", cleanup_exc)
-                    context.assistant_message_state_part_id = None
-                    context.assistant_message_state = None
+                await self._supersede_failed_attempt_row(context, attempt_start_assistant_part_id)
 
                 # ``ts.turn`` was incremented before the LLM call. A retried
                 # stream made no client-visible progress, so reuse the same
@@ -4775,6 +4767,34 @@ class Agent(PromptMixin, Executable):
                     error_type=type(exc).__name__,
                 ):
                     yield retry_event, None
+                yield None, TurnOutcome.CONTINUE
+                return
+            except ArtifactPresentationContractError as exc:
+                # The model presented an artifact the run cannot resolve. Like a
+                # rejected final candidate, the reply is discarded and the model
+                # gets the error as feedback — once; a second violation fails.
+                if ts.artifact_contract_repaired:
+                    raise
+                ts.artifact_contract_repaired = True
+                await self._supersede_failed_attempt_row(context, attempt_start_assistant_part_id)
+                ts.refund_empty_response_turn()
+                context.conversation_history.append(
+                    _active_turn_system_message(
+                        f"Your reply was not delivered: {exc} Create the artifact with its tool before "
+                        "presenting it, or remove the reference, and reply again."
+                    )
+                )
+                yield (
+                    self._turn_status_event(
+                        context,
+                        {
+                            "status": "repairing_artifact_contract",
+                            "error_type": type(exc).__name__,
+                            RESULT_SEGMENT_DISCARD_KEY: context.call_id,
+                        },
+                    ),
+                    None,
+                )
                 yield None, TurnOutcome.CONTINUE
                 return
         if turn_result is None:
@@ -4984,6 +5004,19 @@ class Agent(PromptMixin, Executable):
             ),
             TurnOutcome.FAIL,
         )
+
+    @staticmethod
+    async def _supersede_failed_attempt_row(context: ExecutionContext, attempt_start_part_id: str | None) -> None:
+        """Retire the durable text row a failed, about-to-be-retried attempt wrote."""
+        failed_part_id = context.assistant_message_state_part_id
+        if not failed_part_id or failed_part_id == attempt_start_part_id:
+            return
+        try:
+            await ExecutionService.supersede_assistant_message_state(failed_part_id)
+        except Exception as cleanup_exc:  # noqa: BLE001 — retry cleanup must not mask the original failure
+            _record_context_error(context, "Agent.supersede retried attempt row", cleanup_exc)
+        context.assistant_message_state_part_id = None
+        context.assistant_message_state = None
 
     def _append_turn_budget_warning_message(
         self,
