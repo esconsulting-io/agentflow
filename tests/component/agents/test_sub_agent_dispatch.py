@@ -1292,10 +1292,13 @@ async def test_delegation_call_replays_with_the_arguments_it_was_sent_with():
         agent_name=master.name,
     )
 
-    with patch(
-        "framework.services.execution_service.ExecutionService.start_execution_part",
-        new=AsyncMock(),
-    ) as start_part:
+    with (
+        patch(
+            "framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()
+        ) as start_part,
+        patch("framework.services.execution_service.ExecutionService.record_delegated_query", new=AsyncMock()),
+        patch("framework.agents.tool_executor.enqueue_outbox", new=AsyncMock(return_value="outbox_1")),
+    ):
         _events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="")]
 
     persisted_arguments = next(

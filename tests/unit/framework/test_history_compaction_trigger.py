@@ -24,18 +24,27 @@ import asyncio
 from collections.abc import Callable
 import json
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from framework.agents._models import LLMCallOverrides
 from framework.agents.conversation_memory import HistoryBudgetExceeded, MemoryConfig
 from framework.agents.message_seq import SEQ_KEY, message_seq
+import framework.agents.tool_executor as tool_executor_module
 from framework.agents.tool_executor import ToolExecutor
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.utils.kwargs_utils import build_call_id
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _no_execution_row_persistence(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests exercise dispatch, not persistence; their conversations do not exist in any database."""
+    monkeypatch.setattr(tool_executor_module.ExecutionService, "start_execution_part", AsyncMock())
+    monkeypatch.setattr(tool_executor_module, "enqueue_outbox", AsyncMock(return_value="outbox_1"))
 
 
 class _CapturingMemoryManager:

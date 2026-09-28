@@ -27,7 +27,11 @@ from framework.batch.background_follow_up import (
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
-from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, is_execution_request_part_type
+from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_USER_STOPPED,
+    build_execution_part_id,
+    is_execution_request_part_type,
+)
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
@@ -330,6 +334,16 @@ class _StaleAsyncRecoveryCandidate:
     response_item_rows: list[Any]
     status: str | None
     error: str | None
+
+    def execution_call(self) -> tuple[str, str] | None:
+        """Return ``(tool_call_id, request part id)`` for a job whose execution row lives in a conversation."""
+        tool_call_id = self.config.get("tool_call_id")
+        conversation_id = self.config.get("conversation_id")
+        if not isinstance(tool_call_id, str) or not tool_call_id.strip():
+            return None
+        if not isinstance(conversation_id, str) or not conversation_id:
+            return None
+        return tool_call_id.strip(), build_execution_part_id(conversation_id, tool_call_id.strip())
 
 
 def parse_job_metadata(job: dict[str, Any]) -> dict[str, Any]:
@@ -2714,11 +2728,10 @@ async def recover_stale_async_jobs(
                     )
                     requeued_part_ids = sorted(
                         {
-                            tool_call_id.strip()
+                            execution_call[1]
                             for candidate in requeue_candidates
                             if candidate.job_id in requeued_job_ids
-                            and isinstance((tool_call_id := candidate.config.get("tool_call_id")), str)
-                            and tool_call_id.strip()
+                            and (execution_call := candidate.execution_call()) is not None
                         }
                     )
                     if requeued_part_ids:
@@ -2779,11 +2792,10 @@ async def recover_stale_async_jobs(
 
             terminal_part_ids = sorted(
                 {
-                    tool_call_id.strip()
+                    execution_call[1]
                     for candidate in terminal_candidates
                     if candidate.job_id in terminal_job_ids
-                    and isinstance((tool_call_id := candidate.config.get("tool_call_id")), str)
-                    and tool_call_id.strip()
+                    and (execution_call := candidate.execution_call()) is not None
                 }
             )
             request_rows_by_id: dict[str, Any] = {}
@@ -2806,10 +2818,10 @@ async def recover_stale_async_jobs(
                 if candidate.job_id not in terminal_job_ids:
                     continue
                 recovered += 1
-                tool_call_id = candidate.config.get("tool_call_id")
-                if not isinstance(tool_call_id, str) or not tool_call_id.strip():
+                execution_call = candidate.execution_call()
+                if execution_call is None:
                     continue
-                part_id = tool_call_id.strip()
+                tool_call_id, part_id = execution_call
                 recorded_completion_instant = candidate.last_item_processed_at
                 request_row = request_rows_by_id.get(part_id)
                 if request_row and is_execution_request_part_type(request_row.part_type):
@@ -2874,7 +2886,7 @@ async def recover_stale_async_jobs(
                             conversation_id=request_conversation_id,
                             role=role,
                             tool_name=request_row.tool_name,
-                            tool_call_id=part_id,
+                            tool_call_id=tool_call_id,
                             success=status == "completed",
                             result=background_result,
                             trigger_display=trigger_display,

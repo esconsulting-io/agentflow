@@ -100,6 +100,7 @@ from framework.services.agent_tool_assignment_service import (
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
+    build_execution_part_id,
     terminal_outcome_from_metadata,
 )
 from framework.services.execution_guard import execution_guard, execution_start_guard
@@ -200,7 +201,7 @@ async def _complete_direct_tool_execution_part(
         # worker on exponential backoff, so letting the handler stamp its own
         # clock folds that lag into the row's ``duration_ms``.
         payload = {
-            "part_id": call_id,
+            "part_id": build_execution_part_id(conversation_id, call_id),
             "output_data": output_data,
             "error_info": error_info if status == "failed" else None,
             "status": status,

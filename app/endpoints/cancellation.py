@@ -34,7 +34,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_value
 from framework.services.access_control_service import require_conversation_access
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import is_execution_request_part_type
+from framework.services.execution_contract import build_execution_part_id, is_execution_request_part_type
 from framework.services.execution_service import ExecutionService
 from framework.services.system_events import SystemEventKind, write_system_event
 from framework.utils.datetime_utils import utc_now_naive
@@ -633,6 +633,7 @@ async def cancel_background_task(
     config = metadata.get("config", {})
 
     tool_call_id = config.get("tool_call_id")
+    conversation_id = config.get("conversation_id")
 
     if status == "queued":
         cancelled = await mark_cancelled(task_id)
@@ -644,9 +645,11 @@ async def cancel_background_task(
                 detail=f"Background task '{task_id}' could not be cancelled from state '{fresh_status}'",
             )
 
-        if isinstance(tool_call_id, str) and tool_call_id.strip():
+        if isinstance(tool_call_id, str) and tool_call_id.strip() and isinstance(conversation_id, str):
             try:
-                await ExecutionService.update_execution_part_status(tool_call_id.strip(), "cancelled")
+                await ExecutionService.update_execution_part_status(
+                    build_execution_part_id(conversation_id, tool_call_id.strip()), "cancelled"
+                )
             except Exception as exc:  # noqa: BLE001 — best-effort row flip; mark_cancelled already succeeded
                 logger.warning(f"Failed to update execution part status for {tool_call_id}: {redact_value(str(exc))}")
 
