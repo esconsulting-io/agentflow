@@ -378,9 +378,9 @@ class EvaluationRunPreflightResponse(BaseModel):
 class EvaluationReportMetricResponse(BaseModel):
     """One report value and the attempts it covers.
 
-    ``partial`` means some covered attempts are measured exactly and the rest are not: ``value`` aggregates the
-    covered attempts only (never a hold or an estimate for the others), and ``reason`` counts the uncovered ones by
-    cause. ``incomplete`` means no attempt is covered and ``value`` is null.
+    ``partial`` means some attempts have no known measure: ``value`` aggregates the ``covered_attempts`` only (never
+    a hold or an estimate for the others) and ``reason`` counts the rest by cause. ``incomplete`` means no covered
+    attempt executed, so ``value`` is null.
     """
 
     model_config = ConfigDict(extra="forbid")
