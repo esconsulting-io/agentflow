@@ -249,8 +249,6 @@ def _category_from_status(status_code: int | None) -> str | None:
         return "request_too_large"
     if status_code == 429:
         return "agent_rate_limit"
-    if status_code is not None and 400 <= status_code < 500:
-        return "request_rejected"
     if status_code is not None and status_code >= 500:
         return "internal_error"
     return None
