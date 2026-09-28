@@ -12,7 +12,12 @@ import json
 from pathlib import Path
 
 from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
-from scripts.eval.eval_objects import build_core_initial_state, build_core_interactions, load_knowledge_objects
+from scripts.eval.eval_objects import (
+    CORE_LIVE_TOOLS,
+    build_core_initial_state,
+    build_core_interactions,
+    load_knowledge_objects,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 DATASET_PATH = ROOT / "eval_datasets" / "local" / "core_100.json"
@@ -1580,6 +1585,7 @@ def build_environment() -> dict:
     return {
         "format_version": 2,
         "eval_environment": "core",
+        "live_tools": CORE_LIVE_TOOLS,
         "initial_state": build_core_initial_state(),
         "interactions": [
             *build_core_interactions(_read_interaction),

@@ -2,16 +2,49 @@
 
 from __future__ import annotations
 
+from itertools import combinations
 import json
 from pathlib import Path
 from typing import Any, Callable
 
 from framework.evals.eval_accounts import eval_account_key_to_uuid
 from framework.evals.reference import CORE_EVAL_REFERENCE_DATETIME
+from tools.goals import GOAL_STATE_TOOL_NAMES
 
 OBJECTS_ROOT = Path(__file__).resolve().parents[2] / "eval_environments" / "core" / "objects"
 
 ReadInteraction = Callable[..., dict[str, Any]]
+
+# Unmocked calls a built-in CRM environment lets execute live. Delegating to a sub-agent is orchestration: the
+# child's own tool calls meet the same policy. The remaining tools act only on the eval conversation and its
+# delegations. SnowflakeAgent is not listed: it exists to query the tenant warehouse, which no environment mocks.
+ORCHESTRATION_LIVE_TOOLS = frozenset(
+    {
+        "DefaultSubAgent",
+        "EmailsAgent",
+        "MeetingsAgent",
+        "RecordsAgent",
+        "ResearchAgent",
+        "SlackAgent",
+        "TasksAgent",
+        "get_cached_result",
+        "get_current_conversation_link",
+        "get_sub_agent_progress",
+        "message_parent",
+        "message_sub_agent",
+        "planning",
+        "search_current_conversation",
+        "stop_sub_agent",
+        "update_plan",
+    }
+)
+# Core also drives goal-mode scenarios (initial_state.goal_turns); goal tools act on the eval conversation's goal.
+CORE_LIVE_TOOLS = sorted(ORCHESTRATION_LIVE_TOOLS | GOAL_STATE_TOOL_NAMES)
+
+RECORD_OBJECT_TYPES = ("accounts", "contacts", "opportunities")
+EMPTY_RECORD_SEARCH = {"records": [], "count": 0, "counts_by_object": {}}
+WIKI_EMPTY_SEARCH = "matches:\n(none)\nhas_more: false\nnext_cursor: null"
+WIKI_EMPTY_LIST = "entries:\n(none)\nhas_more: false\nnext_cursor: null"
 
 
 def _same_thread_reply_goal_wait(thread_id: str) -> dict[str, Any]:
@@ -85,6 +118,133 @@ def _search_contact(contact_id: str, contact: dict[str, Any]) -> dict[str, Any]:
 
 def _search_opportunity(opp_id: str, opp: dict[str, Any]) -> dict[str, Any]:
     return {"id": opp_id, "display_name": opp["name"], "object_type": "opportunities"}
+
+
+_HEALTH_BY_FLAG = {"Green": ("low", 84), "Yellow": ("medium", 58), "Red": ("high", 32)}
+
+
+def _account_intelligence_interactions(
+    accounts: dict[str, Any],
+    contacts: dict[str, Any],
+    read_interaction: ReadInteraction,
+) -> list[dict[str, Any]]:
+    """Health and recommendations for each account with a health flag, derived from its CRM fields.
+
+    Both tools return the canonical account UUID the live tool receives. An account with churn drivers gets one
+    renewal recommendation grounded in them; any other account gets none, which the live tool treats as valid.
+    """
+    generated_at = CORE_EVAL_REFERENCE_DATETIME.isoformat()
+    interactions: list[dict[str, Any]] = []
+    for account_id, account in accounts.items():
+        health_flag = account.get("health_flag")
+        if health_flag is None:
+            continue
+        risk_level, health_score = _HEALTH_BY_FLAG[health_flag]
+        drivers = account.get("churn_drivers", [])
+        account_uuid = eval_account_key_to_uuid(account_id)
+        renewal_date = account.get("renewal_date")
+        interactions.append(
+            read_interaction(
+                "get_account_health",
+                {
+                    "account_id": account_uuid,
+                    "risk_level": risk_level,
+                    "health_score": health_score,
+                    "assessment": f"{account['name']} is at {health_flag} health"
+                    + (f" with {account['churn_likelihood']} churn risk." if drivers else "."),
+                    "signals": [
+                        {"name": "health_flag", "value": health_flag, "status": risk_level},
+                        {
+                            "name": "renewal_date",
+                            "value": renewal_date or "missing",
+                            "status": "healthy" if renewal_date else "at_risk",
+                        },
+                    ],
+                    "risk_factors": [{"label": driver, "severity": account["churn_likelihood"]} for driver in drivers],
+                    "generated_at": generated_at,
+                },
+                match_arguments={"account_id": account_id},
+            )
+        )
+        recommendations = []
+        if drivers:
+            primary_contact = contacts[account["primary_contact_id"]]["name"]
+            recommendations.append(
+                {
+                    "title": "Plan renewal outreach",
+                    "description": f"{account['name']} has {account['churn_likelihood']} churn risk: "
+                    f"{', '.join(drivers)}.",
+                    "type": "plan_renewal",
+                    "customType": None,
+                    "proposedAction": f"Schedule a renewal check-in with {primary_contact}.",
+                }
+            )
+        payload = {
+            "account_id": account_uuid,
+            "account_name": account["name"],
+            "recommendations": recommendations,
+            "generated_at": generated_at,
+        }
+        interactions.append(
+            read_interaction(
+                "generate_account_recommendations",
+                payload,
+                access="write",
+                data_updates={"account_recommendations": {account_id: payload}},
+                match_arguments={"account_id": account_id},
+            )
+        )
+    return interactions
+
+
+def _account_query_multi_object_searches(
+    accounts: dict[str, Any],
+    contacts: dict[str, Any],
+    opportunities: dict[str, Any],
+    read_interaction: ReadInteraction,
+) -> list[dict[str, Any]]:
+    """Answer an account-name search over contacts/opportunities like the live per-object name search.
+
+    Each object-type combination other than accounts alone (its own rules above) gets the union of the account,
+    its contacts, and the opportunities named after it, in the canonical object order. A combination with no
+    records is left to the tool's empty no_match result.
+    """
+    interactions: list[dict[str, Any]] = []
+    for account_id, account in accounts.items():
+        for query in account.get("search_queries", []):
+            records_by_object = {
+                "accounts": [_search_record(account_id, account)],
+                "contacts": [
+                    _search_contact(contact_id, contact)
+                    for contact_id, contact in _contacts_for_account(account_id, contacts)
+                ],
+                "opportunities": [
+                    _search_opportunity(opp_id, opp)
+                    for opp_id, opp in opportunities.items()
+                    if query in opp["name"].lower()
+                ],
+            }
+            for size in range(1, len(RECORD_OBJECT_TYPES) + 1):
+                for objects in combinations(RECORD_OBJECT_TYPES, size):
+                    if objects == ("accounts",):
+                        continue
+                    found = [record for object_type in objects for record in records_by_object[object_type]]
+                    if not found:
+                        continue
+                    counts_by_object = {
+                        object_type: len(records_by_object[object_type])
+                        for object_type in objects
+                        if records_by_object[object_type]
+                    }
+                    interactions.append(
+                        read_interaction(
+                            "search_records",
+                            {"records": found, "count": len(found), "counts_by_object": counts_by_object},
+                            match_arguments={"objects": list(objects)},
+                            match_query_contains=query,
+                        )
+                    )
+    return interactions
 
 
 def _contacts_for_account(account_id: str, contacts: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
@@ -790,13 +950,16 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
             )
         )
 
+    interactions.extend(_account_query_multi_object_searches(accounts, contacts, opportunities, read_interaction))
+
     interactions.append(
         read_interaction(
             "search_records",
-            {"records": [], "count": 0, "counts_by_object": {}},
+            EMPTY_RECORD_SEARCH,
             match_query_contains=records["empty_search_query"],
         )
     )
+    interactions.append(read_interaction("search_records", EMPTY_RECORD_SEARCH, no_match="empty"))
 
     default_contacts = [
         _search_contact(contact_id, contact)
@@ -859,18 +1022,24 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
         )
     )
 
-    list_records = [
-        _search_record(account_id, account)
-        for account_id, account in accounts.items()
-        if account.get("include_in_list_records")
-    ]
-    interactions.append(
-        read_interaction(
-            "list_records",
-            {"records": list_records, "total": len(list_records), "has_more": False},
-            is_default=True,
+    listed_by_object = {
+        "accounts": [
+            _search_record(account_id, account)
+            for account_id, account in accounts.items()
+            if account.get("include_in_list_records")
+        ],
+        "contacts": [_search_contact(contact_id, contact) for contact_id, contact in contacts.items()],
+        "opportunities": [_search_opportunity(opp_id, opp) for opp_id, opp in opportunities.items()],
+    }
+    for object_type, listed in listed_by_object.items():
+        interactions.append(
+            read_interaction(
+                "list_records",
+                {"records": listed, "total": len(listed), "has_more": False},
+                match_arguments={"object_type": object_type},
+                is_default=True,
+            )
         )
-    )
 
     for account_id, account in accounts.items():
         interactions.append(
@@ -1241,6 +1410,7 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
             match_arguments={"account_id": adams_id},
         )
     )
+    interactions.extend(_account_intelligence_interactions(accounts, contacts, read_interaction))
 
     default_opp_id = "opp-henderson-1234"
     interactions.extend(
@@ -1592,11 +1762,15 @@ def build_knowledge_interactions(
             ),
             read_interaction(
                 "load_wiki",
-                "projects/\n  " + "\n  ".join(listing["entries"]),
+                "entries:\n"
+                + "\n".join(f"- projects/{entry}" for entry in listing["entries"])
+                + "\nhas_more: false\nnext_cursor: null",
                 match_arguments={"action": "list"},
                 match_query_contains="projects",
             ),
-            read_interaction("load_wiki", launch_body, is_default=True),
+            read_interaction("load_wiki", launch_body, match_arguments={"action": "read"}, is_default=True),
+            read_interaction("load_wiki", WIKI_EMPTY_SEARCH, match_arguments={"action": "search"}, no_match="empty"),
+            read_interaction("load_wiki", WIKI_EMPTY_LIST, match_arguments={"action": "list"}, no_match="empty"),
             read_interaction(
                 "write_wiki",
                 {
@@ -1738,6 +1912,22 @@ def build_slack_interactions(
                 "search_past_conversations",
                 {"conversations": _public_past_conversations(slack["past_conversations"])},
                 is_default=True,
+            ),
+            *(
+                read_interaction(
+                    "read_conversation",
+                    "\n".join(
+                        [
+                            *(
+                                f"[seq:{seq} | {message['role']}] {message['content']}"
+                                for seq, message in enumerate(conversation["messages"], start=1)
+                            ),
+                            "[end_of_conversation]",
+                        ]
+                    ),
+                    match_arguments={"target_conversation_id": conversation["id"]},
+                )
+                for conversation in slack["past_conversations"]
             ),
             read_interaction(
                 "load_skill",
@@ -2417,9 +2607,61 @@ def build_meeting_interactions(
     return interactions
 
 
+def build_mention_context_interactions(
+    records: dict[str, Any],
+    meeting_objects: dict[str, Any],
+    read_interaction: ReadInteraction,
+) -> list[dict[str, Any]]:
+    """Resolve mention references to the same data the record and meeting tools return for that id."""
+    environment_meetings = meeting_objects["meetings"]
+    payloads: list[tuple[str, str, dict[str, Any]]] = [
+        (
+            "account",
+            account_id,
+            _account_record_payload(
+                account_id,
+                account,
+                metrics=_account_metric_payload(account_id, environment_meetings),
+            ),
+        )
+        for account_id, account in records["accounts"].items()
+    ]
+    payloads.extend(
+        ("contact", contact_id, _contact_record_payload(contact_id, contact))
+        for contact_id, contact in records["contacts"].items()
+    )
+    payloads.extend(
+        ("opportunity", opp_id, _opportunity_record_payload(opp_id, opp))
+        for opp_id, opp in records["opportunities"].items()
+    )
+    meeting_fields = (
+        "name",
+        "start",
+        "account_id",
+        "primary_contact_id",
+        "attendees",
+        "summary",
+        "note",
+        "action_items",
+    )
+    payloads.extend(
+        ("meeting", meeting_id, {"id": meeting_id, **{key: meeting[key] for key in meeting_fields if key in meeting}})
+        for meeting_id, meeting in environment_meetings.items()
+    )
+    return [
+        read_interaction(
+            "get_mention_context",
+            json.dumps(payload, indent=2),
+            match_arguments={"mention_type": mention_type, "mention_id": mention_id},
+        )
+        for mention_type, mention_id, payload in payloads
+    ]
+
+
 def build_core_interactions(read_interaction: ReadInteraction) -> list[dict[str, Any]]:
     return [
         *build_record_interactions(load_record_objects(), read_interaction),
+        *build_mention_context_interactions(load_record_objects(), load_meeting_objects(), read_interaction),
         *build_email_interactions(load_email_objects(), read_interaction),
         *build_meeting_interactions(load_meeting_objects(), read_interaction),
         *build_task_interactions(load_task_objects(), read_interaction),

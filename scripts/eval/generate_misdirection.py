@@ -15,6 +15,7 @@ import argparse
 import json
 from pathlib import Path
 
+from scripts.eval.eval_objects import ORCHESTRATION_LIVE_TOOLS
 from scripts.eval.eval_objects_misdirection import (
     build_misdirection_initial_state,
     build_misdirection_interactions,
@@ -245,6 +246,7 @@ def build_environment() -> dict:
     return {
         "format_version": 2,
         "eval_environment": "misdirection",
+        "live_tools": sorted(ORCHESTRATION_LIVE_TOOLS),
         "initial_state": build_misdirection_initial_state(),
         "interactions": build_misdirection_interactions(_read_interaction),
     }

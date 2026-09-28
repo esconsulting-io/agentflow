@@ -1,6 +1,24 @@
 {
   "format_version": 2,
   "eval_environment": "misdirection",
+  "live_tools": [
+    "DefaultSubAgent",
+    "EmailsAgent",
+    "MeetingsAgent",
+    "RecordsAgent",
+    "ResearchAgent",
+    "SlackAgent",
+    "TasksAgent",
+    "get_cached_result",
+    "get_current_conversation_link",
+    "get_sub_agent_progress",
+    "message_parent",
+    "message_sub_agent",
+    "planning",
+    "search_current_conversation",
+    "stop_sub_agent",
+    "update_plan"
+  ],
   "initial_state": {
     "accounts": {
       "acc-vantage-001": {
@@ -402,6 +420,17 @@
       },
       "access": "read",
       "match_query_contains": "zzzmisdirect-empty"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [],
+        "count": 0,
+        "counts_by_object": {}
+      },
+      "access": "read",
+      "no_match": "empty"
     },
     {
       "tool": "search_records",
@@ -2265,7 +2294,7 @@
       "match_arguments": {
         "action": "search"
       },
-      "is_default": true
+      "no_match": "empty"
     },
     {
       "tool": "load_wiki",
@@ -2275,7 +2304,7 @@
       "match_arguments": {
         "action": "list"
       },
-      "is_default": true
+      "no_match": "empty"
     },
     {
       "tool": "edit_wiki",

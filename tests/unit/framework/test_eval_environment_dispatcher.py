@@ -129,6 +129,167 @@ def test_environment_rejects_boolean_format_version(tmp_path, monkeypatch):
         dispatcher._load_environment(environment_name)
 
 
+def _write_environment(root, name: str, *, live_tools: list[str], interactions: list[dict]) -> None:
+    environment_dir = root / name
+    environment_dir.mkdir()
+    (environment_dir / "ENVIRONMENT.json").write_text(
+        json.dumps(
+            {
+                "format_version": 2,
+                "eval_environment": name,
+                "live_tools": live_tools,
+                "initial_state": {},
+                "interactions": interactions,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_environment_declares_live_tools_and_no_match_results_exactly(tmp_path, monkeypatch):
+    """Fails when the allowlist is not read from the file, a write can answer 'nothing matched', or a tool is both
+    mocked and allowed live."""
+    empty_search = {"tool": "search_web", "arguments": {}, "result": {"results": []}, "access": "read"}
+    _write_environment(
+        tmp_path, "declared", live_tools=["planning"], interactions=[{**empty_search, "no_match": "empty"}]
+    )
+    _write_environment(
+        tmp_path,
+        "write_no_match",
+        live_tools=[],
+        interactions=[{"tool": "send_email", "arguments": {}, "result": {}, "access": "write", "no_match": "empty"}],
+    )
+    _write_environment(tmp_path, "mocked_and_live", live_tools=["search_web"], interactions=[empty_search])
+    for name in ("declared", "write_no_match", "mocked_and_live"):
+        register_test_eval_environment(monkeypatch, tmp_path / name)
+
+    assert dispatcher.eval_environment_live_tools("declared") == ["planning"]
+    for name in ("write_no_match", "mocked_and_live"):
+        with pytest.raises(ValueError):
+            dispatcher._load_environment(name)
+
+
+_ADAMS_CONTACT_IDS = ["con-sarah-001", "con-bradley-001", "con-rebecca-001"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool_name", "arguments", "expected_ids"),
+    [
+        ("search_records", {"query": "Acme", "objects": ["opportunities"]}, ["opp-acme-expansion-001"]),
+        (
+            "search_records",
+            {"query": "Adams Group", "objects": ["accounts", "contacts", "opportunities"]},
+            ["acc-adams-001", *_ADAMS_CONTACT_IDS, "opp-adams-renewal-001"],
+        ),
+        (
+            "search_records",
+            {"query": "Adams", "objects": ["contacts", "opportunities"]},
+            [*_ADAMS_CONTACT_IDS, "opp-adams-renewal-001"],
+        ),
+        (
+            "search_records",
+            {"query": "Nvidia", "objects": ["accounts", "contacts", "opportunities"]},
+            ["acc-nvidia-001"],
+        ),
+        ("search_records", {"query": "Nvidia", "objects": ["contacts"]}, []),
+        (
+            "list_records",
+            {"object_type": "opportunities"},
+            [
+                "opp-henderson-1234",
+                "opp-adams-renewal-001",
+                "opp-globex-expansion-001",
+                "opp-acme-expansion-001",
+                "opp-northwind-renewal-001",
+            ],
+        ),
+    ],
+)
+async def test_core_answers_the_record_searches_the_paid_run_lost_to_argument_mismatches(
+    tool_name, arguments, expected_ids
+):
+    """Fails when a search over contacts/opportunities, or an empty one, raises instead of returning records.
+
+    Paid run eval_c1f8b42b467d42a9a3d4e46d: models looped on EVAL_ENVIRONMENT_ARGUMENT_MISMATCH for these calls,
+    and list_records returned accounts for every object type.
+    """
+    result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
+        conversation_id="core-run-searches",
+        tool_name=tool_name,
+        arguments=arguments,
+    )
+
+    assert [record["id"] for record in result["records"]] == expected_ids
+
+
+@pytest.mark.asyncio
+async def test_core_answers_mentions_and_past_conversations_from_environment_data_and_keeps_lookup_misses_visible():
+    """Fails when mention or past-conversation reads fall through to the tenant, or a wrong id reads as empty."""
+
+    async def dispatch(tool_name: str, arguments: dict) -> object:
+        return await dispatcher.dispatch_eval_environment_tool(
+            eval_environment="core",
+            conversation_id="core-mentions",
+            tool_name=tool_name,
+            arguments=arguments,
+        )
+
+    meeting = json.loads(
+        await dispatch("get_mention_context", {"mention_type": "meeting", "mention_id": "mtg-globex-call-001"})
+    )
+    note = await dispatch("get_meeting_note", {"meeting_uuid": "mtg-globex-call-001"})
+    account = json.loads(
+        await dispatch("get_mention_context", {"mention_type": "account", "mention_id": "acc-adams-001"})
+    )
+    record = await dispatch("get_record", {"object_type": "accounts", "record_id": "acc-adams-001"})
+    conversation = await dispatch("read_conversation", {"target_conversation_id": "conv-adams-001"})
+    wiki_search = await dispatch("load_wiki", {"action": "search", "path": "projects/", "query": "projects"})
+
+    assert (meeting["name"], meeting["note"], meeting["action_items"]) == (
+        "Globex Renewal Call",
+        note["note"],
+        note["action_items"],
+    )
+    assert account == record["record"]
+    assert conversation.splitlines()[-1] == "[end_of_conversation]"
+    assert wiki_search == "matches:\n(none)\nhas_more: false\nnext_cursor: null"
+    with pytest.raises(dispatcher.EvalEnvironmentDispatchError) as missing_mention:
+        await dispatch("get_mention_context", {"mention_type": "meeting", "mention_id": "mtg-missing-001"})
+    assert missing_mention.value.error_type == "EVAL_ENVIRONMENT_ARGUMENT_MISMATCH"
+
+
+@pytest.mark.asyncio
+async def test_core_answers_account_health_and_recommendations_for_the_canonical_account_uuid():
+    """Fails when either account-intelligence tool is unmocked in core and so executes live against the tenant."""
+    adams_uuid = eval_account_key_to_uuid("acc-adams-001")
+    health = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
+        conversation_id="core-account-intelligence",
+        tool_name="get_account_health",
+        arguments={"account_id": adams_uuid},
+    )
+    recommendations = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
+        conversation_id="core-account-intelligence",
+        tool_name="generate_account_recommendations",
+        arguments={"account_id": adams_uuid, "force_refresh": False},
+    )
+    churn = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
+        conversation_id="core-account-intelligence",
+        tool_name="get_churn_likelihood",
+        arguments={"account_id": adams_uuid},
+    )
+
+    assert (health["account_id"], health["risk_level"]) == (adams_uuid, "medium")
+    assert [factor["label"] for factor in health["risk_factors"]] == churn["drivers"]
+    assert [item["type"] for item in recommendations["recommendations"]] == ["plan_renewal"]
+    state = await dispatcher.eval_environment_state_snapshot("core", "core-account-intelligence")
+    assert state["account_recommendations"] == {"acc-adams-001": recommendations}
+
+
 async def _events(tool: Tool, *, context: RuntimeContext, conversation_id: str, input: dict):
     runtime = build_tool_runtime_context(
         call_id=f"call-{conversation_id}",
@@ -1458,7 +1619,7 @@ async def test_core_environment_load_wiki_list_matches_flexible_arguments():
         tool_name="load_wiki",
         arguments={"action": "list", "path": "projects/", "limit": 20},
     )
-    assert "launch.md" in with_trailing_slash
+    assert "projects/launch.md" in with_trailing_slash
 
     without_trailing_slash = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",

@@ -21,7 +21,14 @@
       "eval_description": "Past Adams Group conversation summary",
       "id": "conv-adams-001",
       "summary": "Discussed Adams Group health and outreach plan",
-      "search_queries": ["adams group"]
+      "search_queries": ["adams group"],
+      "messages": [
+        {"role": "User", "content": "How healthy is Adams Group, and how should we approach outreach?"},
+        {
+          "role": "Assistant",
+          "content": "Adams Group is at Yellow health with moderate churn risk: the renewal date is missing and recent engagement is low. Outreach plan: Alex Morgan re-engages Sarah Chen, the primary contact, to confirm a renewal date."
+        }
+      ]
     }
   ],
   "calculator": [

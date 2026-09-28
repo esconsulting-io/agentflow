@@ -173,11 +173,11 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
         timeline_response = await client.get(f"/api/v1/conversations/{mixed_conversation_id}/timeline")
         assert timeline_response.status_code == 200, timeline_response.text
 
-    # Run setup lists exactly the tools the bound environment answers, and review shows each question's binding.
-    environment_tools = {
-        interaction["tool"] for interaction in json.loads(_ENVIRONMENT_FILE.read_text(encoding="utf-8"))["interactions"]
-    }
-    assert question_set["mocked_tools"] == sorted(environment_tools)
+    # Run setup lists exactly the tools the bound environment answers and the ones it lets execute live, and review
+    # shows each question's binding.
+    environment = json.loads(_ENVIRONMENT_FILE.read_text(encoding="utf-8"))
+    assert question_set["mocked_tools"] == sorted({interaction["tool"] for interaction in environment["interactions"]})
+    assert question_set["live_tools"] == environment["live_tools"]
     assert [mixed_question["eval_environment"], answer_only_question["eval_environment"]] == ["core", "core"]
     assert [mixed_attempt["status"], answer_only_attempt["status"]] == ["completed", "completed"]
 

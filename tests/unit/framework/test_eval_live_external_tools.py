@@ -174,36 +174,6 @@ async def test_current_conversation_link_still_runs_live_during_environment_eval
 
 
 @pytest.mark.asyncio
-async def test_unmocked_read_conversation_uses_live_storage():
-    called = False
-
-    async def live_read_conversation(
-        target_conversation_id: str,
-        from_seq: int | None = None,
-        limit: int = 50,
-    ) -> str:
-        nonlocal called
-        called = True
-        return f"live conversation {target_conversation_id}"
-
-    tool = Tool(
-        name="read_conversation",
-        description="test",
-        func=live_read_conversation,
-        strict_runtime_contract=True,
-    )
-    events = await _events(
-        tool,
-        context=RuntimeContext(eval_environment="core"),
-        conversation_id="core-read-conversation",
-        input={"target_conversation_id": "conv-adams-001"},
-    )
-
-    assert called is True
-    assert events[1].content == "live conversation conv-adams-001"
-
-
-@pytest.mark.asyncio
 async def test_misdirection_eval_environment_stubs_live_external_research_tools():
     called = False
 

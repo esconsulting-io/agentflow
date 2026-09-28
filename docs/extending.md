@@ -613,13 +613,23 @@ and bounded. The descriptor module must remain side-effect-free: migration
 discovery imports descriptors but never invokes `register()`, so it cannot
 install eval environments or execute their hooks.
 
-An environment interaction mocks only the exact tool name it declares. Every
-other registered tool follows its ordinary AgentFlow implementation, including
-its usual credentials, permissions, approvals, provider calls, and side effects.
-This is intentionally not an egress sandbox: an eval that calls a real tool may
-make paid provider requests or change external data. Add an interaction for a
-tool only when the eval should replace that tool's real implementation with
-controlled environment data.
+An environment interaction mocks only the exact tool name it declares. An
+environment may also list `live_tools`: the unmocked tools and sub-agents that
+may execute live inside it. Any other unmocked tool call or sub-agent delegation
+then fails as a tool error that names the related tools the environment does
+answer, and nothing live runs. Without `live_tools`, every other registered tool
+follows its ordinary AgentFlow implementation, including its usual credentials,
+permissions, approvals, provider calls, and side effects. That mode is not an
+egress sandbox: an eval that calls a real tool may make paid provider requests
+or change external data. Add an interaction for a tool only when the eval should
+replace that tool's real implementation with controlled environment data.
+
+A format 2 interaction marked `"no_match": "empty"` answers a call to its tool
+when no other interaction does, including a call whose query matched a rule that
+is scoped to other arguments (optionally narrowed with `match_arguments`, such as
+`{"action": "search"}`). Declare it on search and list tools with the tool's
+empty result. Leave it off exact lookups and writes, so a wrong id or argument
+stays an `EVAL_ENVIRONMENT_ARGUMENT_MISMATCH`.
 
 ### Extension database migrations
 

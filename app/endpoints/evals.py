@@ -67,7 +67,7 @@ from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.database.connection import get_async_session
 from framework.database.migration_models import EvaluationQuestionSet, EvaluationRun
 from framework.evals.builtin_environments import register_builtin_eval_environments
-from framework.evals.dispatcher import eval_environment_mocked_tools
+from framework.evals.dispatcher import eval_environment_live_tools, eval_environment_mocked_tools
 from framework.evals.judge_input import build_judge_message, curated_judge_trace, judge_context
 from framework.evals.question_sets import (
     PackagedEvaluationQuestionSet,
@@ -682,8 +682,13 @@ class EvaluationQuestionSetResponse(BaseModel):
         description="Canonical principal ID of the tenant member who created the set; null for packaged sets."
     )
     eval_environment: str | None
-    mocked_tools: list[str] = Field(
-        description="Exact tool names answered by eval_environment data. Every other tool executes live."
+    mocked_tools: list[str] = Field(description="Exact tool names answered by eval_environment data.")
+    live_tools: list[str] | None = Field(
+        description=(
+            "Unmocked tools and sub-agents eval_environment lets execute live; every other unmocked call is refused. "
+            "Null when the set has no eval_environment or the environment declares no allowlist, in which case "
+            "every unmocked tool executes live."
+        )
     )
     created_at: datetime | None
     updated_at: datetime | None
@@ -740,6 +745,11 @@ def _evaluation_question_set_response(
         if question_set.eval_environment is not None
         else []
     )
+    live_tools = (
+        eval_environment_live_tools(question_set.eval_environment)
+        if question_set.eval_environment is not None
+        else None
+    )
     if isinstance(question_set, PackagedEvaluationQuestionSet):
         return EvaluationQuestionSetResponse(
             id=question_set.id,
@@ -748,6 +758,7 @@ def _evaluation_question_set_response(
             owner_user_id=None,
             eval_environment=question_set.eval_environment,
             mocked_tools=mocked_tools,
+            live_tools=live_tools,
             created_at=None,
             updated_at=None,
             questions=[
@@ -763,6 +774,7 @@ def _evaluation_question_set_response(
         owner_user_id=question_set.owner_user_id,
         eval_environment=question_set.eval_environment,
         mocked_tools=mocked_tools,
+        live_tools=live_tools,
         created_at=question_set.created_at,
         updated_at=question_set.updated_at,
         questions=[
