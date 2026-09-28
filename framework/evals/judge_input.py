@@ -19,7 +19,6 @@ from framework.database.base import ArtifactData
 from framework.evals.actor import eval_actor_email, eval_actor_name
 from framework.evals.dispatcher import eval_environment_mocked_tools
 from framework.evals.reference import eval_environment_reference_datetime
-from framework.services.execution_contract import EXECUTION_REQUEST_PART_TYPES, EXECUTION_RESPONSE_PART_TYPES
 
 JUDGE_SECTION_HEADINGS = ("Context", "Question", "Expected answer", "Candidate final answer", "Candidate trace")
 UNKNOWN_COST = "unknown"
@@ -50,7 +49,9 @@ for information when the trace shows the data was retrievable. Tools named in th
 eval-environment data; every other tool ran live. In an eval environment the candidate acted for the context's \
 eval_user ("you" in the question) at its eval_reference_datetime; judge ownership and relative dates against those, \
 not against today's date. An artifact event in the trace is an artifact the candidate produced: its content is part \
-of the candidate's answer, and an artifact-marker in the final answer refers to it by id. Cost and latency are \
+of the candidate's answer, and an artifact-marker in the final answer refers to it by id. Each trace event names the \
+agent that produced it: a sub_agent_request is that agent delegating a message to a sub-agent, the sub-agent's own \
+events follow it, and the sub_agent_response result is what the sub-agent returned to it. Cost and latency are \
 reported for context.
 
 Output: return only the structured verdict, "pass" or "fail", with a concise reason that cites the evidence. A fail \
@@ -94,44 +95,79 @@ def _cost(usage: dict[str, Any]) -> str:
     return canonical_decimal(settled)
 
 
+def _total_cost(costs: list[str]) -> str:
+    """Sum of exact costs, or ``unknown`` when there are none or any one of them is unknown."""
+    if not costs or UNKNOWN_COST in costs:
+        return UNKNOWN_COST
+    return canonical_decimal(sum((Decimal(cost) for cost in costs), Decimal(0)))
+
+
 def curated_judge_trace(trace: dict[str, Any], artifacts: list[ArtifactData]) -> dict[str, Any]:
     """Project ``get_conversation_trace`` output and the conversation's artifacts onto the fields the judge evaluates.
 
-    Events follow execution: text and tool requests in ``seq`` order, each
-    tool response directly after its request (matched on ``call_id``; response
-    ``seq`` values are allocated from a separate high range), an unmatched
-    response at its own ``seq``, then the final response, then one event per
-    artifact the candidate produced, carrying the content that the final
-    answer's artifact markers only reference by id. ``llm_calls``
-    lists each model call's settled cost and duration in usage order. Total
-    latency spans the first model call's start to the last model call's end
-    and is null when any duration is missing.
+    Events follow execution: text and requests in ``seq`` order, each tool
+    response directly after its request (matched on ``call_id``; response
+    ``seq`` values are allocated from a separate high range), and every other
+    response at its own ``seq``, so a sub-agent response lands after the
+    sub-agent's own events. The event list is flat: every event names the
+    ``agent`` that produced it, the root agent or a sub-agent it delegated to.
+    Exactly one ``final_response`` is emitted, the root agent's; a sub-agent's
+    final text is not repeated because its ``sub_agent_response`` result is
+    that text. One event per artifact the candidate produced follows, carrying
+    the content that the final answer's artifact markers only reference by id.
+    ``llm_calls`` lists each model call's settled cost and duration in usage
+    order; a ``sub_agent_response`` carries the cost of the sub-agent's model
+    calls and of those it delegated to in turn. Total latency spans the first
+    model call's start to the last model call's end and is null when any
+    duration is missing.
     """
     parts = sorted((part for call in trace["calls"] for part in call["child_parts"]), key=lambda part: part["seq"])
-    requested_call_ids = {part["call_id"] for part in parts if part["part_type"] in EXECUTION_REQUEST_PART_TYPES}
-    responses_by_call_id: dict[str, list[dict[str, Any]]] = {}
-    ordered_parts: list[dict[str, Any]] = []
-    for part in parts:
-        if part["part_type"] in EXECUTION_RESPONSE_PART_TYPES and part["call_id"] in requested_call_ids:
-            responses_by_call_id.setdefault(part["call_id"], []).append(part)
-    for part in parts:
-        if part["part_type"] in EXECUTION_RESPONSE_PART_TYPES and part["call_id"] in requested_call_ids:
+    usages = [call["usage"] for call in trace["calls"]]
+    agent_names = {usage["call_id"]: usage["agent_name"] for usage in usages}
+    # A part belongs to the agent call that emitted it: its ``parent_call_id``, or its own ``call_id`` for the root
+    # agent's text and reasoning, which have no parent.
+    owners = [part["parent_call_id"] or part["call_id"] for part in parts]
+    delegating_call_ids = {
+        part["call_id"]: part["parent_call_id"] for part in parts if part["part_type"] == "sub_agent_request"
+    }
+    costs_by_call_id: dict[str, list[str]] = {}
+    for usage in usages:
+        call_id = usage["call_id"]
+        while call_id is not None:
+            costs_by_call_id.setdefault(call_id, []).append(_cost(usage))
+            call_id = delegating_call_ids.get(call_id)
+
+    requested_call_ids = {part["call_id"] for part in parts if part["part_type"] == "tool_request"}
+    tool_responses_by_call_id: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+    ordered: list[tuple[str, dict[str, Any]]] = []
+    for owner, part in zip(owners, parts, strict=True):
+        if part["part_type"] == "tool_response" and part["call_id"] in requested_call_ids:
+            tool_responses_by_call_id.setdefault(part["call_id"], []).append((owner, part))
+    for owner, part in zip(owners, parts, strict=True):
+        if part["part_type"] == "tool_response" and part["call_id"] in requested_call_ids:
             continue
-        ordered_parts.append(part)
-        if part["part_type"] in EXECUTION_REQUEST_PART_TYPES:
-            ordered_parts.extend(responses_by_call_id.pop(part["call_id"], []))
+        ordered.append((owner, part))
+        if part["part_type"] == "tool_request":
+            ordered.extend(tool_responses_by_call_id.pop(part["call_id"], []))
+
     events: list[dict[str, Any]] = []
-    for part in ordered_parts:
+    for owner, part in ordered:
         part_type = part["part_type"]
+        agent = agent_names[owner]
         if part_type == "agent_text":
-            kind = "final_response" if part["extra_metadata"].get("final_response") is True else "assistant_message"
-            events.append({"kind": kind, "text": part["content"]})
-        elif part_type in EXECUTION_REQUEST_PART_TYPES:
-            events.append({"kind": "tool_request", "tool": part["tool_name"], "arguments": part["input_data"]})
-        elif part_type in EXECUTION_RESPONSE_PART_TYPES:
+            if part["extra_metadata"].get("final_response") is not True:
+                events.append({"kind": "assistant_message", "agent": agent, "text": part["content"]})
+            elif part["parent_call_id"] is None:
+                events.append({"kind": "final_response", "agent": agent, "text": part["content"]})
+        elif part_type == "tool_request":
+            events.append(
+                {"kind": "tool_request", "agent": agent, "tool": part["tool_name"], "arguments": part["input_data"]}
+            )
+        elif part_type == "tool_response":
             events.append(
                 {
                     "kind": "tool_response",
+                    "agent": agent,
                     "tool": part["tool_name"],
                     "status": part["status"],
                     "result": part["output_data"],
@@ -139,22 +175,37 @@ def curated_judge_trace(trace: dict[str, Any], artifacts: list[ArtifactData]) ->
                     "duration_ms": part["duration_ms"],
                 }
             )
+        elif part_type == "sub_agent_request":
+            events.append(
+                {
+                    "kind": "sub_agent_request",
+                    "agent": agent,
+                    "sub_agent": part["tool_name"],
+                    "message": part["input_data"]["message"],
+                }
+            )
+        elif part_type == "sub_agent_response":
+            events.append(
+                {
+                    "kind": "sub_agent_response",
+                    "agent": agent,
+                    "sub_agent": part["tool_name"],
+                    "status": part["status"],
+                    "result": part["output_data"],
+                    "error": part["error_info"],
+                    "duration_ms": part["duration_ms"],
+                    "cost_usd": _total_cost(costs_by_call_id.get(part["call_id"], [])),
+                }
+            )
     events.sort(key=lambda event: event["kind"] == "final_response")
     events.extend(
         {"kind": "artifact", "id": artifact.id, "type": artifact.artifact_type, "content": artifact.content}
         for artifact in artifacts
     )
-    usages = [call["usage"] for call in trace["calls"]]
     llm_calls = [
         {"model": usage["model_name"], "cost_usd": _cost(usage), "duration_ms": usage["duration_ms"]}
         for usage in usages
     ]
-    costs = [call["cost_usd"] for call in llm_calls]
-    total_cost = (
-        canonical_decimal(sum((Decimal(cost) for cost in costs), Decimal(0)))
-        if costs and UNKNOWN_COST not in costs
-        else UNKNOWN_COST
-    )
     latency_ms = None
     if usages and all(isinstance(usage["duration_ms"], int) for usage in usages):
         ends = [datetime.fromisoformat(usage["created_at"]) for usage in usages]
@@ -163,7 +214,11 @@ def curated_judge_trace(trace: dict[str, Any], artifacts: list[ArtifactData]) ->
     return {
         "events": events,
         "llm_calls": llm_calls,
-        "totals": {"llm_call_count": len(llm_calls), "cost_usd": total_cost, "latency_ms": latency_ms},
+        "totals": {
+            "llm_call_count": len(llm_calls),
+            "cost_usd": _total_cost([call["cost_usd"] for call in llm_calls]),
+            "latency_ms": latency_ms,
+        },
     }
 
 

@@ -911,22 +911,38 @@ async def test_judge_receives_context_answers_and_curated_trace_in_execution_ord
         AsyncMock(
             return_value=[
                 _candidate_part(1, "agent_text", content="Checking the wiki first.", call_id="call-1"),
-                _candidate_part(2, "tool_request", tool_name="load_wiki", input_data={"page": "release"}, call_id="t1"),
+                _candidate_part(
+                    2,
+                    "tool_request",
+                    tool_name="load_wiki",
+                    input_data={"page": "release"},
+                    call_id="t1",
+                    parent_call_id="call-1",
+                ),
                 _candidate_part(
                     65536,
                     "tool_response",
                     tool_name="load_wiki",
                     call_id="t1",
+                    parent_call_id="call-1",
                     status="completed",
                     output_data={"text": "Evaluations shipped."},
                     duration_ms=4,
                 ),
-                _candidate_part(4, "tool_request", tool_name="web_search", input_data={"query": "notes"}, call_id="t2"),
+                _candidate_part(
+                    4,
+                    "tool_request",
+                    tool_name="web_search",
+                    input_data={"query": "notes"},
+                    call_id="t2",
+                    parent_call_id="call-1",
+                ),
                 _candidate_part(
                     65537,
                     "tool_response",
                     tool_name="web_search",
                     call_id="t2",
+                    parent_call_id="call-1",
                     status="failed",
                     output_data={"result": live_output, "type": "string"},
                     error_info={"error_message": "partial results"},
@@ -936,7 +952,7 @@ async def test_judge_receives_context_answers_and_curated_trace_in_execution_ord
                     6,
                     "agent_text",
                     content="The release added evaluations.",
-                    call_id="call-2",
+                    call_id="call-1",
                     extra_metadata={"final_response": True, "trace_phase_name": "text_output"},
                 ),
             ]
@@ -991,6 +1007,7 @@ async def test_judge_receives_context_answers_and_curated_trace_in_execution_ord
     ]
     assert events[2] == {
         "kind": "tool_response",
+        "agent": "Research Agent",
         "tool": "load_wiki",
         "status": "completed",
         "result": {"text": "Evaluations shipped."},
@@ -998,8 +1015,8 @@ async def test_judge_receives_context_answers_and_curated_trace_in_execution_ord
         "duration_ms": 4,
     }
     assert [set(event) for event in events[3:5]] == [
-        {"kind", "tool", "arguments"},
-        {"kind", "tool", "status", "result", "error", "duration_ms"},
+        {"kind", "agent", "tool", "arguments"},
+        {"kind", "agent", "tool", "status", "result", "error", "duration_ms"},
     ]
     assert events[4]["error"] == {"error_message": "partial results"}
     assert events[4]["result"].startswith('{"result":"yyyy')
