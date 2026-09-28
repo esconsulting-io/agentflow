@@ -205,9 +205,10 @@ DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG: dict[str, Any] = {"model": _AGENT_LLM.mod
 
 # ============ CONCURRENCY DEFAULTS ============
 DEFAULT_CONCURRENCY_LIMIT = 10  # asyncio.Semaphore bound for parallel I/O
-# Bound candidate executions within one evaluation run so a matrix does not
-# turn into an unbounded burst of full agent requests.
-EVALUATION_CANDIDATE_CONCURRENCY_LIMIT = _positive_int_env("EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", "4")
+# Work items (a candidate turn and then its judge turns) one evaluation job keeps in flight; the
+# worker claims the next item as each finishes. Concurrent provider calls stay bounded per process
+# by LLM_CONCURRENCY_LIMIT and every call is still admitted against the user, tenant and run budgets.
+EVALUATION_CANDIDATE_CONCURRENCY_LIMIT = _positive_int_env("EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", "8")
 # Wall-clock limit on one evaluation candidate or judge chat, including delegated sub-agents.
 # On expiry the harness cancels the chat and records the attempt as ``evaluation_timeout``.
 AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS = _positive_int_env("AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS", "600")

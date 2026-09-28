@@ -1584,8 +1584,8 @@ class EvaluationRunService:
     async def close_cancelled_run(*, run_id: str, ownership: BatchJobOwnership) -> bool:
         """Close the worker's job when its run was cancelled; return whether it was.
 
-        The worker calls this between pages, once none of its own attempts is in flight, so an attempt still
-        ``running`` was left by an earlier worker whose provider call may have been sent.
+        The worker calls this once it has stopped claiming work and none of its own attempts is in flight, so an
+        attempt still ``running`` was left by an earlier worker whose provider call may have been sent.
         """
         now = utc_now_naive()
         database = await get_database()
@@ -1934,6 +1934,14 @@ class EvaluationRunService:
                     .selectinload(EvaluationCandidateAttempt.judge_attempts)
                 )
             )
+
+    @staticmethod
+    async def run_cancelled(*, run_id: str) -> bool:
+        """Whether the run was cancelled, so its worker must stop claiming work."""
+        database = await get_database()
+        async with database.async_session_factory() as session:
+            status = await session.scalar(select(EvaluationRun.status).where(EvaluationRun.id == run_id))
+        return status == "cancelled"
 
     @staticmethod
     async def get_run_budget(*, run_id: str) -> RunBudget | None:

@@ -758,14 +758,22 @@ async def _attach_request_payload(session, job: dict[str, Any]) -> dict[str, Any
     return job
 
 
-async def get_pending_items(job_id: str, limit: int | None = None) -> list[PendingJobItem]:
-    """Fetch items that still need execution for a resumable batch job."""
+async def get_pending_items(
+    job_id: str, limit: int | None = None, *, after_index: int | None = None
+) -> list[PendingJobItem]:
+    """Fetch items that still need execution for a resumable batch job.
+
+    ``after_index`` skips items at or below that index, which a worker has already taken in index order.
+    """
     db = await get_database()
     async with db.async_session_factory() as session:
         limit_clause = "LIMIT :limit" if limit is not None else ""
+        after_clause = "AND item_index > :after_index" if after_index is not None else ""
         params: dict[str, Any] = {"job_id": job_id}
         if limit is not None:
             params["limit"] = limit
+        if after_index is not None:
+            params["after_index"] = after_index
         result = await session.execute(
             sa.text(
                 f"""
@@ -773,6 +781,7 @@ async def get_pending_items(job_id: str, limit: int | None = None) -> list[Pendi
                 FROM batch_job_items
                 WHERE job_id = :job_id
                   AND status IN ('pending', 'processing')
+                  {after_clause}
                 ORDER BY item_index
                 {limit_clause}
                 """

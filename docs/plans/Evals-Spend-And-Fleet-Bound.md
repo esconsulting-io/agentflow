@@ -181,7 +181,7 @@ open item.
 | Limit | Default | Scope |
 |---|---|---|
 | Long-lived batch jobs, all async operations (`BATCH_WORKER_MAX_BACKGROUND_TASKS`) | 20 | per worker process, fair across tenants |
-| Eval turns in flight per job (`EVALUATION_CANDIDATE_CONCURRENCY_LIMIT`, page size) | 4 | per eval job |
+| Eval work items in flight per job (`EVALUATION_CANDIDATE_CONCURRENCY_LIMIT`, sliding window) | 8 | per eval job |
 | Concurrent provider calls (`LLM_CONCURRENCY_LIMIT`, `LiteLLMService._llm_semaphore`) | 30 | per process (the registered shared service) |
 | Shared RPM limiter (`LLM_RATE_LIMIT_RPM_PER_TENANT` / `_PER_USER`) | 0, disabled | cross-replica through Redis; per tenant/user, **not per provider**; fails closed if Redis fails |
 | Async job claim lease / heartbeat | 900 s / 30 s | stale jobs are requeued with a new claim generation after lease expiry |
@@ -190,8 +190,8 @@ open item.
 
 | Traffic | Bound on concurrent provider calls | Derivation |
 |---|---|---|
-| Eval candidate and judge turns | **≤ 30**, and ≤ 80 eval turns open | 1 worker process × 30-call semaphore. Turns: 20 jobs × 4 per job. |
-| One eval run | ≤ 4 turns at a time | page size; within a turn, calls run one after another unless the agent fans out to sub-agents |
+| Eval candidate and judge turns | **≤ 30**, and ≤ 160 eval turns open | 1 worker process × 30-call semaphore. Turns: 20 jobs × 8 per job. |
+| One eval run | ≤ 8 turns at a time | sliding window: the worker claims the next item as each finishes; within a turn, calls run one after another unless the agent fans out to sub-agents |
 | All AgentFlow chat (API + worker + Slack) | ≤ 90, briefly ≤ 120 during an API rolling deploy | (1 API [+1 during deploy] + 1 worker + 1 Slack) × 30 |
 
 Each bound is per provider in the worst case, where every call targets one provider. Provider rate limits are per
@@ -201,7 +201,7 @@ must stay under a provider's limit.
 **Is the shared RPM limiter required?** Not with the current topology. The eval path is capped at 30 concurrent calls
 by a singleton worker. With agent calls that average ≥ 4 s, that is ≤ 450 requests/minute. That stays below the tier
 limits noted in `config/settings.py` (OpenAI Tier 2 at 500 RPM, Anthropic Tier 2 at 1,000 RPM), and the Gate 6
-matrix itself runs ≤ 4 concurrent calls. Justin should confirm the actual organization tiers (owed). If limits are
+matrix itself runs ≤ 8 concurrent turns. Justin should confirm the actual organization tiers (owed). If limits are
 needed later:
 
 - The limiter counts per tenant and per user across all providers. It cannot express a per-provider limit, and a

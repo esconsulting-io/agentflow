@@ -1756,7 +1756,7 @@ async def test_run_preflight_reports_planned_slots_and_live_admission_headroom(
 async def test_concurrent_runs_for_two_tenants_progress_together_within_the_fan_out_bound(monkeypatch) -> None:
     """Fails when one process lets an eval job exceed its fan-out bound or serializes another tenant behind it.
 
-    Two tenants' jobs run in one process through real claims, pages and result
+    Two tenants' jobs run in one process through real claims, windows and result
     publication. The fake provider records its high-water mark: each job must
     reach exactly its configured bound, both jobs must be in flight at once, and
     every durable item, attempt and job must finish.
@@ -1907,6 +1907,145 @@ async def test_concurrent_runs_for_two_tenants_progress_together_within_the_fan_
                 await session.execute(
                     text("DELETE FROM evaluation_question_sets WHERE id = ANY(:ids)"), {"ids": question_set_ids}
                 )
+        await database.close()
+
+
+async def test_slow_attempt_does_not_idle_the_other_slots_and_each_item_saves_as_it_finishes(monkeypatch) -> None:
+    """Fails when one slow attempt holds back the rest of its job, or a finished item's result waits for others.
+
+    Two slots, four questions. The first question's candidate hangs; the second and third must still run
+    through their candidate and judge turns and save their items, and the fourth must take the freed slot.
+    The worker is then killed with the first and fourth in flight: exactly the two finished items stay saved.
+    Each judge must see its candidate completed when it is dispatched.
+    """
+    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    await database.initialize()
+
+    async def get_test_database() -> PostgreSQLDatabase:
+        return database
+
+    monkeypatch.setattr(evaluation_run_service, "get_database", get_test_database)
+    monkeypatch.setattr(job_store, "get_database", get_test_database)
+    monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 2)
+    monkeypatch.setattr(evals_endpoint, "set_request_tool_context", AsyncMock())
+    monkeypatch.setattr(evals_endpoint, "get_conversation_trace", AsyncMock(return_value={"calls": []}))
+
+    suffix = uuid4().hex
+    principal = authenticated_principal_fixture(
+        user_id=canonical_test_user_id(f"eval-window-{suffix}"), tenant_name=f"eval-window-{suffix}"
+    )
+    hanging: set[str] = set()
+    both_hanging = asyncio.Event()
+    judged: dict[str, str] = {}
+    conversation_ids: list[str] = []
+
+    async def fake_provider(*, request, current_user, experiment_id, **_kwargs):
+        async with database.async_session_factory() as session:
+            if request.response_format is not None:
+                candidate = (
+                    await session.execute(
+                        text(
+                            """
+                            SELECT candidate.status, question.question
+                            FROM evaluation_judge_attempts AS judge
+                            JOIN evaluation_candidate_attempts AS candidate ON candidate.id = judge.candidate_attempt_id
+                            JOIN evaluation_questions AS question ON question.id = candidate.question_id
+                            WHERE judge.id = :id
+                            """
+                        ),
+                        {"id": experiment_id},
+                    )
+                ).one()
+                judged[candidate.question] = candidate.status
+        if request.message in {"Q0?", "Q3?"}:
+            hanging.add(request.message)
+            if len(hanging) == 2:
+                both_hanging.set()
+            await asyncio.Event().wait()
+        conversation_id = f"conv_{uuid4().hex[:12]}"
+        conversation_ids.append(conversation_id)
+        async with database.async_session_factory() as session, session.begin():
+            session.add(
+                Conversation(
+                    id=conversation_id,
+                    owner_user_id=current_user.user_id,
+                    title="Evaluation",
+                    extra_metadata={},
+                    origin_type="experiment",
+                    origin_id=experiment_id,
+                )
+            )
+        answer = '{"verdict":"pass","reason":"Matches."}' if request.response_format is not None else "42"
+        return {"conversation_id": conversation_id, "assistant_message": answer, "run_status": "completed"}
+
+    monkeypatch.setattr(evals_endpoint, "_chat_with_agent_impl", fake_provider)
+
+    question_set_id = await EvaluationRunService.create_question_set(
+        owner_user_id=principal.user_id,
+        question_set=EvaluationQuestionSetInput(
+            name="Sliding window",
+            questions=[EvaluationQuestionInput(question=f"Q{index}?", expected_answer="42") for index in range(4)],
+        ),
+    )
+    run_id = await EvaluationRunService.create_run(
+        question_set_ids=[question_set_id],
+        agent_id="agent-a",
+        candidates=[EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
+        judge_agent_id="judge-agent",
+        judge_model_id="openai/gpt-5.4-mini",
+        execution_principal=principal,
+        idempotency_key=f"sliding-window-{suffix}",
+    )
+    run = await EvaluationRunService.get_run(run_id=run_id)
+    assert run is not None and run.active_job_id
+    job_id = run.active_job_id
+    try:
+        worker = asyncio.create_task(
+            evals_endpoint.process_evaluation_run_job(
+                job_id=job_id,
+                request_payload={"run_id": run_id, "principal": EvaluationRunService._principal_snapshot(principal)},
+                budget_context=principal.runtime_budget_context.model_dump(mode="json", by_alias=True),
+                tenant_id=principal.tenant_name,
+                user_id=principal.user_id,
+            )
+        )
+        await asyncio.wait_for(both_hanging.wait(), timeout=10)
+        worker.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await worker
+
+        async with database.async_session_factory() as session:
+            rows = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT item.status AS item_status, candidate.status AS candidate_status,
+                               judge.status AS judge_status
+                        FROM batch_job_items AS item
+                        JOIN evaluation_candidate_attempts AS candidate
+                          ON candidate.id = item.item_data->>'candidate_attempt_id'
+                        JOIN evaluation_judge_attempts AS judge ON judge.candidate_attempt_id = candidate.id
+                        WHERE item.job_id = :job_id
+                        ORDER BY item.item_index
+                        """
+                    ),
+                    {"job_id": job_id},
+                )
+            ).all()
+        assert [tuple(row) for row in rows] == [
+            ("pending", "running", "pending"),
+            ("completed", "completed", "completed"),
+            ("completed", "completed", "completed"),
+            ("pending", "running", "pending"),
+        ]
+        assert judged == {"Q1?": "completed", "Q2?": "completed"}
+    finally:
+        async with database.async_session_factory() as session, session.begin():
+            await session.execute(text("DELETE FROM batch_jobs WHERE id = :id"), {"id": job_id})
+            await session.execute(text("DELETE FROM evaluation_runs WHERE id = :id"), {"id": run_id})
+            await session.execute(delete(Conversation).where(Conversation.id.in_(conversation_ids)))
+            await session.execute(text("DELETE FROM evaluation_question_sets WHERE id = :id"), {"id": question_set_id})
         await database.close()
 
 
@@ -3194,7 +3333,7 @@ async def test_cancelled_run_stops_dispatch_keeps_results_and_survives_worker_re
     assert agent is not None
     monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
-    monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 3)
+    monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 2)
     monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
     monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
     provider = _SlowProviderLLM(("Q1", "Q2", "Q3", "Q4", "Q5"))
@@ -3267,7 +3406,8 @@ async def test_cancelled_run_stops_dispatch_keeps_results_and_survives_worker_re
         assert created.status_code == 202, created.text
         run_id = created.json()["id"]
 
-        # Page one (Q1-Q3) is claimed. Q1 and its judge finish; Q2 and the environment's Q3 hang at the provider.
+        # Two slots: Q1 and Q2 are claimed. Q2 hangs at the provider; once Q1 and its judge finish, the freed
+        # slot claims the environment's Q3, which hangs too, while Q2 is still in flight.
         # Q3's conversation is recorded only after the cancel commits, so only its worker can find and stop it.
         record_conversation = EvaluationRunService.record_attempt_conversation_id
         cancel_committed = asyncio.Event()
@@ -3281,7 +3421,7 @@ async def test_cancelled_run_stops_dispatch_keeps_results_and_survives_worker_re
         monkeypatch.setattr(EvaluationRunService, "record_attempt_conversation_id", record_q3_after_cancel)
         worker = asyncio.create_task(process_active_job(run_id))
 
-        async def page_in_flight() -> bool:
+        async def window_in_flight() -> bool:
             run = (await client.get(f"/api/v1/evals/runs/{run_id}")).json()
             q1, q2, _, _ = (question["candidate_attempts"][0] for question in run["questions"])
             return (
@@ -3290,7 +3430,7 @@ async def test_cancelled_run_stops_dispatch_keeps_results_and_survives_worker_re
                 and sorted(provider.requests) == ["candidate:Q1", "candidate:Q2", "candidate:Q3", "judge:Q1"]
             )
 
-        await _eventually(page_in_flight)
+        await _eventually(window_in_flight)
         cancelled = await client.post(f"/api/v1/evals/runs/{run_id}/cancel")
         assert cancelled.status_code == 200, cancelled.text
         assert cancelled.json()["status"] == "cancelled"

@@ -1349,22 +1349,50 @@ async def process_evaluation_run_job(
             raise ValueError("Evaluation job principal does not match its tenant and owner")
 
         async def process_pending_work() -> bool:
-            """Run page after page; stop claiming slots once the run is cancelled and return ``True``."""
-            found_work = False
-            while not await EvaluationRunService.close_cancelled_run(run_id=run_id, ownership=ownership):
-                pending_items = await get_pending_items(job_id, limit=EVALUATION_CANDIDATE_CONCURRENCY_LIMIT)
-                if not pending_items:
-                    if not found_work:
-                        raise ValueError("Evaluation job has no pending work items")
-                    return False
-                found_work = True
-                await _execute_evaluation_run(
-                    run_id=run_id,
-                    current_user=principal,
-                    pending_items=pending_items,
-                    ownership=ownership,
-                )
-            return True
+            """Keep the concurrency limit's worth of work items in flight, claiming the next as each one finishes.
+
+            Items are claimed in index order and each saves its own result, so a slow item never idles the other
+            slots. Claiming stops once the job has no unclaimed items or the run is cancelled; the items in flight
+            then finish, and ``True`` is returned when the run was cancelled.
+            """
+            in_flight: set[asyncio.Task[None]] = set()
+            claimed_through: int | None = None
+            claiming = True
+            try:
+                while claiming or in_flight:
+                    open_slots = EVALUATION_CANDIDATE_CONCURRENCY_LIMIT - len(in_flight)
+                    if claiming and open_slots:
+                        if await EvaluationRunService.run_cancelled(run_id=run_id):
+                            claiming = False
+                        else:
+                            pending_items = await get_pending_items(
+                                job_id, limit=open_slots, after_index=claimed_through
+                            )
+                            if claimed_through is None and not pending_items:
+                                raise ValueError("Evaluation job has no pending work items")
+                            claiming = len(pending_items) == open_slots
+                            for item in pending_items:
+                                claimed_through = item.index
+                                in_flight.add(
+                                    asyncio.create_task(
+                                        _execute_evaluation_run(
+                                            run_id=run_id,
+                                            current_user=principal,
+                                            pending_items=[item],
+                                            ownership=ownership,
+                                        )
+                                    )
+                                )
+                    if in_flight:
+                        done, in_flight = await asyncio.wait(in_flight, return_when=asyncio.FIRST_COMPLETED)
+                        for task in done:
+                            task.result()
+            except BaseException:
+                for task in in_flight:
+                    task.cancel()
+                await asyncio.gather(*in_flight, return_exceptions=True)
+                raise
+            return await EvaluationRunService.close_cancelled_run(run_id=run_id, ownership=ownership)
 
         await set_request_tool_context(current_user=principal, credentials=None)
         cancelled = await run_with_processing_lease(process_pending_work(), ownership)
