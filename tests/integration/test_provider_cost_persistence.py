@@ -36,6 +36,7 @@ from framework.llm.litellm_service import (
     close_llm_counter_redis,
     record_raw_chat_completion_usage,
 )
+from framework.llm.model_registry import ReasoningConfig
 from framework.observability.usage_context import LLMUsageContext
 from framework.services import xai_tts_service
 from framework.services.outbox_handlers import (
@@ -204,6 +205,7 @@ async def _prepare_real_runtime_governance(
     tenant_id: str,
     updated_by: str,
     monkeypatch: pytest.MonkeyPatch,
+    model: str = OPENROUTER_MODEL,
 ) -> None:
     """Configure the disposable tenant exactly as the real platform request path expects."""
     from framework.billing import budget_reservation_release
@@ -211,7 +213,7 @@ async def _prepare_real_runtime_governance(
     await get_tenant_llm_service().set_model_availability(
         tenant_id,
         disabled_providers=[],
-        enabled_models=[OPENROUTER_MODEL],
+        enabled_models=[model],
         updated_by=canonical_test_user_id(updated_by),
     )
     await litellm_service_module.close_llm_counter_redis()
@@ -234,6 +236,8 @@ async def _assert_runtime_cost_persisted(
     expected_source_reference: str,
     expected_receipt_source: str,
     funded_processing_tenant,
+    model: str = OPENROUTER_MODEL,
+    expected_reasoning_effort: str | None = None,
 ) -> None:
     await drain_background_tasks(timeout=5.0)
     database = await get_database()
@@ -291,7 +295,7 @@ async def _assert_runtime_cost_persisted(
         {
             "amount": str(expected_cost),
             "dimensions": {
-                "model_name": OPENROUTER_MODEL,
+                "model_name": model,
                 "provider": "openrouter",
                 "service_tier": "default",
             },
@@ -313,7 +317,7 @@ async def _assert_runtime_cost_persisted(
     assert usage_row["success"] is True
     assert usage_row["pricing_basis"] == outbox_payload["pricing_basis"]
     assert usage_row["metadata"]["stream"] is expected_stream
-    assert usage_row["metadata"]["reasoning_effort"] is None
+    assert usage_row["metadata"]["reasoning_effort"] == expected_reasoning_effort
     assert usage_row["input_cost_usd"] == 0
     assert usage_row["output_cost_usd"] == 0
     assert usage_row["cached_cost_usd"] == 0
@@ -939,6 +943,8 @@ async def _run_recorded_openrouter_turn(
     stream: bool,
     suffix: str,
     close_after_first_chunk: bool = False,
+    model: str = OPENROUTER_MODEL,
+    reasoning: ReasoningConfig | None = None,
 ) -> tuple[str, str, list[dict]]:
     """Drive one tool-calling turn through the real runtime against a recorded response."""
     from framework.context.tool_context import current_auth_principal
@@ -952,7 +958,9 @@ async def _run_recorded_openrouter_turn(
         title="OpenRouter recorded-response accounting integration test",
     )
     await _install_usage_outbox_delete_audit()
-    await _prepare_real_runtime_governance(tenant_id=processing_tenant, updated_by=user_id, monkeypatch=monkeypatch)
+    await _prepare_real_runtime_governance(
+        tenant_id=processing_tenant, updated_by=user_id, monkeypatch=monkeypatch, model=model
+    )
     sent = await _replay_provider_http(monkeypatch, body, stream=stream)
     context = SimpleNamespace(
         conversation_id=conversation_id,
@@ -968,10 +976,11 @@ async def _run_recorded_openrouter_turn(
     try:
         result = await _runtime_service().create_chat_completion(
             messages=[{"role": "user", "content": "What is the weather in Paris? Use the tool."}],
-            model=OPENROUTER_MODEL,
+            model=model,
             temperature=0.0,
             stream=stream,
             tools=[_WEATHER_TOOL],
+            reasoning=reasoning,
             max_tokens=300,
             tenant_id=processing_tenant,
             context=context,
@@ -987,15 +996,113 @@ async def _run_recorded_openrouter_turn(
     return conversation_id, usage_event_key, sent
 
 
+_KIMI_K3 = "openrouter/moonshotai/kimi-k3"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("fixture", "stream", "close_after_first_chunk", "receipt_source"),
+    ("fixture", "stream", "close_after_first_chunk", "receipt_source", "model", "effort"),
     [
-        ("openrouter_deepseek_v4_flash_nonstream_tool_call.json", False, False, "chat_response.usage.cost"),
-        ("openrouter_deepseek_v4_flash_stream_tool_call.sse", True, False, "chat_stream.usage.cost"),
-        ("openrouter_deepseek_v4_flash_stream_tool_call.sse", True, True, "chat_stream.usage.cost"),
+        pytest.param(
+            "openrouter_deepseek_v4_flash_nonstream_tool_call.json",
+            False,
+            False,
+            "chat_response.usage.cost",
+            OPENROUTER_MODEL,
+            None,
+            id="non_stream",
+        ),
+        pytest.param(
+            "openrouter_deepseek_v4_flash_stream_tool_call.sse",
+            True,
+            False,
+            "chat_stream.usage.cost",
+            OPENROUTER_MODEL,
+            None,
+            id="stream",
+        ),
+        pytest.param(
+            "openrouter_deepseek_v4_flash_stream_tool_call.sse",
+            True,
+            True,
+            "chat_stream.usage.cost",
+            OPENROUTER_MODEL,
+            None,
+            id="stream_closed_after_first_chunk",
+        ),
+        pytest.param(
+            "openrouter_deepseek_v4_flash_high_nonstream_tool_call.json",
+            False,
+            False,
+            "chat_response.usage.cost",
+            OPENROUTER_MODEL,
+            "high",
+            id="deepseek_v4_flash_high_non_stream",
+        ),
+        pytest.param(
+            "openrouter_deepseek_v4_flash_high_stream_tool_call.sse",
+            True,
+            False,
+            "chat_stream.usage.cost",
+            OPENROUTER_MODEL,
+            "high",
+            id="deepseek_v4_flash_high_stream",
+        ),
+        pytest.param(
+            "openrouter_deepseek_v4_flash_xhigh_nonstream_tool_call.json",
+            False,
+            False,
+            "chat_response.usage.cost",
+            OPENROUTER_MODEL,
+            "xhigh",
+            id="deepseek_v4_flash_xhigh_non_stream",
+        ),
+        pytest.param(
+            "openrouter_deepseek_v4_flash_xhigh_stream_tool_call.sse",
+            True,
+            False,
+            "chat_stream.usage.cost",
+            OPENROUTER_MODEL,
+            "xhigh",
+            id="deepseek_v4_flash_xhigh_stream",
+        ),
+        pytest.param(
+            "openrouter_kimi_k3_low_nonstream_tool_call.json",
+            False,
+            False,
+            "chat_response.usage.cost",
+            _KIMI_K3,
+            "low",
+            id="kimi_k3_low_non_stream",
+        ),
+        pytest.param(
+            "openrouter_kimi_k3_low_stream_tool_call.sse",
+            True,
+            False,
+            "chat_stream.usage.cost",
+            _KIMI_K3,
+            "low",
+            id="kimi_k3_low_stream",
+        ),
+        pytest.param(
+            "openrouter_kimi_k3_high_nonstream_tool_call.json",
+            False,
+            False,
+            "chat_response.usage.cost",
+            _KIMI_K3,
+            "high",
+            id="kimi_k3_high_non_stream",
+        ),
+        pytest.param(
+            "openrouter_kimi_k3_high_stream_tool_call.sse",
+            True,
+            False,
+            "chat_stream.usage.cost",
+            _KIMI_K3,
+            "high",
+            id="kimi_k3_high_stream",
+        ),
     ],
-    ids=["non_stream", "stream", "stream_closed_after_first_chunk"],
 )
 async def test_recorded_openrouter_tool_call_settles_its_exact_receipt(
     processing_tenant: str,
@@ -1005,6 +1112,8 @@ async def test_recorded_openrouter_tool_call_settles_its_exact_receipt(
     stream: bool,
     close_after_first_chunk: bool,
     receipt_source: str,
+    model: str,
+    effort: str | None,
 ) -> None:
     """A real OpenRouter response settles at exactly the cost OpenRouter reported.
 
@@ -1013,7 +1122,10 @@ async def test_recorded_openrouter_tool_call_settles_its_exact_receipt(
     ``cost``): the turn then failed with ``ProviderCostReceiptMissingError`` and
     real provider spend went unrecorded. The early-close case catches the
     terminal drain reading to the end of the stream yet discarding the receipt
-    it found there.
+    it found there. The effort cases (real responses recorded 2026-09-27) catch
+    the catalog refusing OpenRouter's published reasoning efforts before
+    dispatch, and the settled usage row recording no effort for a request that
+    carried one inside OpenRouter's ``reasoning`` object.
     """
     body = _recorded_response(fixture)
     generation_id, usage = _recorded_terminal_usage(body)
@@ -1025,9 +1137,13 @@ async def test_recorded_openrouter_tool_call_settles_its_exact_receipt(
         stream=stream,
         suffix=uuid4().hex,
         close_after_first_chunk=close_after_first_chunk,
+        model=model,
+        reasoning=ReasoningConfig(mode="effort", effort=effort) if effort else None,
     )
 
-    assert [request["usage"] for request in sent] == [{"include": True}]
+    assert [(request["usage"], request.get("reasoning")) for request in sent] == [
+        ({"include": True}, {"effort": effort} if effort else None)
+    ]
     await _assert_runtime_cost_persisted(
         conversation_id=conversation_id,
         usage_event_key=usage_event_key,
@@ -1041,6 +1157,8 @@ async def test_recorded_openrouter_tool_call_settles_its_exact_receipt(
         expected_source_reference=generation_id,
         expected_receipt_source=receipt_source,
         funded_processing_tenant=funded_processing_tenant,
+        model=model,
+        expected_reasoning_effort=effort,
     )
 
 

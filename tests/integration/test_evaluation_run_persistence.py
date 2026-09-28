@@ -2082,7 +2082,10 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
     - a stream that breaks after dispatch recorded anything but ``unknown``;
     - a call refused before dispatch (no budget authority) left ``unknown`` with cost
       ``incomplete`` forever: nothing was sent, so it is ``failed`` at a known $0.00;
-    - an attempt that settled one call and was then refused losing that settled cost.
+    - an attempt that settled one call and was then refused losing that settled cost;
+    - a run comparing OpenRouter reasoning efforts of one model refused at creation, or its
+      candidates dispatched without the effort each one asked for (recorded 2026-09-27);
+    - an effort OpenRouter does not publish for the model accepted instead of refused.
     """
     from pathlib import Path
     from types import SimpleNamespace
@@ -2096,13 +2099,16 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
     from framework.utils.async_tasks import drain_background_tasks
 
     budget_context, _fence, authority = funded_processing_tenant
-    recorded = (
-        Path(__file__).resolve().parents[1]
-        / "fixtures"
-        / "provider_responses"
-        / "openrouter_deepseek_v4_flash_nonstream_tool_call.json"
-    ).read_text()
+    recordings = Path(__file__).resolve().parents[1] / "fixtures" / "provider_responses"
+    recorded = (recordings / "openrouter_deepseek_v4_flash_nonstream_tool_call.json").read_text()
+    recorded_by_effort = {
+        effort: (recordings / f"openrouter_deepseek_v4_flash_{effort}_nonstream_tool_call.json").read_text()
+        for effort in ("high", "xhigh")
+    }
     receipt = json.loads(recorded, parse_float=Decimal)["usage"]["cost"]
+    receipt_by_effort = {
+        effort: json.loads(body, parse_float=Decimal)["usage"]["cost"] for effort, body in recorded_by_effort.items()
+    }
     settled_model = "openrouter/deepseek/deepseek-v4-flash"
     receipt_missing_model = "openrouter/openai/gpt-5.4-nano"
     refused_model = "openrouter/openai/gpt-5.4-mini"
@@ -2110,15 +2116,17 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
     settled_then_refused_model = "openrouter/deepseek/deepseek-v4-pro"
     without_receipt = recorded.replace(f'"cost":{receipt},', "")
     assert without_receipt != recorded
-    # Each step is one provider call: "answer" returns the given recorded body,
-    # "refused" finds no budget authority, "broken_stream" loses the connection
-    # after the provider has started streaming.
+    # Each candidate is (model, reasoning effort). Each step is one provider call:
+    # "answer" returns the given recorded body, "refused" finds no budget authority,
+    # "broken_stream" loses the connection after the provider has started streaming.
     plans = {
-        settled_model: [("answer", recorded)],
-        receipt_missing_model: [("answer", without_receipt)],
-        refused_model: [("refused", None)],
-        broken_stream_model: [("broken_stream", None)],
-        settled_then_refused_model: [
+        (settled_model, None): [("answer", recorded)],
+        (settled_model, "high"): [("answer", recorded_by_effort["high"])],
+        (settled_model, "xhigh"): [("answer", recorded_by_effort["xhigh"])],
+        (receipt_missing_model, None): [("answer", without_receipt)],
+        (refused_model, None): [("refused", None)],
+        (broken_stream_model, None): [("broken_stream", None)],
+        (settled_then_refused_model, None): [
             ("answer", recorded.replace('"model":"deepseek/deepseek-v4-flash"', '"model":"deepseek/deepseek-v4-pro"')),
             ("refused", None),
         ],
@@ -2140,7 +2148,7 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
         processing_tenant,
         disabled_providers=[],
         # The judge model too: run creation refuses a judge the tenant has disabled.
-        enabled_models=[*plans, "openai/gpt-5.4-mini"],
+        enabled_models=[*{model for model, _ in plans}, "openai/gpt-5.4-mini"],
         updated_by=principal.user_id,
     )
     monkeypatch.setattr(evals_endpoint, "get_execution_principal", AsyncMock(return_value=principal))
@@ -2153,7 +2161,7 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
     app.dependency_overrides[evals_endpoint.get_current_principal] = lambda: principal
     database = await get_database()
     candidate_models: dict[str, str] = {}
-    served: list[str] = []
+    served: list[tuple[str, dict | None]] = []
     # Candidates run concurrently; the HTTP boundary and the budget authority are
     # process-wide, so one scripted provider call runs at a time.
     provider_boundary = asyncio.Lock()
@@ -2169,7 +2177,7 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
 
     def replay(model: str, body: str | None) -> AsyncHTTPHandler:
         def respond(request: httpx.Request) -> httpx.Response:
-            served.append(model)
+            served.append((model, json.loads(request.content).get("reasoning")))
             if body is None:
                 return httpx.Response(
                     200, headers={"content-type": "text/event-stream"}, stream=_ConnectionLostMidStream()
@@ -2180,11 +2188,14 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
         handler.client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         return handler
 
-    async def call_provider(step: str, body: str | None, *, model: str, message: str, context, key: str) -> None:
+    async def call_provider(
+        step: str, body: str | None, *, model: str, reasoning: ReasoningConfig, message: str, context, key: str
+    ) -> None:
         service = llm.LiteLLMService(default_model=model, enable_overhead_monitoring=False)
         request = {
             "messages": [{"role": "user", "content": message}],
             "model": model,
+            "reasoning": reasoning,
             "temperature": 0.0,
             "max_tokens": 300,
             "tenant_id": processing_tenant,
@@ -2243,10 +2254,16 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
             )
             token = current_auth_principal.set(principal)
             try:
-                for step, body in plans[model]:
+                for step, body in plans[(model, request.reasoning.effort)]:
                     usage_event_keys.append(f"usage_{uuid4().hex}")
                     await call_provider(
-                        step, body, model=model, message=request.message, context=context, key=usage_event_keys[-1]
+                        step,
+                        body,
+                        model=model,
+                        reasoning=request.reasoning,
+                        message=request.message,
+                        context=context,
+                        key=usage_event_keys[-1],
                     )
             except Exception as exc:  # noqa: BLE001 - the scripted agent loop persists any terminal failure
                 failure = exc
@@ -2311,13 +2328,28 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
             },
         )
         assert question_set.status_code == 201, question_set.text
+        unpublished_effort = await client.post(
+            "/api/v1/evals/runs",
+            headers={"Idempotency-Key": "recorded-provider-charge-unpublished-effort"},
+            json={
+                "question_set_ids": [question_set.json()["id"]],
+                "agent_id": "agent-a",
+                "candidates": [{"model_id": settled_model, "reasoning": {"mode": "effort", "effort": "low"}}],
+            },
+        )
         created = await client.post(
             "/api/v1/evals/runs",
             headers={"Idempotency-Key": "recorded-provider-charge"},
             json={
                 "question_set_ids": [question_set.json()["id"]],
                 "agent_id": "agent-a",
-                "candidates": [{"model_id": model_id, "reasoning": {"mode": "omitted"}} for model_id in plans],
+                "candidates": [
+                    {
+                        "model_id": model_id,
+                        "reasoning": {"mode": "effort", "effort": effort} if effort else {"mode": "omitted"},
+                    }
+                    for model_id, effort in plans
+                ],
             },
         )
         assert created.status_code == 202, created.text
@@ -2346,29 +2378,45 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
         report = (await client.get(f"/api/v1/evals/runs/{run['id']}/report")).json()
 
     outcomes = {
-        attempt["model_id"]: (attempt["status"], attempt["error_category"])
+        (attempt["model_id"], attempt["reasoning"].get("effort")): (attempt["status"], attempt["error_category"])
         for attempt in finished["questions"][0]["candidate_attempts"]
     }
     costs = {
-        candidate["model_id"]: (candidate["cost"]["status"], candidate["cost"]["value"])
+        (candidate["model_id"], candidate["reasoning"].get("effort")): (
+            candidate["cost"]["status"],
+            candidate["cost"]["value"],
+        )
         for candidate in report["candidates"]
     }
-    assert sorted(served) == sorted(
-        [settled_model, receipt_missing_model, broken_stream_model, settled_then_refused_model]
+    assert unpublished_effort.status_code == 422, unpublished_effort.text
+    assert sorted(served, key=repr) == sorted(
+        [
+            (settled_model, None),
+            (settled_model, {"effort": "high"}),
+            (settled_model, {"effort": "xhigh"}),
+            (receipt_missing_model, None),
+            (broken_stream_model, None),
+            (settled_then_refused_model, None),
+        ],
+        key=repr,
     )
     assert outcomes == {
-        settled_model: ("completed", None),
-        receipt_missing_model: ("unknown", "charge_unknown"),
-        refused_model: ("failed", "budget_unavailable"),
-        broken_stream_model: ("unknown", "internal_error"),
-        settled_then_refused_model: ("failed", "budget_unavailable"),
+        (settled_model, None): ("completed", None),
+        (settled_model, "high"): ("completed", None),
+        (settled_model, "xhigh"): ("completed", None),
+        (receipt_missing_model, None): ("unknown", "charge_unknown"),
+        (refused_model, None): ("failed", "budget_unavailable"),
+        (broken_stream_model, None): ("unknown", "internal_error"),
+        (settled_then_refused_model, None): ("failed", "budget_unavailable"),
     }
     assert costs == {
-        settled_model: ("available", pytest.approx(float(receipt))),
-        receipt_missing_model: ("incomplete", None),
-        refused_model: ("available", 0.0),
-        broken_stream_model: ("incomplete", None),
-        settled_then_refused_model: ("available", pytest.approx(float(receipt))),
+        (settled_model, None): ("available", pytest.approx(float(receipt))),
+        (settled_model, "high"): ("available", pytest.approx(float(receipt_by_effort["high"]))),
+        (settled_model, "xhigh"): ("available", pytest.approx(float(receipt_by_effort["xhigh"]))),
+        (receipt_missing_model, None): ("incomplete", None),
+        (refused_model, None): ("available", 0.0),
+        (broken_stream_model, None): ("incomplete", None),
+        (settled_then_refused_model, None): ("available", pytest.approx(float(receipt))),
     }
     assert (report["total_cost"]["status"], report["total_cost"]["value"]) == ("incomplete", None)
 

@@ -1080,7 +1080,7 @@ def test_openrouter_uses_exact_litellm_context_when_provider_omits_it():
             {"mandatory": False, "supported_efforts": ["xhigh", "medium", "low"]},
             "supported",
             "allowlist",
-            ("xhigh", "medium", "low"),
+            ("low", "medium", "xhigh"),
             None,
             False,
         ),
