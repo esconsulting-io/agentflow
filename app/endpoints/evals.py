@@ -68,7 +68,7 @@ from framework.database.connection import get_async_session
 from framework.database.migration_models import EvaluationQuestionSet, EvaluationRun
 from framework.evals.builtin_environments import register_builtin_eval_environments
 from framework.evals.dispatcher import eval_environment_mocked_tools
-from framework.evals.judge_input import build_judge_message, curated_judge_trace
+from framework.evals.judge_input import build_judge_message, curated_judge_trace, judge_context
 from framework.evals.question_sets import (
     PackagedEvaluationQuestionSet,
     find_packaged_question_set,
@@ -86,6 +86,7 @@ from framework.llm.model_registry import (
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text, redact_value
 from framework.services.agent_chat_error_classifier import classify_agent_chat_error
+from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.evaluation_run_service import (
@@ -1047,23 +1048,19 @@ async def _execute_evaluation_run(
                 )
             async with deadline:
                 raw_trace = await get_conversation_trace(attempt.conversation_id)
+                artifacts = await ArtifactService.get_artifacts_by_conversation(attempt.conversation_id)
                 try:
                     judge_message = build_judge_message(
-                        context={
-                            "agent": raw_trace["calls"][0]["usage"]["agent_name"] if raw_trace["calls"] else None,
-                            "candidate_model": attempt.model_id,
-                            "reasoning": attempt.reasoning,
-                            "eval_environment": question.eval_environment,
-                            "mocked_tools": (
-                                eval_environment_mocked_tools(question.eval_environment)
-                                if question.eval_environment is not None
-                                else []
-                            ),
-                        },
+                        context=judge_context(
+                            agent=raw_trace["calls"][0]["usage"]["agent_name"] if raw_trace["calls"] else None,
+                            candidate_model=attempt.model_id,
+                            reasoning=attempt.reasoning,
+                            eval_environment=question.eval_environment,
+                        ),
                         question=question.question,
                         expected_answer=question.expected_answer,
                         candidate_answer=candidate_answer,
-                        trace=curated_judge_trace(raw_trace),
+                        trace=curated_judge_trace(raw_trace, artifacts),
                         max_chars=AGENT_REQUEST_MESSAGE_MAX_CHARS,
                     )
                 except ValueError as exc:
