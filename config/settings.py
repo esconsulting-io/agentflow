@@ -208,6 +208,9 @@ DEFAULT_CONCURRENCY_LIMIT = 10  # asyncio.Semaphore bound for parallel I/O
 # Bound candidate executions within one evaluation run so a matrix does not
 # turn into an unbounded burst of full agent requests.
 EVALUATION_CANDIDATE_CONCURRENCY_LIMIT = _positive_int_env("EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", "4")
+# Wall-clock limit on one evaluation candidate or judge chat, including delegated sub-agents.
+# On expiry the harness cancels the chat and records the attempt as ``evaluation_timeout``.
+AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS = _positive_int_env("AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS", "600")
 
 # ============ TOOL THREADPOOL SIZING ============
 # Blocking sync tools run on threads so they don't pin the event loop. They
@@ -863,6 +866,7 @@ __all__ = [
     # Concurrency defaults
     "DEFAULT_CONCURRENCY_LIMIT",
     "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT",
+    "AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS",
     "TOOL_THREADPOOL_MAX_WORKERS",
     "SANDBOX_TOOL_THREADPOOL_MAX_WORKERS",
     "DEFAULT_LLM_CONCURRENCY_LIMIT",

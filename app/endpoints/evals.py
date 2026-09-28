@@ -32,7 +32,11 @@ from app.endpoints.shared import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
-from config.settings import AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED, EVALUATION_CANDIDATE_CONCURRENCY_LIMIT
+from config.settings import (
+    AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED,
+    AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS,
+    EVALUATION_CANDIDATE_CONCURRENCY_LIMIT,
+)
 from framework.agent_request_options import AGENT_REQUEST_MESSAGE_MAX_CHARS
 from framework.batch.job_store import (
     BatchJobClaimLost,
@@ -98,7 +102,6 @@ logger = get_logger()
 EvaluationRunStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 EvaluationCandidateAttemptStatus = Literal["pending", "running", "completed", "failed", "unknown", "not_run"]
 EvaluationJudgeAttemptStatus = Literal["pending", "running", "completed", "failed", "unknown", "not_run"]
-EVALUATION_CHAT_TIMEOUT_SECONDS = 120
 _EVALUATION_BUDGET_REQUIRED = "Evaluation runs require enforced user and tenant budgets."
 
 
@@ -116,9 +119,15 @@ class _EvaluationChatFailure(RuntimeError):
         self.error_category = error_category
 
 
+class EvaluationTimeLimitExceeded(TimeoutError):
+    """The harness's own per-attempt time limit expired; the chat itself reported no timeout."""
+
+
 def _evaluation_error_category(exc: BaseException) -> str:
     if isinstance(exc, _EvaluationChatFailure):
         return exc.error_category
+    if isinstance(exc, EvaluationTimeLimitExceeded):
+        return "evaluation_timeout"
     if isinstance(exc, TimeoutError):
         return "provider_timeout"
     classification = classify_agent_chat_error(exc=exc)
@@ -147,6 +156,7 @@ def _evaluation_failure_status(*, error_category: str, status_code: Any = None) 
         "network",
         "request_timeout",
         "provider_timeout",
+        "evaluation_timeout",
         "provider_unavailable",
         "provider_rate_limit",
         "budget_unavailable",
@@ -768,26 +778,27 @@ async def _await_evaluation_chat_response(response: Any) -> dict[str, Any]:
     if not isinstance(message_id, str) or not message_id:
         raise RuntimeError("Evaluation chat response is missing message_id")
 
-    async with asyncio.timeout(EVALUATION_CHAT_TIMEOUT_SECONDS):
-        while True:
-            wake_cursor = await capture_conversation_stream_wake_cursor(conversation_id)
-            terminal_response = await _existing_chat_response_payload(conversation_id, message_id)
-            if terminal_response is None:
-                raise RuntimeError("Evaluation chat response disappeared before completion")
-            if isinstance(terminal_response, dict) and not terminal_response.get("in_progress"):
-                return terminal_response
-            with contextlib.suppress(asyncio.TimeoutError):
-                await wait_for_conversation_stream_change(wake_cursor, timeout_seconds=0.25)
+    while True:
+        wake_cursor = await capture_conversation_stream_wake_cursor(conversation_id)
+        terminal_response = await _existing_chat_response_payload(conversation_id, message_id)
+        if terminal_response is None:
+            raise RuntimeError("Evaluation chat response disappeared before completion")
+        if isinstance(terminal_response, dict) and not terminal_response.get("in_progress"):
+            return terminal_response
+        with contextlib.suppress(asyncio.TimeoutError):
+            await wait_for_conversation_stream_change(wake_cursor, timeout_seconds=0.25)
 
 
-async def _cancel_evaluation_chat(conversation_id: str, *, tenant: str) -> None:
+async def _cancel_evaluation_chat(conversation_id: str, *, tenant: str) -> bool:
     """Stop an evaluation chat's provider calls through the ordinary conversation cancellation path.
 
     Access to the run authorized this. The chat's registered actor is the run's launcher, or the eval-environment
     persona for environment questions, so the cancellation is scoped to the tenant, not matched to one user.
+    Returns whether the cancellation request succeeded.
     """
     try:
         await cancel_active_runs_for_conversation(conversation_id, tenant=tenant, origin_type=EXPERIMENT_ORIGIN_TYPE)
+        return True
     except Exception as exc:  # noqa: BLE001 - a failed stop must not suppress the attempt's accounting
         logger.error(
             "Evaluation conversation cancellation failed",
@@ -798,6 +809,24 @@ async def _cancel_evaluation_chat(conversation_id: str, *, tenant: str) -> None:
                 "error": redact_text(str(exc), max_chars=500),
             },
         )
+        return False
+
+
+async def _expired_evaluation_chat(
+    role: str, conversation_id: str | None, *, tenant: str
+) -> EvaluationTimeLimitExceeded:
+    """Cancel a chat that outlived the evaluation time limit and describe the expiry.
+
+    The chat may have spent before it was stopped, so the attempt stays ``unknown`` and keeps its budget hold.
+    """
+    limit = f"the {AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS}-second evaluation time limit"
+    if conversation_id is None:
+        outcome = "before its conversation was recorded, so no chat could be cancelled"
+    elif await _cancel_evaluation_chat(conversation_id, tenant=tenant):
+        outcome = "and the chat was cancelled"
+    else:
+        outcome = "and cancelling the chat failed"
+    return EvaluationTimeLimitExceeded(f"Evaluation {role} chat exceeded {limit} {outcome}.")
 
 
 async def _execute_evaluation_run(
@@ -873,6 +902,7 @@ async def _execute_evaluation_run(
             return
         judge_conversation_id: str | None = None
         dispatch_attempted = False
+        deadline = asyncio.timeout(AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS)
         try:
             if not isinstance(question.expected_answer, str) or not question.expected_answer:
                 raise _EvaluationChatFailure(
@@ -880,7 +910,7 @@ async def _execute_evaluation_run(
                     "Question has no expected answer; the judge was not run.",
                     "invalid_evaluation_input",
                 )
-            async with asyncio.timeout(EVALUATION_CHAT_TIMEOUT_SECONDS):
+            async with deadline:
                 raw_trace = await get_conversation_trace(attempt.conversation_id)
                 try:
                     judge_message = build_judge_message(
@@ -947,7 +977,9 @@ async def _execute_evaluation_run(
         except BatchJobClaimLost:
             raise
         except Exception as exc:  # noqa: BLE001 - keep judge failures separate from candidate outcomes
-            if isinstance(exc, TimeoutError) and judge_conversation_id is not None:
+            if isinstance(exc, TimeoutError) and deadline.expired():
+                exc = await _expired_evaluation_chat("judge", judge_conversation_id, tenant=current_user.tenant_name)
+            elif isinstance(exc, TimeoutError) and judge_conversation_id is not None:
                 await _cancel_evaluation_chat(judge_conversation_id, tenant=current_user.tenant_name)
             outcome = EvaluationJudgeAttemptUpdate(
                 judge_attempt_id=judge.id,
@@ -978,8 +1010,9 @@ async def _execute_evaluation_run(
         ):
             conversation_id: str | None = None
             dispatch_attempted = False
+            deadline = asyncio.timeout(AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS)
             try:
-                async with asyncio.timeout(EVALUATION_CHAT_TIMEOUT_SECONDS):
+                async with deadline:
                     candidate_request = BaseAgentRequest(
                         message=question.question,
                         message_id=f"message_{attempt.id}",
@@ -1023,7 +1056,9 @@ async def _execute_evaluation_run(
             except Exception as exc:  # noqa: BLE001 - isolate provider failures to this attempt
                 if isinstance(exc, BatchJobClaimLost):
                     raise
-                if isinstance(exc, TimeoutError) and conversation_id is not None:
+                if isinstance(exc, TimeoutError) and deadline.expired():
+                    exc = await _expired_evaluation_chat("candidate", conversation_id, tenant=current_user.tenant_name)
+                elif isinstance(exc, TimeoutError) and conversation_id is not None:
                     await _cancel_evaluation_chat(conversation_id, tenant=current_user.tenant_name)
                 await EvaluationRunService.record_candidate_attempt(
                     run_id=run_id,
