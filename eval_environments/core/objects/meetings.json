@@ -131,6 +131,7 @@
     }
   },
   "empty_search_query": "nowhere.invalid",
+  "calendar_rep_ids": ["self", "all", "user-alex-001"],
   "empty_search_queries": [
     "meridian",
     "northwind",

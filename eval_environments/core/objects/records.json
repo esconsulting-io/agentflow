@@ -185,6 +185,7 @@
     },
     "opp-adams-renewal-001": {
       "eval_description": "Adams Group Renewal; open Prospecting deal used in batch-update scenario",
+      "account_id": "acc-adams-001",
       "name": "Adams Group Renewal",
       "stage": "Prospecting",
       "amount": 95000,
@@ -192,6 +193,7 @@
     },
     "opp-globex-expansion-001": {
       "eval_description": "Globex Platform Expansion; open Prospecting deal used in batch-update scenario",
+      "account_id": "acc-globex-001",
       "name": "Globex Platform Expansion",
       "stage": "Prospecting",
       "amount": 180000,
@@ -199,6 +201,7 @@
     },
     "opp-acme-expansion-001": {
       "eval_description": "Acme Corp Expansion; open Prospecting deal used in batch-update scenario",
+      "account_id": "acc-acme-001",
       "name": "Acme Corp Expansion",
       "stage": "Prospecting",
       "amount": 75000,
@@ -206,6 +209,7 @@
     },
     "opp-northwind-renewal-001": {
       "eval_description": "Northwind Trading Renewal; open Prospecting deal for clarify-deal ambiguity",
+      "account_id": "acc-northwind-001",
       "name": "Northwind Trading Renewal",
       "stage": "Prospecting",
       "amount": 110000,

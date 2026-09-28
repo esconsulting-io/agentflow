@@ -32,7 +32,7 @@ from framework.extensions.eval_environments import (
 
 _SUPPORTED_FORMAT_VERSIONS = frozenset({1, 2})
 _REQUIRED_ENVIRONMENT_KEYS = frozenset({"format_version", "eval_environment", "initial_state", "interactions"})
-_OPTIONAL_ENVIRONMENT_KEYS = frozenset({"live_tools"})
+_OPTIONAL_ENVIRONMENT_KEYS = frozenset({"live_tools", "tool_alternatives"})
 _environment_cache: dict[str, EvalEnvironment] = {}
 
 
@@ -56,6 +56,24 @@ class FilterableField:
 
 
 @dataclass(frozen=True, slots=True)
+class RowFilter:
+    """How one call argument narrows a search result's rows, as the live tool applies that argument."""
+
+    operator: str
+    row_key: str | None = None
+    value_type: str = "string"
+    # For ``overlaps``: the argument values whose scope holds every row (e.g. the calendar owner's rep ids).
+    values: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True, slots=True)
+class RowFilters:
+    rows: str
+    count: str
+    arguments: dict[str, RowFilter]
+
+
+@dataclass(frozen=True, slots=True)
 class EvalInteraction:
     tool: str
     arguments: dict[str, Any]
@@ -74,6 +92,9 @@ class EvalInteraction:
     # field id and value type), so a filtered list returns the matching rows and their count. A filter this cannot
     # evaluate is an argument mismatch, never the unfiltered list.
     field_filters: dict[str, FilterableField] | None = None
+    # Narrows ``result[rows]`` by the call's own arguments (a date window, a name, listed ids), so a search returns
+    # only the rows the live tool would. These arguments filter rows; they never take part in query matching.
+    row_filters: RowFilters | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +108,8 @@ class EvalEnvironment:
     # Unmocked tools and sub-agents this environment lets execute live. None keeps the original contract: every
     # unmocked tool executes live.
     live_tools: frozenset[str] | None = None
+    # Unavailable tool -> the mocked tools a refusal names instead (none when the environment holds no such data).
+    tool_alternatives: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -114,6 +137,7 @@ def _parse_interaction(index: int, item: dict[str, Any]) -> EvalInteraction:
         "raises",
         "no_match",
         "field_filters",
+        "row_filters",
     }
     if set(item) - allowed or not {"tool", "arguments", "result", "access"} <= set(item):
         raise ValueError(f"interactions[{index}] has an invalid shape")
@@ -162,6 +186,7 @@ def _parse_interaction(index: int, item: dict[str, Any]) -> EvalInteraction:
             "default markers, or match_query_contains"
         )
     field_filters = _parse_filterable_fields(index, item) if "field_filters" in item else None
+    row_filters = _parse_row_filters(index, item) if "row_filters" in item else None
     return EvalInteraction(
         tool=tool,
         arguments=copy.deepcopy(arguments),
@@ -174,7 +199,50 @@ def _parse_interaction(index: int, item: dict[str, Any]) -> EvalInteraction:
         raises=copy.deepcopy(raises) if raises is not None else None,
         no_match=no_match,
         field_filters=field_filters,
+        row_filters=row_filters,
     )
+
+
+_ROW_FILTER_OPERATORS = frozenset({"gte", "lte", "contains", "in", "overlaps"})
+
+
+def _parse_row_filters(index: int, item: dict[str, Any]) -> RowFilters:
+    declared = item["row_filters"]
+    result = item["result"]
+    if (
+        item["access"] != "read"
+        or not isinstance(declared, dict)
+        or set(declared) != {"rows", "count", "arguments"}
+        or not isinstance(result, dict)
+        or not isinstance(result.get(declared["rows"]), list)
+        or type(result.get(declared["count"])) is not int
+        or not isinstance(declared["arguments"], dict)
+        or not declared["arguments"]
+    ):
+        raise ValueError(f"interactions[{index}] row_filters needs rows, count, and arguments over a read result")
+    arguments: dict[str, RowFilter] = {}
+    for argument, spec in declared["arguments"].items():
+        operator = spec.get("operator") if isinstance(spec, dict) else None
+        expected_keys = {"operator", "values"} if operator == "overlaps" else {"operator", "row", "type"}
+        if (
+            operator not in _ROW_FILTER_OPERATORS
+            or set(spec) != expected_keys
+            or (operator == "overlaps" and not _is_string_list(spec["values"]))
+            or (
+                operator != "overlaps" and (not isinstance(spec["row"], str) or spec["type"] not in _FILTER_VALUE_TYPES)
+            )
+        ):
+            raise ValueError(f"interactions[{index}] row_filters.arguments.{argument} has an invalid shape")
+        arguments[_exact_string(argument, f"interactions[{index}].row_filters argument")] = (
+            RowFilter(operator=operator, values=frozenset(spec["values"]))
+            if operator == "overlaps"
+            else RowFilter(operator=operator, row_key=spec["row"], value_type=spec["type"])
+        )
+    return RowFilters(rows=declared["rows"], count=declared["count"], arguments=arguments)
+
+
+def _is_string_list(value: Any) -> bool:
+    return isinstance(value, list) and bool(value) and all(isinstance(item, str) and item for item in value)
 
 
 def _parse_filterable_fields(index: int, item: dict[str, Any]) -> dict[str, FilterableField]:
@@ -219,6 +287,22 @@ def _parse_live_tools(raw: dict[str, Any], *, path: Path, mocked_tools: frozense
     return frozenset(names)
 
 
+def _parse_tool_alternatives(
+    raw: dict[str, Any], *, path: Path, mocked_tools: frozenset[str], live_tools: frozenset[str] | None
+) -> dict[str, tuple[str, ...]]:
+    declared = raw.get("tool_alternatives", {})
+    if not isinstance(declared, dict):
+        raise ValueError(f"Eval environment {path} tool_alternatives must be an object")
+    alternatives: dict[str, tuple[str, ...]] = {}
+    for tool_name, named in declared.items():
+        if tool_name in mocked_tools or tool_name in (live_tools or ()):
+            raise ValueError(f"Eval environment {path} tool_alternatives names an available tool: {tool_name!r}")
+        if not isinstance(named, list) or not set(named) <= mocked_tools or len(set(named)) != len(named):
+            raise ValueError(f"Eval environment {path} tool_alternatives.{tool_name} must list distinct mocked tools")
+        alternatives[_exact_string(tool_name, "tool_alternatives key")] = tuple(named)
+    return alternatives
+
+
 def _validate_environment_shape(raw: Any, *, path: Path) -> None:
     if not isinstance(raw, dict):
         raise ValueError(f"Eval environment {path} has an invalid top-level shape")
@@ -259,6 +343,7 @@ def _load_environment(eval_environment: str) -> EvalEnvironment:
     if format_version == 1 and any(interaction.no_match for interaction in interactions):
         raise ValueError(f"Eval environment {path} no_match requires format_version 2")
     known_tools = frozenset(interaction.tool for interaction in interactions)
+    live_tools = _parse_live_tools(raw, path=path, mocked_tools=known_tools)
     environment = EvalEnvironment(
         eval_environment=eval_environment,
         format_version=format_version,
@@ -266,7 +351,8 @@ def _load_environment(eval_environment: str) -> EvalEnvironment:
         initial_state=copy.deepcopy(raw["initial_state"]),
         interactions=tuple(interactions),
         known_tools=known_tools,
-        live_tools=_parse_live_tools(raw, path=path, mocked_tools=known_tools),
+        live_tools=live_tools,
+        tool_alternatives=_parse_tool_alternatives(raw, path=path, mocked_tools=known_tools, live_tools=live_tools),
     )
     _environment_cache[eval_environment] = environment
     return environment
@@ -306,18 +392,25 @@ def require_eval_environment_tool_available(
 ) -> None:
     """Refuse a tool or sub-agent the environment neither mocks nor lets execute live.
 
-    The refusal names the mocked tools that share a word with the call, so the model can switch to the
-    environment's own answer for the same entity instead of retrying.
+    The refusal names the mocked tools the environment declares for that tool, or else the ones that share a word
+    with the call, so the model can switch to the environment's own answer for the same entity instead of retrying.
     """
     environment = _load_environment(eval_environment)
     if environment.live_tools is None or tool_name in environment.known_tools or tool_name in environment.live_tools:
         return
-    call_words = _tool_name_hint_words(tool_name) | _hint_words(_argument_text(arguments))
-    related = sorted(tool for tool in environment.known_tools if _tool_name_hint_words(tool) & call_words)
-    alternatives = related or sorted(environment.known_tools)
+    if tool_name in environment.tool_alternatives:
+        alternatives = list(environment.tool_alternatives[tool_name])
+    else:
+        call_words = _tool_name_hint_words(tool_name) | _hint_words(_argument_text(arguments))
+        related = sorted(tool for tool in environment.known_tools if _tool_name_hint_words(tool) & call_words)
+        alternatives = related or sorted(environment.known_tools)
+    message = f"`{tool_name}` is not available in this eval environment"
+    if alternatives:
+        message += (
+            f"; the environment answers related requests through {', '.join(f'`{tool}`' for tool in alternatives)}"
+        )
     raise EvalEnvironmentDispatchError(
-        f"`{tool_name}` is not available in this eval environment; the environment answers related requests "
-        f"through {', '.join(f'`{tool}`' for tool in alternatives)}.",
+        f"{message}.",
         tool_name=tool_name,
         error_type="EVAL_ENVIRONMENT_TOOL_UNAVAILABLE",
     )
@@ -447,6 +540,15 @@ def _query_value(arguments: dict[str, Any]) -> str:
     return _argument_text(arguments)
 
 
+def _lookup_text(interaction: EvalInteraction, arguments: dict[str, Any]) -> str:
+    """The text a query rule matches: every argument except the ones the rule applies as row filters."""
+    if interaction.row_filters is None:
+        return _query_value(arguments)
+    return _query_value(
+        {key: value for key, value in arguments.items() if key not in interaction.row_filters.arguments}
+    )
+
+
 def _is_literal_exact_argument_match(interaction: EvalInteraction, arguments: dict[str, Any]) -> bool:
     """Return True only for genuine exact-argument matches, not empty placeholders."""
     if interaction.arguments != arguments:
@@ -468,10 +570,10 @@ def _matches_lookup(interaction: EvalInteraction, tool_name: str, arguments: dic
         if not all(arguments.get(key) == value for key, value in interaction.match_arguments.items()):
             return False
         return interaction.match_query_contains is None or _query_contains_phrase(
-            _query_value(arguments), interaction.match_query_contains
+            _lookup_text(interaction, arguments), interaction.match_query_contains
         )
     if interaction.match_query_contains is not None:
-        return _query_contains_phrase(_query_value(arguments), interaction.match_query_contains)
+        return _query_contains_phrase(_lookup_text(interaction, arguments), interaction.match_query_contains)
     return False
 
 
@@ -525,13 +627,12 @@ def _blocked_lookup_matches(
 ) -> list[EvalInteraction]:
     """Find known lookup intents whose required match arguments do not match."""
     blocked: list[EvalInteraction] = []
-    query = _query_value(arguments)
     for interaction in interactions:
         if interaction.is_default or interaction.match_arguments is None:
             continue
         if interaction.match_query_contains is None:
             continue
-        if not _query_contains_phrase(query, interaction.match_query_contains):
+        if not _query_contains_phrase(_lookup_text(interaction, arguments), interaction.match_query_contains):
             continue
         if not _matches_arguments(interaction, arguments):
             blocked.append(interaction)
@@ -1158,6 +1259,51 @@ def _filter_records(expected: EvalInteraction, tool_name: str, arguments: dict[s
     return {**result, "records": records, "total": len(records)}
 
 
+def _row_predicate(row_filter: RowFilter, value: Any) -> Callable[[dict[str, Any]], bool]:
+    """Validate one row-filter argument and return the row predicate it means."""
+    if row_filter.operator == "overlaps":
+        if not _is_string_list(value):
+            raise _FieldFilterMismatch("needs a non-empty list of strings")
+        selected = bool(row_filter.values & set(value))
+        return lambda _row: selected
+    row_key = cast(str, row_filter.row_key)
+    if row_filter.operator == "in":
+        if not isinstance(value, list):
+            raise _FieldFilterMismatch("needs a list value")
+        return lambda row: row.get(row_key) in value
+    if row_filter.operator == "contains":
+        if not isinstance(value, str):
+            raise _FieldFilterMismatch("needs a string value")
+        return lambda row: isinstance(row.get(row_key), str) and value.lower() in row[row_key].lower()
+    compare = _RANGE_OPERATORS[row_filter.operator]
+    bound = _filter_value(row_filter.value_type, value)
+    return lambda row: (
+        row.get(row_key) is not None and compare(_filter_value(row_filter.value_type, row[row_key]), bound)
+    )
+
+
+def _filter_rows(expected: EvalInteraction, tool_name: str, arguments: dict[str, Any], result: Any) -> Any:
+    """Keep only the result rows the call's row-filter arguments select, as the live tool would."""
+    declared = expected.row_filters
+    if declared is None:
+        return result
+    try:
+        predicates = [
+            _row_predicate(row_filter, arguments[argument])
+            for argument, row_filter in declared.arguments.items()
+            if arguments.get(argument) is not None
+        ]
+        rows = [row for row in result[declared.rows] if all(predicate(row) for predicate in predicates)]
+    except _FieldFilterMismatch as exc:
+        raise EvalEnvironmentDispatchError(
+            f"Eval environment cannot apply the row filters of {tool_name!r}: {exc}.",
+            tool_name=tool_name,
+            error_type="EVAL_ENVIRONMENT_ARGUMENT_MISMATCH",
+            details={"actual_arguments": arguments},
+        ) from exc
+    return {**result, declared.rows: rows, declared.count: len(rows)}
+
+
 def _maybe_raise_eval_environment_error(
     expected: EvalInteraction,
     tool_name: str,
@@ -1192,7 +1338,9 @@ def _apply_interaction(
             tool_name=tool_name,
             error_type="EVAL_ENVIRONMENT_UNSUPPORTED_WRITE",
         )
-    result = _filter_records(expected, tool_name, arguments, copy.deepcopy(expected.result))
+    result = _filter_rows(
+        expected, tool_name, arguments, _filter_records(expected, tool_name, arguments, copy.deepcopy(expected.result))
+    )
     data_updates = copy.deepcopy(expected.data_updates)
     result, data_updates = _apply_task_write_echo(
         tool_name=tool_name,

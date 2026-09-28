@@ -66,12 +66,16 @@ NEGATIVE_SEARCHES: dict[str, list[tuple[str, dict[str, Any]]]] = {
     "cross_source_training_dates_negative": [
         ("recall_memory", {"query": "Northwind training dates"}),
         ("search_meetings", {"query": "Northwind training"}),
+        ("search_meetings", {"name": "training", "rep_ids": ["all"]}),
+        ("search_transcripts", {"query": "Northwind training"}),
         ("emails", {"query": "Northwind training dates"}),
         ("search_slack_messages", {"query": "Northwind training"}),
     ],
     "cross_source_procurement_contact_negative": [
         ("emails", {"query": "Meridian procurement contact"}),
         ("search_slack_messages", {"query": "Meridian procurement"}),
+        ("search_slack_messages", {"query": "procurement"}),
+        ("retrieval", {"query": "Meridian Labs procurement contact", "knowledge_bases": ["kb-sales-001"]}),
     ],
     "cross_source_revised_pricing_sent_negative": [
         ("emails", {"query": "Globex revised pricing"}),
@@ -170,3 +174,60 @@ async def test_unwritten_wiki_page_reads_as_not_found():
         "WIKI_PAGE_NOT_FOUND",
         "Wiki page not found: projects/q4-planning.md",
     )
+
+
+# (arguments, the meetings the live tool returns for them): each date window selects meetings by start time.
+MEETING_SEARCHES: list[tuple[dict[str, Any], list[str]]] = [
+    ({"name": "standup", "start_date_time": "2026-07-16T00:00:00Z", "end_date_time": "2026-07-16T23:59:59Z"}, []),
+    (
+        {"name": "standup", "start_date_time": "2026-07-15T00:00:00Z", "end_date_time": "2026-07-15T23:59:59Z"},
+        ["mtg-standup-001"],
+    ),
+    (
+        {"rep_ids": ["self"], "start_date_time": "2026-07-16T00:00:00Z", "end_date_time": "2026-07-17T00:00:00Z"},
+        ["mtg-globex-001"],
+    ),
+    ({"name": "board", "start_date_time": "2026-07-16T00:00:00Z", "end_date_time": "2026-07-16T23:59:59Z"}, []),
+    ({"meeting_uuids": ["mtg-standup-001", "mtg-pipeline-sync-001"]}, ["mtg-standup-001", "mtg-pipeline-sync-001"]),
+    ({"name": "standup", "rep_ids": ["user-priya-001"]}, []),
+    # core_100's July 15 latest-meeting and Globex-prep questions keep the meetings their references name.
+    (
+        {"start_date_time": "2026-07-15T00:00:00Z", "end_date_time": "2026-07-15T23:59:59Z"},
+        ["mtg-standup-001", "mtg-pipeline-sync-001"],
+    ),
+    (
+        {"name": "Globex", "start_date_time": "2026-07-16T00:00:00Z", "end_date_time": "2026-07-16T23:59:59Z"},
+        ["mtg-globex-001"],
+    ),
+]
+
+
+@pytest.mark.parametrize(("arguments", "meeting_ids"), MEETING_SEARCHES)
+async def test_meeting_search_returns_only_the_meetings_its_arguments_select(
+    arguments: dict[str, Any], meeting_ids: list[str]
+):
+    """Fails when search_meetings ignores its date window, name, or listed uuids: the cross_source run asked for
+    standups on July 16 and got the July 15 standup back, so every model answered that there is one tomorrow."""
+    result = await _dispatch("meetings", "search_meetings", arguments)
+
+    assert ([meeting["uuid"] for meeting in result["meetings"]], result["count"]) == (meeting_ids, len(meeting_ids))
+
+
+async def test_transcript_search_finds_a_seeded_transcript_by_its_meeting_keywords():
+    """Fails when search_transcripts is refused or stops answering from the one seeded transcript."""
+    result = await _dispatch("transcripts", "search_transcripts", {"query": "Globex training"})
+
+    assert [(hit["meeting_id"], hit["snippet"]) for hit in result["results"]] == [
+        (
+            "mtg-globex-call-001",
+            "Alex: Let's review the renewal plan.\nLisa: We need clearer renewal terms and a training plan.",
+        )
+    ]
+
+
+async def test_attachment_search_reports_no_uploaded_file_like_the_live_tool():
+    """Fails when search_attachments is refused, or answers with the Northwind email attachment: that file is an
+    email attachment get_email_attachment reads, not an upload the live tool can find."""
+    result = await _dispatch("attachments", "search_attachments", {"query": "Northwind order form"})
+
+    assert result == "No attachments found matching your criteria."

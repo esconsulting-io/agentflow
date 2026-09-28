@@ -172,9 +172,14 @@ async def test_eval_environment_catalog_renders_environment_wiki_without_live_st
     with eval_environment_prompt_catalog_scope("core"):
         rendered = await available_wiki_prompt.render()
 
-    assert "<page_count>" not in rendered
-    assert '<directory name="projects" pages="1" />' in rendered
-    assert "<root_pages />" in rendered
+    assert rendered == (
+        "<available_wiki>\n"
+        "  <top_level_directories>\n"
+        '    <directory name="projects" pages="2" />\n'
+        "  </top_level_directories>\n"
+        "  <root_pages />\n"
+        "</available_wiki>"
+    )
 
 
 async def test_available_wiki_renders_directories_and_root_pages_only(monkeypatch) -> None:

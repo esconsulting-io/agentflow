@@ -14,6 +14,7 @@ from pathlib import Path
 from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
 from scripts.eval.eval_objects import (
     CORE_LIVE_TOOLS,
+    CORE_TOOL_ALTERNATIVES,
     build_core_initial_state,
     build_core_interactions,
     load_knowledge_objects,
@@ -1278,6 +1279,7 @@ def build_environment() -> dict:
         "format_version": 2,
         "eval_environment": "core",
         "live_tools": CORE_LIVE_TOOLS,
+        "tool_alternatives": CORE_TOOL_ALTERNATIVES,
         "initial_state": build_core_initial_state(),
         "interactions": [
             *build_core_interactions(_read_interaction),
