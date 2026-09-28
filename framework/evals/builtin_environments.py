@@ -19,28 +19,46 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _REFERENCE_DATETIME = datetime(2026, 7, 15, 12, 0, 0, tzinfo=timezone.utc)
 
 
+# Arguments that carry an environment record key, the initial-state collection that owns the key, and whether a
+# named-account lookup applies. Both phases use this one table so every key mapped to a UUID before validation is
+# mapped back for the interaction lookup.
+_RECORD_KEY_ARGUMENTS = (
+    ("account_id", "accounts", True),
+    ("record_id", "accounts", True),
+    ("contact_id", "contacts", False),
+)
+
+
 def _resolve_customer_environment_keys(request: EvalEnvironmentArgumentRequest) -> Mapping[str, object]:
     from framework.evals.eval_accounts import (
         resolve_eval_record_key,
-        resolve_eval_tool_args,
+        resolve_eval_record_uuid,
         resolve_named_account_key,
     )
 
     arguments = dict(request.arguments)
     if request.phase == EvalEnvironmentArgumentPhase.PRE_VALIDATION:
-        return resolve_eval_tool_args(request.tool_name, arguments)
+        for argument_name, collection, _named_account in _RECORD_KEY_ARGUMENTS:
+            value = arguments.get(argument_name)
+            records = request.initial_state.get(collection)
+            if (
+                isinstance(value, str)
+                and isinstance(records, dict)
+                and value in records
+                and argument_name in request.argument_schemas
+            ):
+                arguments[argument_name] = resolve_eval_record_uuid(
+                    value, argument_schema=request.argument_schemas[argument_name]
+                )
+        return arguments
 
     if request.tool_name == "record_metric_drilldown":
         account_id = arguments.get("account_id")
         if isinstance(account_id, str) and not arguments.get("record_id"):
             arguments["record_id"] = account_id
 
-    lookup_targets = (
-        ("account_id", request.initial_state.get("accounts"), True),
-        ("record_id", request.initial_state.get("accounts"), True),
-        ("contact_id", request.initial_state.get("contacts"), False),
-    )
-    for argument_name, raw_records, named_account in lookup_targets:
+    for argument_name, collection, named_account in _RECORD_KEY_ARGUMENTS:
+        raw_records = request.initial_state.get(collection)
         if not isinstance(raw_records, dict):
             continue
         value = arguments.get(argument_name)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import re
 from typing import Any
 import uuid
@@ -9,14 +10,6 @@ import uuid
 _NAMED_ACCOUNT_QUERY_MIN_LENGTH = 3
 
 EVAL_ACCOUNT_NAMESPACE = uuid.UUID("a3f2c1d0-4e5b-6789-abcd-ef0123456789")
-
-# Keep this list explicit. Only these eval tool paths have a production
-# AccountId contract that requires the canonical UUID before schema validation.
-EVAL_UUID_ACCOUNT_ID_TOOLS = frozenset({"company_news", "get_churn_likelihood"})
-
-
-def is_eval_account_key(account_id: str) -> bool:
-    return account_id.startswith("acc-")
 
 
 def eval_account_key_to_uuid(account_key: str) -> str:
@@ -80,22 +73,22 @@ def resolve_named_account_key(account_id: str, *, accounts: dict[str, Any]) -> s
     return None
 
 
-def resolve_eval_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
-    """Resolve environment account keys to the UUIDs required by tool schemas."""
-    if tool_name not in EVAL_UUID_ACCOUNT_ID_TOOLS:
-        return args
-    account_id = args.get("account_id")
-    if not isinstance(account_id, str) or not is_eval_account_key(account_id):
-        return args
-    return {**args, "account_id": eval_account_key_to_uuid(account_id)}
+def resolve_eval_record_uuid(record_key: str, *, argument_schema: Mapping[str, object]) -> str:
+    """Return the canonical eval UUID when the argument's declared ``pattern`` rejects the key but accepts the UUID.
+
+    A tool that declares no pattern, or one the key already satisfies, receives the key unchanged.
+    """
+    pattern = argument_schema.get("pattern")
+    if not isinstance(pattern, str) or re.fullmatch(pattern, record_key) is not None:
+        return record_key
+    record_uuid = eval_account_key_to_uuid(record_key)
+    return record_uuid if re.fullmatch(pattern, record_uuid) is not None else record_key
 
 
 __all__ = [
     "EVAL_ACCOUNT_NAMESPACE",
-    "EVAL_UUID_ACCOUNT_ID_TOOLS",
     "eval_account_key_to_uuid",
-    "is_eval_account_key",
-    "resolve_eval_tool_args",
     "resolve_eval_record_key",
+    "resolve_eval_record_uuid",
     "resolve_named_account_key",
 ]
