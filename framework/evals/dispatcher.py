@@ -200,7 +200,11 @@ def eval_environment_mocked_tools(eval_environment: str) -> list[str]:
 
 
 def resolve_eval_environment_tool_arguments(
-    *, eval_environment: str, tool_name: str, arguments: dict[str, Any]
+    *,
+    eval_environment: str,
+    tool_name: str,
+    arguments: dict[str, Any],
+    argument_schemas: Mapping[str, Mapping[str, object]],
 ) -> dict[str, Any]:
     """Apply an eval environment's pre-schema identifier mapping, when declared."""
     environment = _load_environment(eval_environment)
@@ -214,6 +218,7 @@ def resolve_eval_environment_tool_arguments(
             tool_name=tool_name,
             arguments=arguments,
             initial_state=environment.initial_state,
+            argument_schemas=argument_schemas,
         )
     )
     if not isinstance(resolved, Mapping):
@@ -238,6 +243,7 @@ def _resolve_environment_lookup_arguments(
             tool_name=tool_name,
             arguments=arguments,
             initial_state=environment.initial_state,
+            argument_schemas={},
         )
     )
     if not isinstance(resolved, Mapping):

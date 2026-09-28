@@ -1731,6 +1731,7 @@ class Tool(Executable):
                 eval_environment=eval_environment,
                 tool_name=self.name,
                 arguments=args,
+                argument_schemas=self._openai_parameters_schema["properties"],
             )
 
         if self.args_schema is not None:

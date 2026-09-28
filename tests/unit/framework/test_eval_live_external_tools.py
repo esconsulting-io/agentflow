@@ -4,11 +4,13 @@ import asyncio
 import contextlib
 import json
 from pathlib import Path
+from typing import Annotated
 
+from pydantic import Field
 import pytest
 
 from framework.evals import dispatcher
-from framework.evals.eval_accounts import eval_account_key_to_uuid, resolve_eval_tool_args
+from framework.evals.eval_accounts import eval_account_key_to_uuid
 from framework.execution.runtime_context import RuntimeContext
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.streaming import AwaitableToolStream
@@ -272,14 +274,73 @@ async def test_non_live_tool_still_uses_environment_data_when_eval_environment_a
     assert "Finalize release notes" in events[1].content
 
 
-def test_normalize_company_news_args_maps_eval_account_key_to_uuid():
-    normalized = resolve_eval_tool_args("company_news", {"account_id": "acc-nvidia-001"})
-    assert normalized["account_id"] == eval_account_key_to_uuid("acc-nvidia-001")
+_UUID_V4_PATTERN = r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
 
 
-def test_normalize_churn_likelihood_args_maps_eval_account_key_to_uuid():
-    normalized = resolve_eval_tool_args("get_churn_likelihood", {"account_id": "acc-adams-001"})
-    assert normalized["account_id"] == eval_account_key_to_uuid("acc-adams-001")
+def _record_dispatched_arguments(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    dispatched: list[dict] = []
+    in_memory_dispatch = dispatcher.dispatch_eval_environment_tool
+
+    async def recording_dispatch(**kwargs):
+        dispatched.append(kwargs["arguments"])
+        return await in_memory_dispatch(**kwargs)
+
+    monkeypatch.setattr(dispatcher, "dispatch_eval_environment_tool", recording_dispatch)
+    return dispatched
+
+
+@pytest.mark.asyncio
+async def test_environment_account_key_satisfies_a_uuid_pattern_account_id_and_reaches_the_mock(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Fails when an environment key is only mapped for a hand-listed tool: the UUID contract rejects it."""
+    dispatched = _record_dispatched_arguments(monkeypatch)
+
+    async def get_account_information(account_id: Annotated[str, Field(pattern=_UUID_V4_PATTERN)]) -> dict:
+        raise AssertionError("live tool must not run")
+
+    tool = Tool(
+        name="get_account_information",
+        description="test",
+        func=get_account_information,
+        strict_runtime_contract=True,
+    )
+    events = await _events(
+        tool,
+        context=RuntimeContext(eval_environment="core"),
+        conversation_id="core-account-information-uuid",
+        input={"account_id": "acc-adams-001"},
+    )
+
+    assert dispatched == [{"account_id": eval_account_key_to_uuid("acc-adams-001")}]
+    assert events[1].content["account"]["id"] == "acc-adams-001"
+
+
+@pytest.mark.asyncio
+async def test_environment_account_key_stays_raw_for_an_account_id_without_a_pattern(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Fails when environment keys are rewritten for tools whose schema accepts the key as declared."""
+    dispatched = _record_dispatched_arguments(monkeypatch)
+
+    async def get_account_information(account_id: str) -> dict:
+        raise AssertionError("live tool must not run")
+
+    tool = Tool(
+        name="get_account_information",
+        description="test",
+        func=get_account_information,
+        strict_runtime_contract=True,
+    )
+    events = await _events(
+        tool,
+        context=RuntimeContext(eval_environment="core"),
+        conversation_id="core-account-information-raw",
+        input={"account_id": "acc-adams-001"},
+    )
+
+    assert dispatched == [{"account_id": "acc-adams-001"}]
+    assert events[1].content["account"]["id"] == "acc-adams-001"
 
 
 @pytest.mark.asyncio

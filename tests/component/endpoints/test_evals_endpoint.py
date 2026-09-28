@@ -748,7 +748,7 @@ async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separ
     attempt.reasoning = {"mode": "effort", "effort": "high", "reasoning_budget_tokens": None}
     run = _run(status="running", attempts=[attempt])
     lifecycle: list[tuple[str, str]] = []
-    monkeypatch.setattr(evals, "EVALUATION_CHAT_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr(evals, "AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS", 0.1)
 
     monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(return_value=run))
     monkeypatch.setattr(evals.EvaluationRunService, "start_candidate_attempt", AsyncMock(return_value=True))
@@ -1196,7 +1196,7 @@ async def test_candidate_timeout_is_unknown_and_does_not_stop_sibling_attempt(mo
     monkeypatch.setattr(evals.EvaluationRunService, "record_candidate_attempt", record_candidate)
     monkeypatch.setattr(evals.EvaluationRunService, "record_judge_attempt", record_judge)
     monkeypatch.setattr(evals, "get_conversation_trace", AsyncMock(return_value={"calls": []}))
-    monkeypatch.setattr(evals, "EVALUATION_CHAT_TIMEOUT_SECONDS", 0.001)
+    monkeypatch.setattr(evals, "AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS", 0.001)
 
     async def chat(**kwargs):
         request = kwargs["request"]
@@ -1235,7 +1235,7 @@ async def test_candidate_timeout_is_unknown_and_does_not_stop_sibling_attempt(mo
 
     outcomes_by_attempt = {outcome.attempt_id: outcome for outcome in recorded_candidates}
     assert outcomes_by_attempt[failed_attempt.id].status == "unknown"
-    assert outcomes_by_attempt[failed_attempt.id].error_category == "provider_timeout"
+    assert outcomes_by_attempt[failed_attempt.id].error_category == "evaluation_timeout"
     assert outcomes_by_attempt[successful_attempt.id].status == "completed"
     assert len(recorded_judges) == 1
     assert recorded_judges[0].judge_attempt_id == "judge-2"
@@ -1269,7 +1269,7 @@ async def test_judge_timeout_cleanup_failure_does_not_stop_sibling_judge(monkeyp
     )
     monkeypatch.setattr(evals.EvaluationRunService, "record_attempt_conversation_id", AsyncMock())
     monkeypatch.setattr(evals, "save_results", AsyncMock())
-    monkeypatch.setattr(evals, "EVALUATION_CHAT_TIMEOUT_SECONDS", 0.001)
+    monkeypatch.setattr(evals, "AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS", 0.001)
     cancel_mock = AsyncMock(side_effect=RuntimeError("conversation cancellation unavailable"))
     monkeypatch.setattr(evals, "cancel_active_runs_for_conversation", cancel_mock)
     monkeypatch.setattr(
@@ -1313,7 +1313,8 @@ async def test_judge_timeout_cleanup_failure_does_not_stop_sibling_judge(monkeyp
 
     outcomes = {outcome.judge_attempt_id: outcome for outcome in recorded_judges}
     assert outcomes["judge-1"].status == "unknown"
-    assert outcomes["judge-1"].error_category == "provider_timeout"
+    assert outcomes["judge-1"].error_category == "evaluation_timeout"
+    assert "0.001" in outcomes["judge-1"].error
     assert outcomes["judge-2"].status == "completed"
     cancel_mock.assert_awaited_once_with(
         "timed-out-judge",

@@ -190,6 +190,7 @@ def test_environment_hooks_are_typed_and_optional(tmp_path: Path) -> None:
             eval_environment="customer",
             tool_name="customer_lookup",
             arguments={"query": "account"},
+            argument_schemas={},
         )["resolved"]
         is True
     )

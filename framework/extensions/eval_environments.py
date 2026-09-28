@@ -49,13 +49,19 @@ class EvalEnvironmentDataset:
 
 @dataclass(frozen=True, slots=True)
 class EvalEnvironmentArgumentRequest:
-    """Typed request for eval-environment-specific tool argument resolution."""
+    """Typed request for eval-environment-specific tool argument resolution.
+
+    ``argument_schemas`` is the JSON schema of each top-level argument exactly as the tool declares it to the model
+    (so a resolver can map an environment key to the identifier shape a field's ``pattern`` requires). It is only
+    populated in the ``PRE_VALIDATION`` phase; ``LOOKUP`` matches already-validated arguments and passes ``{}``.
+    """
 
     eval_environment: str
     phase: EvalEnvironmentArgumentPhase
     tool_name: str
     arguments: Mapping[str, object]
     initial_state: Mapping[str, object]
+    argument_schemas: Mapping[str, Mapping[str, object]]
 
 
 @dataclass(frozen=True, slots=True)
