@@ -2853,6 +2853,8 @@ async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_ref
 
 _LINK_QUESTION = "Share this conversation link."
 _SEARCH_QUESTION = "Search this conversation for the word ready."
+# Providers (e.g. Kimi via OpenRouter) repeat tool-call ids across conversations; every candidate reuses this one.
+_REUSED_TOOL_CALL_ID = "call_0"
 
 
 class _SharingScriptedLLM(MockLLMService):
@@ -2861,7 +2863,6 @@ class _SharingScriptedLLM(MockLLMService):
 
     def __init__(self) -> None:
         super().__init__()
-        self.tool_call_ids: list[str] = []
         self.budget_actors: list[str] = []
 
     async def create_chat_completion(self, *args, context=None, **kwargs):
@@ -2879,11 +2880,9 @@ class _SharingScriptedLLM(MockLLMService):
             if _LINK_QUESTION in user_text
             else ("search_current_conversation", {"query": "ready"})
         )
-        # Conversation part ids derive from provider tool-call ids, so every call needs its own.
-        self.tool_call_ids.append(f"call_{uuid4().hex}")
         return None, [
             SimpleNamespace(
-                id=self.tool_call_ids[-1], function=SimpleNamespace(name=tool, arguments=json.dumps(arguments))
+                id=_REUSED_TOOL_CALL_ID, function=SimpleNamespace(name=tool, arguments=json.dumps(arguments))
             )
         ]
 
@@ -2897,8 +2896,9 @@ async def test_evaluations_are_shared_by_every_user_of_the_tenant(
     away from its launcher; when a user of another tenant can see or act on any of it; when a non-admin can change
     someone else's question set or a tenant admin cannot; when a candidate or judge conversation is owned by a person,
     is not shared read-only with the tenant, or shows up in anyone's conversation list, search or counts; when an
-    environment question stops running as the environment persona; or when a candidate's own tools lose access to its
-    conversation."""
+    environment question stops running as the environment persona; when a candidate's own tools lose access to its
+    conversation; or when a tool-call id the provider reuses across candidates keeps a later candidate's tool rows from
+    being recorded."""
     register_runtime_catalog_modules()
     db = await get_database()
     await bootstrap_tenant(db)
@@ -3153,7 +3153,9 @@ async def test_evaluations_are_shared_by_every_user_of_the_tenant(
                         ConversationPart.status,
                         ConversationPart.output_data,
                     ).where(
-                        ConversationPart.call_id.in_(llm.tool_call_ids), ConversationPart.part_type == "tool_response"
+                        ConversationPart.conversation_id.in_(evaluation_ids),
+                        ConversationPart.call_id == _REUSED_TOOL_CALL_ID,
+                        ConversationPart.part_type == "tool_response",
                     )
                 )
             ).all()
