@@ -1076,7 +1076,7 @@ async def _execute_evaluation_run(
                         max_chars=AGENT_REQUEST_MESSAGE_MAX_CHARS,
                     )
                 except ValueError as exc:
-                    raise _EvaluationChatFailure("failed", str(exc), "invalid_evaluation_input") from exc
+                    raise _EvaluationChatFailure(str(exc), "invalid_evaluation_input") from exc
                 judge_request = BaseAgentRequest(
                     message=judge_message,
                     message_id=f"message_{judge.id}",
