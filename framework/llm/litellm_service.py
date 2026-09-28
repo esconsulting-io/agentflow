@@ -4134,9 +4134,7 @@ async def record_llm_usage_event(
             raise LLMUsageAccountingError("Request-total execution charges cannot carry rate_card_id")
     if not tenant_id:
         return False
-    conversation_id = getattr(context, "conversation_id", None)
-    if conversation_id is None:
-        conversation_id = get_conversation_id()
+    conversation_id = _resolve_usage_conversation_id(context)
     if pricing_version is None:
         # No precomputed cost breakdown (failure paths, zero-token calls):
         # stamp the rate snapshot in effect when the row is written.
@@ -4527,6 +4525,7 @@ async def arm_provider_dispatch_accounting(
             "price_snapshot": price_snapshot.to_payload() if price_snapshot is not None else None,
             "reservation_estimate": reservation_estimate,
             "provider_request_id": provider_request_id,
+            "conversation_id": _resolve_usage_conversation_id(context),
             "request_digest": _provider_request_digest(request_params or {"model": canonical_model}),
         },
     )
@@ -5320,6 +5319,14 @@ def resolve_usage_user_id(context: Any | None = None) -> str | None:
 
 
 _resolve_usage_user_id = resolve_usage_user_id
+
+
+def _resolve_usage_conversation_id(context: Any | None) -> str | None:
+    """Link an attempt and its usage row to the same conversation, the key evaluation reports read spend by."""
+    conversation_id = getattr(context, "conversation_id", None)
+    if conversation_id is None:
+        return get_conversation_id()
+    return conversation_id
 
 
 def _resolve_usage_agent_id(context: Any | None = None) -> str | None:
