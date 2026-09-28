@@ -51,6 +51,7 @@ from framework.context.tool_context import (
 )
 from framework.database.connection import get_database
 from framework.evals.dispatcher import require_eval_environment_tool_available
+from framework.evals.reference import eval_environment_now
 from framework.exceptions import ToolExecutionError
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm.model_registry import normalize_supported_model_id
@@ -2906,10 +2907,11 @@ class ToolExecutor:
         )
         # One instant serves the persisted delegated-query row, the live child
         # turn's ``<sent_at/>`` anchor, and the background job's copy of it, so
-        # the child's first request and its scoped rebuild cannot disagree.
-        # ``execution_started_at`` is absent on dispatches that start no
-        # execution part; those still need a send time.
-        delegated_query_started_at = execution_started_at if execution_started_at is not None else utc_now_aware()
+        # the child's first request and its scoped rebuild cannot disagree. It
+        # is read from the same conversation clock as the root turn, so a child
+        # of an eval-environment run -- at any depth, since the child context
+        # carries the environment -- sees the frozen reference moment too.
+        delegated_query_started_at = eval_environment_now(child_context.eval_environment)
         sub_agent_setup_task = self._start_sub_agent_setup_task(
             context=context,
             tool_call_id=tool_call_id,

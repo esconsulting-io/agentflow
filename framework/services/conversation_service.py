@@ -58,7 +58,7 @@ from framework.services.agent_lab_conversations import (
     AGENT_LAB_METADATA_KEY,
 )
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import as_utc_naive, utc_now_naive
 
 logger = get_logger()
 
@@ -1512,11 +1512,10 @@ class ConversationService:
         """Add a user message part with optional replay input and attached files.
 
         ``started_at`` is the row's creation moment and becomes the turn's
-        ``<sent_at/>`` anchor on every future rebuild. Callers pass it only to
-        substitute a different clock -- an eval environment's frozen reference
-        moment -- so that an environment run's live anchor and its rebuilt anchor
-        are the same value because they are the same stored column, not because
-        two code paths agree.
+        ``<sent_at/>`` anchor on every future rebuild. Agent-run callers pass
+        ``eval_environment_now(...)`` so an eval-environment run stores its frozen
+        reference moment, and its live and rebuilt anchors are the same value
+        because they are the same stored column, not because two code paths agree.
         """
         persisted_enrichment_data = dict(enrichment_data) if isinstance(enrichment_data, dict) else {}
         if turn_input is not None:
@@ -1552,6 +1551,7 @@ class ConversationService:
         source_agent_name: str | None = None,
         message_mode: str,
         continue_after_reply: bool,
+        started_at: datetime,
         part_id: str | None = None,
     ) -> ConversationPartData:
         """Persist a parent-authored user turn inside a sub-agent execution scope."""
@@ -1560,6 +1560,7 @@ class ConversationService:
             conversation_id=conversation_id,
             content=content,
             seq=seq,
+            started_at=as_utc_naive(started_at),
             root_call_id=root_call_id,
             parent_call_id=parent_call_id,
             part_id=part_id or f"inject_{uuid.uuid4().hex[:12]}",

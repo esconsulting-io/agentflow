@@ -81,6 +81,7 @@ from framework.context.tool_context import (
 from framework.context_usage import attach_context_usage_snapshot, build_context_usage_snapshot
 from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE
 from framework.database.connection import get_current_tenant, get_database
+from framework.evals.reference import eval_environment_now
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.guardrails.execution import (
@@ -3984,12 +3985,12 @@ class Agent(PromptMixin, Executable):
         user_message: dict[str, Any] = {"role": MessageRole.USER, "content": history_user_content}
         # Time reaches the model only through ``<sent_at/>`` anchors, so this
         # message is always stamped -- there is no trailing datetime block left
-        # to cover a run whose trigger was never persisted. The wall clock is
-        # read here, once for the whole run, and is used only when no persisted
-        # part timestamp applies.
+        # to cover a run whose trigger was never persisted. The conversation
+        # clock is read here, once for the whole run, and is used only when no
+        # persisted part timestamp applies.
         user_message[USER_TURN_STARTED_AT_KEY] = resolve_user_turn_started_at(
             user_turn_started_at,
-            utc_now_aware(),
+            eval_environment_now(request_context.eval_environment),
         )
         context.conversation_history.append(user_message)
 

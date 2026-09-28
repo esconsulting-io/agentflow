@@ -10,6 +10,7 @@ from framework.extensions.eval_environments import (
     EvalEnvironmentReferenceGuidance,
     eval_environment_registry,
 )
+from framework.utils.datetime_utils import utc_now_aware
 
 CORE_EVAL_REFERENCE_DATETIME = datetime(2026, 7, 15, 12, 0, 0, tzinfo=timezone.utc)
 MISDIRECTION_EVAL_REFERENCE_DATETIME = CORE_EVAL_REFERENCE_DATETIME
@@ -36,6 +37,19 @@ def eval_environment_reference_datetime(eval_environment: str | None) -> datetim
     return guidance.reference_datetime if guidance is not None else None
 
 
+def eval_environment_now(eval_environment: str | None) -> datetime:
+    """Return "now" as a conversation running under ``eval_environment`` sees it.
+
+    This is the one clock for every persisted message whose ``started_at``
+    becomes a ``<sent_at/>`` anchor (the root user turn, a delegated sub-agent
+    query at any depth, a parent message to a running sub-agent): the
+    environment's frozen reference moment when it declares one, else the wall
+    clock. A second rule at any of those sites would show a delegated agent the
+    real date right beside guidance that says the anchor is the frozen date.
+    """
+    return eval_environment_reference_datetime(eval_environment) or utc_now_aware()
+
+
 def eval_environment_guidance(eval_environment: str | None) -> str | None:
     """Return turn guidance that steers agents during an eval."""
     guidance = _guidance(eval_environment)
@@ -46,5 +60,6 @@ __all__ = [
     "CORE_EVAL_REFERENCE_DATETIME",
     "MISDIRECTION_EVAL_REFERENCE_DATETIME",
     "eval_environment_guidance",
+    "eval_environment_now",
     "eval_environment_reference_datetime",
 ]

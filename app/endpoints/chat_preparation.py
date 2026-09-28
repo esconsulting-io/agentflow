@@ -3,7 +3,7 @@ persistence, context-loading warnings, and history rebuild for agent chat."""
 
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
-from datetime import datetime, timezone
+from datetime import datetime
 import time
 from typing import Any, Literal, NamedTuple
 
@@ -51,7 +51,7 @@ from framework.database.base import (
 )
 from framework.database.connection import get_database
 from framework.evals.context import eval_environment_prompt_catalog_scope
-from framework.evals.reference import eval_environment_reference_datetime
+from framework.evals.reference import eval_environment_now
 from framework.execution.attachments import build_user_content
 from framework.execution.request_preparation import _build_request_context, _fetch_user_profile, _load_prompt_configs
 from framework.execution.runtime_context import RuntimeContext
@@ -104,6 +104,7 @@ from framework.services.conversation_service import (
 )
 from framework.services.goal_service import GoalService
 from framework.utils.async_tasks import fire_and_forget
+from framework.utils.datetime_utils import as_utc_naive
 from framework.vision import get_default_vision_model, supports_vision_model
 from framework.vision.message_formatter import is_ready_vision_file
 from tools.conversations._render import format_conversation_recall_best_effort
@@ -448,7 +449,7 @@ async def _persist_user_message(
     extra_metadata: dict[str, Any] | None = None,
     turn_input: dict[str, Any] | None = None,
     attachment_ids: list[str] | None = None,
-    started_at: datetime | None = None,
+    started_at: datetime,
 ) -> ConversationPartData:
     """Persist the raw user message and link attachments."""
     try:
@@ -458,6 +459,7 @@ async def _persist_user_message(
             "seq": seq,
             "part_id": message_id,
             "root_call_id": root_call_id,
+            "started_at": started_at,
         }
         if user_turn_metadata is not None:
             add_message_kwargs["enrichment_data"] = user_turn_metadata
@@ -467,9 +469,6 @@ async def _persist_user_message(
             add_message_kwargs["turn_input"] = turn_input
         if attachment_ids:
             add_message_kwargs["attachment_ids"] = attachment_ids
-        if started_at is not None:
-            add_message_kwargs["started_at"] = started_at
-
         return await ConversationService.add_user_message_part(**add_message_kwargs)
     except IntegrityError as e:
         db_sqlstate = sqlstate(e)
@@ -550,6 +549,7 @@ async def _persist_user_message(
                 extra_metadata=reference_metadata,
                 turn_input=turn_input,
                 attachment_ids=remaining_attachment_ids or None,
+                started_at=started_at,
             )
 
         logger.error(
@@ -596,8 +596,7 @@ async def _reserve_seq_and_persist_user_message(
     rebuilt turn the stored wall clock, which is a guaranteed prefix break on
     the very next request.
     """
-    frozen_started_at = eval_environment_reference_datetime(eval_environment)
-    started_at = frozen_started_at.astimezone(timezone.utc).replace(tzinfo=None) if frozen_started_at else None
+    started_at = as_utc_naive(eval_environment_now(eval_environment))
     if reserved_seq_task is not None:
         initial_seq = await reserved_seq_task
     else:

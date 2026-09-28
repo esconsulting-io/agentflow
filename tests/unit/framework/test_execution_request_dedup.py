@@ -55,6 +55,7 @@ TEST_MACHINE = authenticated_principal_fixture(
 )
 
 FILE_1_ID = "11111111-1111-4111-8111-111111111111"
+_SENT_AT = datetime(2026, 7, 15, 12, 0)
 
 
 @pytest.fixture(autouse=True)
@@ -703,6 +704,7 @@ async def test_persist_user_message_links_attachments_before_return(monkeypatch)
         content="see attached",
         seq=7,
         log_label="test",
+        started_at=_SENT_AT,
         attachment_ids=[FILE_1_ID, "file-2"],
     )
 
@@ -727,6 +729,7 @@ async def test_persist_user_message_preserves_references_when_retry_finds_anothe
         content="compare the uploaded notes",
         seq=7,
         log_label="test",
+        started_at=_SENT_AT,
         user_turn_metadata={
             "attachments": [
                 {"file_id": "file-reused", "filename": "old.md", "file_type": ".md"},
@@ -761,6 +764,7 @@ async def test_persist_user_message_rejects_missing_attachment_found_during_retr
             content="compare the uploaded notes",
             seq=7,
             log_label="test",
+            started_at=_SENT_AT,
             user_turn_metadata={
                 "attachments": [
                     {"file_id": "file-reused"},
@@ -790,6 +794,7 @@ async def test_persist_user_message_rejects_malformed_accumulated_reference_meta
             content="review the uploaded notes",
             seq=7,
             log_label="test",
+            started_at=_SENT_AT,
             user_turn_metadata={"attachments": [{"file_id": "file-reused"}]},
             extra_metadata={ATTACHMENT_REFERENCE_IDS_METADATA_KEY: ["file-reused", 7]},
             attachment_ids=["file-reused"],
@@ -843,6 +848,7 @@ async def test_persist_user_message_rejects_unverified_attachment_references(
             content="review the uploaded notes",
             seq=7,
             log_label="test",
+            started_at=_SENT_AT,
             user_turn_metadata=user_turn_metadata,
             attachment_ids=attachment_ids,
         )
@@ -873,6 +879,7 @@ async def test_persist_user_message_rejects_failed_attachment_link(monkeypatch):
             content="see attached",
             seq=7,
             log_label="test",
+            started_at=_SENT_AT,
             attachment_ids=["missing-file"],
         )
 
@@ -897,6 +904,7 @@ async def test_persist_user_message_duplicate_part_returns_already_processed_409
             content="hello",
             seq=7,
             log_label="test",
+            started_at=_SENT_AT,
         )
 
     assert exc_info.value.status_code == 409
@@ -924,6 +932,7 @@ async def test_persist_user_message_seq_collision_uses_recovery_path(monkeypatch
             content="hello",
             seq=2,
             log_label="test",
+            started_at=_SENT_AT,
         )
 
     warning_mock.assert_called_once()

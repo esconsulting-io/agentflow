@@ -2234,10 +2234,6 @@ async def test_sub_agent_dispatch_removes_parent_agent_only_recall_from_blocking
     )
 
     assert setup_task is None
-    # One instant drives the persisted delegated-query row, the live child
-    # turn's anchor, and the background job's copy, so a delegated turn and its
-    # scoped rebuild render the same bytes.
-    assert background_config["user_turn_started_at"] == "2026-04-20T14:30:05+00:00"
     background_context = RuntimeContext.from_payload(background_config["request_context"])
     assert background_context.agent_invocation_mode is AgentInvocationMode.DELEGATED
     assert background_context.archival_recall_items == []
@@ -2246,6 +2242,9 @@ async def test_sub_agent_dispatch_removes_parent_agent_only_recall_from_blocking
     async for _event in make_runner():
         pass
     assert sub_agent.run_kwargs is not None
+    # One instant drives the live child turn's anchor and the background job's
+    # copy, so a delegated turn and its scoped rebuild render the same bytes.
+    assert background_config["user_turn_started_at"] == sub_agent.run_kwargs["user_turn_started_at"].isoformat()
     blocking_context = sub_agent.run_kwargs["request_context"]
     assert blocking_context.agent_invocation_mode is AgentInvocationMode.DELEGATED
     assert blocking_context.archival_recall_items == []

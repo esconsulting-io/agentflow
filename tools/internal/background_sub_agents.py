@@ -40,6 +40,7 @@ from framework.batch.wake_throttle import (
 from framework.cancellation import cancel_call
 from framework.context.tool_context import get_agent_id, get_tenant_id, get_user_id
 from framework.database.base import AGENT_TEXT_PART_TYPE
+from framework.evals.reference import eval_environment_now
 from framework.exceptions import ToolError
 from framework.llm.model_registry import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
@@ -724,6 +725,7 @@ async def message_sub_agent(
         source_agent_name=source_agent_name,
         message_mode=mode,
         continue_after_reply=continue_after_reply,
+        started_at=eval_environment_now(runtime.client.eval_environment),
     )
 
     response: dict[str, Any] = {
