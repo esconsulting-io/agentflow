@@ -2047,7 +2047,8 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
             "remaining_usd": "0.09975000",
         },
     }
-    assert [(item["id"], Decimal(item["max_cost_usd"])) for item in listed] == [(run_id, Decimal("0.60"))]
+    # The list is tenant-wide, so other tests' runs in this tenant are listed too.
+    assert [Decimal(item["max_cost_usd"]) for item in listed if item["id"] == run_id] == [Decimal("0.60")]
     async with database.async_session_factory() as session:
         phases = dict(
             (
@@ -2840,7 +2841,11 @@ async def test_evaluations_are_shared_by_every_user_of_the_tenant(
             for principal in (launcher, teammate)
             for conversation_id in evaluation_ids
         }
-        assert sorted(item["id"] for item in evals_route.json()["conversations"]) == evaluation_ids
+        # /evals lists the whole tenant's evaluation conversations, including other tests' rows.
+        assert (
+            sorted(item["id"] for item in evals_route.json()["conversations"] if item["id"] in evaluation_ids)
+            == evaluation_ids
+        )
         assert listed == {
             "default": [control_id],
             "experiment": [],
