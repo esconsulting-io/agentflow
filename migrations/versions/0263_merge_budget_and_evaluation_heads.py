@@ -1,15 +1,16 @@
 """Join main's budget funding/hold-expiry branch with the evaluation branches.
 
-Revision ID: 0261_merge_budget_evaluation
+Revision ID: 0263_merge_budget_evaluation
 Revises: 0259_provider_attempt_conversation_index, 0260_evaluation_candidate_reasoning_identity,
-    0246_funder_hold_expiry
+    0246_funder_hold_expiry, 0262_evaluation_tenant_viewer
 """
 
-revision = "0261_merge_budget_evaluation"
+revision = "0263_merge_budget_evaluation"
 down_revision = (
     "0259_provider_attempt_conversation_index",
     "0260_evaluation_candidate_reasoning_identity",
     "0246_funder_hold_expiry",
+    "0262_evaluation_tenant_viewer",
 )
 branch_labels = None
 depends_on = None
