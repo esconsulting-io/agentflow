@@ -13,6 +13,7 @@ conversation; the SPA watches the instance live and renders a preview from its
   `framework/artifacts/custom_renderer.py`)
 - `content_schema`: `CustomArtifactDefinition` (`CustomArtifactDraftContent` alias), the A2MDX draft contract with
   `extra="forbid"`
+- Draft content has exactly `{mdx: {catalog_id: "basic", source}, example_data}`; `catalog_id` is nested under `mdx`.
 - `state_schema`: `CustomArtifactDraftState { stream_status?, saved: bool, saved_at?: str, saved_artifact_id?: str }`
 - `supports_streaming=False`, `auto_open="on_output"`
 - `actions={"saved": StateAction(timestamp_key="saved_at")}`,
@@ -42,8 +43,10 @@ Today only `catalog=basic` is supported. Components: `Column`, `Row`, `Card`,
 `Text`, `Markdown`, `Divider`, `Image`, `Button`, `List`, `BarChart`, `Ticket`,
 `Map`, `Slot`. No HTML, CSS, or JavaScript. Do not emit nested `Marker` tags —
 map pins live in `@data` / `example_data` and are referenced with
-`markers="{{/key}}"`. Text props may interpolate `{{/key}}` against the
-flat `@data` + `example_data` map.
+`markers="{{/key}}"`. Interpolation paths are flat; runtime values use
+top-level `example_data` keys, while static defaults may remain in optional
+source-level `@data`. Values retain their JSON types for components that
+consume structured data, and `example_data` overrides matching `@data` keys.
 
 Full grammar and examples: `skills/artifact-authoring/references/a2mdx-grammar.md`.
 

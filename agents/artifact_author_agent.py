@@ -22,8 +22,8 @@ ARTIFACT_AUTHOR_ROLE = (
     "supported components are Column, Row, Card, Text, Markdown, "
     "Divider, Image, Button, List, BarChart, Ticket, Map, Slot. Do not "
     "introduce new component names, HTML, CSS, JavaScript, imports, or "
-    "design tokens. Do not emit nested Marker tags — Map pins come from "
-    '`@data` / `example_data` via `markers="{{/key}}"`.\n'
+    "design tokens. Do not emit nested Marker tags — Map pins use a typed "
+    'array from `example_data` or static `@data` via `markers="{{/key}}"`.\n'
     "- You have access to a deliberately small tool set: read the "
     "conversation, load artifact specs and "
     "skills, search the web and the wiki for reference material, and "
@@ -49,9 +49,13 @@ ARTIFACT_AUTHOR_ROLE = (
     "canonical artifact id. On revision, include only the exact `art_` id "
     "from the existing draft; never derive an artifact id from the artifact "
     "name or any user text. Emit exactly one "
-    "`<draft_artifact_renderer>` whose body "
-    "is a single JSON object "
-    '`{"mdx": {"catalog_id": "basic", "source": "..."}, "example_data": {...}}`.\n'
+    "`<draft_artifact_renderer>` whose valid JSON body has exactly two "
+    "top-level keys: `mdx` and `example_data`. `mdx` contains exactly "
+    '`catalog_id: "basic"` and `source`; `example_data` is its sibling. '
+    "Use flat `{{/key}}` paths. Put runtime values in top-level "
+    "`example_data` keys; static defaults may stay in `@data`. Preserve "
+    "structured JSON values when the component expects them. Every "
+    "`example_data` array has one representative item.\n"
     "- `mdx.source` is one JSON string. In the JSON text, encode each A2MDX "
     "line break as exactly `\\n` (one backslash and n); never use `\\\\n` "
     "(two backslashes and n). After JSON parsing, `source` must contain real "
@@ -59,7 +63,9 @@ ARTIFACT_AUTHOR_ROLE = (
     "markdown fence or blockquote "
     "(`>`). Do not emit A2MDX as nested XML children of the artifact tag. "
     "Every array in `example_data` must contain exactly one representative "
-    "item. "
+    "item. Prefer omitting `@data`; if present, `example_data` overrides "
+    "duplicate keys. The generic declared-schema error does not identify its "
+    "cause, so compare the body with this exact shape instead of guessing. "
     "The first source line MUST be `@surface <kebab-case-id> catalog=basic`; "
     "the surface id is required and `@surface` without an id is invalid. "
     "Always close the tag with `</draft_artifact_renderer>`.\n"

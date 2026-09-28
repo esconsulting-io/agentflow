@@ -36,6 +36,47 @@ def test_definition_accepts_strict_basic_catalog_document() -> None:
     assert definition.example_data == {"health": "healthy"}
 
 
+def test_definition_accepts_typed_map_marker_example_data() -> None:
+    marker = {"lat": 37.8, "lng": -122.4, "label": "San Francisco"}
+    source = (
+        "@surface store-locations catalog=basic\n\n"
+        "@root\n"
+        '<Column id="root">\n'
+        '  <Map id="map" markers="{{/places}}" />\n'
+        "</Column>"
+    )
+
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"places": [marker]}}
+    )
+
+    assert definition.example_data == {"places": [marker]}
+
+
+def test_definition_accepts_static_interpolation_from_inline_data() -> None:
+    source = _source().replace(
+        "@root\n",
+        '@data\n{"health":"healthy"}\n\n@root\n',
+    )
+
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {}}
+    )
+
+    assert definition.example_data == {}
+
+
+def test_definition_rejects_catalog_id_outside_mdx() -> None:
+    with pytest.raises(ValidationError, match="catalog_id"):
+        CustomArtifactDefinition.model_validate(
+            {
+                "mdx": {"source": _source()},
+                "catalog_id": "basic",
+                "example_data": {"health": "healthy"},
+            }
+        )
+
+
 def test_authoring_context_defaults_to_available() -> None:
     context = CustomArtifactAuthoringContext(label="Renewal", description="Show renewal health.")
     assert context.model_dump() == {
