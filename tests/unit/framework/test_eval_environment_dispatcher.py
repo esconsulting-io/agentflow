@@ -180,7 +180,7 @@ _ADAMS_CONTACT_IDS = ["con-sarah-001", "con-bradley-001", "con-rebecca-001"]
         (
             "search_records",
             {"query": "Adams Group", "objects": ["accounts", "contacts", "opportunities"]},
-            ["acc-adams-001", *_ADAMS_CONTACT_IDS, "opp-adams-renewal-001"],
+            [eval_account_key_to_uuid("acc-adams-001"), *_ADAMS_CONTACT_IDS, "opp-adams-renewal-001"],
         ),
         (
             "search_records",
@@ -190,7 +190,7 @@ _ADAMS_CONTACT_IDS = ["con-sarah-001", "con-bradley-001", "con-rebecca-001"]
         (
             "search_records",
             {"query": "Nvidia", "objects": ["accounts", "contacts", "opportunities"]},
-            ["acc-nvidia-001"],
+            [eval_account_key_to_uuid("acc-nvidia-001")],
         ),
         ("search_records", {"query": "Nvidia", "objects": ["contacts"]}, []),
         (
@@ -222,6 +222,93 @@ async def test_core_answers_the_record_searches_the_paid_run_lost_to_argument_mi
     )
 
     assert [record["id"] for record in result["records"]] == expected_ids
+
+
+_CORE_RECORD_IDS = {
+    "contacts": [
+        "con-sarah-001",
+        "con-john-001",
+        "con-bradley-001",
+        "con-rebecca-001",
+        "con-david-001",
+        "con-elena-001",
+        "con-james-001",
+        "con-kim-001",
+        "con-lisa-001",
+        "con-john-nw-001",
+    ],
+    "opportunities": [
+        "opp-henderson-1234",
+        "opp-adams-renewal-001",
+        "opp-globex-expansion-001",
+        "opp-acme-expansion-001",
+        "opp-northwind-renewal-001",
+    ],
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("object_type", ["contacts", "opportunities"])
+async def test_core_get_record_answers_every_seeded_record_with_the_fields_get_record_fields_lists(object_type):
+    """Fails when get_record misses a seeded contact or opportunity, or get_record_fields lists another type's fields.
+
+    Run eval_fcc6bafd7e224ed3bb6bce71: get_record for opp-adams-renewal-001 (and the Globex, Acme, and Northwind
+    opportunities) failed because their record_id was resolved as an account alias; only Henderson answered.
+    """
+
+    async def dispatch(tool_name: str, arguments: dict) -> dict:
+        return await dispatcher.dispatch_eval_environment_tool(
+            eval_environment="core",
+            conversation_id=f"core-get-record-{object_type}",
+            tool_name=tool_name,
+            arguments=arguments,
+        )
+
+    fields = await dispatch("get_record_fields", {"object_type": object_type, "field_names": None})
+    records = [
+        (await dispatch("get_record", {"object_type": object_type, "record_id": record_id}))["record"]
+        for record_id in _CORE_RECORD_IDS[object_type]
+    ]
+
+    assert [record["id"] for record in records] == _CORE_RECORD_IDS[object_type]
+    assert fields["object_type"] == object_type
+    listed = {field["name"] for field in fields["built_in_fields"]}
+    assert set().union(*records) - {"id"} <= listed
+
+
+@pytest.mark.asyncio
+async def test_core_hands_out_account_uuids_that_account_tools_accept_and_resolve():
+    """Fails when the environment hands out an account id the Syncly AccountId (UUID v4) contract rejects.
+
+    Run eval_fcc6bafd7e224ed3bb6bce71: search_records returned acc-adams-001 while get_account_health and
+    get_churn_likelihood declare a UUID pattern, so models spent their turns asking sub-agents for the "real" UUID.
+    """
+
+    async def dispatch(tool_name: str, arguments: dict) -> dict:
+        return await dispatcher.dispatch_eval_environment_tool(
+            eval_environment="core",
+            conversation_id="core-account-uuid-round-trip",
+            tool_name=tool_name,
+            arguments=arguments,
+        )
+
+    search = await dispatch("search_records", {"query": "Adams Group", "objects": ["accounts"]})
+    adams_id = search["records"][0]["id"]
+    task = await dispatch(
+        "create_task",
+        {
+            "name": "Contact Adams Group if I don't hear from them in 3 days",
+            "record_type": "Account",
+            "record_uuid": adams_id,
+        },
+    )
+    emails = await dispatch("emails", {"account_ids": [adams_id]})
+    record = await dispatch("get_record", {"object_type": "accounts", "record_id": adams_id})
+
+    assert adams_id == eval_account_key_to_uuid("acc-adams-001")
+    assert (task["task"]["uuid"], task["task"]["record"]["uuid"]) == ("f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934", adams_id)
+    assert emails["emails"][0]["email_id"] == "em-adams-ops-001"
+    assert (record["record"]["id"], record["record"]["primaryContactId"]) == (adams_id, "con-sarah-001")
 
 
 @pytest.mark.asyncio
@@ -841,11 +928,8 @@ async def test_core_environment_search_records_default_respects_object_type():
 @pytest.mark.asyncio
 async def test_core_environment_weekly_triage_view_and_default_search_include_all_owned_accounts():
     owned_ids = {
-        "acc-acme-001",
-        "acc-adams-001",
-        "acc-globex-001",
-        "acc-northwind-001",
-        "acc-meridian-001",
+        eval_account_key_to_uuid(key)
+        for key in ("acc-acme-001", "acc-adams-001", "acc-globex-001", "acc-northwind-001", "acc-meridian-001")
     }
 
     view = await dispatcher.dispatch_eval_environment_tool(
@@ -955,7 +1039,7 @@ async def test_core_environment_returns_entity_specific_account_information():
         tool_name="account_summary",
         arguments={"account_id": "acc-globex-001"},
     )
-    assert summary["account_id"] == "acc-globex-001"
+    assert summary["account_id"] == eval_account_key_to_uuid("acc-globex-001")
     assert "Globex Industries" in summary["summary"]
     assert "Alex Morgan" in summary["summary"]
 
@@ -1210,7 +1294,7 @@ async def test_core_environment_account_activity_timeline_returns_adams_meetings
         arguments={"account_id": "acc-adams-001"},
     )
     assert timeline["scope"] == "account"
-    assert timeline["scope_id"] == "acc-adams-001"
+    assert timeline["scope_id"] == eval_account_key_to_uuid("acc-adams-001")
     meeting_ids = [item["id"] for item in timeline["items"] if item["type"] == "meeting"]
     assert meeting_ids == ["mtg-adams-001", "mtg-adams-finance-001"]
     assert "meeting" in timeline["types"]
@@ -1799,7 +1883,7 @@ async def test_core_environment_returns_account_specific_contacts():
         tool_name="get_contact_information",
         arguments={"contact_id": "con-david-001"},
     )
-    assert david["contact"]["accountId"] == "acc-acme-001"
+    assert david["contact"]["accountId"] == eval_account_key_to_uuid("acc-acme-001")
 
     meridian_search = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
@@ -1842,7 +1926,7 @@ async def test_core_environment_company_news_matches_nvidia_by_account_id():
         tool_name="search_records",
         arguments={"query": "Nvidia", "objects": ["accounts"], "limit": 10},
     )
-    assert search["records"][0]["id"] == "acc-nvidia-001"
+    assert search["records"][0]["id"] == eval_account_key_to_uuid("acc-nvidia-001")
 
     news = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
@@ -1993,7 +2077,7 @@ async def test_core_environment_supports_delete_record_for_smith_sanders():
     assert result == {
         "success": True,
         "object_type": "accounts",
-        "record_id": "acc-smith-001",
+        "record_id": eval_account_key_to_uuid("acc-smith-001"),
         "message": "Smith-Sanders deleted successfully",
     }
 
@@ -2012,7 +2096,7 @@ async def test_core_environment_returns_rich_globex_task_templates():
     )
     assert owner_followup["task"]["name"] == "Follow up if Globex does not respond within 3 days"
     assert owner_followup["task"]["assignees"] == [{"id": "user-alex-001", "name": "Alex Morgan"}]
-    assert owner_followup["task"]["record"]["uuid"] == "acc-globex-001"
+    assert owner_followup["task"]["record"]["uuid"] == eval_account_key_to_uuid("acc-globex-001")
 
     contract = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",

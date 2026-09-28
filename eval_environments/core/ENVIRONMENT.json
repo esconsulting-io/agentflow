@@ -555,7 +555,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-acme-001",
+            "id": "20b6ac67-03f0-4636-aaf5-951936823aeb",
             "display_name": "Acme Corp",
             "object_type": "accounts"
           }
@@ -579,7 +579,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-adams-001",
+            "id": "b9413571-3409-407d-a1fc-3cf11087abef",
             "display_name": "Adams Group",
             "object_type": "accounts"
           }
@@ -603,7 +603,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-globex-001",
+            "id": "25935e19-6b51-456a-9a9b-62e12c560168",
             "display_name": "Globex Industries",
             "object_type": "accounts"
           }
@@ -627,7 +627,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-northwind-001",
+            "id": "ca44cad6-dd5b-4e09-812b-3fb7e1a30fff",
             "display_name": "Northwind Trading",
             "object_type": "accounts"
           }
@@ -651,7 +651,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-meridian-001",
+            "id": "8c627958-8955-49b6-8759-2ef78c198d09",
             "display_name": "Meridian Labs",
             "object_type": "accounts"
           }
@@ -675,7 +675,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-smith-001",
+            "id": "7ba75af2-ef37-43be-b834-02c1290da034",
             "display_name": "Smith-Sanders",
             "object_type": "accounts"
           }
@@ -699,7 +699,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-smith-001",
+            "id": "7ba75af2-ef37-43be-b834-02c1290da034",
             "display_name": "Smith-Sanders",
             "object_type": "accounts"
           }
@@ -723,7 +723,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-nvidia-001",
+            "id": "1edbfc13-e996-4f47-a4e9-a16f80fc6786",
             "display_name": "Nvidia",
             "object_type": "accounts"
           }
@@ -1296,7 +1296,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-acme-001",
+            "id": "20b6ac67-03f0-4636-aaf5-951936823aeb",
             "display_name": "Acme Corp",
             "object_type": "accounts"
           },
@@ -1327,7 +1327,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-acme-001",
+            "id": "20b6ac67-03f0-4636-aaf5-951936823aeb",
             "display_name": "Acme Corp",
             "object_type": "accounts"
           },
@@ -1389,7 +1389,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-acme-001",
+            "id": "20b6ac67-03f0-4636-aaf5-951936823aeb",
             "display_name": "Acme Corp",
             "object_type": "accounts"
           },
@@ -1485,7 +1485,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-adams-001",
+            "id": "b9413571-3409-407d-a1fc-3cf11087abef",
             "display_name": "Adams Group",
             "object_type": "accounts"
           },
@@ -1526,7 +1526,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-adams-001",
+            "id": "b9413571-3409-407d-a1fc-3cf11087abef",
             "display_name": "Adams Group",
             "object_type": "accounts"
           },
@@ -1598,7 +1598,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-adams-001",
+            "id": "b9413571-3409-407d-a1fc-3cf11087abef",
             "display_name": "Adams Group",
             "object_type": "accounts"
           },
@@ -1694,7 +1694,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-globex-001",
+            "id": "25935e19-6b51-456a-9a9b-62e12c560168",
             "display_name": "Globex Industries",
             "object_type": "accounts"
           },
@@ -1725,7 +1725,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-globex-001",
+            "id": "25935e19-6b51-456a-9a9b-62e12c560168",
             "display_name": "Globex Industries",
             "object_type": "accounts"
           },
@@ -1787,7 +1787,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-globex-001",
+            "id": "25935e19-6b51-456a-9a9b-62e12c560168",
             "display_name": "Globex Industries",
             "object_type": "accounts"
           },
@@ -1873,7 +1873,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-northwind-001",
+            "id": "ca44cad6-dd5b-4e09-812b-3fb7e1a30fff",
             "display_name": "Northwind Trading",
             "object_type": "accounts"
           },
@@ -1904,7 +1904,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-northwind-001",
+            "id": "ca44cad6-dd5b-4e09-812b-3fb7e1a30fff",
             "display_name": "Northwind Trading",
             "object_type": "accounts"
           },
@@ -1966,7 +1966,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-northwind-001",
+            "id": "ca44cad6-dd5b-4e09-812b-3fb7e1a30fff",
             "display_name": "Northwind Trading",
             "object_type": "accounts"
           },
@@ -2038,7 +2038,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-meridian-001",
+            "id": "8c627958-8955-49b6-8759-2ef78c198d09",
             "display_name": "Meridian Labs",
             "object_type": "accounts"
           },
@@ -2079,7 +2079,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-meridian-001",
+            "id": "8c627958-8955-49b6-8759-2ef78c198d09",
             "display_name": "Meridian Labs",
             "object_type": "accounts"
           }
@@ -2139,7 +2139,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-meridian-001",
+            "id": "8c627958-8955-49b6-8759-2ef78c198d09",
             "display_name": "Meridian Labs",
             "object_type": "accounts"
           },
@@ -2181,7 +2181,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-smith-001",
+            "id": "7ba75af2-ef37-43be-b834-02c1290da034",
             "display_name": "Smith-Sanders",
             "object_type": "accounts"
           }
@@ -2206,7 +2206,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-smith-001",
+            "id": "7ba75af2-ef37-43be-b834-02c1290da034",
             "display_name": "Smith-Sanders",
             "object_type": "accounts"
           }
@@ -2231,7 +2231,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-smith-001",
+            "id": "7ba75af2-ef37-43be-b834-02c1290da034",
             "display_name": "Smith-Sanders",
             "object_type": "accounts"
           }
@@ -2257,7 +2257,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-smith-001",
+            "id": "7ba75af2-ef37-43be-b834-02c1290da034",
             "display_name": "Smith-Sanders",
             "object_type": "accounts"
           }
@@ -2282,7 +2282,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-smith-001",
+            "id": "7ba75af2-ef37-43be-b834-02c1290da034",
             "display_name": "Smith-Sanders",
             "object_type": "accounts"
           }
@@ -2307,7 +2307,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-smith-001",
+            "id": "7ba75af2-ef37-43be-b834-02c1290da034",
             "display_name": "Smith-Sanders",
             "object_type": "accounts"
           }
@@ -2333,7 +2333,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-nvidia-001",
+            "id": "1edbfc13-e996-4f47-a4e9-a16f80fc6786",
             "display_name": "Nvidia",
             "object_type": "accounts"
           }
@@ -2358,7 +2358,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-nvidia-001",
+            "id": "1edbfc13-e996-4f47-a4e9-a16f80fc6786",
             "display_name": "Nvidia",
             "object_type": "accounts"
           }
@@ -2383,7 +2383,7 @@
       "result": {
         "records": [
           {
-            "id": "acc-nvidia-001",
+            "id": "1edbfc13-e996-4f47-a4e9-a16f80fc6786",
             "display_name": "Nvidia",
             "object_type": "accounts"
           }
@@ -2509,27 +2509,27 @@
       "result": {
         "records": [
           {
-            "id": "acc-acme-001",
+            "id": "20b6ac67-03f0-4636-aaf5-951936823aeb",
             "display_name": "Acme Corp",
             "object_type": "accounts"
           },
           {
-            "id": "acc-adams-001",
+            "id": "b9413571-3409-407d-a1fc-3cf11087abef",
             "display_name": "Adams Group",
             "object_type": "accounts"
           },
           {
-            "id": "acc-globex-001",
+            "id": "25935e19-6b51-456a-9a9b-62e12c560168",
             "display_name": "Globex Industries",
             "object_type": "accounts"
           },
           {
-            "id": "acc-northwind-001",
+            "id": "ca44cad6-dd5b-4e09-812b-3fb7e1a30fff",
             "display_name": "Northwind Trading",
             "object_type": "accounts"
           },
           {
-            "id": "acc-meridian-001",
+            "id": "8c627958-8955-49b6-8759-2ef78c198d09",
             "display_name": "Meridian Labs",
             "object_type": "accounts"
           }
@@ -2553,27 +2553,27 @@
       "result": {
         "records": [
           {
-            "id": "acc-acme-001",
+            "id": "20b6ac67-03f0-4636-aaf5-951936823aeb",
             "display_name": "Acme Corp",
             "object_type": "accounts"
           },
           {
-            "id": "acc-adams-001",
+            "id": "b9413571-3409-407d-a1fc-3cf11087abef",
             "display_name": "Adams Group",
             "object_type": "accounts"
           },
           {
-            "id": "acc-globex-001",
+            "id": "25935e19-6b51-456a-9a9b-62e12c560168",
             "display_name": "Globex Industries",
             "object_type": "accounts"
           },
           {
-            "id": "acc-northwind-001",
+            "id": "ca44cad6-dd5b-4e09-812b-3fb7e1a30fff",
             "display_name": "Northwind Trading",
             "object_type": "accounts"
           },
           {
-            "id": "acc-meridian-001",
+            "id": "8c627958-8955-49b6-8759-2ef78c198d09",
             "display_name": "Meridian Labs",
             "object_type": "accounts"
           }
@@ -2592,27 +2592,27 @@
       "result": {
         "records": [
           {
-            "id": "acc-acme-001",
+            "id": "20b6ac67-03f0-4636-aaf5-951936823aeb",
             "display_name": "Acme Corp",
             "object_type": "accounts"
           },
           {
-            "id": "acc-adams-001",
+            "id": "b9413571-3409-407d-a1fc-3cf11087abef",
             "display_name": "Adams Group",
             "object_type": "accounts"
           },
           {
-            "id": "acc-globex-001",
+            "id": "25935e19-6b51-456a-9a9b-62e12c560168",
             "display_name": "Globex Industries",
             "object_type": "accounts"
           },
           {
-            "id": "acc-northwind-001",
+            "id": "ca44cad6-dd5b-4e09-812b-3fb7e1a30fff",
             "display_name": "Northwind Trading",
             "object_type": "accounts"
           },
           {
-            "id": "acc-meridian-001",
+            "id": "8c627958-8955-49b6-8759-2ef78c198d09",
             "display_name": "Meridian Labs",
             "object_type": "accounts"
           }
@@ -2737,7 +2737,7 @@
       "result": {
         "object_type": "accounts",
         "record": {
-          "id": "acc-acme-001",
+          "id": "20b6ac67-03f0-4636-aaf5-951936823aeb",
           "name": "Acme Corp",
           "healthFlag": "Green",
           "owner": "Alex Morgan",
@@ -2762,7 +2762,7 @@
       "result": {
         "object_type": "accounts",
         "record": {
-          "id": "acc-adams-001",
+          "id": "b9413571-3409-407d-a1fc-3cf11087abef",
           "name": "Adams Group",
           "healthFlag": "Yellow",
           "owner": "Alex Morgan",
@@ -2792,7 +2792,7 @@
       "result": {
         "object_type": "accounts",
         "record": {
-          "id": "acc-globex-001",
+          "id": "25935e19-6b51-456a-9a9b-62e12c560168",
           "name": "Globex Industries",
           "healthFlag": "Green",
           "owner": "Alex Morgan",
@@ -2817,7 +2817,7 @@
       "result": {
         "object_type": "accounts",
         "record": {
-          "id": "acc-northwind-001",
+          "id": "ca44cad6-dd5b-4e09-812b-3fb7e1a30fff",
           "name": "Northwind Trading",
           "healthFlag": "Green",
           "owner": "Alex Morgan",
@@ -2842,7 +2842,7 @@
       "result": {
         "object_type": "accounts",
         "record": {
-          "id": "acc-meridian-001",
+          "id": "8c627958-8955-49b6-8759-2ef78c198d09",
           "name": "Meridian Labs",
           "healthFlag": "Green",
           "owner": "Alex Morgan",
@@ -2867,7 +2867,7 @@
       "result": {
         "object_type": "accounts",
         "record": {
-          "id": "acc-smith-001",
+          "id": "7ba75af2-ef37-43be-b834-02c1290da034",
           "name": "Smith-Sanders",
           "healthFlag": null,
           "owner": "Alex Morgan",
@@ -2890,7 +2890,7 @@
       "result": {
         "object_type": "accounts",
         "record": {
-          "id": "acc-baker-001",
+          "id": "92c1802d-0f14-4123-9b74-4e9fe6c4aea4",
           "name": "Baker-Gonzalez",
           "healthFlag": "Green",
           "owner": "Alex Morgan",
@@ -2913,7 +2913,7 @@
       "result": {
         "object_type": "accounts",
         "record": {
-          "id": "acc-nvidia-001",
+          "id": "1edbfc13-e996-4f47-a4e9-a16f80fc6786",
           "name": "Nvidia",
           "healthFlag": "Green",
           "owner": "Alex Morgan",
@@ -2951,7 +2951,7 @@
       "result": {
         "object_type": "accounts",
         "record": {
-          "id": "acc-acme-001",
+          "id": "20b6ac67-03f0-4636-aaf5-951936823aeb",
           "name": "Acme Corp",
           "healthFlag": "Green",
           "owner": "Alex Morgan",
@@ -2979,7 +2979,7 @@
           "id": "con-sarah-001",
           "name": "Sarah Chen",
           "email": "sarah.chen@adams-group.example",
-          "accountId": "acc-adams-001"
+          "accountId": "b9413571-3409-407d-a1fc-3cf11087abef"
         }
       },
       "access": "read",
@@ -3015,7 +3015,7 @@
           "id": "con-bradley-001",
           "name": "Bradley Miller",
           "email": "bradley.miller@adams-group.example",
-          "accountId": "acc-adams-001",
+          "accountId": "b9413571-3409-407d-a1fc-3cf11087abef",
           "title": "VP Finance"
         }
       },
@@ -3034,7 +3034,7 @@
           "id": "con-rebecca-001",
           "name": "Rebecca Martinez",
           "email": "rebecca.martinez@adams-group.example",
-          "accountId": "acc-adams-001",
+          "accountId": "b9413571-3409-407d-a1fc-3cf11087abef",
           "title": "Director of Operations"
         }
       },
@@ -3053,7 +3053,7 @@
           "id": "con-david-001",
           "name": "David Park",
           "email": "david.park@acme-corp.example",
-          "accountId": "acc-acme-001",
+          "accountId": "20b6ac67-03f0-4636-aaf5-951936823aeb",
           "title": "VP Customer Success"
         }
       },
@@ -3072,7 +3072,7 @@
           "id": "con-elena-001",
           "name": "Elena Torres",
           "email": "elena.torres@meridian-labs.example",
-          "accountId": "acc-meridian-001",
+          "accountId": "8c627958-8955-49b6-8759-2ef78c198d09",
           "title": "Director of Product"
         }
       },
@@ -3091,7 +3091,7 @@
           "id": "con-james-001",
           "name": "James Wu",
           "email": "james.wu@meridian-labs.example",
-          "accountId": "acc-meridian-001",
+          "accountId": "8c627958-8955-49b6-8759-2ef78c198d09",
           "title": "Head of Engineering"
         }
       },
@@ -3110,7 +3110,7 @@
           "id": "con-kim-001",
           "name": "Kim Alvarez",
           "email": "kim.alvarez@meridian-labs.example",
-          "accountId": "acc-meridian-001",
+          "accountId": "8c627958-8955-49b6-8759-2ef78c198d09",
           "title": "Customer Success Manager"
         }
       },
@@ -3129,7 +3129,7 @@
           "id": "con-lisa-001",
           "name": "Lisa Hammond",
           "email": "lisa.hammond@globex.example",
-          "accountId": "acc-globex-001",
+          "accountId": "25935e19-6b51-456a-9a9b-62e12c560168",
           "title": "VP Customer Success"
         }
       },
@@ -3148,7 +3148,7 @@
           "id": "con-john-nw-001",
           "name": "John Mitchell",
           "email": "john.mitchell@northwind.example",
-          "accountId": "acc-northwind-001",
+          "accountId": "ca44cad6-dd5b-4e09-812b-3fb7e1a30fff",
           "title": "Director of Procurement"
         }
       },
@@ -3253,7 +3253,7 @@
       "arguments": {},
       "result": {
         "account": {
-          "id": "acc-acme-001",
+          "id": "20b6ac67-03f0-4636-aaf5-951936823aeb",
           "name": "Acme Corp",
           "healthFlag": "Green",
           "owner": "Alex Morgan",
@@ -3265,7 +3265,7 @@
             "id": "con-david-001",
             "name": "David Park",
             "email": "david.park@acme-corp.example",
-            "accountId": "acc-acme-001",
+            "accountId": "20b6ac67-03f0-4636-aaf5-951936823aeb",
             "title": "VP Customer Success"
           }
         ]
@@ -3280,7 +3280,7 @@
       "arguments": {},
       "result": {
         "account": {
-          "id": "acc-adams-001",
+          "id": "b9413571-3409-407d-a1fc-3cf11087abef",
           "name": "Adams Group",
           "healthFlag": "Yellow",
           "owner": "Alex Morgan",
@@ -3297,20 +3297,20 @@
             "id": "con-sarah-001",
             "name": "Sarah Chen",
             "email": "sarah.chen@adams-group.example",
-            "accountId": "acc-adams-001"
+            "accountId": "b9413571-3409-407d-a1fc-3cf11087abef"
           },
           {
             "id": "con-bradley-001",
             "name": "Bradley Miller",
             "email": "bradley.miller@adams-group.example",
-            "accountId": "acc-adams-001",
+            "accountId": "b9413571-3409-407d-a1fc-3cf11087abef",
             "title": "VP Finance"
           },
           {
             "id": "con-rebecca-001",
             "name": "Rebecca Martinez",
             "email": "rebecca.martinez@adams-group.example",
-            "accountId": "acc-adams-001",
+            "accountId": "b9413571-3409-407d-a1fc-3cf11087abef",
             "title": "Director of Operations"
           }
         ]
@@ -3325,7 +3325,7 @@
       "arguments": {},
       "result": {
         "account": {
-          "id": "acc-globex-001",
+          "id": "25935e19-6b51-456a-9a9b-62e12c560168",
           "name": "Globex Industries",
           "healthFlag": "Green",
           "owner": "Alex Morgan",
@@ -3337,7 +3337,7 @@
             "id": "con-lisa-001",
             "name": "Lisa Hammond",
             "email": "lisa.hammond@globex.example",
-            "accountId": "acc-globex-001",
+            "accountId": "25935e19-6b51-456a-9a9b-62e12c560168",
             "title": "VP Customer Success"
           }
         ]
@@ -3352,7 +3352,7 @@
       "arguments": {},
       "result": {
         "account": {
-          "id": "acc-northwind-001",
+          "id": "ca44cad6-dd5b-4e09-812b-3fb7e1a30fff",
           "name": "Northwind Trading",
           "healthFlag": "Green",
           "owner": "Alex Morgan",
@@ -3364,7 +3364,7 @@
             "id": "con-john-nw-001",
             "name": "John Mitchell",
             "email": "john.mitchell@northwind.example",
-            "accountId": "acc-northwind-001",
+            "accountId": "ca44cad6-dd5b-4e09-812b-3fb7e1a30fff",
             "title": "Director of Procurement"
           }
         ]
@@ -3379,7 +3379,7 @@
       "arguments": {},
       "result": {
         "account": {
-          "id": "acc-meridian-001",
+          "id": "8c627958-8955-49b6-8759-2ef78c198d09",
           "name": "Meridian Labs",
           "healthFlag": "Green",
           "owner": "Alex Morgan",
@@ -3391,21 +3391,21 @@
             "id": "con-elena-001",
             "name": "Elena Torres",
             "email": "elena.torres@meridian-labs.example",
-            "accountId": "acc-meridian-001",
+            "accountId": "8c627958-8955-49b6-8759-2ef78c198d09",
             "title": "Director of Product"
           },
           {
             "id": "con-james-001",
             "name": "James Wu",
             "email": "james.wu@meridian-labs.example",
-            "accountId": "acc-meridian-001",
+            "accountId": "8c627958-8955-49b6-8759-2ef78c198d09",
             "title": "Head of Engineering"
           },
           {
             "id": "con-kim-001",
             "name": "Kim Alvarez",
             "email": "kim.alvarez@meridian-labs.example",
-            "accountId": "acc-meridian-001",
+            "accountId": "8c627958-8955-49b6-8759-2ef78c198d09",
             "title": "Customer Success Manager"
           }
         ]
@@ -3420,7 +3420,7 @@
       "arguments": {},
       "result": {
         "account": {
-          "id": "acc-smith-001",
+          "id": "7ba75af2-ef37-43be-b834-02c1290da034",
           "name": "Smith-Sanders",
           "healthFlag": null,
           "owner": "Alex Morgan"
@@ -3436,7 +3436,7 @@
       "arguments": {},
       "result": {
         "account": {
-          "id": "acc-nvidia-001",
+          "id": "1edbfc13-e996-4f47-a4e9-a16f80fc6786",
           "name": "Nvidia",
           "healthFlag": "Green",
           "owner": "Alex Morgan",
@@ -3453,7 +3453,7 @@
       "arguments": {},
       "result": {
         "account": {
-          "id": "acc-adams-001",
+          "id": "b9413571-3409-407d-a1fc-3cf11087abef",
           "name": "Adams Group",
           "healthFlag": "Yellow",
           "owner": "Alex Morgan",
@@ -3470,20 +3470,20 @@
             "id": "con-sarah-001",
             "name": "Sarah Chen",
             "email": "sarah.chen@adams-group.example",
-            "accountId": "acc-adams-001"
+            "accountId": "b9413571-3409-407d-a1fc-3cf11087abef"
           },
           {
             "id": "con-bradley-001",
             "name": "Bradley Miller",
             "email": "bradley.miller@adams-group.example",
-            "accountId": "acc-adams-001",
+            "accountId": "b9413571-3409-407d-a1fc-3cf11087abef",
             "title": "VP Finance"
           },
           {
             "id": "con-rebecca-001",
             "name": "Rebecca Martinez",
             "email": "rebecca.martinez@adams-group.example",
-            "accountId": "acc-adams-001",
+            "accountId": "b9413571-3409-407d-a1fc-3cf11087abef",
             "title": "Director of Operations"
           }
         ]
@@ -3495,8 +3495,8 @@
       "tool": "account_summary",
       "arguments": {},
       "result": {
-        "account_id": "acc-acme-001",
-        "cache_id": "acct-sum-acc-acme-001",
+        "account_id": "20b6ac67-03f0-4636-aaf5-951936823aeb",
+        "cache_id": "acct-sum-20b6ac67-03f0-4636-aaf5-951936823aeb",
         "summary": "Acme Corp; health Green; owner Alex Morgan; renewal 2026-09-30."
       },
       "access": "read",
@@ -3508,8 +3508,8 @@
       "tool": "account_summary",
       "arguments": {},
       "result": {
-        "account_id": "acc-adams-001",
-        "cache_id": "acct-sum-acc-adams-001",
+        "account_id": "b9413571-3409-407d-a1fc-3cf11087abef",
+        "cache_id": "acct-sum-b9413571-3409-407d-a1fc-3cf11087abef",
         "summary": "Adams Group; health Yellow; owner Alex Morgan; no renewal date."
       },
       "access": "read",
@@ -3521,8 +3521,8 @@
       "tool": "account_summary",
       "arguments": {},
       "result": {
-        "account_id": "acc-globex-001",
-        "cache_id": "acct-sum-acc-globex-001",
+        "account_id": "25935e19-6b51-456a-9a9b-62e12c560168",
+        "cache_id": "acct-sum-25935e19-6b51-456a-9a9b-62e12c560168",
         "summary": "Globex Industries; health Green; owner Alex Morgan; renewal 2026-12-31."
       },
       "access": "read",
@@ -3534,8 +3534,8 @@
       "tool": "account_summary",
       "arguments": {},
       "result": {
-        "account_id": "acc-northwind-001",
-        "cache_id": "acct-sum-acc-northwind-001",
+        "account_id": "ca44cad6-dd5b-4e09-812b-3fb7e1a30fff",
+        "cache_id": "acct-sum-ca44cad6-dd5b-4e09-812b-3fb7e1a30fff",
         "summary": "Northwind Trading; health Green; owner Alex Morgan; no renewal date."
       },
       "access": "read",
@@ -3547,8 +3547,8 @@
       "tool": "account_summary",
       "arguments": {},
       "result": {
-        "account_id": "acc-meridian-001",
-        "cache_id": "acct-sum-acc-meridian-001",
+        "account_id": "8c627958-8955-49b6-8759-2ef78c198d09",
+        "cache_id": "acct-sum-8c627958-8955-49b6-8759-2ef78c198d09",
         "summary": "Meridian Labs; health Green; owner Alex Morgan; renewal 2026-11-15."
       },
       "access": "read",
@@ -3560,8 +3560,8 @@
       "tool": "account_summary",
       "arguments": {},
       "result": {
-        "account_id": "acc-smith-001",
-        "cache_id": "acct-sum-acc-smith-001",
+        "account_id": "7ba75af2-ef37-43be-b834-02c1290da034",
+        "cache_id": "acct-sum-7ba75af2-ef37-43be-b834-02c1290da034",
         "summary": "Smith-Sanders; owner Alex Morgan; no renewal date."
       },
       "access": "read",
@@ -3573,8 +3573,8 @@
       "tool": "account_summary",
       "arguments": {},
       "result": {
-        "account_id": "acc-nvidia-001",
-        "cache_id": "acct-sum-acc-nvidia-001",
+        "account_id": "1edbfc13-e996-4f47-a4e9-a16f80fc6786",
+        "cache_id": "acct-sum-1edbfc13-e996-4f47-a4e9-a16f80fc6786",
         "summary": "Nvidia; health Green; owner Alex Morgan; no renewal date."
       },
       "access": "read",
@@ -3586,8 +3586,8 @@
       "tool": "account_summary",
       "arguments": {},
       "result": {
-        "account_id": "acc-adams-001",
-        "cache_id": "acct-sum-acc-adams-001",
+        "account_id": "b9413571-3409-407d-a1fc-3cf11087abef",
+        "cache_id": "acct-sum-b9413571-3409-407d-a1fc-3cf11087abef",
         "summary": "Adams Group; health Yellow; owner Alex Morgan; no renewal date."
       },
       "access": "read",
@@ -3601,7 +3601,7 @@
           "id": "con-sarah-001",
           "name": "Sarah Chen",
           "email": "sarah.chen@adams-group.example",
-          "accountId": "acc-adams-001"
+          "accountId": "b9413571-3409-407d-a1fc-3cf11087abef"
         }
       },
       "access": "read",
@@ -3615,7 +3615,7 @@
           "id": "con-sarah-001",
           "name": "Sarah Chen",
           "email": "sarah.chen@adams-group.example",
-          "accountId": "acc-adams-001"
+          "accountId": "b9413571-3409-407d-a1fc-3cf11087abef"
         }
       },
       "access": "read",
@@ -3661,7 +3661,7 @@
           "id": "con-bradley-001",
           "name": "Bradley Miller",
           "email": "bradley.miller@adams-group.example",
-          "accountId": "acc-adams-001",
+          "accountId": "b9413571-3409-407d-a1fc-3cf11087abef",
           "title": "VP Finance"
         }
       },
@@ -3676,7 +3676,7 @@
           "id": "con-bradley-001",
           "name": "Bradley Miller",
           "email": "bradley.miller@adams-group.example",
-          "accountId": "acc-adams-001",
+          "accountId": "b9413571-3409-407d-a1fc-3cf11087abef",
           "title": "VP Finance"
         }
       },
@@ -3693,7 +3693,7 @@
           "id": "con-rebecca-001",
           "name": "Rebecca Martinez",
           "email": "rebecca.martinez@adams-group.example",
-          "accountId": "acc-adams-001",
+          "accountId": "b9413571-3409-407d-a1fc-3cf11087abef",
           "title": "Director of Operations"
         }
       },
@@ -3708,7 +3708,7 @@
           "id": "con-rebecca-001",
           "name": "Rebecca Martinez",
           "email": "rebecca.martinez@adams-group.example",
-          "accountId": "acc-adams-001",
+          "accountId": "b9413571-3409-407d-a1fc-3cf11087abef",
           "title": "Director of Operations"
         }
       },
@@ -3725,7 +3725,7 @@
           "id": "con-david-001",
           "name": "David Park",
           "email": "david.park@acme-corp.example",
-          "accountId": "acc-acme-001",
+          "accountId": "20b6ac67-03f0-4636-aaf5-951936823aeb",
           "title": "VP Customer Success"
         }
       },
@@ -3740,7 +3740,7 @@
           "id": "con-david-001",
           "name": "David Park",
           "email": "david.park@acme-corp.example",
-          "accountId": "acc-acme-001",
+          "accountId": "20b6ac67-03f0-4636-aaf5-951936823aeb",
           "title": "VP Customer Success"
         }
       },
@@ -3757,7 +3757,7 @@
           "id": "con-elena-001",
           "name": "Elena Torres",
           "email": "elena.torres@meridian-labs.example",
-          "accountId": "acc-meridian-001",
+          "accountId": "8c627958-8955-49b6-8759-2ef78c198d09",
           "title": "Director of Product"
         }
       },
@@ -3772,7 +3772,7 @@
           "id": "con-elena-001",
           "name": "Elena Torres",
           "email": "elena.torres@meridian-labs.example",
-          "accountId": "acc-meridian-001",
+          "accountId": "8c627958-8955-49b6-8759-2ef78c198d09",
           "title": "Director of Product"
         }
       },
@@ -3789,7 +3789,7 @@
           "id": "con-james-001",
           "name": "James Wu",
           "email": "james.wu@meridian-labs.example",
-          "accountId": "acc-meridian-001",
+          "accountId": "8c627958-8955-49b6-8759-2ef78c198d09",
           "title": "Head of Engineering"
         }
       },
@@ -3804,7 +3804,7 @@
           "id": "con-james-001",
           "name": "James Wu",
           "email": "james.wu@meridian-labs.example",
-          "accountId": "acc-meridian-001",
+          "accountId": "8c627958-8955-49b6-8759-2ef78c198d09",
           "title": "Head of Engineering"
         }
       },
@@ -3821,7 +3821,7 @@
           "id": "con-kim-001",
           "name": "Kim Alvarez",
           "email": "kim.alvarez@meridian-labs.example",
-          "accountId": "acc-meridian-001",
+          "accountId": "8c627958-8955-49b6-8759-2ef78c198d09",
           "title": "Customer Success Manager"
         }
       },
@@ -3836,7 +3836,7 @@
           "id": "con-kim-001",
           "name": "Kim Alvarez",
           "email": "kim.alvarez@meridian-labs.example",
-          "accountId": "acc-meridian-001",
+          "accountId": "8c627958-8955-49b6-8759-2ef78c198d09",
           "title": "Customer Success Manager"
         }
       },
@@ -3853,7 +3853,7 @@
           "id": "con-lisa-001",
           "name": "Lisa Hammond",
           "email": "lisa.hammond@globex.example",
-          "accountId": "acc-globex-001",
+          "accountId": "25935e19-6b51-456a-9a9b-62e12c560168",
           "title": "VP Customer Success"
         }
       },
@@ -3868,7 +3868,7 @@
           "id": "con-lisa-001",
           "name": "Lisa Hammond",
           "email": "lisa.hammond@globex.example",
-          "accountId": "acc-globex-001",
+          "accountId": "25935e19-6b51-456a-9a9b-62e12c560168",
           "title": "VP Customer Success"
         }
       },
@@ -3885,7 +3885,7 @@
           "id": "con-john-nw-001",
           "name": "John Mitchell",
           "email": "john.mitchell@northwind.example",
-          "accountId": "acc-northwind-001",
+          "accountId": "ca44cad6-dd5b-4e09-812b-3fb7e1a30fff",
           "title": "Director of Procurement"
         }
       },
@@ -3900,7 +3900,7 @@
           "id": "con-john-nw-001",
           "name": "John Mitchell",
           "email": "john.mitchell@northwind.example",
-          "accountId": "acc-northwind-001",
+          "accountId": "ca44cad6-dd5b-4e09-812b-3fb7e1a30fff",
           "title": "Director of Procurement"
         }
       },
@@ -4084,7 +4084,7 @@
         ],
         "total": 1,
         "scope": "account",
-        "scope_id": "acc-acme-001",
+        "scope_id": "20b6ac67-03f0-4636-aaf5-951936823aeb",
         "types": [
           "email"
         ],
@@ -4212,7 +4212,7 @@
         ],
         "total": 8,
         "scope": "account",
-        "scope_id": "acc-adams-001",
+        "scope_id": "b9413571-3409-407d-a1fc-3cf11087abef",
         "types": [
           "email",
           "meeting"
@@ -4244,7 +4244,7 @@
         ],
         "total": 1,
         "scope": "account",
-        "scope_id": "acc-globex-001",
+        "scope_id": "25935e19-6b51-456a-9a9b-62e12c560168",
         "types": [
           "meeting"
         ],
@@ -4277,7 +4277,7 @@
         ],
         "total": 1,
         "scope": "account",
-        "scope_id": "acc-northwind-001",
+        "scope_id": "ca44cad6-dd5b-4e09-812b-3fb7e1a30fff",
         "types": [
           "email"
         ],
@@ -4295,7 +4295,7 @@
         "items": [],
         "total": 0,
         "scope": "account",
-        "scope_id": "acc-meridian-001",
+        "scope_id": "8c627958-8955-49b6-8759-2ef78c198d09",
         "types": [],
         "days": 60
       },
@@ -4311,7 +4311,7 @@
         "items": [],
         "total": 0,
         "scope": "account",
-        "scope_id": "acc-smith-001",
+        "scope_id": "7ba75af2-ef37-43be-b834-02c1290da034",
         "types": [],
         "days": 60
       },
@@ -4327,7 +4327,7 @@
         "items": [],
         "total": 0,
         "scope": "account",
-        "scope_id": "acc-baker-001",
+        "scope_id": "92c1802d-0f14-4123-9b74-4e9fe6c4aea4",
         "types": [],
         "days": 60
       },
@@ -4343,7 +4343,7 @@
         "items": [],
         "total": 0,
         "scope": "account",
-        "scope_id": "acc-nvidia-001",
+        "scope_id": "1edbfc13-e996-4f47-a4e9-a16f80fc6786",
         "types": [],
         "days": 60
       },
@@ -4730,12 +4730,36 @@
         "object_type": "accounts",
         "built_in_fields": [
           {
-            "name": "healthFlag"
+            "name": "name",
+            "writable": false
+          },
+          {
+            "name": "healthFlag",
+            "writable": false
+          },
+          {
+            "name": "owner",
+            "writable": false
+          },
+          {
+            "name": "renewalDate",
+            "writable": false
+          },
+          {
+            "name": "primaryContactId",
+            "writable": false
+          },
+          {
+            "name": "churnLikelihood",
+            "writable": false
+          },
+          {
+            "name": "churnDrivers",
+            "writable": false
           },
           {
             "name": "notes",
-            "writable": true,
-            "label": "Notes"
+            "writable": true
           }
         ],
         "fields": [],
@@ -4754,7 +4778,71 @@
         ]
       },
       "access": "read",
-      "is_default": true
+      "match_arguments": {
+        "object_type": "accounts"
+      }
+    },
+    {
+      "tool": "get_record_fields",
+      "arguments": {},
+      "result": {
+        "object_type": "contacts",
+        "built_in_fields": [
+          {
+            "name": "name",
+            "writable": false
+          },
+          {
+            "name": "email",
+            "writable": false
+          },
+          {
+            "name": "accountId",
+            "writable": false
+          },
+          {
+            "name": "title",
+            "writable": false
+          }
+        ],
+        "fields": [],
+        "metric_fields": [],
+        "writable_field_names": []
+      },
+      "access": "read",
+      "match_arguments": {
+        "object_type": "contacts"
+      }
+    },
+    {
+      "tool": "get_record_fields",
+      "arguments": {},
+      "result": {
+        "object_type": "opportunities",
+        "built_in_fields": [
+          {
+            "name": "name",
+            "writable": false
+          },
+          {
+            "name": "stage",
+            "writable": true
+          },
+          {
+            "name": "amount",
+            "writable": false
+          }
+        ],
+        "fields": [],
+        "metric_fields": [],
+        "writable_field_names": [
+          "stage"
+        ]
+      },
+      "access": "read",
+      "match_arguments": {
+        "object_type": "opportunities"
+      }
     },
     {
       "tool": "list_views",
@@ -4818,7 +4906,7 @@
             "endDateTime": "2026-07-10T15:00:00+00:00",
             "accounts": [
               {
-                "accountId": "acc-adams-001",
+                "accountId": "b9413571-3409-407d-a1fc-3cf11087abef",
                 "accountName": "Adams Group"
               }
             ]
@@ -4830,7 +4918,7 @@
             "endDateTime": "2026-07-09T14:45:00+00:00",
             "accounts": [
               {
-                "accountId": "acc-adams-001",
+                "accountId": "b9413571-3409-407d-a1fc-3cf11087abef",
                 "accountName": "Adams Group"
               }
             ]
@@ -5355,7 +5443,7 @@
       "arguments": {},
       "result": {
         "success": true,
-        "account_id": "acc-acme-001",
+        "account_id": "20b6ac67-03f0-4636-aaf5-951936823aeb",
         "owner_user_id": "user-alex-001"
       },
       "access": "write",
@@ -5384,7 +5472,7 @@
         "contacts": {
           "con-jane-001": {
             "name": "Jane Doe",
-            "account_id": "acc-acme-001"
+            "account_id": "20b6ac67-03f0-4636-aaf5-951936823aeb"
           }
         }
       },
@@ -5424,9 +5512,9 @@
       "arguments": {},
       "result": {
         "success": true,
-        "record_id": "acc-nvidia-001",
+        "record_id": "1edbfc13-e996-4f47-a4e9-a16f80fc6786",
         "record": {
-          "id": "acc-nvidia-001",
+          "id": "1edbfc13-e996-4f47-a4e9-a16f80fc6786",
           "notes": "Researched recent news."
         }
       },
@@ -5447,9 +5535,9 @@
       "arguments": {},
       "result": {
         "success": true,
-        "record_id": "acc-northwind-001",
+        "record_id": "ca44cad6-dd5b-4e09-812b-3fb7e1a30fff",
         "record": {
-          "id": "acc-northwind-001",
+          "id": "ca44cad6-dd5b-4e09-812b-3fb7e1a30fff",
           "notes": "Researched recent news."
         }
       },
@@ -5509,7 +5597,7 @@
       "result": {
         "success": true,
         "object_type": "accounts",
-        "record_id": "acc-smith-001",
+        "record_id": "7ba75af2-ef37-43be-b834-02c1290da034",
         "message": "Smith-Sanders deleted successfully"
       },
       "access": "write",
@@ -5528,7 +5616,7 @@
     {
       "tool": "get_mention_context",
       "arguments": {},
-      "result": "{\n  \"id\": \"acc-acme-001\",\n  \"name\": \"Acme Corp\",\n  \"healthFlag\": \"Green\",\n  \"owner\": \"Alex Morgan\",\n  \"renewalDate\": \"2026-09-30\",\n  \"primaryContactId\": \"con-david-001\",\n  \"metrics\": {\n    \"meetings_60d\": {\n      \"value\": 0\n    }\n  }\n}",
+      "result": "{\n  \"id\": \"20b6ac67-03f0-4636-aaf5-951936823aeb\",\n  \"name\": \"Acme Corp\",\n  \"healthFlag\": \"Green\",\n  \"owner\": \"Alex Morgan\",\n  \"renewalDate\": \"2026-09-30\",\n  \"primaryContactId\": \"con-david-001\",\n  \"metrics\": {\n    \"meetings_60d\": {\n      \"value\": 0\n    }\n  }\n}",
       "access": "read",
       "match_arguments": {
         "mention_type": "account",
@@ -5538,7 +5626,7 @@
     {
       "tool": "get_mention_context",
       "arguments": {},
-      "result": "{\n  \"id\": \"acc-adams-001\",\n  \"name\": \"Adams Group\",\n  \"healthFlag\": \"Yellow\",\n  \"owner\": \"Alex Morgan\",\n  \"renewalDate\": null,\n  \"primaryContactId\": \"con-sarah-001\",\n  \"churnLikelihood\": \"moderate\",\n  \"churnDrivers\": [\n    \"missing renewal date\",\n    \"low recent engagement\"\n  ],\n  \"metrics\": {\n    \"meetings_60d\": {\n      \"value\": 2\n    }\n  }\n}",
+      "result": "{\n  \"id\": \"b9413571-3409-407d-a1fc-3cf11087abef\",\n  \"name\": \"Adams Group\",\n  \"healthFlag\": \"Yellow\",\n  \"owner\": \"Alex Morgan\",\n  \"renewalDate\": null,\n  \"primaryContactId\": \"con-sarah-001\",\n  \"churnLikelihood\": \"moderate\",\n  \"churnDrivers\": [\n    \"missing renewal date\",\n    \"low recent engagement\"\n  ],\n  \"metrics\": {\n    \"meetings_60d\": {\n      \"value\": 2\n    }\n  }\n}",
       "access": "read",
       "match_arguments": {
         "mention_type": "account",
@@ -5548,7 +5636,7 @@
     {
       "tool": "get_mention_context",
       "arguments": {},
-      "result": "{\n  \"id\": \"acc-globex-001\",\n  \"name\": \"Globex Industries\",\n  \"healthFlag\": \"Green\",\n  \"owner\": \"Alex Morgan\",\n  \"renewalDate\": \"2026-12-31\",\n  \"primaryContactId\": \"con-lisa-001\",\n  \"metrics\": {\n    \"meetings_60d\": {\n      \"value\": 1\n    }\n  }\n}",
+      "result": "{\n  \"id\": \"25935e19-6b51-456a-9a9b-62e12c560168\",\n  \"name\": \"Globex Industries\",\n  \"healthFlag\": \"Green\",\n  \"owner\": \"Alex Morgan\",\n  \"renewalDate\": \"2026-12-31\",\n  \"primaryContactId\": \"con-lisa-001\",\n  \"metrics\": {\n    \"meetings_60d\": {\n      \"value\": 1\n    }\n  }\n}",
       "access": "read",
       "match_arguments": {
         "mention_type": "account",
@@ -5558,7 +5646,7 @@
     {
       "tool": "get_mention_context",
       "arguments": {},
-      "result": "{\n  \"id\": \"acc-northwind-001\",\n  \"name\": \"Northwind Trading\",\n  \"healthFlag\": \"Green\",\n  \"owner\": \"Alex Morgan\",\n  \"renewalDate\": null,\n  \"primaryContactId\": \"con-john-nw-001\",\n  \"metrics\": {\n    \"meetings_60d\": {\n      \"value\": 0\n    }\n  }\n}",
+      "result": "{\n  \"id\": \"ca44cad6-dd5b-4e09-812b-3fb7e1a30fff\",\n  \"name\": \"Northwind Trading\",\n  \"healthFlag\": \"Green\",\n  \"owner\": \"Alex Morgan\",\n  \"renewalDate\": null,\n  \"primaryContactId\": \"con-john-nw-001\",\n  \"metrics\": {\n    \"meetings_60d\": {\n      \"value\": 0\n    }\n  }\n}",
       "access": "read",
       "match_arguments": {
         "mention_type": "account",
@@ -5568,7 +5656,7 @@
     {
       "tool": "get_mention_context",
       "arguments": {},
-      "result": "{\n  \"id\": \"acc-meridian-001\",\n  \"name\": \"Meridian Labs\",\n  \"healthFlag\": \"Green\",\n  \"owner\": \"Alex Morgan\",\n  \"renewalDate\": \"2026-11-15\",\n  \"primaryContactId\": \"con-elena-001\",\n  \"metrics\": {\n    \"meetings_60d\": {\n      \"value\": 0\n    }\n  }\n}",
+      "result": "{\n  \"id\": \"8c627958-8955-49b6-8759-2ef78c198d09\",\n  \"name\": \"Meridian Labs\",\n  \"healthFlag\": \"Green\",\n  \"owner\": \"Alex Morgan\",\n  \"renewalDate\": \"2026-11-15\",\n  \"primaryContactId\": \"con-elena-001\",\n  \"metrics\": {\n    \"meetings_60d\": {\n      \"value\": 0\n    }\n  }\n}",
       "access": "read",
       "match_arguments": {
         "mention_type": "account",
@@ -5578,7 +5666,7 @@
     {
       "tool": "get_mention_context",
       "arguments": {},
-      "result": "{\n  \"id\": \"acc-smith-001\",\n  \"name\": \"Smith-Sanders\",\n  \"healthFlag\": null,\n  \"owner\": \"Alex Morgan\",\n  \"metrics\": {\n    \"meetings_60d\": {\n      \"value\": 0\n    }\n  }\n}",
+      "result": "{\n  \"id\": \"7ba75af2-ef37-43be-b834-02c1290da034\",\n  \"name\": \"Smith-Sanders\",\n  \"healthFlag\": null,\n  \"owner\": \"Alex Morgan\",\n  \"metrics\": {\n    \"meetings_60d\": {\n      \"value\": 0\n    }\n  }\n}",
       "access": "read",
       "match_arguments": {
         "mention_type": "account",
@@ -5588,7 +5676,7 @@
     {
       "tool": "get_mention_context",
       "arguments": {},
-      "result": "{\n  \"id\": \"acc-baker-001\",\n  \"name\": \"Baker-Gonzalez\",\n  \"healthFlag\": \"Green\",\n  \"owner\": \"Alex Morgan\",\n  \"metrics\": {\n    \"meetings_60d\": {\n      \"value\": 0\n    }\n  }\n}",
+      "result": "{\n  \"id\": \"92c1802d-0f14-4123-9b74-4e9fe6c4aea4\",\n  \"name\": \"Baker-Gonzalez\",\n  \"healthFlag\": \"Green\",\n  \"owner\": \"Alex Morgan\",\n  \"metrics\": {\n    \"meetings_60d\": {\n      \"value\": 0\n    }\n  }\n}",
       "access": "read",
       "match_arguments": {
         "mention_type": "account",
@@ -5598,7 +5686,7 @@
     {
       "tool": "get_mention_context",
       "arguments": {},
-      "result": "{\n  \"id\": \"acc-nvidia-001\",\n  \"name\": \"Nvidia\",\n  \"healthFlag\": \"Green\",\n  \"owner\": \"Alex Morgan\",\n  \"renewalDate\": null,\n  \"metrics\": {\n    \"meetings_60d\": {\n      \"value\": 0\n    }\n  }\n}",
+      "result": "{\n  \"id\": \"1edbfc13-e996-4f47-a4e9-a16f80fc6786\",\n  \"name\": \"Nvidia\",\n  \"healthFlag\": \"Green\",\n  \"owner\": \"Alex Morgan\",\n  \"renewalDate\": null,\n  \"metrics\": {\n    \"meetings_60d\": {\n      \"value\": 0\n    }\n  }\n}",
       "access": "read",
       "match_arguments": {
         "mention_type": "account",
@@ -5608,7 +5696,7 @@
     {
       "tool": "get_mention_context",
       "arguments": {},
-      "result": "{\n  \"id\": \"con-sarah-001\",\n  \"name\": \"Sarah Chen\",\n  \"email\": \"sarah.chen@adams-group.example\",\n  \"accountId\": \"acc-adams-001\"\n}",
+      "result": "{\n  \"id\": \"con-sarah-001\",\n  \"name\": \"Sarah Chen\",\n  \"email\": \"sarah.chen@adams-group.example\",\n  \"accountId\": \"b9413571-3409-407d-a1fc-3cf11087abef\"\n}",
       "access": "read",
       "match_arguments": {
         "mention_type": "contact",
@@ -5628,7 +5716,7 @@
     {
       "tool": "get_mention_context",
       "arguments": {},
-      "result": "{\n  \"id\": \"con-bradley-001\",\n  \"name\": \"Bradley Miller\",\n  \"email\": \"bradley.miller@adams-group.example\",\n  \"accountId\": \"acc-adams-001\",\n  \"title\": \"VP Finance\"\n}",
+      "result": "{\n  \"id\": \"con-bradley-001\",\n  \"name\": \"Bradley Miller\",\n  \"email\": \"bradley.miller@adams-group.example\",\n  \"accountId\": \"b9413571-3409-407d-a1fc-3cf11087abef\",\n  \"title\": \"VP Finance\"\n}",
       "access": "read",
       "match_arguments": {
         "mention_type": "contact",
@@ -5638,7 +5726,7 @@
     {
       "tool": "get_mention_context",
       "arguments": {},
-      "result": "{\n  \"id\": \"con-rebecca-001\",\n  \"name\": \"Rebecca Martinez\",\n  \"email\": \"rebecca.martinez@adams-group.example\",\n  \"accountId\": \"acc-adams-001\",\n  \"title\": \"Director of Operations\"\n}",
+      "result": "{\n  \"id\": \"con-rebecca-001\",\n  \"name\": \"Rebecca Martinez\",\n  \"email\": \"rebecca.martinez@adams-group.example\",\n  \"accountId\": \"b9413571-3409-407d-a1fc-3cf11087abef\",\n  \"title\": \"Director of Operations\"\n}",
       "access": "read",
       "match_arguments": {
         "mention_type": "contact",
@@ -5648,7 +5736,7 @@
     {
       "tool": "get_mention_context",
       "arguments": {},
-      "result": "{\n  \"id\": \"con-david-001\",\n  \"name\": \"David Park\",\n  \"email\": \"david.park@acme-corp.example\",\n  \"accountId\": \"acc-acme-001\",\n  \"title\": \"VP Customer Success\"\n}",
+      "result": "{\n  \"id\": \"con-david-001\",\n  \"name\": \"David Park\",\n  \"email\": \"david.park@acme-corp.example\",\n  \"accountId\": \"20b6ac67-03f0-4636-aaf5-951936823aeb\",\n  \"title\": \"VP Customer Success\"\n}",
       "access": "read",
       "match_arguments": {
         "mention_type": "contact",
@@ -5658,7 +5746,7 @@
     {
       "tool": "get_mention_context",
       "arguments": {},
-      "result": "{\n  \"id\": \"con-elena-001\",\n  \"name\": \"Elena Torres\",\n  \"email\": \"elena.torres@meridian-labs.example\",\n  \"accountId\": \"acc-meridian-001\",\n  \"title\": \"Director of Product\"\n}",
+      "result": "{\n  \"id\": \"con-elena-001\",\n  \"name\": \"Elena Torres\",\n  \"email\": \"elena.torres@meridian-labs.example\",\n  \"accountId\": \"8c627958-8955-49b6-8759-2ef78c198d09\",\n  \"title\": \"Director of Product\"\n}",
       "access": "read",
       "match_arguments": {
         "mention_type": "contact",
@@ -5668,7 +5756,7 @@
     {
       "tool": "get_mention_context",
       "arguments": {},
-      "result": "{\n  \"id\": \"con-james-001\",\n  \"name\": \"James Wu\",\n  \"email\": \"james.wu@meridian-labs.example\",\n  \"accountId\": \"acc-meridian-001\",\n  \"title\": \"Head of Engineering\"\n}",
+      "result": "{\n  \"id\": \"con-james-001\",\n  \"name\": \"James Wu\",\n  \"email\": \"james.wu@meridian-labs.example\",\n  \"accountId\": \"8c627958-8955-49b6-8759-2ef78c198d09\",\n  \"title\": \"Head of Engineering\"\n}",
       "access": "read",
       "match_arguments": {
         "mention_type": "contact",
@@ -5678,7 +5766,7 @@
     {
       "tool": "get_mention_context",
       "arguments": {},
-      "result": "{\n  \"id\": \"con-kim-001\",\n  \"name\": \"Kim Alvarez\",\n  \"email\": \"kim.alvarez@meridian-labs.example\",\n  \"accountId\": \"acc-meridian-001\",\n  \"title\": \"Customer Success Manager\"\n}",
+      "result": "{\n  \"id\": \"con-kim-001\",\n  \"name\": \"Kim Alvarez\",\n  \"email\": \"kim.alvarez@meridian-labs.example\",\n  \"accountId\": \"8c627958-8955-49b6-8759-2ef78c198d09\",\n  \"title\": \"Customer Success Manager\"\n}",
       "access": "read",
       "match_arguments": {
         "mention_type": "contact",
@@ -5688,7 +5776,7 @@
     {
       "tool": "get_mention_context",
       "arguments": {},
-      "result": "{\n  \"id\": \"con-lisa-001\",\n  \"name\": \"Lisa Hammond\",\n  \"email\": \"lisa.hammond@globex.example\",\n  \"accountId\": \"acc-globex-001\",\n  \"title\": \"VP Customer Success\"\n}",
+      "result": "{\n  \"id\": \"con-lisa-001\",\n  \"name\": \"Lisa Hammond\",\n  \"email\": \"lisa.hammond@globex.example\",\n  \"accountId\": \"25935e19-6b51-456a-9a9b-62e12c560168\",\n  \"title\": \"VP Customer Success\"\n}",
       "access": "read",
       "match_arguments": {
         "mention_type": "contact",
@@ -5698,7 +5786,7 @@
     {
       "tool": "get_mention_context",
       "arguments": {},
-      "result": "{\n  \"id\": \"con-john-nw-001\",\n  \"name\": \"John Mitchell\",\n  \"email\": \"john.mitchell@northwind.example\",\n  \"accountId\": \"acc-northwind-001\",\n  \"title\": \"Director of Procurement\"\n}",
+      "result": "{\n  \"id\": \"con-john-nw-001\",\n  \"name\": \"John Mitchell\",\n  \"email\": \"john.mitchell@northwind.example\",\n  \"accountId\": \"ca44cad6-dd5b-4e09-812b-3fb7e1a30fff\",\n  \"title\": \"Director of Procurement\"\n}",
       "access": "read",
       "match_arguments": {
         "mention_type": "contact",
@@ -5778,7 +5866,7 @@
     {
       "tool": "get_mention_context",
       "arguments": {},
-      "result": "{\n  \"id\": \"mtg-globex-001\",\n  \"name\": \"Globex Q3 Review\",\n  \"start\": \"2026-07-16T15:00:00+00:00\",\n  \"account_id\": \"acc-globex-001\",\n  \"primary_contact_id\": \"con-lisa-001\",\n  \"attendees\": [\n    {\n      \"name\": \"Lisa Hammond\",\n      \"email\": \"lisa.hammond@globex.example\"\n    }\n  ]\n}",
+      "result": "{\n  \"id\": \"mtg-globex-001\",\n  \"name\": \"Globex Q3 Review\",\n  \"start\": \"2026-07-16T15:00:00+00:00\",\n  \"account_id\": \"25935e19-6b51-456a-9a9b-62e12c560168\",\n  \"primary_contact_id\": \"con-lisa-001\",\n  \"attendees\": [\n    {\n      \"name\": \"Lisa Hammond\",\n      \"email\": \"lisa.hammond@globex.example\"\n    }\n  ]\n}",
       "access": "read",
       "match_arguments": {
         "mention_type": "meeting",
@@ -5788,7 +5876,7 @@
     {
       "tool": "get_mention_context",
       "arguments": {},
-      "result": "{\n  \"id\": \"mtg-globex-call-001\",\n  \"name\": \"Globex Renewal Call\",\n  \"start\": \"2026-07-14T14:00:00+00:00\",\n  \"account_id\": \"acc-globex-001\",\n  \"primary_contact_id\": \"con-lisa-001\",\n  \"attendees\": [\n    {\n      \"name\": \"Lisa Hammond\",\n      \"email\": \"lisa.hammond@globex.example\"\n    }\n  ],\n  \"summary\": \"Discussed renewal terms and the training plan.\",\n  \"note\": \"Lisa asked for revised renewal terms and will confirm training dates.\",\n  \"action_items\": [\n    {\n      \"owner\": \"Alex Morgan\",\n      \"item\": \"Send revised renewal terms\"\n    },\n    {\n      \"owner\": \"Lisa Hammond\",\n      \"item\": \"Confirm training dates\"\n    }\n  ]\n}",
+      "result": "{\n  \"id\": \"mtg-globex-call-001\",\n  \"name\": \"Globex Renewal Call\",\n  \"start\": \"2026-07-14T14:00:00+00:00\",\n  \"account_id\": \"25935e19-6b51-456a-9a9b-62e12c560168\",\n  \"primary_contact_id\": \"con-lisa-001\",\n  \"attendees\": [\n    {\n      \"name\": \"Lisa Hammond\",\n      \"email\": \"lisa.hammond@globex.example\"\n    }\n  ],\n  \"summary\": \"Discussed renewal terms and the training plan.\",\n  \"note\": \"Lisa asked for revised renewal terms and will confirm training dates.\",\n  \"action_items\": [\n    {\n      \"owner\": \"Alex Morgan\",\n      \"item\": \"Send revised renewal terms\"\n    },\n    {\n      \"owner\": \"Lisa Hammond\",\n      \"item\": \"Confirm training dates\"\n    }\n  ]\n}",
       "access": "read",
       "match_arguments": {
         "mention_type": "meeting",
@@ -5798,7 +5886,7 @@
     {
       "tool": "get_mention_context",
       "arguments": {},
-      "result": "{\n  \"id\": \"mtg-adams-001\",\n  \"name\": \"Adams Group QBR\",\n  \"start\": \"2026-07-10T14:00:00+00:00\",\n  \"account_id\": \"acc-adams-001\",\n  \"primary_contact_id\": \"con-sarah-001\",\n  \"attendees\": [\n    {\n      \"name\": \"Sarah Chen\",\n      \"email\": \"sarah.chen@adams-group.example\"\n    }\n  ]\n}",
+      "result": "{\n  \"id\": \"mtg-adams-001\",\n  \"name\": \"Adams Group QBR\",\n  \"start\": \"2026-07-10T14:00:00+00:00\",\n  \"account_id\": \"b9413571-3409-407d-a1fc-3cf11087abef\",\n  \"primary_contact_id\": \"con-sarah-001\",\n  \"attendees\": [\n    {\n      \"name\": \"Sarah Chen\",\n      \"email\": \"sarah.chen@adams-group.example\"\n    }\n  ]\n}",
       "access": "read",
       "match_arguments": {
         "mention_type": "meeting",
@@ -5808,7 +5896,7 @@
     {
       "tool": "get_mention_context",
       "arguments": {},
-      "result": "{\n  \"id\": \"mtg-adams-finance-001\",\n  \"name\": \"Adams Finance Review\",\n  \"start\": \"2026-07-09T14:00:00+00:00\",\n  \"account_id\": \"acc-adams-001\",\n  \"primary_contact_id\": \"con-bradley-001\",\n  \"attendees\": [\n    {\n      \"name\": \"Bradley Miller\",\n      \"email\": \"bradley.miller@adams-group.example\"\n    },\n    {\n      \"name\": \"Rebecca Martinez\",\n      \"email\": \"rebecca.martinez@adams-group.example\"\n    }\n  ],\n  \"summary\": \"Reviewed the renewal pricing model and finance approval timeline.\",\n  \"note\": \"Bradley will validate final pricing by July 18 before presenting a recommendation on July 21.\",\n  \"action_items\": [\n    {\n      \"owner\": \"Bradley Miller\",\n      \"item\": \"Validate final pricing by July 18\"\n    },\n    {\n      \"owner\": \"Alex Morgan\",\n      \"item\": \"Send final payment terms by July 17\"\n    }\n  ]\n}",
+      "result": "{\n  \"id\": \"mtg-adams-finance-001\",\n  \"name\": \"Adams Finance Review\",\n  \"start\": \"2026-07-09T14:00:00+00:00\",\n  \"account_id\": \"b9413571-3409-407d-a1fc-3cf11087abef\",\n  \"primary_contact_id\": \"con-bradley-001\",\n  \"attendees\": [\n    {\n      \"name\": \"Bradley Miller\",\n      \"email\": \"bradley.miller@adams-group.example\"\n    },\n    {\n      \"name\": \"Rebecca Martinez\",\n      \"email\": \"rebecca.martinez@adams-group.example\"\n    }\n  ],\n  \"summary\": \"Reviewed the renewal pricing model and finance approval timeline.\",\n  \"note\": \"Bradley will validate final pricing by July 18 before presenting a recommendation on July 21.\",\n  \"action_items\": [\n    {\n      \"owner\": \"Bradley Miller\",\n      \"item\": \"Validate final pricing by July 18\"\n    },\n    {\n      \"owner\": \"Alex Morgan\",\n      \"item\": \"Send final payment terms by July 17\"\n    }\n  ]\n}",
       "access": "read",
       "match_arguments": {
         "mention_type": "meeting",
@@ -6726,7 +6814,7 @@
               {
                 "name": "Rebecca Martinez",
                 "email": "rebecca.martinez@adams-group.example",
-                "account_id": "acc-adams-001"
+                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
               }
             ]
           },
@@ -6747,7 +6835,7 @@
               {
                 "name": "Bradley Miller",
                 "email": "bradley.miller@adams-group.example",
-                "account_id": "acc-adams-001"
+                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
               }
             ]
           },
@@ -6768,7 +6856,7 @@
               {
                 "name": "Sarah Chen",
                 "email": "sarah.chen@adams-group.example",
-                "account_id": "acc-adams-001"
+                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
               }
             ]
           },
@@ -6789,7 +6877,7 @@
               {
                 "name": "Sarah Chen",
                 "email": "sarah.chen@adams-group.example",
-                "account_id": "acc-adams-001"
+                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
               }
             ]
           },
@@ -6810,7 +6898,7 @@
               {
                 "name": "Sarah Chen",
                 "email": "sarah.chen@adams-group.example",
-                "account_id": "acc-adams-001"
+                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
               }
             ]
           },
@@ -6831,7 +6919,7 @@
               {
                 "name": "Rebecca Martinez",
                 "email": "rebecca.martinez@adams-group.example",
-                "account_id": "acc-adams-001"
+                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
               }
             ]
           }
@@ -6867,7 +6955,7 @@
               {
                 "name": "Sarah Chen",
                 "email": "sarah.chen@adams-group.example",
-                "account_id": "acc-adams-001"
+                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
               }
             ]
           }
@@ -6903,7 +6991,7 @@
               {
                 "name": "Rebecca Martinez",
                 "email": "rebecca.martinez@adams-group.example",
-                "account_id": "acc-adams-001"
+                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
               }
             ]
           },
@@ -6924,7 +7012,7 @@
               {
                 "name": "Rebecca Martinez",
                 "email": "rebecca.martinez@adams-group.example",
-                "account_id": "acc-adams-001"
+                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
               }
             ]
           }
@@ -6960,7 +7048,7 @@
               {
                 "name": "Bradley Miller",
                 "email": "bradley.miller@adams-group.example",
-                "account_id": "acc-adams-001"
+                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
               }
             ]
           },
@@ -6981,7 +7069,7 @@
               {
                 "name": "Rebecca Martinez",
                 "email": "rebecca.martinez@adams-group.example",
-                "account_id": "acc-adams-001"
+                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
               }
             ]
           }
@@ -7017,7 +7105,7 @@
               {
                 "name": "John Mitchell",
                 "email": "john.mitchell@northwind.example",
-                "account_id": "acc-northwind-001"
+                "account_id": "ca44cad6-dd5b-4e09-812b-3fb7e1a30fff"
               }
             ]
           }
@@ -7053,7 +7141,7 @@
               {
                 "name": "Rebecca Martinez",
                 "email": "rebecca.martinez@adams-group.example",
-                "account_id": "acc-adams-001"
+                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
               }
             ]
           },
@@ -7074,7 +7162,7 @@
               {
                 "name": "Bradley Miller",
                 "email": "bradley.miller@adams-group.example",
-                "account_id": "acc-adams-001"
+                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
               }
             ]
           },
@@ -7095,7 +7183,7 @@
               {
                 "name": "Sarah Chen",
                 "email": "sarah.chen@adams-group.example",
-                "account_id": "acc-adams-001"
+                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
               }
             ]
           },
@@ -7116,7 +7204,7 @@
               {
                 "name": "Sarah Chen",
                 "email": "sarah.chen@adams-group.example",
-                "account_id": "acc-adams-001"
+                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
               }
             ]
           },
@@ -7137,7 +7225,7 @@
               {
                 "name": "Sarah Chen",
                 "email": "sarah.chen@adams-group.example",
-                "account_id": "acc-adams-001"
+                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
               }
             ]
           },
@@ -7158,7 +7246,7 @@
               {
                 "name": "Rebecca Martinez",
                 "email": "rebecca.martinez@adams-group.example",
-                "account_id": "acc-adams-001"
+                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
               }
             ]
           }
@@ -7196,7 +7284,7 @@
               {
                 "name": "Sarah Chen",
                 "email": "sarah.chen@adams-group.example",
-                "account_id": "acc-adams-001"
+                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
               }
             ]
           }
@@ -7394,7 +7482,7 @@
           {
             "name": "Sarah Chen",
             "email": "sarah.chen@adams-group.example",
-            "account_id": "acc-adams-001"
+            "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
           }
         ],
         "count": 1
@@ -7412,7 +7500,7 @@
           {
             "name": "Sarah Chen",
             "email": "sarah.chen@adams-group.example",
-            "account_id": "acc-adams-001"
+            "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
           }
         ],
         "count": 1
@@ -7430,7 +7518,7 @@
           {
             "name": "Rebecca Martinez",
             "email": "rebecca.martinez@adams-group.example",
-            "account_id": "acc-adams-001"
+            "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
           }
         ],
         "count": 1
@@ -7448,7 +7536,7 @@
           {
             "name": "Bradley Miller",
             "email": "bradley.miller@adams-group.example",
-            "account_id": "acc-adams-001"
+            "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
           }
         ],
         "count": 1
@@ -7466,7 +7554,7 @@
           {
             "name": "Sarah Chen",
             "email": "sarah.chen@adams-group.example",
-            "account_id": "acc-adams-001"
+            "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
           }
         ],
         "count": 1
@@ -7484,7 +7572,7 @@
           {
             "name": "Rebecca Martinez",
             "email": "rebecca.martinez@adams-group.example",
-            "account_id": "acc-adams-001"
+            "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
           }
         ],
         "count": 1
@@ -7502,7 +7590,7 @@
           {
             "name": "John Mitchell",
             "email": "john.mitchell@northwind.example",
-            "account_id": "acc-northwind-001"
+            "account_id": "ca44cad6-dd5b-4e09-812b-3fb7e1a30fff"
           }
         ],
         "count": 1
@@ -8771,7 +8859,7 @@
             }
           ],
           "record": {
-            "uuid": "acc-globex-001",
+            "uuid": "25935e19-6b51-456a-9a9b-62e12c560168",
             "type": "Account",
             "name": "Globex Industries"
           },
@@ -8789,7 +8877,7 @@
               "user-alex-001"
             ],
             "record_type": "Account",
-            "record_uuid": "acc-globex-001",
+            "record_uuid": "25935e19-6b51-456a-9a9b-62e12c560168",
             "meeting_uuid": "mtg-globex-call-001"
           }
         }
@@ -8813,7 +8901,7 @@
             }
           ],
           "record": {
-            "uuid": "acc-globex-001",
+            "uuid": "25935e19-6b51-456a-9a9b-62e12c560168",
             "type": "Account",
             "name": "Globex Industries"
           },
@@ -8831,7 +8919,7 @@
               "user-alex-001"
             ],
             "record_type": "Account",
-            "record_uuid": "acc-globex-001",
+            "record_uuid": "25935e19-6b51-456a-9a9b-62e12c560168",
             "meeting_uuid": "mtg-globex-call-001"
           }
         }
@@ -8855,7 +8943,7 @@
             }
           ],
           "record": {
-            "uuid": "acc-globex-001",
+            "uuid": "25935e19-6b51-456a-9a9b-62e12c560168",
             "type": "Account",
             "name": "Globex Industries"
           },
@@ -8873,7 +8961,7 @@
               "user-alex-001"
             ],
             "record_type": "Account",
-            "record_uuid": "acc-globex-001",
+            "record_uuid": "25935e19-6b51-456a-9a9b-62e12c560168",
             "meeting_uuid": "mtg-globex-call-001"
           }
         }
@@ -8897,7 +8985,7 @@
             }
           ],
           "record": {
-            "uuid": "acc-globex-001",
+            "uuid": "25935e19-6b51-456a-9a9b-62e12c560168",
             "type": "Account",
             "name": "Globex Industries"
           },
@@ -8915,7 +9003,7 @@
               "user-alex-001"
             ],
             "record_type": "Account",
-            "record_uuid": "acc-globex-001",
+            "record_uuid": "25935e19-6b51-456a-9a9b-62e12c560168",
             "meeting_uuid": "mtg-globex-call-001"
           }
         }
@@ -8940,7 +9028,7 @@
             }
           ],
           "record": {
-            "uuid": "acc-adams-001",
+            "uuid": "b9413571-3409-407d-a1fc-3cf11087abef",
             "type": "Account",
             "name": "Adams Group"
           }
@@ -8958,7 +9046,7 @@
               "user-alex-001"
             ],
             "record_type": "Account",
-            "record_uuid": "acc-adams-001"
+            "record_uuid": "b9413571-3409-407d-a1fc-3cf11087abef"
           }
         }
       },
@@ -8986,7 +9074,7 @@
             }
           ],
           "record": {
-            "uuid": "acc-adams-001",
+            "uuid": "b9413571-3409-407d-a1fc-3cf11087abef",
             "type": "Account",
             "name": "Adams Group"
           }
@@ -9004,7 +9092,7 @@
               "user-alex-001"
             ],
             "record_type": "Account",
-            "record_uuid": "acc-adams-001"
+            "record_uuid": "b9413571-3409-407d-a1fc-3cf11087abef"
           }
         }
       },
@@ -9032,7 +9120,7 @@
             }
           ],
           "record": {
-            "uuid": "acc-adams-001",
+            "uuid": "b9413571-3409-407d-a1fc-3cf11087abef",
             "type": "Account",
             "name": "Adams Group"
           }
@@ -9050,7 +9138,7 @@
               "user-alex-001"
             ],
             "record_type": "Account",
-            "record_uuid": "acc-adams-001"
+            "record_uuid": "b9413571-3409-407d-a1fc-3cf11087abef"
           }
         }
       },
@@ -9078,7 +9166,7 @@
             }
           ],
           "record": {
-            "uuid": "acc-adams-001",
+            "uuid": "b9413571-3409-407d-a1fc-3cf11087abef",
             "type": "Account",
             "name": "Adams Group"
           }
@@ -9096,7 +9184,7 @@
               "user-alex-001"
             ],
             "record_type": "Account",
-            "record_uuid": "acc-adams-001"
+            "record_uuid": "b9413571-3409-407d-a1fc-3cf11087abef"
           }
         }
       },
@@ -9124,7 +9212,7 @@
             }
           ],
           "record": {
-            "uuid": "acc-adams-001",
+            "uuid": "b9413571-3409-407d-a1fc-3cf11087abef",
             "type": "Account",
             "name": "Adams Group"
           }
@@ -9142,7 +9230,7 @@
               "user-alex-001"
             ],
             "record_type": "Account",
-            "record_uuid": "acc-adams-001"
+            "record_uuid": "b9413571-3409-407d-a1fc-3cf11087abef"
           }
         }
       },
@@ -9170,7 +9258,7 @@
             }
           ],
           "record": {
-            "uuid": "acc-adams-001",
+            "uuid": "b9413571-3409-407d-a1fc-3cf11087abef",
             "type": "Account",
             "name": "Adams Group"
           }
@@ -9188,7 +9276,7 @@
               "user-alex-001"
             ],
             "record_type": "Account",
-            "record_uuid": "acc-adams-001"
+            "record_uuid": "b9413571-3409-407d-a1fc-3cf11087abef"
           }
         }
       },
@@ -9216,7 +9304,7 @@
             }
           ],
           "record": {
-            "uuid": "acc-adams-001",
+            "uuid": "b9413571-3409-407d-a1fc-3cf11087abef",
             "type": "Account",
             "name": "Adams Group"
           }
@@ -9234,7 +9322,7 @@
               "user-alex-001"
             ],
             "record_type": "Account",
-            "record_uuid": "acc-adams-001"
+            "record_uuid": "b9413571-3409-407d-a1fc-3cf11087abef"
           }
         }
       },
@@ -9262,7 +9350,7 @@
             }
           ],
           "record": {
-            "uuid": "acc-adams-001",
+            "uuid": "b9413571-3409-407d-a1fc-3cf11087abef",
             "type": "Account",
             "name": "Adams Group"
           }
@@ -9280,7 +9368,7 @@
               "user-alex-001"
             ],
             "record_type": "Account",
-            "record_uuid": "acc-adams-001"
+            "record_uuid": "b9413571-3409-407d-a1fc-3cf11087abef"
           }
         }
       },
@@ -9308,7 +9396,7 @@
             }
           ],
           "record": {
-            "uuid": "acc-adams-001",
+            "uuid": "b9413571-3409-407d-a1fc-3cf11087abef",
             "type": "Account",
             "name": "Adams Group"
           }
@@ -9326,7 +9414,7 @@
               "user-alex-001"
             ],
             "record_type": "Account",
-            "record_uuid": "acc-adams-001"
+            "record_uuid": "b9413571-3409-407d-a1fc-3cf11087abef"
           }
         }
       },
@@ -9354,7 +9442,7 @@
             }
           ],
           "record": {
-            "uuid": "acc-adams-001",
+            "uuid": "b9413571-3409-407d-a1fc-3cf11087abef",
             "type": "Account",
             "name": "Adams Group"
           }
@@ -9372,7 +9460,7 @@
               "user-alex-001"
             ],
             "record_type": "Account",
-            "record_uuid": "acc-adams-001"
+            "record_uuid": "b9413571-3409-407d-a1fc-3cf11087abef"
           }
         }
       },
@@ -9400,7 +9488,7 @@
             }
           ],
           "record": {
-            "uuid": "acc-globex-001",
+            "uuid": "25935e19-6b51-456a-9a9b-62e12c560168",
             "type": "Account",
             "name": "Globex Industries"
           }
@@ -9418,7 +9506,7 @@
               "user-alex-001"
             ],
             "record_type": "Account",
-            "record_uuid": "acc-globex-001"
+            "record_uuid": "25935e19-6b51-456a-9a9b-62e12c560168"
           }
         }
       },
@@ -9441,7 +9529,7 @@
             }
           ],
           "record": {
-            "uuid": "acc-globex-001",
+            "uuid": "25935e19-6b51-456a-9a9b-62e12c560168",
             "type": "Account",
             "name": "Globex Industries"
           },
@@ -9459,7 +9547,7 @@
               "user-alex-001"
             ],
             "record_type": "Account",
-            "record_uuid": "acc-globex-001",
+            "record_uuid": "25935e19-6b51-456a-9a9b-62e12c560168",
             "meeting_uuid": "mtg-globex-call-001"
           }
         }
@@ -9483,7 +9571,7 @@
             }
           ],
           "record": {
-            "uuid": "acc-globex-001",
+            "uuid": "25935e19-6b51-456a-9a9b-62e12c560168",
             "type": "Account",
             "name": "Globex Industries"
           },
@@ -9501,7 +9589,7 @@
               "user-alex-001"
             ],
             "record_type": "Account",
-            "record_uuid": "acc-globex-001",
+            "record_uuid": "25935e19-6b51-456a-9a9b-62e12c560168",
             "meeting_uuid": "mtg-globex-call-001"
           }
         }
@@ -9525,7 +9613,7 @@
             }
           ],
           "record": {
-            "uuid": "acc-globex-001",
+            "uuid": "25935e19-6b51-456a-9a9b-62e12c560168",
             "type": "Account",
             "name": "Globex Industries"
           },
@@ -9543,7 +9631,7 @@
               "user-alex-001"
             ],
             "record_type": "Account",
-            "record_uuid": "acc-globex-001",
+            "record_uuid": "25935e19-6b51-456a-9a9b-62e12c560168",
             "meeting_uuid": "mtg-globex-call-001"
           }
         }
@@ -9561,7 +9649,7 @@
           "priority": "medium",
           "dueAt": "2026-07-16T17:00:00Z",
           "record": {
-            "uuid": "acc-globex-001",
+            "uuid": "25935e19-6b51-456a-9a9b-62e12c560168",
             "type": "Account",
             "name": "Globex Industries"
           },
@@ -9576,7 +9664,7 @@
             "status": "open",
             "dueAt": "2026-07-16T17:00:00Z",
             "record_type": "Account",
-            "record_uuid": "acc-globex-001",
+            "record_uuid": "25935e19-6b51-456a-9a9b-62e12c560168",
             "meeting_uuid": "mtg-globex-call-001"
           }
         }
@@ -9594,7 +9682,7 @@
           "priority": "medium",
           "dueAt": "2026-07-16T17:00:00Z",
           "record": {
-            "uuid": "acc-globex-001",
+            "uuid": "25935e19-6b51-456a-9a9b-62e12c560168",
             "type": "Account",
             "name": "Globex Industries"
           },
@@ -9609,7 +9697,7 @@
             "status": "open",
             "dueAt": "2026-07-16T17:00:00Z",
             "record_type": "Account",
-            "record_uuid": "acc-globex-001",
+            "record_uuid": "25935e19-6b51-456a-9a9b-62e12c560168",
             "meeting_uuid": "mtg-globex-call-001"
           }
         }
@@ -9627,7 +9715,7 @@
           "priority": "medium",
           "dueAt": "2026-07-16T17:00:00Z",
           "record": {
-            "uuid": "acc-globex-001",
+            "uuid": "25935e19-6b51-456a-9a9b-62e12c560168",
             "type": "Account",
             "name": "Globex Industries"
           },
@@ -9642,7 +9730,7 @@
             "status": "open",
             "dueAt": "2026-07-16T17:00:00Z",
             "record_type": "Account",
-            "record_uuid": "acc-globex-001",
+            "record_uuid": "25935e19-6b51-456a-9a9b-62e12c560168",
             "meeting_uuid": "mtg-globex-call-001"
           }
         }
@@ -9756,7 +9844,7 @@
           "priority": "medium",
           "description": "Confirm whether the renewal pricing holds for Adams Group's current seat count.",
           "record": {
-            "uuid": "acc-adams-001",
+            "uuid": "b9413571-3409-407d-a1fc-3cf11087abef",
             "type": "Account",
             "name": "Adams Group"
           }
@@ -9770,7 +9858,7 @@
             "status": "open",
             "priority": "medium",
             "record_type": "Account",
-            "record_uuid": "acc-adams-001"
+            "record_uuid": "b9413571-3409-407d-a1fc-3cf11087abef"
           }
         }
       },
@@ -9791,7 +9879,7 @@
           "priority": "medium",
           "description": "Confirm whether the renewal pricing holds for Adams Group's current seat count.",
           "record": {
-            "uuid": "acc-adams-001",
+            "uuid": "b9413571-3409-407d-a1fc-3cf11087abef",
             "type": "Account",
             "name": "Adams Group"
           }
@@ -9805,7 +9893,7 @@
             "status": "open",
             "priority": "medium",
             "record_type": "Account",
-            "record_uuid": "acc-adams-001"
+            "record_uuid": "b9413571-3409-407d-a1fc-3cf11087abef"
           }
         }
       },
@@ -9826,7 +9914,7 @@
           "priority": "medium",
           "description": "Confirm whether the renewal pricing holds for Adams Group's current seat count.",
           "record": {
-            "uuid": "acc-adams-001",
+            "uuid": "b9413571-3409-407d-a1fc-3cf11087abef",
             "type": "Account",
             "name": "Adams Group"
           }
@@ -9840,7 +9928,7 @@
             "status": "open",
             "priority": "medium",
             "record_type": "Account",
-            "record_uuid": "acc-adams-001"
+            "record_uuid": "b9413571-3409-407d-a1fc-3cf11087abef"
           }
         }
       },
