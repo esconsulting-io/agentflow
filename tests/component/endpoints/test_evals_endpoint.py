@@ -775,6 +775,7 @@ async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separ
     monkeypatch.setattr(evals.EvaluationRunService, "record_candidate_attempt", record_candidate)
     monkeypatch.setattr(evals.EvaluationRunService, "record_judge_attempt", record_judge)
     monkeypatch.setattr(evals, "get_conversation_trace", AsyncMock(return_value={"calls": []}))
+    monkeypatch.setattr(evals.ArtifactService, "get_artifacts_by_conversation", AsyncMock(return_value=[]))
 
     async def paid_chat(**kwargs):
         if kwargs["request"].response_format is not None:
@@ -922,6 +923,7 @@ async def test_worker_replay_skips_completed_candidate_and_resumes_pending_judge
             return_value={"conversation_id": "candidate-conversation", "source": "test", "call_count": 0, "calls": []}
         ),
     )
+    monkeypatch.setattr(evals.ArtifactService, "get_artifacts_by_conversation", AsyncMock(return_value=[]))
     chat_mock = AsyncMock(
         return_value={
             "conversation_id": "judge-conversation",
@@ -1050,6 +1052,7 @@ async def test_judge_receives_context_answers_and_curated_trace_in_execution_ord
         conversation_trace_service, "get_request_snapshots_by_usage_event_keys", AsyncMock(return_value={})
     )
     monkeypatch.setattr(conversation_trace_service, "get_request_snapshots", AsyncMock(return_value={}))
+    monkeypatch.setattr(evals.ArtifactService, "get_artifacts_by_conversation", AsyncMock(return_value=[]))
     chat_mock = AsyncMock(
         return_value={
             "conversation_id": "judge-conversation",
@@ -1076,6 +1079,8 @@ async def test_judge_receives_context_answers_and_curated_trace_in_execution_ord
         "reasoning": {"mode": "effort", "effort": "high", "reasoning_budget_tokens": None},
         "eval_environment": "demo",
         "mocked_tools": ["load_wiki"],
+        "eval_reference_datetime": None,
+        "eval_user": {"name": "Alex Morgan", "email": "alex.morgan@example.com"},
     }
     assert sections["Question"] == "What changed?"
     assert sections["Expected answer"] == "The release added evaluations."
@@ -1196,6 +1201,7 @@ async def test_candidate_timeout_is_unknown_and_does_not_stop_sibling_attempt(mo
     monkeypatch.setattr(evals.EvaluationRunService, "record_candidate_attempt", record_candidate)
     monkeypatch.setattr(evals.EvaluationRunService, "record_judge_attempt", record_judge)
     monkeypatch.setattr(evals, "get_conversation_trace", AsyncMock(return_value={"calls": []}))
+    monkeypatch.setattr(evals.ArtifactService, "get_artifacts_by_conversation", AsyncMock(return_value=[]))
     monkeypatch.setattr(evals, "EVALUATION_CHAT_TIMEOUT_SECONDS", 0.001)
 
     async def chat(**kwargs):
@@ -1278,6 +1284,7 @@ async def test_judge_timeout_cleanup_failure_does_not_stop_sibling_judge(monkeyp
         AsyncMock(side_effect=lambda **kwargs: recorded_judges.append(kwargs["outcome"])),
     )
     monkeypatch.setattr(evals, "get_conversation_trace", AsyncMock(return_value={"calls": []}))
+    monkeypatch.setattr(evals.ArtifactService, "get_artifacts_by_conversation", AsyncMock(return_value=[]))
     monkeypatch.setattr(
         evals,
         "_existing_chat_response_payload",
