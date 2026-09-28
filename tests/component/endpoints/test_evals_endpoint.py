@@ -1673,6 +1673,7 @@ async def test_eval_worker_surfaces_lost_claim_when_mark_completed_fails(monkeyp
     monkeypatch.setattr(evals, "save_results", AsyncMock())
     monkeypatch.setattr(evals, "mark_completed", AsyncMock(return_value=False))
     monkeypatch.setattr(evals, "set_request_tool_context", AsyncMock())
+    monkeypatch.setattr(evals.EvaluationRunService, "close_cancelled_run", AsyncMock(return_value=False))
 
     async def run_under_lease(awaitable, _ownership):
         return await awaitable
