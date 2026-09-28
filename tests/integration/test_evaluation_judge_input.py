@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 import json
 import os
 from types import SimpleNamespace
@@ -19,15 +20,22 @@ from framework.batch.job_store import mark_completed, mark_processing
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.database.migration_models import Conversation
 from framework.evals.actor import eval_actor_email, eval_actor_name
-from framework.evals.judge_input import JUDGE_SECTION_HEADINGS
+from framework.evals.judge_input import JUDGE_SECTION_HEADINGS, curated_judge_trace
 from framework.evals.reference import CORE_EVAL_REFERENCE_DATETIME
 from framework.services.artifact_service import ArtifactService
+from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.evaluation_run_service import (
     EvaluationQuestionInput,
     EvaluationQuestionSetInput,
     EvaluationRunService,
 )
+from framework.services.execution_service import ExecutionService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.integration.api.canonical_usage_columns import (
+    CANONICAL_USAGE_COLUMNS_SQL,
+    CANONICAL_USAGE_VALUES_SQL,
+    canonical_usage_params,
+)
 
 pytestmark = [
     pytest.mark.integration,
@@ -174,5 +182,154 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_and_referen
                     text("DELETE FROM evaluation_question_sets WHERE id = :question_set_id"),
                     {"question_set_id": question_set_id},
                 )
+        await close_database()
+        set_current_tenant(None)
+
+
+async def test_judge_trace_shows_the_delegation_and_only_the_root_agents_final_response() -> None:
+    """Defect: a MainAgent that delegated to RecordsAgent showed the judge the sub-agent's tool call as its own, no
+    event saying RecordsAgent was called or what it was asked, and two final responses (the sub-agent's and the
+    MainAgent's), so the judge could not tell which text was the answer."""
+    tenant = os.environ["TENANT"]
+    set_current_tenant(tenant)
+    await close_database()
+    database = await get_database()
+    conversation_id = f"conv_{uuid4().hex[:12]}"
+    # Part ids are call ids, which are unique per database, so each run gets its own.
+    root_call_id, sub_agent_call_id, tool_call_id = (f"{name}_{uuid4().hex[:8]}" for name in ("agent", "sub", "tool"))
+    child_answer = "Acme Corp (acc-acme-001) is owned by Alex Morgan."
+    try:
+        async with database.async_session_factory() as session, session.begin():
+            session.add(
+                Conversation(
+                    id=conversation_id,
+                    owner_user_id=canonical_test_user_id(f"eval-judge-trace-{uuid4().hex}"),
+                    title="Delegated candidate",
+                    extra_metadata={},
+                )
+            )
+            started = datetime.now(UTC)
+            for index, (call_id, agent_name, cost) in enumerate(
+                (
+                    (root_call_id, "MainAgent", "0.01"),
+                    (sub_agent_call_id, "RecordsAgent", "0.02"),
+                    (sub_agent_call_id, "RecordsAgent", "0.03"),
+                    (root_call_id, "MainAgent", "0.04"),
+                )
+            ):
+                created_at = started + timedelta(seconds=index)
+                await session.execute(
+                    text(
+                        f"""
+                        INSERT INTO llm_usage_events (
+                            created_at, tenant_name, principal_type, provider, model_name, input_cost_usd,
+                            total_cost_usd, pricing_version, success, usage_event_key, conversation_id, call_id,
+                            agent_name, duration_ms, {CANONICAL_USAGE_COLUMNS_SQL}
+                        ) VALUES (
+                            :created_at, :tenant_name, 'system', 'openai', 'openai/gpt-5.4-mini', :total_cost_usd,
+                            :total_cost_usd, 'test-v1', true, :usage_event_key, :conversation_id, :call_id, :agent_name,
+                            500, {CANONICAL_USAGE_VALUES_SQL}
+                        )
+                        """
+                    ),
+                    {
+                        "created_at": created_at,
+                        "tenant_name": tenant,
+                        "total_cost_usd": cost,
+                        "usage_event_key": f"judge-trace-{uuid4().hex}",
+                        "conversation_id": conversation_id,
+                        "call_id": call_id,
+                        "agent_name": agent_name,
+                        **canonical_usage_params(tenant_name=tenant, created_at=created_at, total_cost_usd=cost),
+                    },
+                )
+        await ExecutionService.record_agent_text_segment(
+            conversation_id, root_call_id, None, root_call_id, "Let me ask RecordsAgent.", seq=50
+        )
+        await ExecutionService.start_execution_part(
+            call_id=sub_agent_call_id,
+            conversation_id=conversation_id,
+            tool_name="RecordsAgent",
+            part_type="sub_agent_request",
+            input_data={"message": "Look up the Acme Corp account.", "blocking": True},
+            parent_call_id=root_call_id,
+            root_call_id=root_call_id,
+            seq=69,
+        )
+        await ExecutionService.start_execution_part(
+            call_id=tool_call_id,
+            conversation_id=conversation_id,
+            tool_name="get_account_information",
+            part_type="tool_request",
+            input_data={"account_id": "acc-acme-001"},
+            parent_call_id=sub_agent_call_id,
+            root_call_id=root_call_id,
+            seq=65661,
+        )
+        await ExecutionService.record_agent_text_segment(
+            conversation_id,
+            sub_agent_call_id,
+            sub_agent_call_id,
+            root_call_id,
+            child_answer,
+            seq=65758,
+            extra_metadata={"final_response": True},
+        )
+        await ExecutionService.complete_execution_part(
+            tool_call_id, output_data={"account": {"id": "acc-acme-001", "owner": "Alex Morgan"}}, seq=131072
+        )
+        await ExecutionService.complete_execution_part(
+            sub_agent_call_id, output_data={"type": "string", "result": child_answer}, seq=131080
+        )
+        await ExecutionService.record_agent_text_segment(
+            conversation_id,
+            root_call_id,
+            None,
+            root_call_id,
+            "Acme Corp is owned by Alex Morgan.",
+            seq=131345,
+            extra_metadata={"final_response": True},
+        )
+
+        trace = curated_judge_trace(await get_conversation_trace(conversation_id), [])
+
+        events = [{key: value for key, value in event.items() if key != "duration_ms"} for event in trace["events"]]
+        assert events == [
+            {"kind": "assistant_message", "agent": "MainAgent", "text": "Let me ask RecordsAgent."},
+            {
+                "kind": "sub_agent_request",
+                "agent": "MainAgent",
+                "sub_agent": "RecordsAgent",
+                "message": "Look up the Acme Corp account.",
+            },
+            {
+                "kind": "tool_request",
+                "agent": "RecordsAgent",
+                "tool": "get_account_information",
+                "arguments": {"account_id": "acc-acme-001"},
+            },
+            {
+                "kind": "tool_response",
+                "agent": "RecordsAgent",
+                "tool": "get_account_information",
+                "status": "completed",
+                "result": {"account": {"id": "acc-acme-001", "owner": "Alex Morgan"}},
+                "error": None,
+            },
+            {
+                "kind": "sub_agent_response",
+                "agent": "MainAgent",
+                "sub_agent": "RecordsAgent",
+                "status": "completed",
+                "result": {"type": "string", "result": child_answer},
+                "error": None,
+                "cost_usd": "0.05",
+            },
+            {"kind": "final_response", "agent": "MainAgent", "text": "Acme Corp is owned by Alex Morgan."},
+        ]
+        assert trace["totals"]["cost_usd"] == "0.1"
+    finally:
+        async with database.async_session_factory() as session, session.begin():
+            await session.execute(delete(Conversation).where(Conversation.id == conversation_id))
         await close_database()
         set_current_tenant(None)
