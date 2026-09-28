@@ -8,7 +8,7 @@ import contextlib
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Response
@@ -85,6 +85,7 @@ from framework.services.agent_chat_error_classifier import classify_agent_chat_e
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.evaluation_run_service import (
+    EvaluationAttemptMetrics,
     EvaluationCandidateAttemptUpdate,
     EvaluationCandidateConfig,
     EvaluationJudgeAttemptUpdate,
@@ -288,6 +289,7 @@ class EvaluationJudgeAttemptResponse(BaseModel):
     verdict: EvaluationJudgeVerdict | None
     error: str | None
     error_category: str | None
+    metrics: EvaluationAttemptMetricsResponse
 
 
 class EvaluationCandidateAttemptResponse(BaseModel):
@@ -303,6 +305,7 @@ class EvaluationCandidateAttemptResponse(BaseModel):
     status: EvaluationCandidateAttemptStatus
     error: str | None
     error_category: str | None
+    metrics: EvaluationAttemptMetricsResponse
     judge_attempts: list[EvaluationJudgeAttemptResponse]
 
 
@@ -383,6 +386,50 @@ class EvaluationReportMetricResponse(BaseModel):
     reason: str | None
 
 
+class EvaluationAttemptTokensResponse(BaseModel):
+    """Tokens from the attempt's usage-ledger rows; every count is null while any of its provider calls is unsettled.
+
+    ``cached`` and ``reasoning`` are parts of ``input`` and ``output``; ``total`` is ``input + output``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["available", "incomplete"]
+    reason: str | None
+    input: int | None
+    output: int | None
+    cached: int | None
+    reasoning: int | None
+    total: int | None
+
+
+class EvaluationAttemptMetricsResponse(BaseModel):
+    """Measures of one candidate or judge attempt, each read from that attempt's own conversation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    cost: EvaluationReportMetricResponse = Field(
+        description=(
+            "Exact settled USD from the usage ledger. Incomplete, with a null value, while the attempt is unfinished "
+            "or any provider call it made has no settled charge; available at 0 only when nothing was charged."
+        )
+    )
+    held_usd: Decimal | None = Field(
+        description=(
+            "Admission holds still retained on this attempt's unsettled provider calls: money may have moved, up to "
+            "this amount. It is never a cost. Null when nothing is held."
+        )
+    )
+    execution_time: EvaluationReportMetricResponse = Field(
+        description="Root agent execution time of the attempt's conversation, in seconds."
+    )
+    tokens: EvaluationAttemptTokensResponse
+    llm_calls: int = Field(description="Provider calls armed for the attempt, whatever their outcome.")
+    tool_calls: int = Field(description="Tool requests recorded in the attempt's conversation.")
+    started_at: datetime | None = Field(description="When the attempt's conversation run started.")
+    completed_at: datetime | None = Field(description="When its conversation run finished; null until then.")
+
+
 class EvaluationRunListItemResponse(BaseModel):
     id: str
     owner_user_id: str = Field(description="Canonical principal ID of the tenant member who launched the run.")
@@ -450,7 +497,30 @@ class EvaluationRunReportResponse(BaseModel):
     candidates: list[EvaluationCandidateReportResponse]
 
 
-def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
+def _evaluation_attempt_metrics_response(metrics: EvaluationAttemptMetrics) -> EvaluationAttemptMetricsResponse:
+    tokens = metrics.tokens
+    return EvaluationAttemptMetricsResponse(
+        cost=_evaluation_report_metric_response(metrics.cost),
+        held_usd=metrics.held_usd,
+        execution_time=_evaluation_report_metric_response(metrics.execution_time),
+        tokens=EvaluationAttemptTokensResponse(
+            status=tokens.status,
+            reason=tokens.reason,
+            input=tokens.input,
+            output=tokens.output,
+            cached=tokens.cached,
+            reasoning=tokens.reasoning,
+            total=tokens.total,
+        ),
+        llm_calls=metrics.llm_calls,
+        tool_calls=metrics.tool_calls,
+        started_at=metrics.started_at,
+        completed_at=metrics.completed_at,
+    )
+
+
+async def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
+    metrics = await EvaluationRunService.get_attempt_metrics(run.id)
     return EvaluationRunResponse(
         id=run.id,
         owner_user_id=run.owner_user_id,
@@ -480,6 +550,7 @@ def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
                         status=attempt.status,
                         error=attempt.error,
                         error_category=attempt.error_category,
+                        metrics=_evaluation_attempt_metrics_response(metrics[attempt.id]),
                         judge_attempts=[
                             EvaluationJudgeAttemptResponse(
                                 id=judge_attempt.id,
@@ -496,6 +567,7 @@ def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
                                 ),
                                 error=judge_attempt.error,
                                 error_category=judge_attempt.error_category,
+                                metrics=_evaluation_attempt_metrics_response(metrics[judge_attempt.id]),
                             )
                             for judge_attempt in attempt.judge_attempts
                         ],
@@ -710,7 +782,7 @@ async def _require_question_set_editor(question_set_id: str, current_user: Authe
     question_set = await EvaluationRunService.get_question_set(question_set_id=question_set_id)
     if question_set is None:
         raise HTTPException(status_code=404, detail=f"Evaluation question set '{question_set_id}' was not found")
-    if question_set.owner_user_id == current_user.user_id:
+    if cast(str, question_set.owner_user_id) == current_user.user_id:
         return
     detail = "Only a question set's creator or a tenant admin may change it."
     if not await is_tenant_admin_principal(current_user, detail=detail):
@@ -1427,7 +1499,7 @@ async def create_evaluation_run(
     run = await EvaluationRunService.get_run(run_id=run_id)
     if run is None:
         raise RuntimeError(f"Evaluation run '{run_id}' disappeared after queueing")
-    return _evaluation_run_response(run)
+    return await _evaluation_run_response(run)
 
 
 @router.post("/runs/preflight", response_model=EvaluationRunPreflightResponse)
@@ -1504,7 +1576,7 @@ async def get_evaluation_run(
     run_id: str = Path(..., min_length=1),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationRunResponse:
-    return _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
+    return await _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
 
 
 @router.post("/runs/{run_id}/cancel", response_model=EvaluationRunResponse)
@@ -1530,7 +1602,7 @@ async def cancel_evaluation_run(
             for conversation_id in conversation_ids
         )
     )
-    return _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
+    return await _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
 
 
 @router.post(
@@ -1564,7 +1636,7 @@ async def rerun_evaluation_candidate_attempt(
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
+    return await _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
 
 
 @router.post("/runs/{run_id}/questions/{question_id}/rerun", response_model=EvaluationRunResponse, status_code=202)
@@ -1596,7 +1668,7 @@ async def rerun_evaluation_question(
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
+    return await _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
 
 
 @router.post(
@@ -1638,7 +1710,7 @@ async def rerun_evaluation_judge_attempt(
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
+    return await _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
 
 
 @router.get("/runs/{run_id}/report", response_model=EvaluationRunReportResponse)

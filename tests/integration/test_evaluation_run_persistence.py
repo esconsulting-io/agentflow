@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException
+import httpx
 from httpx import ASGITransport, AsyncClient
 import litellm
 import pytest
@@ -3351,3 +3352,278 @@ async def test_cancelled_run_stops_dispatch_keeps_results_and_survives_worker_re
     )
     # Q3 ran as the environment persona, so the owner's own counter holds Q2 and Q5 only.
     assert (owner_settled, owner_held) == (Decimal("0.50"), held("candidate:Q2", "candidate:Q5"))
+
+
+_ANSWERING_MODEL = "openai/gpt-5.4-mini"
+_DROPPED_MODEL = "openai/gpt-5.4-nano"
+_REFUSED_MODEL = "openai/gpt-5.4"
+# (settled USD, input, output, cached, reasoning tokens) for each call the answering candidate and its judge make.
+_CANDIDATE_RECEIPTS = [(Decimal("0.0125"), 1200, 40, 1000, 16), (Decimal("0.0031"), 1500, 20, 1200, 0)]
+_JUDGE_RECEIPT = (Decimal("0.0042"), 900, 60, 0, 24)
+
+
+class _MeteredProviderLLM(MockLLMService):
+    """The provider boundary behind real dispatch admission, scripted per candidate model.
+
+    Every call that reaches the provider is admitted and armed in the real dispatch ledger for the conversation
+    it runs in. The answering model calls one live tool and then answers, and each of its calls, like each judge
+    call, settles its own exact receipt. The dropped model loses its connection after dispatch, so its admission
+    hold stays with no charge. The refused model is denied by the user's budget before anything is armed or sent.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.settled_calls: Counter[str] = Counter()
+
+    @staticmethod
+    def _is_judge(messages) -> bool:
+        user_text = "\n".join(str(message.get("content")) for message in messages if message.get("role") == "user")
+        return JUDGE_INSTRUCTIONS.splitlines()[0] in user_text
+
+    def _get_intelligent_response(self, messages, tools):
+        if self._is_judge(messages):
+            return json.dumps({"verdict": "pass", "reason": "The answer matches."}), None
+        if any(message.get("role") == "tool" for message in messages):
+            return "ready", None
+        return None, [
+            SimpleNamespace(
+                id=f"call_{uuid4().hex}",
+                function=SimpleNamespace(name="search_current_conversation", arguments=json.dumps({"query": "ready"})),
+            )
+        ]
+
+    async def create_chat_completion(self, *args, messages, model, context=None, **kwargs):
+        judge = self._is_judge(messages)
+        if not judge and model == _REFUSED_MODEL:
+            raise llm.UserBudgetExceeded(
+                tenant_id=get_tenant_id(), user_id="eval-user", current_spend=Decimal("5"), limit=Decimal("5")
+            )
+        attempt = await llm.arm_provider_dispatch_accounting(
+            tenant_id=get_tenant_id(),
+            model=_ANSWERING_MODEL,
+            usage_event_key=uuid4().hex,
+            budget_reservations=None,
+            price_snapshot=_price_snapshot(),
+            charge_plan=replace(
+                _local_charge_plan(_ANSWERING_MODEL),
+                billing_scope_id="local-development",
+                credential_version_id="local-development",
+            ),
+            request_params={"messages": [{"role": "user", "content": "metered"}], "max_tokens": 1000},
+            context=context,
+        )
+        if not judge and model == _DROPPED_MODEL:
+            raise httpx.ReadError("connection lost after dispatch")
+        label = "judge" if judge else model
+        amount, input_tokens, output_tokens, cached_tokens, reasoning_tokens = (
+            _JUDGE_RECEIPT if judge else _CANDIDATE_RECEIPTS[self.settled_calls[label]]
+        )
+        self.settled_calls[label] += 1
+        assert await llm.record_llm_usage_event(
+            tenant_id=attempt.tenant_id,
+            context=context,
+            model=_ANSWERING_MODEL,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cached_tokens=cached_tokens,
+            cache_write_tokens=0,
+            reasoning_tokens=reasoning_tokens,
+            success=True,
+            total_cost_usd=amount,
+            execution_charge=ExecutionCharge(
+                source="provider_receipt",
+                source_reference=f"receipt:{attempt.usage_event_key}",
+                lines=(
+                    BillableLineItem(
+                        meter="request_total",
+                        quantity=Decimal(1),
+                        unit="request",
+                        unit_size=Decimal(1),
+                        unit_price=amount,
+                        amount=amount,
+                    ),
+                ),
+                total=amount,
+            ),
+            installation_id=None,
+            billing_scope_id="local-development",
+            credential_version_id="local-development",
+            provider_dispatch_attempt=attempt,
+            usage_event_key=attempt.usage_event_key,
+        )
+        return await super().create_chat_completion(*args, messages=messages, model=model, context=context, **kwargs)
+
+
+async def test_run_detail_reports_each_attempts_own_cost_time_tokens_and_tool_calls(
+    funded_processing_tenant, monkeypatch
+) -> None:
+    """Fails when the run detail does not give every candidate and judge attempt its own exact measures from its own
+    conversation: settled ledger cost and tokens, root execution time, provider and tool call counts, and run times.
+    Catches an unsettled call reported as a cost (or as 0) instead of incomplete with its retained hold, a refusal
+    before dispatch reported as anything but a known $0, a judge's spend folded into its candidate, and a query per
+    attempt."""
+    from config import settings as config
+
+    context, _fence, _authority = funded_processing_tenant
+    tenant = get_current_tenant()
+    # Run completion callbacks cross requests through Redis, as deployed.
+    if not _CONFIGURED_REDIS_URL:
+        pytest.fail("REDIS_URL is required for evaluation run integration tests")
+    monkeypatch.setenv("REDIS_URL", _CONFIGURED_REDIS_URL)
+    monkeypatch.setattr(config, "REDIS_URL", _CONFIGURED_REDIS_URL)
+    await redis_pool.close_shared_redis()
+    register_runtime_catalog_modules()
+    database = await get_database()
+    await bootstrap_tenant(database)
+    agent = await database.get_agent_by_name("MainAgent")
+    assert agent is not None
+    monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
+    # Usage rows land when the outbox is drained below, not from a background task racing the reads.
+    monkeypatch.setattr(outbox_service, "schedule_outbox_apply", lambda *_args: None)
+    monkeypatch.setattr(llm, "schedule_outbox_apply", lambda *_args: None)
+    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
+    ServiceRegistry.register("llm_service", _MeteredProviderLLM())
+    owner = authenticated_principal_fixture(
+        user_id=canonical_test_user_id(f"eval-metrics-{uuid4().hex}"),
+        tenant_name=tenant,
+        runtime_budget_context=context,
+    )
+    app = FastAPI()
+    app.include_router(evals_endpoint.router, prefix="/api/v1")
+    app.dependency_overrides[get_current_principal] = lambda: owner
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        question_set = await client.post(
+            "/api/v1/evals/question-sets",
+            json={
+                "name": f"Attempt metrics {uuid4().hex}",
+                "questions": [{"question": _SEARCH_QUESTION, "expected_answer": "ready"}],
+            },
+        )
+        assert question_set.status_code == 201, question_set.text
+        created = await client.post(
+            "/api/v1/evals/runs",
+            headers={"Idempotency-Key": f"metrics-{uuid4().hex}"},
+            json={
+                "question_set_ids": [question_set.json()["id"]],
+                "agent_id": agent.id,
+                "candidates": [
+                    {"model_id": model_id, "reasoning": {"mode": "omitted"}}
+                    for model_id in (_ANSWERING_MODEL, _DROPPED_MODEL, _REFUSED_MODEL)
+                ],
+            },
+        )
+        assert created.status_code == 202, created.text
+        run_id = created.json()["id"]
+        run = await EvaluationRunService.get_run(run_id=run_id)
+        assert run is not None
+        job = await get_status(run.active_job_id)
+        assert job is not None
+        metadata = parse_metadata_dict(job["metadata"])
+        async with tenant_context(tenant):
+            await evals_endpoint.process_evaluation_run_job(
+                job_id=job["id"],
+                request_payload=_request_payload_from_job(job, metadata),
+                budget_context=metadata["budget_context"],
+                tenant_id=tenant,
+                user_id=job["created_by_user_id"],
+            )
+        while await drain_outbox(limit=50):
+            pass
+
+        assert database.engine is not None
+        statements: list[str] = []
+        listener = lambda *args: statements.append(args[2])  # noqa: E731
+        event.listen(database.engine.sync_engine, "before_cursor_execute", listener)
+        try:
+            await EvaluationRunService.get_attempt_metrics(run_id)
+        finally:
+            event.remove(database.engine.sync_engine, "before_cursor_execute", listener)
+        detail = (await client.get(f"/api/v1/evals/runs/{run_id}")).json()
+
+    attempts = {attempt["model_id"]: attempt for attempt in detail["questions"][0]["candidate_attempts"]}
+    answered, dropped, refused = (attempts[model] for model in (_ANSWERING_MODEL, _DROPPED_MODEL, _REFUSED_MODEL))
+    answered_judge, dropped_judge, refused_judge = (
+        attempt["judge_attempts"][0] for attempt in (answered, dropped, refused)
+    )
+    conversation_ids = [answered["conversation_id"], answered_judge["conversation_id"], refused["conversation_id"]]
+    async with database.async_session_factory() as session:
+        root_runs = {
+            row.conversation_id: row
+            for row in await session.execute(
+                select(
+                    ConversationRun.conversation_id,
+                    ConversationRun.started_at,
+                    ConversationRun.completed_at,
+                    ExecutionMetric.duration_ms,
+                )
+                .join(
+                    ExecutionMetric,
+                    (ExecutionMetric.conversation_id == ConversationRun.conversation_id)
+                    & (ExecutionMetric.call_id == ConversationRun.root_call_id),
+                )
+                .where(ConversationRun.conversation_id.in_(conversation_ids))
+            )
+        }
+        dropped_hold = await session.scalar(
+            text(
+                "SELECT reserved_ceiling_usd FROM provider_attempt_evidence "
+                "WHERE evidence #>> '{dispatch_evidence,conversation_id}' = :conversation_id AND phase = 'dispatchable'"
+            ),
+            {"conversation_id": dropped["conversation_id"]},
+        )
+
+    def timed(conversation_id: str) -> tuple:
+        row = root_runs[conversation_id]
+        return (
+            ("available", row.duration_ms / 1000),
+            row.started_at.isoformat(),
+            row.completed_at.isoformat(),
+        )
+
+    def measures(attempt: dict) -> tuple:
+        metrics = attempt["metrics"]
+        tokens = metrics["tokens"]
+        return (
+            attempt["status"],
+            (metrics["cost"]["status"], metrics["cost"]["value"], metrics["cost"]["provenance"]),
+            metrics["held_usd"],
+            (
+                tokens["status"],
+                tokens["input"],
+                tokens["output"],
+                tokens["cached"],
+                tokens["reasoning"],
+                tokens["total"],
+            ),
+            (metrics["llm_calls"], metrics["tool_calls"]),
+        )
+
+    def timing(attempt: dict) -> tuple:
+        metrics = attempt["metrics"]
+        return (
+            (metrics["execution_time"]["status"], metrics["execution_time"]["value"]),
+            metrics["started_at"],
+            metrics["completed_at"],
+        )
+
+    unsettled = ("incomplete", None, None, None, None, None)
+    assert [measures(attempt) for attempt in (answered, answered_judge, dropped, refused)] == [
+        ("completed", ("available", 0.0156, "usage_ledger"), None, ("available", 2700, 60, 2200, 16, 2760), (2, 1)),
+        ("completed", ("available", 0.0042, "usage_ledger"), None, ("available", 900, 60, 0, 24, 960), (1, 0)),
+        ("unknown", ("incomplete", None, "usage_ledger"), str(dropped_hold), unsettled, (1, 0)),
+        ("failed", ("available", 0.0, "usage_ledger"), None, ("available", 0, 0, 0, 0, 0), (0, 0)),
+    ]
+    assert dropped_hold > 0
+    assert [timing(attempt) for attempt in (answered, answered_judge)] == [
+        timed(answered["conversation_id"]),
+        timed(answered_judge["conversation_id"]),
+    ]
+    # Judges that never ran have no conversation: nothing was sent, so no cost and no time.
+    assert [
+        (judge["status"], judge["metrics"]["cost"]["value"], judge["metrics"]["execution_time"]["status"])
+        for judge in (dropped_judge, refused_judge)
+    ] == [("not_run", 0.0, "unavailable"), ("not_run", 0.0, "unavailable")]
+    assert len(statements) == 1

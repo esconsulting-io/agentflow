@@ -27,7 +27,10 @@ _UNRESOLVED_PHASES = ("pre_dispatch", "dispatchable", "unknown")
 
 
 def conversation_spend_select(conversation_ids: Sequence[str] | Select[Any]) -> Select[Any]:
-    """One row per conversation: attempts, unresolved attempts, settled USD, held USD.
+    """One row per conversation: attempts, unresolved attempts, settled USD, held USD, and recorded tokens.
+
+    Token sums read the same usage rows as ``settled_usd``, so, like it, they are
+    exact only when ``unresolved_attempts`` is zero.
 
     ``conversation_ids`` may be a list or a subquery, so callers can embed this
     in a larger statement (evaluation reports, per-run caps) without another round trip.
@@ -52,6 +55,15 @@ def conversation_spend_select(conversation_ids: Sequence[str] | Select[Any]) -> 
             func.coalesce(
                 func.sum(attempt.reserved_ceiling_usd).filter(attempt.phase.in_(_UNRESOLVED_PHASES)), 0
             ).label("held_usd"),
+            *(
+                func.coalesce(func.sum(column), 0).label(column.key)
+                for column in (
+                    LLMUsageEvent.input_tokens,
+                    LLMUsageEvent.output_tokens,
+                    LLMUsageEvent.cached_tokens,
+                    LLMUsageEvent.reasoning_tokens,
+                )
+            ),
         )
         .select_from(provider_attempt_evidence)
         .outerjoin(LLMUsageEvent, LLMUsageEvent.provider_attempt_id == attempt.attempt_id)
