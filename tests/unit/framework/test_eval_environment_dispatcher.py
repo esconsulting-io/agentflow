@@ -283,12 +283,30 @@ _RENEWAL_WINDOW = {"field": "renewalDate", "operator": "between", "value": "2026
             },
             ["opp-adams-renewal-001", "opp-northwind-renewal-001"],
         ),
+        (
+            {
+                "object_type": "opportunities",
+                "field_filters": [
+                    {"field": "accountId", "operator": "eq", "value": eval_account_key_to_uuid("acc-northwind-001")}
+                ],
+            },
+            ["opp-northwind-renewal-001"],
+        ),
+        (
+            {
+                "object_type": "contacts",
+                "field_filters": [{"field": "accountName", "operator": "eq", "value": "Meridian Labs"}],
+            },
+            ["con-elena-001", "con-james-001", "con-kim-001"],
+        ),
     ],
 )
 async def test_core_list_records_returns_only_the_rows_its_field_filters_select(arguments, expected_ids):
     """Fails when list_records ignores field_filters: date audit run eval_28e960cbe0d84ad39e9b89c4 asked for renewals
     between 2026-07-15 and 2026-09-13 and got all five accounts with total 5, so models that trusted it answered
-    Meridian (2026-09-18) and Acme (2026-09-30) alongside Northwind (2026-08-28)."""
+    Meridian (2026-09-18) and Acme (2026-09-30) alongside Northwind (2026-08-28). Also fails when contact and
+    opportunity rows lose their account link: cross_source run eval_3a3311b3efe547f2a7c876cb filtered them by
+    accountId 45 times and was refused every time."""
     result = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-list-filters",
@@ -408,8 +426,10 @@ async def test_core_hands_out_account_uuids_that_account_tools_accept_and_resolv
 
 
 @pytest.mark.asyncio
-async def test_core_answers_mentions_and_past_conversations_from_environment_data_and_keeps_lookup_misses_visible():
-    """Fails when mention or past-conversation reads fall through to the tenant, or a wrong id reads as empty."""
+async def test_core_answers_mentions_and_past_conversations_from_environment_data_and_misses_as_the_live_tools_do():
+    """Fails when mention or past-conversation reads fall through to the tenant, a wrong mention id reads as empty
+    or as an unmatched interaction instead of the live not-found, or a past-conversation search returns the Adams
+    conversation for a topic it never discussed (the cross_source run got it for every Globex query)."""
 
     async def dispatch(tool_name: str, arguments: dict) -> object:
         return await dispatcher.dispatch_eval_environment_tool(
@@ -429,6 +449,8 @@ async def test_core_answers_mentions_and_past_conversations_from_environment_dat
     record = await dispatch("get_record", {"object_type": "accounts", "record_id": "acc-adams-001"})
     conversation = await dispatch("read_conversation", {"target_conversation_id": "conv-adams-001"})
     wiki_search = await dispatch("load_wiki", {"action": "search", "path": "projects/", "query": "projects"})
+    adams_conversations = await dispatch("search_past_conversations", {"query": "Adams Group outreach"})
+    globex_conversations = await dispatch("search_past_conversations", {"query": "Globex training dates"})
 
     assert (meeting["name"], meeting["note"], meeting["action_items"]) == (
         "Globex Renewal Call",
@@ -438,9 +460,16 @@ async def test_core_answers_mentions_and_past_conversations_from_environment_dat
     assert account == record["record"]
     assert conversation.splitlines()[-1] == "[end_of_conversation]"
     assert wiki_search == "matches:\n(none)\nhas_more: false\nnext_cursor: null"
+    assert (adams_conversations, globex_conversations) == (
+        {"conversations": [{"id": "conv-adams-001", "summary": "Discussed Adams Group health and outreach plan"}]},
+        {"conversations": []},
+    )
     with pytest.raises(dispatcher.EvalEnvironmentDispatchError) as missing_mention:
-        await dispatch("get_mention_context", {"mention_type": "meeting", "mention_id": "mtg-missing-001"})
-    assert missing_mention.value.error_type == "EVAL_ENVIRONMENT_ARGUMENT_MISMATCH"
+        await dispatch("get_mention_context", {"mention_type": "contact", "mention_id": "John Mitchell"})
+    assert (missing_mention.value.error_type, missing_mention.value.message) == (
+        "ToolError",
+        "No contact found for id `John Mitchell`. It may have been deleted, or it is not visible to this workspace.",
+    )
 
 
 @pytest.mark.asyncio
@@ -780,6 +809,47 @@ async def test_lookup_environment_matches_query_only_without_match_arguments():
         arguments={"query": "xyznonexistent account", "limit": 10},
     )
     assert empty_result["count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_core_unknown_opportunity_id_reads_as_the_live_not_found():
+    """Fails when an opportunity id the environment does not hold is an unmatched interaction instead of the live
+    tool's not-found (cross_source asked for opp-northwind-001, a guess at opp-northwind-renewal-001)."""
+    with pytest.raises(dispatcher.EvalEnvironmentDispatchError) as exc_info:
+        await dispatcher.dispatch_eval_environment_tool(
+            eval_environment="core",
+            conversation_id="core-unknown-opportunity",
+            tool_name="get_opportunity_information",
+            arguments={"opportunity_id": "opp-northwind-001"},
+        )
+
+    assert (exc_info.value.error_type, exc_info.value.message) == (
+        "ToolError",
+        "No opportunity found for opportunity_id `opp-northwind-001`",
+    )
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "message"),
+    [
+        (
+            "read_file",
+            "`read_file` is not available in this eval environment; the environment answers related requests through "
+            "`load_wiki`, `get_email_attachment`, `search_attachments`.",
+        ),
+        ("model_council", "`model_council` is not available in this eval environment."),
+    ],
+)
+def test_core_refuses_an_unavailable_tool_naming_only_its_declared_alternatives(tool_name, message):
+    """Fails when a refusal lists every mocked tool (the cross_source run's read_file of a wiki page was pointed at
+    ninety tools) instead of the environment's documents and files, or names any for a tool reading no workspace
+    data."""
+    with pytest.raises(dispatcher.EvalEnvironmentDispatchError) as exc_info:
+        dispatcher.require_eval_environment_tool_available(
+            eval_environment="core", tool_name=tool_name, arguments={"path": "projects/q3-planning.md"}
+        )
+
+    assert exc_info.value.message == message
 
 
 @pytest.mark.asyncio

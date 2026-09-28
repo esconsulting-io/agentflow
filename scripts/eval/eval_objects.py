@@ -41,11 +41,20 @@ ORCHESTRATION_LIVE_TOOLS = frozenset(
 )
 # Core also drives goal-mode scenarios (initial_state.goal_turns); goal tools act on the eval conversation's goal.
 CORE_LIVE_TOOLS = sorted(ORCHESTRATION_LIVE_TOOLS | GOAL_STATE_TOOL_NAMES)
+# What a refusal of an unavailable tool points to: the mocked tools that hold the workspace's documents and files
+# for the file-system tools, and nothing for tools that read no workspace data.
+CORE_TOOL_ALTERNATIVES = {
+    "list_directory": ["load_wiki", "search_attachments"],
+    "read_file": ["load_wiki", "get_email_attachment", "search_attachments"],
+    "get_user_location": [],
+    "model_council": [],
+}
 
 RECORD_OBJECT_TYPES = ("accounts", "contacts", "opportunities")
 EMPTY_RECORD_SEARCH = {"records": [], "count": 0, "counts_by_object": {}}
 WIKI_EMPTY_SEARCH = "matches:\n(none)\nhas_more: false\nnext_cursor: null"
 WIKI_EMPTY_LIST = "entries:\n(none)\nhas_more: false\nnext_cursor: null"
+NO_UPLOADED_ATTACHMENTS = "No attachments found matching your criteria."
 
 
 def _same_thread_reply_goal_wait(thread_id: str) -> dict[str, Any]:
@@ -132,12 +141,18 @@ LIST_RECORD_FILTERABLE_FIELDS: dict[str, dict[str, dict[str, str]]] = {
     },
     "contacts": {
         "id": {"id": "contactId", "type": "string"},
+        "email": {"id": "email", "type": "string"},
+        "title": {"id": "title", "type": "string"},
+        "account_id": {"id": "accountId", "type": "string"},
+        "account_name": {"id": "accountName", "type": "string"},
     },
     "opportunities": {
         "id": {"id": "opportunityId", "type": "string"},
         "display_name": {"id": "name", "type": "string"},
         "stage_name": {"id": "stageName", "type": "string"},
         "amount": {"id": "amount", "type": "number"},
+        "account_id": {"id": "accountId", "type": "string"},
+        "account_name": {"id": "accountName", "type": "string"},
     },
 }
 
@@ -150,9 +165,30 @@ def _list_account_row(account_id: str, account: dict[str, Any]) -> dict[str, Any
     return row
 
 
-def _list_opportunity_row(opp_id: str, opp: dict[str, Any]) -> dict[str, Any]:
-    """A list_records opportunity row carries the stage and amount the live compact row does."""
-    return {**_search_opportunity(opp_id, opp), "stage_name": opp["stage"], "amount": opp["amount"]}
+def _account_link(record: dict[str, Any], accounts: dict[str, Any]) -> dict[str, str]:
+    """The account id and name a live contact or opportunity row carries when the record is linked to one."""
+    if account_id := record.get("account_id"):
+        return {"account_id": account_id, "account_name": accounts[account_id]["name"]}
+    return {}
+
+
+def _list_contact_row(contact_id: str, contact: dict[str, Any], accounts: dict[str, Any]) -> dict[str, Any]:
+    """A list_records contact row carries the email, title, and account the live compact row does."""
+    return {
+        **_search_contact(contact_id, contact),
+        **{key: contact[key] for key in ("email", "title") if key in contact},
+        **_account_link(contact, accounts),
+    }
+
+
+def _list_opportunity_row(opp_id: str, opp: dict[str, Any], accounts: dict[str, Any]) -> dict[str, Any]:
+    """A list_records opportunity row carries the stage, amount, and account the live compact row does."""
+    return {
+        **_search_opportunity(opp_id, opp),
+        "stage_name": opp["stage"],
+        "amount": opp["amount"],
+        **_account_link(opp, accounts),
+    }
 
 
 _HEALTH_BY_FLAG = {"Green": ("low", 84), "Yellow": ("medium", 58), "Red": ("high", 32)}
@@ -445,12 +481,15 @@ def _contact_record_payload(contact_id: str, contact: dict[str, Any]) -> dict[st
 
 
 def _opportunity_record_payload(opp_id: str, opp: dict[str, Any]) -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         "id": opp_id,
         "name": opp["name"],
         "stage": opp["stage"],
         "amount": opp["amount"],
     }
+    if account_id := opp.get("account_id"):
+        payload["accountId"] = account_id
+    return payload
 
 
 # Fields the environment's write interactions accept: account notes (update_record) and opportunity stage
@@ -1093,8 +1132,8 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
             for account_id, account in accounts.items()
             if account.get("include_in_list_records")
         ],
-        "contacts": [_search_contact(contact_id, contact) for contact_id, contact in contacts.items()],
-        "opportunities": [_list_opportunity_row(opp_id, opp) for opp_id, opp in opportunities.items()],
+        "contacts": [_list_contact_row(contact_id, contact, accounts) for contact_id, contact in contacts.items()],
+        "opportunities": [_list_opportunity_row(opp_id, opp, accounts) for opp_id, opp in opportunities.items()],
     }
     for object_type, listed in listed_by_object.items():
         interactions.append(
@@ -1290,28 +1329,22 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
         )
 
     for opp_id, opp in opportunities.items():
-        opp_payload = {
-            "id": opp_id,
-            "name": opp["name"],
-            "stage": opp["stage"],
-            "amount": opp["amount"],
-        }
-        for query in opp.get("search_queries", []):
-            interactions.append(
-                read_interaction(
-                    "get_opportunity_information",
-                    {"opportunity": opp_payload},
-                    match_query_contains=query,
-                )
+        interactions.extend(
+            read_interaction(
+                "get_opportunity_information",
+                {"opportunity": _opportunity_record_payload(opp_id, opp)},
+                match_query_contains=query,
             )
-        if opp.get("is_default_opportunity"):
-            interactions.append(
-                read_interaction(
-                    "get_opportunity_information",
-                    {"opportunity": opp_payload},
-                    is_default=True,
-                )
-            )
+            for query in [opp_id, *opp.get("search_queries", [])]
+        )
+    interactions.append(
+        read_interaction(
+            "get_opportunity_information",
+            {},
+            is_default=True,
+            raises={"error_type": "ToolError", "message": "No opportunity found for opportunity_id `{opportunity_id}`"},
+        )
+    )
 
     account_names = {account_id: account["name"] for account_id, account in accounts.items()}
     adams_drilldown_meetings = [
@@ -1812,12 +1845,22 @@ def build_knowledge_interactions(
     listing = knowledge["wiki_listings"]["projects/"]
     interactions: list[dict[str, Any]] = []
 
-    interactions.append(
-        read_interaction(
-            "list_knowledge_bases",
-            {"knowledge_bases": knowledge["knowledge_bases"]},
-            is_default=True,
-        )
+    interactions.extend(
+        [
+            read_interaction(
+                "list_knowledge_bases",
+                {"knowledge_bases": knowledge["knowledge_bases"]},
+                is_default=True,
+            ),
+            # The catalog names the knowledge bases; none holds a document, so every search finds nothing.
+            read_interaction(
+                "retrieval",
+                {"results": [], "total_results": 0, "search_metadata": {"truncated": False}},
+                no_match="empty",
+            ),
+            # No file was uploaded to the workspace (email attachments are not uploads), as the live tool reports.
+            read_interaction("search_attachments", NO_UPLOADED_ATTACHMENTS, no_match="empty"),
+        ]
     )
     interactions.extend(
         read_interaction(
@@ -1968,7 +2011,7 @@ def build_slack_interactions(
     messages = slack["messages"]
     send = slack["send_message"]
     interactions: list[dict[str, Any]] = [
-        read_interaction("search_slack_messages", {"messages": [_slack_search_item(messages[0])]}, is_default=True),
+        read_interaction("search_slack_messages", {"messages": []}, no_match="empty"),
         *(
             read_interaction("search_slack_messages", {"messages": []}, match_query_contains=query)
             for query in slack["empty_search_queries"]
@@ -2022,11 +2065,16 @@ def build_slack_interactions(
                 {"users": slack["users"]},
                 is_default=True,
             ),
-            read_interaction(
-                "search_past_conversations",
-                {"conversations": _public_past_conversations(slack["past_conversations"])},
-                is_default=True,
+            *(
+                read_interaction(
+                    "search_past_conversations",
+                    {"conversations": _public_past_conversations([conversation])},
+                    match_query_contains=query,
+                )
+                for conversation in slack["past_conversations"]
+                for query in conversation["search_queries"]
             ),
+            read_interaction("search_past_conversations", {"conversations": []}, no_match="empty"),
             *(
                 read_interaction(
                     "read_conversation",
@@ -2467,6 +2515,20 @@ def _meeting_search_item(
     return item
 
 
+def _meeting_search_row_filters(meeting_objects: dict[str, Any], *, by_name: bool) -> dict[str, Any]:
+    """The search_meetings arguments the live tool applies to each meeting: its start inside the date window, the
+    listed uuids, the calendar's reps, and, where no query rule chose the meetings, a name contains match."""
+    arguments: dict[str, Any] = {
+        "start_date_time": {"operator": "gte", "row": "startDateTime", "type": "date"},
+        "end_date_time": {"operator": "lte", "row": "startDateTime", "type": "date"},
+        "meeting_uuids": {"operator": "in", "row": "uuid", "type": "string"},
+        "rep_ids": {"operator": "overlaps", "values": meeting_objects["calendar_rep_ids"]},
+    }
+    if by_name:
+        arguments["name"] = {"operator": "contains", "row": "name", "type": "string"}
+    return {"rows": "meetings", "count": "count", "arguments": arguments}
+
+
 def build_meeting_interactions(
     meeting_objects: dict[str, Any],
     read_interaction: ReadInteraction,
@@ -2479,20 +2541,15 @@ def build_meeting_interactions(
             account_id: account["name"] for account_id, account in load_record_objects()["accounts"].items()
         }
     interactions: list[dict[str, Any]] = []
+    query_row_filters = _meeting_search_row_filters(meeting_objects, by_name=False)
 
-    interactions.append(
-        read_interaction(
-            "search_meetings",
-            {"meetings": [], "count": 0},
-            match_query_contains=meeting_objects["empty_search_query"],
-        )
-    )
-    for query in meeting_objects.get("empty_search_queries", []):
+    for query in [meeting_objects["empty_search_query"], *meeting_objects.get("empty_search_queries", [])]:
         interactions.append(
             read_interaction(
                 "search_meetings",
                 {"meetings": [], "count": 0},
                 match_query_contains=query,
+                row_filters=query_row_filters,
             )
         )
 
@@ -2513,6 +2570,7 @@ def build_meeting_interactions(
                     "count": len(matches),
                 },
                 match_query_contains=query,
+                row_filters=query_row_filters,
             )
         )
 
@@ -2528,6 +2586,7 @@ def build_meeting_interactions(
                 "count": len(default_meetings),
             },
             is_default=True,
+            row_filters=_meeting_search_row_filters(meeting_objects, by_name=True),
         )
     )
 
@@ -2572,6 +2631,33 @@ def build_meeting_interactions(
                 ),
             ]
         )
+
+    # Transcript search matches each transcript's meeting keywords; anything else finds no transcript text.
+    transcripts_by_query: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+    for meeting_id, meeting in transcript_meetings:
+        for query in meeting["search_queries"]:
+            transcripts_by_query.setdefault(query, []).append((meeting_id, meeting))
+    interactions.extend(
+        read_interaction(
+            "search_transcripts",
+            {
+                "results": [
+                    {
+                        "meeting_id": meeting_id,
+                        "meeting_name": meeting["name"],
+                        "timestamp": meeting["start"],
+                        "snippet": meeting["transcript"],
+                        "participants": [attendee["name"] for attendee in meeting["attendees"]],
+                    }
+                    for meeting_id, meeting in matches
+                ],
+                "total": len(matches),
+            },
+            match_query_contains=query,
+        )
+        for query, matches in transcripts_by_query.items()
+    )
+    interactions.append(read_interaction("search_transcripts", {"results": [], "total": 0}, no_match="empty"))
 
     for meeting_id, meeting in meetings.items():
         if meeting.get("transcript"):
@@ -2762,7 +2848,7 @@ def build_mention_context_interactions(
         ("meeting", meeting_id, {"id": meeting_id, **{key: meeting[key] for key in meeting_fields if key in meeting}})
         for meeting_id, meeting in environment_meetings.items()
     )
-    return [
+    interactions = [
         read_interaction(
             "get_mention_context",
             json.dumps(payload, indent=2),
@@ -2770,6 +2856,22 @@ def build_mention_context_interactions(
         )
         for mention_type, mention_id, payload in payloads
     ]
+    # Like the live tool, an id of a type the environment resolves that names no record is not found.
+    interactions.extend(
+        read_interaction(
+            "get_mention_context",
+            "",
+            match_arguments={"mention_type": mention_type},
+            is_default=True,
+            raises={
+                "error_type": "ToolError",
+                "message": f"No {mention_type} found for id `{{mention_id}}`. It may have been deleted, or it is not "
+                "visible to this workspace.",
+            },
+        )
+        for mention_type in dict.fromkeys(mention_type for mention_type, _, _ in payloads)
+    )
+    return interactions
 
 
 def _hand_out_account_uuids(value: Any, account_key: re.Pattern[str]) -> Any:

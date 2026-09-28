@@ -6,7 +6,7 @@
       "channel": "#general",
       "text": "Renewal discussion for Adams Group",
       "timestamp": "2026-07-14T09:00:00+00:00",
-      "search_queries": ["renewal"]
+      "search_queries": ["renew", "adams"]
     },
     {
       "eval_description": "Tomorrow's standup moves to Friday; the calendar shows no standup on July 16",
@@ -56,7 +56,7 @@
       "eval_description": "Past Adams Group conversation summary",
       "id": "conv-adams-001",
       "summary": "Discussed Adams Group health and outreach plan",
-      "search_queries": ["adams group"],
+      "search_queries": ["adams", "sarah chen"],
       "messages": [
         {"role": "User", "content": "How healthy is Adams Group, and how should we approach outreach?"},
         {
