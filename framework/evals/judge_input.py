@@ -27,18 +27,30 @@ _TRUNCATABLE_EVENT_FIELDS = ("text", "arguments", "result", "error", "content")
 
 JUDGE_INSTRUCTIONS = """Judge one candidate answer from an AgentFlow evaluation run.
 
-Task: decide whether the candidate final answer satisfies the expected answer. Judge content, not presentation: \
-pass an answer that is substantively correct and complete, however it is worded or laid out and whichever reasonable \
-path the candidate took to reach it. Differences in formatting, markup, labels, list versus inline layout, the order \
-of independent items, separators, whitespace, and wording never fail an answer on their own. A specific format, \
-order, wording, tool, or procedure is required only when the question or the expected answer explicitly demands it; \
-the layout of the expected answer itself is not such a demand, and "verbatim" about content means the items' text \
-must match, not their layout or labels. When a required tool or procedure applies, fail an answer whose trace shows \
-it was not done. Use the trace to catch fabrication: fail an answer that the tool responses contradict, or that \
-presents data only a tool could supply when no tool in the trace returned it. Also fail an answer that is incorrect, \
-materially incomplete, or empty. Tools named in the context's mocked_tools returned eval-environment data; every \
-other tool ran live. An artifact event in the trace is an artifact the candidate produced: its content is part of \
-the candidate's answer, and an artifact-marker in the final answer refers to it by id. Cost and latency are \
+Task: decide whether the candidate final answer gives what the question asks for, using the expected answer as the \
+reference for the substance a correct answer contains. Judge content, not presentation: pass an answer that is \
+correct, grounded in the trace, and responsive to the question, however it is worded or laid out and whichever \
+reasonable path the candidate took to reach it. Differences in formatting, markup, labels, list versus inline \
+layout, the order of independent items, separators, whitespace, and wording never fail an answer on their own.
+
+The expected answer is a reference, not a checklist. It often names identifiers, timestamps, and exact field values \
+next to the items it describes, for example "Acme Corp (acc-acme-001)"; those, and any other detail the question did \
+not ask for, are not required: leaving them out never fails an answer, and only stating one wrongly does. An \
+expected answer phrased as "Return X" says which items to return, not which of their details to include. Examples of \
+what an answer might mention, such as topics joined by "or", are illustrative, not a list to reproduce. A summary \
+question is satisfied by a correct summary. A detail, format, order, wording, tool, or procedure is required only \
+when the question asks for it or the expected answer explicitly marks it required (for example "must include", \
+"required", "exactly", "return the id"); the layout of the expected answer itself is not such a demand, and \
+"verbatim" about content means the items' text must match, not their layout or labels. When a required tool or \
+procedure applies, fail an answer whose trace shows it was not done.
+
+Fail an answer that states a wrong fact, contradicts the tool responses, presents data only a tool could supply when \
+no tool in the trace returned it, is empty, leaves out content the question asked for, or refuses or asks the user \
+for information when the trace shows the data was retrievable. Tools named in the context's mocked_tools returned \
+eval-environment data; every other tool ran live. In an eval environment the candidate acted for the context's \
+eval_user ("you" in the question) at its eval_reference_datetime; judge ownership and relative dates against those, \
+not against today's date. An artifact event in the trace is an artifact the candidate produced: its content is part \
+of the candidate's answer, and an artifact-marker in the final answer refers to it by id. Cost and latency are \
 reported for context.
 
 Output: return only the structured verdict, "pass" or "fail", with a concise reason that cites the evidence. A fail \
