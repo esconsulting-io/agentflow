@@ -9,6 +9,7 @@ import pytest
 from framework.agents.history_rebuilder import format_tool_response_content
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutionPersistenceError, ToolExecutor
+from framework.batch.job_store import async_job_id
 from framework.context.tool_context import clear_context
 from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
@@ -715,7 +716,7 @@ async def test_non_blocking_tool_returns_queued_handle_for_worker_processing(bac
         events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
 
     metadata = create_job_mock.await_args.kwargs["metadata"]
-    get_status_mock.assert_awaited_once_with("tool_tool_call_2")
+    get_status_mock.assert_awaited_once_with(async_job_id("tool", "conv_2", "tool_call_2"))
     assert metadata.config["operation"] == "tool_async"
     assert metadata.config["background_auth_mode"] == "internal_proxy"
     assert metadata.config["tool_auth"] == "service"
@@ -736,7 +737,7 @@ async def test_non_blocking_tool_returns_queued_handle_for_worker_processing(bac
     background_tasks = context.get_custom_metrics().get("background_tasks") or []
     assert background_tasks == [
         {
-            "task_id": "tool_tool_call_2",
+            "task_id": async_job_id("tool", "conv_2", "tool_call_2"),
             "tool_call_id": "tool_call_2",
             "tool_name": "search_web",
             "status": "queued",
@@ -791,14 +792,14 @@ async def test_non_blocking_tool_returns_existing_handle_without_new_execution_p
         events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
 
     create_job_mock.assert_not_awaited()
-    get_status_mock.assert_awaited_once_with("tool_tool_call_existing")
+    get_status_mock.assert_awaited_once_with(async_job_id("tool", "conv_existing", "tool_call_existing"))
     start_part.assert_not_awaited()
     enqueue_mock.assert_not_awaited()
 
     background_tasks = context.get_custom_metrics().get("background_tasks") or []
     assert background_tasks == [
         {
-            "task_id": "tool_tool_call_existing",
+            "task_id": async_job_id("tool", "conv_existing", "tool_call_existing"),
             "tool_call_id": "tool_call_existing",
             "tool_name": "search_web",
             "status": "running",

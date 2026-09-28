@@ -724,6 +724,13 @@ def _require_tool_auth_policy(*, tool_obj: Any, tool_name: str, tool_blocking: b
     )
 
 
+def _background_job_id(context: ExecutionContext, job_id_prefix: str, tool_call_id: str) -> str:
+    """A background job and its execution rows belong to one conversation, so dispatch without one fails."""
+    if not context.conversation_id:
+        raise ValueError(f"Non-blocking dispatch of tool call {tool_call_id!r} requires a conversation.")
+    return async_job_id(job_id_prefix, context.conversation_id, tool_call_id)
+
+
 def _build_non_blocking_result(*, status: str, job_id: str, tool_call_id: str) -> dict[str, str]:
     return {
         "status": status,
@@ -2398,7 +2405,7 @@ class ToolExecutor:
     ) -> dict[str, str]:
         """Shared non-blocking dispatch for tools and sub-agents."""
         context = batch.context
-        job_id = async_job_id(job_id_prefix, tool_call_id)
+        job_id = _background_job_id(context, job_id_prefix, tool_call_id)
         background_auth_mode = _require_background_internal_auth(operation=operation, tool_name=tool_name)
         config_payload = {
             "operation": operation,
@@ -2509,7 +2516,7 @@ class ToolExecutor:
     ) -> dict[str, str] | None:
         """Return an existing non-blocking job handle without inserting execution rows."""
         context = batch.context
-        job_id = async_job_id(job_id_prefix, tool_call_id)
+        job_id = _background_job_id(context, job_id_prefix, tool_call_id)
         existing_job = await get_status(job_id)
         if not existing_job:
             return None

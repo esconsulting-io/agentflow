@@ -3740,13 +3740,13 @@ async def _execute_background_job(
         with contextlib.suppress(Exception):
             if hasattr(runner, "aclose"):
                 await runner.aclose()
-        await deregister_call(tool_call_id)
+        await deregister_call(job_id)
         return
     if ownership is None:
         with contextlib.suppress(Exception):
             if hasattr(runner, "aclose"):
                 await runner.aclose()
-        await deregister_call(tool_call_id)
+        await deregister_call(job_id)
         logger.info(
             f"Skipping background {role} job because job is not queued",
             extra={"job_id": job_id, "tool_call_id": tool_call_id},
@@ -3859,7 +3859,7 @@ async def _execute_background_job(
                     terminal_status=background_terminal_status,
                 )
         finally:
-            await deregister_call(tool_call_id)
+            await deregister_call(job_id)
 
 
 async def process_sub_agent_job(
@@ -3898,7 +3898,7 @@ async def process_sub_agent_job(
     expected_relationship_fingerprints: dict[str, str] | None = None,
 ) -> None:
     """Execute a queued background sub-agent job and persist terminal state."""
-    cancellation_token = await register_call(tool_call_id)
+    cancellation_token = await register_call(job_id)
     try:
         if not isinstance(mcp_use_user_credential, bool):
             raise ValueError("mcp_use_user_credential must be a boolean")
@@ -3975,7 +3975,7 @@ async def process_sub_agent_job(
 
                 runner = _guarded_runner()
     except Exception:
-        await deregister_call(tool_call_id)
+        await deregister_call(job_id)
         raise
     await _execute_background_job(
         job_id=job_id,
@@ -4010,7 +4010,7 @@ async def process_tool_job(
     expected_tool_fingerprints: dict[str, str] | None = None,
 ) -> None:
     """Execute a queued background tool job and persist terminal state."""
-    cancellation_token = await register_call(tool_call_id)
+    cancellation_token = await register_call(job_id)
     try:
         if type(persist_trace_phases) is not bool:
             raise ValueError("persist_trace_phases must be a boolean")
@@ -4047,7 +4047,7 @@ async def process_tool_job(
             )
         runner = tool_obj.run(**run_kwargs)
     except Exception:
-        await deregister_call(tool_call_id)
+        await deregister_call(job_id)
         raise
     await _execute_background_job(
         job_id=job_id,

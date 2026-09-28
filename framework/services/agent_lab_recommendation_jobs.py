@@ -7,7 +7,6 @@ from typing import Any
 
 from framework.batch.job_store import (
     JobMetadata,
-    async_job_id,
     create_job,
     fail_unfinished_job_if_stale,
     get_status,
@@ -33,7 +32,7 @@ logger = get_logger()
 
 
 def recommendation_job_id(attempt_id: str) -> str:
-    return async_job_id(RECOMMENDATION_OPERATION, attempt_id)
+    return f"{RECOMMENDATION_OPERATION}_{attempt_id}"
 
 
 async def remove_agent_lab_recommendation_evidence(session_id: str, evidence_part_id: str, job_id: str) -> None:
