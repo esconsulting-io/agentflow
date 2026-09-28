@@ -261,6 +261,8 @@ def _category_from_error(
         return "tool_approval"
     if error_type in {"VALIDATION_ERROR", "ToolValidationError"}:
         return "validation_error"
+    if error_type == "ArtifactPresentationContractError":
+        return "model_output_contract"
 
     if error_type in _PROVIDER_RATE_LIMIT_TYPES:
         return "provider_rate_limit"
