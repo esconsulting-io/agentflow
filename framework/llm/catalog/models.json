@@ -1,7 +1,7 @@
 {
   "captured_at": "2026-09-03",
   "catalog_id": "agentflow-core-2026-09-03",
-  "content_sha256": "242ce4a6953de26f52279db42cf8316366a2618885150a06a11b1e47fd849145",
+  "content_sha256": "a48de3e90cc826fb752fb88a592f0693018c9ca0120395c0c7e4c5ece9958792",
   "models": {
     "anthropic/claude-fable-5": {
       "spec": {
@@ -2314,9 +2314,9 @@
         "context_window": 1048576,
         "cost_per_1k_tokens": {
           "cache_write": null,
-          "cached": "0.000011732",
-          "input": "0.00005866",
-          "output": "0.00011732"
+          "cached": "0.000028",
+          "input": "0.00014",
+          "output": "0.00028"
         },
         "default_temperature": 0.7,
         "description": "DeepSeek's V4 Flash model routed through OpenRouter",
@@ -2374,9 +2374,9 @@
         "context_window": 1048576,
         "cost_per_1k_tokens": {
           "cache_write": null,
-          "cached": "0.000034481",
-          "input": "0.000413772",
-          "output": "0.000827544"
+          "cached": "0.000079605",
+          "input": "0.00095526",
+          "output": "0.00191052"
         },
         "default_temperature": 0.7,
         "description": "DeepSeek's V4 Pro model routed through OpenRouter",
@@ -2440,9 +2440,14 @@
         },
         "default_temperature": 0.7,
         "description": "Gemini 3.1 Pro Preview routed through OpenRouter",
-        "long_context_cost_per_1k_tokens": null,
+        "long_context_cost_per_1k_tokens": {
+          "cache_write": null,
+          "cached": "0.0004",
+          "input": "0.004",
+          "output": "0.018"
+        },
         "long_context_service_tier_cost_per_1k_tokens": null,
-        "long_context_token_threshold": null,
+        "long_context_token_threshold": 200000,
         "max_temperature": 2.0,
         "max_tokens": 65536,
         "min_temperature": 0.0,
@@ -2494,7 +2499,7 @@
         "catalog_source": null,
         "context_window": 1048576,
         "cost_per_1k_tokens": {
-          "cache_write": "0.000083333333",
+          "cache_write": "0.0000833333333333333",
           "cached": "0.00015",
           "input": "0.0015",
           "output": "0.009"
@@ -2960,9 +2965,14 @@
         },
         "default_temperature": 1.0,
         "description": "GPT-5.4 routed through OpenRouter",
-        "long_context_cost_per_1k_tokens": null,
+        "long_context_cost_per_1k_tokens": {
+          "cache_write": null,
+          "cached": "0.0005",
+          "input": "0.005",
+          "output": "0.0225"
+        },
         "long_context_service_tier_cost_per_1k_tokens": null,
-        "long_context_token_threshold": null,
+        "long_context_token_threshold": 272000,
         "max_temperature": 1.0,
         "max_tokens": 128000,
         "min_temperature": 1.0,
@@ -3365,8 +3375,8 @@
         "context_window": 1048576,
         "cost_per_1k_tokens": {
           "cache_write": null,
-          "cached": "0.00016",
-          "input": "0.00095",
+          "cached": "0.00017",
+          "input": "0.001",
           "output": "0.00405"
         },
         "default_temperature": 0.7,
@@ -3432,9 +3442,14 @@
         },
         "default_temperature": 0.7,
         "description": "Grok 4.3 routed through OpenRouter",
-        "long_context_cost_per_1k_tokens": null,
+        "long_context_cost_per_1k_tokens": {
+          "cache_write": null,
+          "cached": "0.0004",
+          "input": "0.0025",
+          "output": "0.005"
+        },
         "long_context_service_tier_cost_per_1k_tokens": null,
-        "long_context_token_threshold": null,
+        "long_context_token_threshold": 200000,
         "max_temperature": 1.0,
         "max_tokens": null,
         "min_temperature": 0.0,
@@ -3488,9 +3503,9 @@
         "context_window": 1048576,
         "cost_per_1k_tokens": {
           "cache_write": null,
-          "cached": "0.0001932",
-          "input": "0.000966",
-          "output": "0.003036"
+          "cached": "0.00012064",
+          "input": "0.0006496",
+          "output": "0.0020416"
         },
         "default_temperature": 0.7,
         "description": "Z.ai's GLM 5.2 model routed through OpenRouter",

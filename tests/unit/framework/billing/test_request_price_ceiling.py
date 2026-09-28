@@ -2,6 +2,8 @@
 
 from dataclasses import replace
 from decimal import Decimal
+import json
+from pathlib import Path
 
 import pytest
 
@@ -60,6 +62,37 @@ def test_chat_estimate_covers_every_catalog_priced_provider(model, provider):
 
     assert estimate.ceiling_usd == 1000 * prices["input_tokens"] + 100 * prices["output_tokens"]
     assert estimate.conservative is False
+
+
+def test_openrouter_receipt_priced_hold_reserves_at_openrouter_published_rates():
+    """Catches an OpenRouter hold sized from a stale rate card: DeepSeek V4 Flash reserved ~0.42x its real price.
+
+    Settlement uses OpenRouter's receipt, so only this admission estimate bounds what a call may take from the
+    per-run and monthly caps. The expected prices come from OpenRouter's published 2026-09-27 pricing fixture.
+    """
+    from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
+    from framework.billing.code_pricing import code_catalog_rate_card
+    from framework.billing.request_price_ceiling import estimate_chat_reservation
+
+    fixture = Path(__file__).parents[3] / "fixtures" / "openrouter_catalog_models_20260927.json"
+    published = next(
+        entry["pricing"]
+        for entry in json.loads(fixture.read_text())["data"]
+        if entry["id"] == "deepseek/deepseek-v4-flash"
+    )
+    # Same snapshot the receipt-priced dispatch path captures before Redis admission.
+    snapshot = snapshot_provider_rate_card(
+        rate_card=code_catalog_rate_card(model="openrouter/deepseek/deepseek-v4-flash", provider="openrouter"),
+        model_name="openrouter/deepseek/deepseek-v4-flash",
+        operation="chat_completion",
+        request_dimensions={"service_tier": "default"},
+        ceiling_usd=Decimal(0),
+        conservative=False,
+    )
+
+    hold = estimate_chat_reservation(snapshot, input_tokens=12000, request_params={"max_tokens": 4096})
+
+    assert hold.ceiling_usd == 12000 * Decimal(published["prompt"]) + 4096 * Decimal(published["completion"])
 
 
 @pytest.mark.parametrize(

@@ -7,6 +7,7 @@ from hashlib import sha256
 import importlib.util
 import json
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, ValidationError
 import pytest
@@ -18,6 +19,7 @@ from framework.llm.model_registry import (
     NO_REASONING_CONTROLS,
     LLMGenerationConfig,
     ModelSpec,
+    RateTable,
     ReasoningCapabilities,
     ReasoningConfig,
     ReasoningNotSupportedError,
@@ -541,6 +543,19 @@ def test_static_catalog_digest_and_pi_provenance_are_verifiable() -> None:
     assert license_bytes.startswith(b"MIT License")
 
 
+# OpenRouter's GET /api/v1/models as published on 2026-09-27 (reasoning metadata and per-token pricing).
+_OPENROUTER_FIXTURE = Path(__file__).parents[2] / "fixtures" / "openrouter_catalog_models_20260927.json"
+# OpenRouter publishes exact per-token decimals and the catalog stores their exact x1000 shift; the slack only
+# absorbs a non-terminating price (e.g. Gemini 3.5 Flash cache writes, $1/12 per million tokens) written shorter.
+_OPENROUTER_PRICE_TOLERANCE = Decimal("0.001")
+_OPENROUTER_PRICE_KEYS = {
+    "input": "prompt",
+    "output": "completion",
+    "cached": "input_cache_read",
+    "cache_write": "input_cache_write",
+}
+
+
 def test_curated_openrouter_reasoning_matches_openrouter_published_metadata() -> None:
     """Catches a curated OpenRouter route whose reasoning contract drifts from what OpenRouter publishes.
 
@@ -548,8 +563,7 @@ def test_curated_openrouter_reasoning_matches_openrouter_published_metadata() ->
     Qwen 3.7 Max, MiniMax M3) unsupported, so evals and chat refused their reasoning controls, and
     overclaimed selectable efforts on the mandatory-reasoning Qwen3 235B thinking route.
     """
-    fixture = Path(__file__).parents[2] / "fixtures" / "openrouter_catalog_models_20260927.json"
-    published = {entry["id"]: entry for entry in json.loads(fixture.read_text())["data"]}
+    published = {entry["id"]: entry for entry in json.loads(_OPENROUTER_FIXTURE.read_text())["data"]}
     curated = [model_id for model_id in get_supported_model_ids() if model_id.startswith("openrouter/")]
 
     def published_reasoning(model_id: str) -> ReasoningCapabilities:
@@ -560,6 +574,63 @@ def test_curated_openrouter_reasoning_matches_openrouter_published_metadata() ->
 
     assert {model_id: model_registry.get_code_model_spec(model_id).reasoning for model_id in curated} == {
         model_id: published_reasoning(model_id) for model_id in curated
+    }
+
+
+def test_curated_openrouter_prices_match_openrouter_published_pricing() -> None:
+    """Catches a curated OpenRouter rate card that drifts from OpenRouter's published price (fixture 2026-09-27).
+
+    OpenRouter settles on the provider receipt, but admission reserves from this rate card. The 2026-09-03 catalog
+    priced DeepSeek V4 Flash/Pro at ~0.42x OpenRouter's price, so every hold, and with it the per-run and monthly
+    caps, was ~2.4x too small; it also omitted the long-context tiers of Gemini 3.1 Pro, GPT-5.4 and Grok 4.3 and
+    kept Nemotron 3 Nano after OpenRouter delisted it.
+    """
+    published = {entry["id"]: entry["pricing"] for entry in json.loads(_OPENROUTER_FIXTURE.read_text())["data"]}
+    curated = [model_id for model_id in get_supported_model_ids() if model_id.startswith("openrouter/")]
+
+    Prices = tuple[RateTable, dict[int, RateTable]]  # (standard, long-context tables by OpenRouter's min_prompt_tokens)
+
+    def published_table(pricing: dict[str, Any]) -> RateTable:
+        return {
+            bucket: None if key not in pricing else Decimal(pricing[key]) * 1000
+            for bucket, key in _OPENROUTER_PRICE_KEYS.items()
+        }
+
+    def published_prices(model_id: str) -> Prices | None:
+        pricing = published.get(model_id.removeprefix("openrouter/"))
+        if pricing is None:
+            return None
+        tiers = pricing.get("overrides", [])
+        return published_table(pricing), {tier["min_prompt_tokens"]: published_table(tier) for tier in tiers}
+
+    def snap(catalog: RateTable, reference: RateTable) -> RateTable:
+        # Show the published price for a catalog price inside the tolerance, so a failure diff names only drift.
+        def near(price: Decimal | None, published_price: Decimal | None) -> bool:
+            return (
+                price is not None
+                and published_price is not None
+                and abs(price - published_price) <= published_price * _OPENROUTER_PRICE_TOLERANCE
+            )
+
+        return {
+            bucket: reference[bucket] if near(price, reference.get(bucket)) else price
+            for bucket, price in catalog.items()
+        }
+
+    def catalog_prices(model_id: str) -> Prices:
+        spec = model_registry.get_code_model_spec(model_id)
+        standard, long_context = published_prices(model_id) or ({}, {})
+        tiers = (
+            {}
+            if spec.long_context_token_threshold is None or spec.long_context_cost_per_1k_tokens is None
+            else {spec.long_context_token_threshold: spec.long_context_cost_per_1k_tokens}
+        )
+        return snap(spec.cost_per_1k_tokens, standard), {
+            threshold: snap(table, long_context.get(threshold, {})) for threshold, table in tiers.items()
+        }
+
+    assert {model_id: catalog_prices(model_id) for model_id in curated} == {
+        model_id: published_prices(model_id) for model_id in curated
     }
 
 
