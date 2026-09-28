@@ -121,6 +121,27 @@ def _search_opportunity(opp_id: str, opp: dict[str, Any]) -> dict[str, Any]:
     return {"id": opp_id, "display_name": opp["name"], "object_type": "opportunities"}
 
 
+# Every field a list_records row carries, keyed by row key, with the live search field id the tool also accepts and
+# the type the live backend compares it as. The dispatcher applies the call's field_filters over exactly these.
+LIST_RECORD_FILTERABLE_FIELDS: dict[str, dict[str, dict[str, str]]] = {
+    "accounts": {
+        "id": {"id": "uuid", "type": "string"},
+        "display_name": {"id": "accountName", "type": "string"},
+        "health_flag": {"id": "healthFlag", "type": "string"},
+        "renewal_date": {"id": "renewalDate", "type": "date"},
+    },
+    "contacts": {
+        "id": {"id": "contactId", "type": "string"},
+    },
+    "opportunities": {
+        "id": {"id": "opportunityId", "type": "string"},
+        "display_name": {"id": "name", "type": "string"},
+        "stage_name": {"id": "stageName", "type": "string"},
+        "amount": {"id": "amount", "type": "number"},
+    },
+}
+
+
 def _list_account_row(account_id: str, account: dict[str, Any]) -> dict[str, Any]:
     """A list_records account row carries the health flag and renewal date the live compact row does."""
     row = {**_search_record(account_id, account), "health_flag": account["health_flag"]}
@@ -1087,6 +1108,7 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                 {"records": listed, "total": len(listed), "has_more": False},
                 match_arguments={"object_type": object_type},
                 is_default=True,
+                field_filters=LIST_RECORD_FILTERABLE_FIELDS[object_type],
             )
         )
     for sort_order in ("asc", "desc"):
@@ -1098,6 +1120,7 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                 "list_records",
                 {"records": by_amount, "total": len(by_amount), "has_more": False},
                 match_arguments={"object_type": "opportunities", "sort_field": "amount", "sort_order": sort_order},
+                field_filters=LIST_RECORD_FILTERABLE_FIELDS["opportunities"],
             )
         )
 

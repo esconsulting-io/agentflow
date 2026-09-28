@@ -2634,7 +2634,25 @@
       "match_arguments": {
         "object_type": "accounts"
       },
-      "is_default": true
+      "is_default": true,
+      "field_filters": {
+        "id": {
+          "id": "uuid",
+          "type": "string"
+        },
+        "display_name": {
+          "id": "accountName",
+          "type": "string"
+        },
+        "health_flag": {
+          "id": "healthFlag",
+          "type": "string"
+        },
+        "renewal_date": {
+          "id": "renewalDate",
+          "type": "date"
+        }
+      }
     },
     {
       "tool": "list_records",
@@ -2699,7 +2717,13 @@
       "match_arguments": {
         "object_type": "contacts"
       },
-      "is_default": true
+      "is_default": true,
+      "field_filters": {
+        "id": {
+          "id": "contactId",
+          "type": "string"
+        }
+      }
     },
     {
       "tool": "list_records",
@@ -2749,7 +2773,25 @@
       "match_arguments": {
         "object_type": "opportunities"
       },
-      "is_default": true
+      "is_default": true,
+      "field_filters": {
+        "id": {
+          "id": "opportunityId",
+          "type": "string"
+        },
+        "display_name": {
+          "id": "name",
+          "type": "string"
+        },
+        "stage_name": {
+          "id": "stageName",
+          "type": "string"
+        },
+        "amount": {
+          "id": "amount",
+          "type": "number"
+        }
+      }
     },
     {
       "tool": "list_records",
@@ -2800,6 +2842,24 @@
         "object_type": "opportunities",
         "sort_field": "amount",
         "sort_order": "asc"
+      },
+      "field_filters": {
+        "id": {
+          "id": "opportunityId",
+          "type": "string"
+        },
+        "display_name": {
+          "id": "name",
+          "type": "string"
+        },
+        "stage_name": {
+          "id": "stageName",
+          "type": "string"
+        },
+        "amount": {
+          "id": "amount",
+          "type": "number"
+        }
       }
     },
     {
@@ -2851,6 +2911,24 @@
         "object_type": "opportunities",
         "sort_field": "amount",
         "sort_order": "desc"
+      },
+      "field_filters": {
+        "id": {
+          "id": "opportunityId",
+          "type": "string"
+        },
+        "display_name": {
+          "id": "name",
+          "type": "string"
+        },
+        "stage_name": {
+          "id": "stageName",
+          "type": "string"
+        },
+        "amount": {
+          "id": "amount",
+          "type": "number"
+        }
       }
     },
     {

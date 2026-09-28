@@ -236,6 +236,90 @@ async def test_core_answers_the_record_searches_the_paid_run_lost_to_argument_mi
     assert [record["id"] for record in result["records"]] == expected_ids
 
 
+_RENEWAL_WINDOW = {"field": "renewalDate", "operator": "between", "value": "2026-07-15", "value2": "2026-09-13"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("arguments", "expected_ids"),
+    [
+        (
+            {"object_type": "accounts", "field_filters": [_RENEWAL_WINDOW]},
+            [eval_account_key_to_uuid("acc-northwind-001")],
+        ),
+        (
+            {
+                "object_type": "accounts",
+                "field_filters": [
+                    {"field": "renewal_date", "operator": "between", "value": "2026-07-15", "value2": "2026-09-18"}
+                ],
+            },
+            [eval_account_key_to_uuid("acc-northwind-001"), eval_account_key_to_uuid("acc-meridian-001")],
+        ),
+        (
+            {"object_type": "accounts", "field_filters": [{"field": {"name": "renewal_date"}, "operator": "is_empty"}]},
+            [eval_account_key_to_uuid("acc-adams-001")],
+        ),
+        (
+            {
+                "object_type": "opportunities",
+                "field_filters": [{"field": "stageName", "operator": "eq", "value": "Negotiation"}],
+            },
+            ["opp-henderson-1234"],
+        ),
+        (
+            {
+                "object_type": "opportunities",
+                "sort_field": "amount",
+                "sort_order": "desc",
+                "field_filters": [{"field": "amount", "operator": "between", "value": 100000, "value2": 150000}],
+            },
+            ["opp-henderson-1234", "opp-northwind-renewal-001"],
+        ),
+        (
+            {
+                "object_type": "opportunities",
+                "field_filters": [{"field": "name", "operator": "contains", "value": "renewal"}],
+            },
+            ["opp-adams-renewal-001", "opp-northwind-renewal-001"],
+        ),
+    ],
+)
+async def test_core_list_records_returns_only_the_rows_its_field_filters_select(arguments, expected_ids):
+    """Fails when list_records ignores field_filters: date audit run eval_28e960cbe0d84ad39e9b89c4 asked for renewals
+    between 2026-07-15 and 2026-09-13 and got all five accounts with total 5, so models that trusted it answered
+    Meridian (2026-09-18) and Acme (2026-09-30) alongside Northwind (2026-08-28)."""
+    result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
+        conversation_id="core-list-filters",
+        tool_name="list_records",
+        arguments=arguments,
+    )
+
+    assert ([record["id"] for record in result["records"]], result["total"]) == (expected_ids, len(expected_ids))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "field_filter",
+    [
+        {**_RENEWAL_WINDOW, "operator": "within"},
+        {"field": "accountId", "operator": "eq", "value": eval_account_key_to_uuid("acc-northwind-001")},
+    ],
+)
+async def test_core_list_records_rejects_a_field_filter_it_cannot_apply(field_filter):
+    """Fails when an unknown operator, or a field the environment's rows do not carry, returns the unfiltered list."""
+    with pytest.raises(dispatcher.EvalEnvironmentDispatchError) as exc_info:
+        await dispatcher.dispatch_eval_environment_tool(
+            eval_environment="core",
+            conversation_id="core-list-filter-mismatch",
+            tool_name="list_records",
+            arguments={"object_type": "accounts", "field_filters": [field_filter]},
+        )
+
+    assert exc_info.value.error_type == "EVAL_ENVIRONMENT_ARGUMENT_MISMATCH"
+
+
 _CORE_RECORD_IDS = {
     "contacts": [
         "con-sarah-001",

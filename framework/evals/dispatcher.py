@@ -6,9 +6,10 @@ format_version 2: lookup matching by tool + arguments (exact, partial, or defaul
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 import copy
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -49,6 +50,12 @@ class EvalEnvironmentDispatchError(ToolExecutionError):
 
 
 @dataclass(frozen=True, slots=True)
+class FilterableField:
+    field_id: str
+    value_type: str
+
+
+@dataclass(frozen=True, slots=True)
 class EvalInteraction:
     tool: str
     arguments: dict[str, Any]
@@ -63,6 +70,10 @@ class EvalInteraction:
     # rule scoped to other arguments. Search-shaped tools declare their empty result here; exact lookups and writes
     # declare none, so a wrong argument stays a visible mismatch.
     no_match: bool = False
+    # Applies the call's ``field_filters`` to ``result["records"]`` over exactly these fields (row key -> live
+    # field id and value type), so a filtered list returns the matching rows and their count. A filter this cannot
+    # evaluate is an argument mismatch, never the unfiltered list.
+    field_filters: dict[str, FilterableField] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +113,7 @@ def _parse_interaction(index: int, item: dict[str, Any]) -> EvalInteraction:
         "is_default",
         "raises",
         "no_match",
+        "field_filters",
     }
     if set(item) - allowed or not {"tool", "arguments", "result", "access"} <= set(item):
         raise ValueError(f"interactions[{index}] has an invalid shape")
@@ -149,6 +161,7 @@ def _parse_interaction(index: int, item: dict[str, Any]) -> EvalInteraction:
             f"interactions[{index}] no_match must be 'empty' on a read interaction without raises, "
             "default markers, or match_query_contains"
         )
+    field_filters = _parse_filterable_fields(index, item) if "field_filters" in item else None
     return EvalInteraction(
         tool=tool,
         arguments=copy.deepcopy(arguments),
@@ -160,7 +173,36 @@ def _parse_interaction(index: int, item: dict[str, Any]) -> EvalInteraction:
         is_default=is_default or argument_default,
         raises=copy.deepcopy(raises) if raises is not None else None,
         no_match=no_match,
+        field_filters=field_filters,
     )
+
+
+def _parse_filterable_fields(index: int, item: dict[str, Any]) -> dict[str, FilterableField]:
+    declared = item["field_filters"]
+    result = item["result"]
+    if (
+        item["access"] != "read"
+        or not isinstance(result, dict)
+        or not isinstance(result.get("records"), list)
+        or type(result.get("total")) is not int
+    ):
+        raise ValueError(f"interactions[{index}] field_filters needs a read result with records and total")
+    if not isinstance(declared, dict) or not declared:
+        raise ValueError(f"interactions[{index}] field_filters must be a non-empty object")
+    fields: dict[str, FilterableField] = {}
+    for row_key, spec in declared.items():
+        if (
+            not isinstance(spec, dict)
+            or set(spec) != {"id", "type"}
+            or spec["type"] not in _FILTER_VALUE_TYPES
+            or not isinstance(spec["id"], str)
+        ):
+            raise ValueError(f"interactions[{index}] field_filters.{row_key} must be {{id, type}}")
+        fields[_exact_string(row_key, f"interactions[{index}].field_filters key")] = FilterableField(
+            field_id=_exact_string(spec["id"], f"interactions[{index}].field_filters.{row_key}.id"),
+            value_type=spec["type"],
+        )
+    return fields
 
 
 def _parse_live_tools(raw: dict[str, Any], *, path: Path, mocked_tools: frozenset[str]) -> frozenset[str] | None:
@@ -998,6 +1040,124 @@ def _apply_task_state_to_result(
     return merged
 
 
+_FILTER_VALUE_TYPES = frozenset({"string", "number", "date"})
+_FIELD_FILTER_KEYS = frozenset({"field", "field_kind", "operator", "value", "value2"})
+_EQUALITY_OPERATORS = frozenset({"eq", "is", "in"})
+_NEGATED_EQUALITY_OPERATORS = frozenset({"neq", "is_not", "not_in"})
+_TEXT_OPERATORS = {
+    "contains": lambda actual, needle: needle in actual,
+    "starts_with": lambda actual, needle: actual.startswith(needle),
+    "ends_with": lambda actual, needle: actual.endswith(needle),
+}
+_RANGE_OPERATORS = {
+    "gt": lambda actual, bound: actual > bound,
+    "gte": lambda actual, bound: actual >= bound,
+    "lt": lambda actual, bound: actual < bound,
+    "lte": lambda actual, bound: actual <= bound,
+}
+
+
+class _FieldFilterMismatch(ValueError):
+    pass
+
+
+def _filter_value(value_type: str, value: Any) -> Any:
+    """Read one filter or row value as the live search backend compares it for the field's type."""
+    if value_type == "string" and isinstance(value, str):
+        return value
+    if value_type == "number" and type(value) in {int, float}:
+        return value
+    try:
+        if value_type == "number" and isinstance(value, str):
+            return float(value)
+        if value_type == "date" and isinstance(value, str):
+            moment = datetime.fromisoformat(value)
+            return moment if moment.tzinfo is not None else moment.replace(tzinfo=timezone.utc)
+    except ValueError as exc:
+        raise _FieldFilterMismatch(f"{value!r} is not a {value_type} value") from exc
+    raise _FieldFilterMismatch(f"{value!r} is not a {value_type} value")
+
+
+def _row_filter(fields: dict[str, FilterableField], raw_filter: Any) -> Callable[[dict[str, Any]], bool]:
+    """Validate one live-contract field filter and return the row predicate it means."""
+    if not isinstance(raw_filter, dict) or set(raw_filter) - _FIELD_FILTER_KEYS:
+        raise _FieldFilterMismatch("each field filter is an object of field, field_kind, operator, value, value2")
+    if raw_filter.get("field_kind") not in {None, "builtin"}:
+        raise _FieldFilterMismatch("only builtin fields are filterable in this environment")
+    field_ref = raw_filter.get("field")
+    if isinstance(field_ref, dict):
+        field_ref = field_ref.get("name", field_ref.get("id"))
+    matches = [
+        (row_key, field)
+        for row_key, field in fields.items()
+        if isinstance(field_ref, str) and field_ref.lower() in {row_key.lower(), field.field_id.lower()}
+    ]
+    if not matches:
+        raise _FieldFilterMismatch(f"field {raw_filter.get('field')!r} is not filterable in this environment")
+    ((row_key, field),) = matches
+    operator = raw_filter.get("operator")
+    value = raw_filter.get("value")
+
+    # Mirrors the live backend: is_empty is missing-or-blank, is_not_empty is present.
+    if operator == "is_empty":
+        return lambda row: row.get(row_key) in {None, ""}
+    if operator == "is_not_empty":
+        return lambda row: row.get(row_key) is not None
+    if operator in _EQUALITY_OPERATORS | _NEGATED_EQUALITY_OPERATORS:
+        if operator in {"in", "not_in"} and not isinstance(value, list):
+            raise _FieldFilterMismatch(f"{operator} needs a list value")
+        accepted = [_filter_value(field.value_type, item) for item in (value if isinstance(value, list) else [value])]
+        if not accepted:
+            raise _FieldFilterMismatch(f"{operator} needs a non-empty value")
+        negated = operator in _NEGATED_EQUALITY_OPERATORS
+        return lambda row: (
+            (row.get(row_key) is not None and _filter_value(field.value_type, row[row_key]) in accepted) != negated
+        )
+    text_operator = operator.removeprefix("not_") if isinstance(operator, str) else None
+    if text_operator in _TEXT_OPERATORS:
+        if field.value_type != "string" or not isinstance(value, str) or not value:
+            raise _FieldFilterMismatch(f"{operator} needs a non-empty string value on a string field")
+        compare = _TEXT_OPERATORS[text_operator]
+        negated = operator != text_operator
+        return lambda row: (
+            (isinstance(row.get(row_key), str) and compare(row[row_key].lower(), value.lower())) != negated
+        )
+    if operator == "between":
+        bounds = [("gte", value), ("lte", raw_filter.get("value2"))]
+    elif operator in _RANGE_OPERATORS:
+        bounds = [(operator, value)]
+    else:
+        raise _FieldFilterMismatch(f"operator {operator!r} is not a list_records filter operator")
+    checks = [(_RANGE_OPERATORS[name], _filter_value(field.value_type, bound)) for name, bound in bounds]
+    return lambda row: (
+        row.get(row_key) is not None
+        and all(compare(_filter_value(field.value_type, row[row_key]), bound) for compare, bound in checks)
+    )
+
+
+def _filter_records(expected: EvalInteraction, tool_name: str, arguments: dict[str, Any], result: Any) -> Any:
+    """Apply the call's ``field_filters`` to an interaction that declares its filterable fields."""
+    raw_filters = arguments.get("field_filters")
+    if expected.field_filters is None or not raw_filters:
+        return result
+    try:
+        if not isinstance(raw_filters, list):
+            raise _FieldFilterMismatch("field_filters must be a list")
+        predicates = [_row_filter(expected.field_filters, raw_filter) for raw_filter in raw_filters]
+        records = [row for row in result["records"] if all(predicate(row) for predicate in predicates)]
+    except _FieldFilterMismatch as exc:
+        raise EvalEnvironmentDispatchError(
+            f"Eval environment cannot apply field_filters for {tool_name!r}: {exc}.",
+            tool_name=tool_name,
+            error_type="EVAL_ENVIRONMENT_ARGUMENT_MISMATCH",
+            details={
+                "actual_arguments": arguments,
+                "filterable_fields": {key: field.field_id for key, field in expected.field_filters.items()},
+            },
+        ) from exc
+    return {**result, "records": records, "total": len(records)}
+
+
 def _maybe_raise_eval_environment_error(
     expected: EvalInteraction,
     tool_name: str,
@@ -1032,7 +1192,7 @@ def _apply_interaction(
             tool_name=tool_name,
             error_type="EVAL_ENVIRONMENT_UNSUPPORTED_WRITE",
         )
-    result = copy.deepcopy(expected.result)
+    result = _filter_records(expected, tool_name, arguments, copy.deepcopy(expected.result))
     data_updates = copy.deepcopy(expected.data_updates)
     result, data_updates = _apply_task_write_echo(
         tool_name=tool_name,
