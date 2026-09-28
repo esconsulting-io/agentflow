@@ -6,7 +6,7 @@ is kept. Downgrade moves rows at 20 back to 10, so an agent explicitly set to 20
 10.
 
 Revision ID: 0249_default_max_turns_20
-Revises: 0248_kb_upload_custody_lease
+Revises: 0247_conversation_scoped_execution_part_ids
 Create Date: 2026-09-28
 """
 
@@ -15,7 +15,7 @@ from __future__ import annotations
 from alembic import op
 
 revision = "0249_default_max_turns_20"
-down_revision = "0248_kb_upload_custody_lease"
+down_revision = "0247_conversation_scoped_execution_part_ids"
 branch_labels = None
 depends_on = None
 
