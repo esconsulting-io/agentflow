@@ -2043,6 +2043,25 @@ def build_slack_interactions(
             is_default=True,
         ),
     ]
+    newest_first = sorted(messages, key=lambda message: message["timestamp"], reverse=True)
+    interactions.extend(
+        read_interaction(
+            "get_slack_channel_history",
+            {
+                "conversation_id": channel["id"],
+                "thread_ts": None,
+                "messages": [
+                    _slack_search_item(message)
+                    for message in newest_first
+                    if message["channel"] == f"#{channel['name']}"
+                ],
+                "has_more": False,
+                "next_cursor": None,
+            },
+            match_arguments={"channel_id": channel["id"]},
+        )
+        for channel in slack["channels"]
+    )
 
     for calc in slack["calculator"]:
         kwargs: dict[str, Any] = {}
@@ -2339,6 +2358,26 @@ def build_email_interactions(
             _emails_list_result([_email_search_item(default_email, emails[default_email])]),
             is_default=True,
         )
+    )
+    # With no keyword the live tool lists the mailbox newest first, narrowed to the call's date window.
+    inbox = sorted(emails.items(), key=lambda item: item[1]["timestamp"], reverse=True)
+    inbox_window = {
+        "rows": "emails",
+        "count": "count",
+        "arguments": {
+            "start_date_time": {"operator": "gte", "row": "timestamp", "type": "date"},
+            "end_date_time": {"operator": "lte", "row": "timestamp", "type": "date"},
+        },
+    }
+    interactions.extend(
+        read_interaction(
+            "emails",
+            _emails_list_result([_email_search_item(email_id, email) for email_id, email in inbox]),
+            is_default=True,
+            match_arguments={"query": query},
+            row_filters=inbox_window,
+        )
+        for query in (None, "")
     )
 
     threads_by_query: dict[str, list[str]] = {}

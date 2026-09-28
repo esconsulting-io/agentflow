@@ -7861,6 +7861,300 @@
       "is_default": true
     },
     {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [
+          {
+            "email_id": "em-adams-ops-001",
+            "subject": "Urgent: Please send the SSO configuration guide today",
+            "from": "rebecca.martinez@adams-group.example",
+            "from_name": "Rebecca Martinez",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-15T08:30:00+00:00",
+            "needs_reply": true,
+            "urgency": "high",
+            "body_preview": "Our regional team is starting SSO setup today. Please confirm you'll send the latest configuration guide this afternoon."
+          },
+          {
+            "email_id": "em-adams-finance-001",
+            "subject": "Finance approval needed by Friday",
+            "from": "bradley.miller@adams-group.example",
+            "from_name": "Bradley Miller",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-14T16:00:00+00:00",
+            "needs_reply": true,
+            "urgency": "high",
+            "body_preview": "Finance can approve the renewal this week if we receive the final pricing breakdown and payment terms by Friday."
+          },
+          {
+            "email_id": "em-adams-001",
+            "subject": "Re: Pricing question for Adams Group",
+            "from": "sarah.chen@adams-group.example",
+            "from_name": "Sarah Chen",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-14T10:00:00+00:00",
+            "needs_reply": true,
+            "urgency": "normal",
+            "body_preview": "Can you confirm whether the renewal pricing holds for our current seat count?"
+          },
+          {
+            "email_id": "em-adams-fyi-001",
+            "subject": "FYI: Updated implementation roster",
+            "from": "sarah.chen@adams-group.example",
+            "from_name": "Sarah Chen",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-13T15:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "low",
+            "body_preview": "Sharing the updated implementation roster for your records. No action is needed."
+          },
+          {
+            "email_id": "em-acme-procurement-001",
+            "subject": "New procurement contact at Acme",
+            "from": "david.park@acme-corp.example",
+            "from_name": "David Park",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-13T15:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "low",
+            "body_preview": "Hi Alex \u2014 quick heads-up: Tom Reyes has joined Acme as our Procurement Manager and will be your contact for order forms and invoicing from now on. I've copied him here; you can reach him at tom.reyes@acme-corp.example.\n\nDavid Park\nVP Custom"
+          },
+          {
+            "email_id": "em-northwind-001",
+            "subject": "Northwind Trading renewal timeline",
+            "from": "john.mitchell@northwind.example",
+            "from_name": "John Mitchell",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-13T09:00:00+00:00",
+            "needs_reply": true,
+            "urgency": "normal",
+            "body_preview": "Hi Alex \u2014 sharing the updated renewal paperwork for our records. Can you confirm receipt?"
+          },
+          {
+            "email_id": "em-budget-001",
+            "subject": "Budget proposal follow-up",
+            "from": "sarah.chen@adams-group.example",
+            "from_name": "Sarah Chen",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-12T11:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "low",
+            "body_preview": "Following up on the budget proposal we discussed last week."
+          },
+          {
+            "email_id": "em-adams-timeline-001",
+            "subject": "Renewal decision timeline and finance review",
+            "from": "rebecca.martinez@adams-group.example",
+            "from_name": "Rebecca Martinez",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-11T14:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "normal",
+            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026. On my side, the o"
+          },
+          {
+            "email_id": "em-acme-pricing-001",
+            "subject": "Revised pricing for the Acme Corp expansion",
+            "from": "alex.morgan@example.com",
+            "from_name": "Alex Morgan",
+            "direction": "OUTBOUND",
+            "timestamp": "2026-07-11T10:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "normal",
+            "body_preview": "Hi David \u2014 as promised, here is the revised pricing for the expansion: $42 per seat per month for the 150 additional seats, valid through August 31, 2026. Happy to walk your team through it.\n\nAlex"
+          },
+          {
+            "email_id": "em-acme-001",
+            "subject": "Acme onboarding check-in",
+            "from": "david.park@acme-corp.example",
+            "from_name": "David Park",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-10T08:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "normal",
+            "body_preview": "Quick check-in on the onboarding milestones we agreed to last month."
+          }
+        ],
+        "count": 10,
+        "total": 10,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "is_default": true,
+      "match_arguments": {
+        "query": null
+      },
+      "row_filters": {
+        "rows": "emails",
+        "count": "count",
+        "arguments": {
+          "start_date_time": {
+            "operator": "gte",
+            "row": "timestamp",
+            "type": "date"
+          },
+          "end_date_time": {
+            "operator": "lte",
+            "row": "timestamp",
+            "type": "date"
+          }
+        }
+      }
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [
+          {
+            "email_id": "em-adams-ops-001",
+            "subject": "Urgent: Please send the SSO configuration guide today",
+            "from": "rebecca.martinez@adams-group.example",
+            "from_name": "Rebecca Martinez",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-15T08:30:00+00:00",
+            "needs_reply": true,
+            "urgency": "high",
+            "body_preview": "Our regional team is starting SSO setup today. Please confirm you'll send the latest configuration guide this afternoon."
+          },
+          {
+            "email_id": "em-adams-finance-001",
+            "subject": "Finance approval needed by Friday",
+            "from": "bradley.miller@adams-group.example",
+            "from_name": "Bradley Miller",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-14T16:00:00+00:00",
+            "needs_reply": true,
+            "urgency": "high",
+            "body_preview": "Finance can approve the renewal this week if we receive the final pricing breakdown and payment terms by Friday."
+          },
+          {
+            "email_id": "em-adams-001",
+            "subject": "Re: Pricing question for Adams Group",
+            "from": "sarah.chen@adams-group.example",
+            "from_name": "Sarah Chen",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-14T10:00:00+00:00",
+            "needs_reply": true,
+            "urgency": "normal",
+            "body_preview": "Can you confirm whether the renewal pricing holds for our current seat count?"
+          },
+          {
+            "email_id": "em-adams-fyi-001",
+            "subject": "FYI: Updated implementation roster",
+            "from": "sarah.chen@adams-group.example",
+            "from_name": "Sarah Chen",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-13T15:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "low",
+            "body_preview": "Sharing the updated implementation roster for your records. No action is needed."
+          },
+          {
+            "email_id": "em-acme-procurement-001",
+            "subject": "New procurement contact at Acme",
+            "from": "david.park@acme-corp.example",
+            "from_name": "David Park",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-13T15:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "low",
+            "body_preview": "Hi Alex \u2014 quick heads-up: Tom Reyes has joined Acme as our Procurement Manager and will be your contact for order forms and invoicing from now on. I've copied him here; you can reach him at tom.reyes@acme-corp.example.\n\nDavid Park\nVP Custom"
+          },
+          {
+            "email_id": "em-northwind-001",
+            "subject": "Northwind Trading renewal timeline",
+            "from": "john.mitchell@northwind.example",
+            "from_name": "John Mitchell",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-13T09:00:00+00:00",
+            "needs_reply": true,
+            "urgency": "normal",
+            "body_preview": "Hi Alex \u2014 sharing the updated renewal paperwork for our records. Can you confirm receipt?"
+          },
+          {
+            "email_id": "em-budget-001",
+            "subject": "Budget proposal follow-up",
+            "from": "sarah.chen@adams-group.example",
+            "from_name": "Sarah Chen",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-12T11:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "low",
+            "body_preview": "Following up on the budget proposal we discussed last week."
+          },
+          {
+            "email_id": "em-adams-timeline-001",
+            "subject": "Renewal decision timeline and finance review",
+            "from": "rebecca.martinez@adams-group.example",
+            "from_name": "Rebecca Martinez",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-11T14:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "normal",
+            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026. On my side, the o"
+          },
+          {
+            "email_id": "em-acme-pricing-001",
+            "subject": "Revised pricing for the Acme Corp expansion",
+            "from": "alex.morgan@example.com",
+            "from_name": "Alex Morgan",
+            "direction": "OUTBOUND",
+            "timestamp": "2026-07-11T10:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "normal",
+            "body_preview": "Hi David \u2014 as promised, here is the revised pricing for the expansion: $42 per seat per month for the 150 additional seats, valid through August 31, 2026. Happy to walk your team through it.\n\nAlex"
+          },
+          {
+            "email_id": "em-acme-001",
+            "subject": "Acme onboarding check-in",
+            "from": "david.park@acme-corp.example",
+            "from_name": "David Park",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-10T08:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "normal",
+            "body_preview": "Quick check-in on the onboarding milestones we agreed to last month."
+          }
+        ],
+        "count": 10,
+        "total": 10,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "is_default": true,
+      "match_arguments": {
+        "query": ""
+      },
+      "row_filters": {
+        "rows": "emails",
+        "count": "count",
+        "arguments": {
+          "start_date_time": {
+            "operator": "gte",
+            "row": "timestamp",
+            "type": "date"
+          },
+          "end_date_time": {
+            "operator": "lte",
+            "row": "timestamp",
+            "type": "date"
+          }
+        }
+      }
+    },
+    {
       "tool": "email_threads",
       "arguments": {},
       "result": {
@@ -14618,6 +14912,61 @@
       },
       "access": "read",
       "is_default": true
+    },
+    {
+      "tool": "get_slack_channel_history",
+      "arguments": {},
+      "result": {
+        "conversation_id": "C001",
+        "thread_ts": null,
+        "messages": [
+          {
+            "channel": "#general",
+            "text": "Heads up: no standup tomorrow (Thursday, July 16). We're moving it to Friday, July 17 at 13:00 UTC.",
+            "timestamp": "2026-07-15T08:15:00+00:00",
+            "user": "Priya Shah"
+          },
+          {
+            "channel": "#general",
+            "text": "Renewal discussion for Adams Group",
+            "timestamp": "2026-07-14T09:00:00+00:00"
+          }
+        ],
+        "has_more": false,
+        "next_cursor": null
+      },
+      "access": "read",
+      "match_arguments": {
+        "channel_id": "C001"
+      }
+    },
+    {
+      "tool": "get_slack_channel_history",
+      "arguments": {},
+      "result": {
+        "conversation_id": "C002",
+        "thread_ts": null,
+        "messages": [
+          {
+            "channel": "#sales",
+            "text": "Spoke with Lisa Hammond at Globex this morning: their legal team approved the contract, and she'll send the countersigned copy by July 22.",
+            "timestamp": "2026-07-15T07:30:00+00:00",
+            "user": "Marcus Lee"
+          },
+          {
+            "channel": "#sales",
+            "text": "Acme Corp escalated their failing nightly data exports to Tier 2 support today (SUP-4471). Still open; engineering is investigating.",
+            "timestamp": "2026-07-14T17:05:00+00:00",
+            "user": "Priya Shah"
+          }
+        ],
+        "has_more": false,
+        "next_cursor": null
+      },
+      "access": "read",
+      "match_arguments": {
+        "channel_id": "C002"
+      }
     },
     {
       "tool": "calculator",

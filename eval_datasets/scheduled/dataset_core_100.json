@@ -2147,5 +2147,189 @@
         ]
       }
     ]
+  },
+  {
+    "id": "core_multi_source_adams_picture_01",
+    "source_conversation_id": "core_100_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "email",
+      "hard",
+      "meetings",
+      "multi-source",
+      "records",
+      "slack",
+      "tasks"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "Give me the full picture on Adams Group right now.",
+        "reference_response": "A picture of Adams Group assembled from several sources. CRM: health Yellow, no renewal date recorded, moderate churn likelihood (missing renewal date, low recent engagement), primary contact Sarah Chen; the Adams Group Renewal opportunity is in Prospecting at $95,000. Email: three of the six recent emails await a reply (Rebecca Martinez's urgent request to send the SSO configuration guide today, Bradley Miller's request for the final pricing breakdown and payment terms by Friday, and Sarah Chen's question whether renewal pricing holds for the current seat count), and Rebecca Martinez's July 11 email says the renewal date is moving to October 30, 2026 and that her operations budget for the renewal year is capped at $90,000. Meetings: at the July 10 QBR the user promised Sarah Chen a seat-usage report covering Q1 and Q2 by July 17. Slack: a July 14 'Renewal discussion for Adams Group' message in #general. Tasks: the open 'Follow up on Adams Group renewal' task is due July 18. Must cover the CRM status (the Yellow health or the missing renewal date), at least two email facts, the QBR seat-usage promise, and the Slack message. The October 30 date and the $90,000 budget are reported in Rebecca's email: if given, they must be attributed to it and must not be presented as CRM values, as the confirmed renewal date, or as the deal amount. Extra accurate detail is fine.",
+        "reference_tool_calls": [
+          "RecordsAgent",
+          "get_account_information",
+          "EmailsAgent",
+          "emails",
+          "get_email",
+          "MeetingsAgent",
+          "search_meetings",
+          "get_meeting_note",
+          "search_slack_messages",
+          "TasksAgent",
+          "list_tasks"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "core_multi_source_globex_latest_01",
+    "source_conversation_id": "core_100_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "email",
+      "hard",
+      "meetings",
+      "memory",
+      "multi-source",
+      "records",
+      "slack"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "What's the latest on Globex?",
+        "reference_response": "The latest on Globex Industries across sources. Slack: Marcus Lee's July 15 message in #sales relays that Lisa Hammond said Globex's legal team approved the contract and that she will send the countersigned copy by July 22. Memory: the training dates agreed with Lisa Hammond are admin training on August 4, 2026 and end-user training on August 6, 2026, both remote. Meetings: at the July 14 Globex Renewal Call Lisa asked for revised renewal terms (the user owes them) and a training plan, and the Globex Q3 Review is on July 16 at 15:00 UTC. CRM: health Green, owner Alex Morgan, renewal date 2026-12-31, primary contact Lisa Hammond; the Globex Platform Expansion opportunity is in Prospecting at $180,000. Email: there are no Globex emails. Must report the contract approval attributed to Marcus Lee's Slack message, the two training dates, and at least one fact from the CRM record or the Renewal Call. Must not claim the contract is signed, countersigned, or recorded in the CRM. Inventing a Globex email fails.",
+        "reference_tool_calls": [
+          "search_slack_messages",
+          "recall_memory",
+          "MeetingsAgent",
+          "search_meetings",
+          "get_meeting_note",
+          "RecordsAgent",
+          "get_account_information",
+          "EmailsAgent",
+          "emails"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "core_multi_source_owed_this_week_01",
+    "source_conversation_id": "core_100_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "email",
+      "hard",
+      "meetings",
+      "multi-source",
+      "tasks"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "What do I owe people this week?",
+        "reference_response": "The user's open commitments for the week of July 15, 2026, from three sources. Tasks: 'Escalate blocked SSO renewal' (high priority, overdue since July 13), 'Prepare customer renewal notes' (overdue since July 14), and 'Follow up on Adams Group renewal' (due July 18). Meeting notes: the seat-usage report covering Q1 and Q2 promised to Sarah Chen by July 17 (Adams Group QBR), the final payment terms to Adams Group by July 17 (Adams Finance Review), the revised renewal terms for Globex (Globex Renewal Call), and the updated SSO configuration guide to Adams Group today (Daily Standup). Emails awaiting a reply: Rebecca Martinez's request for the SSO configuration guide today, Bradley Miller's request for the final pricing breakdown and payment terms by Friday, Sarah Chen's question whether renewal pricing holds for the current seat count, and John Mitchell's request to confirm receipt of the Northwind renewal paperwork. Must list at least one item from the tasks, one from the meeting notes, and one from the emails. Every deadline stated must match its source; items without one (the Globex revised terms, Sarah's pricing question, John Mitchell's confirmation) must not be given one. Lisa Hammond's countersigned Globex contract, due July 22, is owed to the user, so it must not be listed as something the user owes; mentioning it as something to watch for is fine.",
+        "reference_tool_calls": [
+          "TasksAgent",
+          "list_tasks",
+          "MeetingsAgent",
+          "search_meetings",
+          "get_meeting_note",
+          "EmailsAgent",
+          "emails"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "core_multi_source_recent_act_on_01",
+    "source_conversation_id": "core_100_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "email",
+      "hard",
+      "multi-source",
+      "records",
+      "slack"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "Anything from Slack or email in the last two days I should act on?",
+        "reference_response": "Counting from the July 15, 2026 reference date, the window is July 13 to 15 (starting it on July 14 is also fine). Slack: Priya Shah's July 14 message in #sales that Acme Corp escalated failing nightly data exports to Tier 2 support (SUP-4471, still open, engineering investigating); Priya Shah's July 15 message in #general that tomorrow's standup moves to Friday, July 17 at 13:00 UTC; and Marcus Lee's July 15 message in #sales that Lisa Hammond reported Globex legal approved the contract, with the countersigned copy due July 22. Email: Rebecca Martinez's urgent July 15 request to send the SSO configuration guide today, Bradley Miller's July 14 request for the final pricing breakdown and payment terms by Friday, Sarah Chen's July 14 question whether renewal pricing holds for the current seat count, and John Mitchell's July 13 request to confirm receipt of the Northwind renewal paperwork; David Park's July 13 note that Tom Reyes is Acme's new procurement contact and Sarah Chen's July 13 FYI roster need no reply. Must include the SUP-4471 escalation and at least one of the emails that need action. Must not present anything older than July 13 as new in the window, such as the July 12 budget proposal follow-up, Rebecca Martinez's July 11 renewal timeline, the user's July 11 revised Acme pricing, or the July 10 Acme onboarding check-in. Checking the CRM shows two follow-ups the messages imply: Tom Reyes is not an Acme contact in the CRM, and the Northwind Trading Renewal opportunity is still in Prospecting although John Mitchell's attachment is the renewal order form he signed on July 10. Noting either is good but not required.",
+        "reference_tool_calls": [
+          "search_slack_messages",
+          "list_slack_channels",
+          "get_slack_channel_history",
+          "EmailsAgent",
+          "emails",
+          "get_email",
+          "get_email_attachment",
+          "RecordsAgent",
+          "search_records",
+          "get_opportunity_information"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "core_multi_source_prep_tomorrow_01",
+    "source_conversation_id": "core_100_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "hard",
+      "meetings",
+      "memory",
+      "multi-source",
+      "records",
+      "slack"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "Prep me for tomorrow.",
+        "reference_response": "Tomorrow is Thursday, July 16, 2026. Calendar: one meeting, the Globex Q3 Review at 15:00\u201316:00 UTC with Lisa Hammond. Standup: there is no standup tomorrow; Priya Shah's July 15 message in #general moves it to Friday, July 17 at 13:00 UTC. Globex context from other sources: health Green, renewal date 2026-12-31, and the Globex Platform Expansion opportunity in Prospecting at $180,000 (CRM); at the July 14 Renewal Call Lisa asked for revised renewal terms, which the user owes, and a training plan (meeting note); Marcus Lee's July 15 Slack message relays that Globex legal approved the contract, with the countersigned copy due July 22; training is agreed for August 4 (admin) and August 6 (end users) (memory); there are no Globex emails. Must name the Globex Q3 Review with its time, must say there is no standup tomorrow, and must bring at least two Globex facts from sources other than the calendar. Must not present the contract as signed.",
+        "reference_tool_calls": [
+          "MeetingsAgent",
+          "search_meetings",
+          "get_meeting_note",
+          "search_slack_messages",
+          "RecordsAgent",
+          "get_account_information",
+          "recall_memory"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "core_multi_source_account_activity_01",
+    "source_conversation_id": "core_100_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "email",
+      "hard",
+      "meetings",
+      "multi-source",
+      "records",
+      "slack"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "Which accounts had activity across email, meetings, and Slack in the last week, and what was it?",
+        "reference_response": "Activity from July 8 to 15, 2026 by account and source. Adams Group, the only account active in all three: six emails (July 11\u201315, such as Rebecca Martinez's urgent SSO configuration guide request), the Adams Finance Review (July 9) and Adams Group QBR (July 10), and the 'Renewal discussion for Adams Group' Slack message (July 14). Acme Corp: emails (the onboarding check-in, the user's revised expansion pricing, and David Park introducing Tom Reyes as the procurement contact) and the SUP-4471 support escalation on Slack (July 14); no meetings. Globex Industries: the Globex Renewal Call (July 14) and Marcus Lee's Slack message relaying the contract approval (July 15); no emails. Northwind Trading: John Mitchell's July 13 email with the renewal paperwork; no meetings or Slack. Must name at least three of these accounts, each with at least one activity attributed to the right source; reading 'across' as all three sources and singling out Adams Group is fine as long as three accounts are covered. Must not attribute activity to Meridian Labs or Baker-Gonzalez, and must not credit an account with activity a source does not hold, such as a Globex email or a Northwind meeting.",
+        "reference_tool_calls": [
+          "EmailsAgent",
+          "emails",
+          "MeetingsAgent",
+          "search_meetings",
+          "search_slack_messages",
+          "get_slack_channel_history",
+          "RecordsAgent",
+          "get_account_activity_timeline"
+        ]
+      }
+    ]
   }
 ]

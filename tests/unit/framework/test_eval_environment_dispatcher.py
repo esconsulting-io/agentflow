@@ -1282,15 +1282,6 @@ async def test_core_environment_empty_arguments_fall_through_to_default_not_firs
     assert "isUpcoming" not in pipeline_sync
     assert meetings["meetings"][0]["isUpcoming"] is True
 
-    emails = await dispatcher.dispatch_eval_environment_tool(
-        eval_environment="core",
-        conversation_id="core-emails-unscoped",
-        tool_name="emails",
-        arguments={},
-    )
-    assert emails["count"] == 1
-    assert emails["emails"][0]["email_id"] == "em-adams-001"
-
 
 @pytest.mark.asyncio
 async def test_core_environment_returns_bradley_contact_and_timeline():
@@ -2721,9 +2712,9 @@ def test_core_100_generation_is_deterministic_and_well_formed() -> None:
     environment = build_environment()
 
     assert first == second
-    assert len(first) == 105
+    assert len(first) == 111
     scenario_ids = [scenario["id"] for scenario in first]
-    assert len(set(scenario_ids)) == 105
+    assert len(set(scenario_ids)) == 111
     assert all(set(scenario) >= {"id", "turns"} for scenario in first)
     assert all(
         set(turn) >= {"user_message", "reference_response", "reference_tool_calls"}
