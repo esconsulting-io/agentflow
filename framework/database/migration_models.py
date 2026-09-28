@@ -25,6 +25,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    event,
 )
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import JSONB
@@ -37,6 +38,7 @@ from framework.database.base import (
     VISIBILITY_SUPPRESSING_FLAGS,
     VISIBILITY_TRUTHY_STRING_FLAG_VALUES,
 )
+from framework.database.nul_characters import replace_nul_characters_in_row
 from framework.goals.models import (
     GOAL_ACTIVE_CONTINUATION_STATUS_VALUES,
     GOAL_ACTOR_TYPE_VALUES,
@@ -2594,6 +2596,13 @@ class ArtifactInstance(Base):
         Index("idx_artifact_instances_type", "artifact_type"),
         Index("idx_artifact_instances_created_at", "created_at"),
     )
+
+
+# Tool arguments, tool results, model text, and artifact payloads land in these
+# rows verbatim, and Postgres rejects NUL in both text and jsonb.
+for _model_output_model in (ConversationPart, ArtifactInstance):
+    event.listen(_model_output_model, "before_insert", replace_nul_characters_in_row)
+    event.listen(_model_output_model, "before_update", replace_nul_characters_in_row)
 
 
 class LLMConfigurationModel(Base):
