@@ -18,7 +18,8 @@ RUN_OWNER = "afp:v1:human:run-owner"
 PERSONA = "afp:v1:human:persona"
 CHAT_USER = "afp:v1:human:chat-user"
 
-# Temp tables shadow the real ones for this connection, carrying only the columns and grant constraints 0261 uses.
+# Temp tables shadow the real ones for this connection, carrying only the columns and grant constraints 0261 and
+# 0262 use.
 _SCHEMA = [
     "CREATE TEMP TABLE conversations (id TEXT PRIMARY KEY, owner_user_id TEXT, origin_type TEXT) ON COMMIT DROP",
     """
@@ -53,13 +54,16 @@ def _grant(conversation_id: str, grantee_id: str, access_level: str, grant_sourc
 
 
 @pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required")
-def test_upgrade_gives_legacy_evaluation_conversations_to_the_evaluation_service(
+def test_upgrade_gives_legacy_evaluation_conversations_to_the_evaluation_service_and_the_tenant(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a legacy candidate, judge or one-off evaluation conversation keeps a human or persona owner, when
-    its previous owner or its run owner loses read access, when a non-evaluation conversation changes, or when a
-    second upgrade changes anything."""
-    migration = importlib.import_module("migrations.versions.0261_evaluation_conversation_service_owner")
+    its previous owner or its run owner loses read access, when it is not shared read-only with the whole tenant,
+    when a non-evaluation conversation changes, or when a second upgrade changes anything."""
+    migrations = [
+        importlib.import_module("migrations.versions.0261_evaluation_conversation_service_owner"),
+        importlib.import_module("migrations.versions.0262_evaluation_conversation_tenant_viewer"),
+    ]
     engine = sa.create_engine(
         parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     )
@@ -103,7 +107,8 @@ def test_upgrade_gives_legacy_evaluation_conversations_to_the_evaluation_service
                     _grant("user-chat", RUN_OWNER, "owner", "owner"),
                 ],
             )
-            monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(connection)))
+            for migration in migrations:
+                monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(connection)))
 
             def snapshot() -> tuple[dict[str, str], set[tuple[str, str, str, str]]]:
                 owners = dict(connection.execute(sa.text("SELECT id, owner_user_id FROM conversations")).all())
@@ -118,14 +123,17 @@ def test_upgrade_gives_legacy_evaluation_conversations_to_the_evaluation_service
                 ).all()
                 return owners, {tuple(row) for row in grants}
 
-            migration.upgrade()
+            for migration in migrations:
+                migration.upgrade()
             first = snapshot()
-            migration.upgrade()
+            for migration in migrations:
+                migration.upgrade()
             second = snapshot()
     finally:
         engine.dispose()
 
     share = "conversation_access_share"
+    tenant = ("*", "viewer", "conversation_access_visibility")
     assert first == (
         {
             "env-candidate": EVALUATION,
@@ -138,17 +146,23 @@ def test_upgrade_gives_legacy_evaluation_conversations_to_the_evaluation_service
         },
         {
             ("env-candidate", EVALUATION, "owner", "owner"),
+            ("env-candidate", *tenant),
             ("env-candidate", PERSONA, "viewer", share),
             ("env-candidate", RUN_OWNER, "viewer", share),
             ("env-judge", EVALUATION, "owner", "owner"),
+            ("env-judge", *tenant),
             ("env-judge", RUN_OWNER, "viewer", share),
             ("plain-candidate", EVALUATION, "owner", "owner"),
+            ("plain-candidate", *tenant),
             ("plain-candidate", RUN_OWNER, "viewer", share),
             ("plain-judge", EVALUATION, "owner", "owner"),
+            ("plain-judge", *tenant),
             ("plain-judge", RUN_OWNER, "viewer", share),
             ("one-off-eval-chat", EVALUATION, "owner", "owner"),
+            ("one-off-eval-chat", *tenant),
             ("one-off-eval-chat", CHAT_USER, "viewer", share),
             ("already-migrated", EVALUATION, "owner", "owner"),
+            ("already-migrated", *tenant),
             ("already-migrated", RUN_OWNER, "viewer", share),
             ("user-chat", RUN_OWNER, "owner", "owner"),
         },

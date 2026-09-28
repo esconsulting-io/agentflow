@@ -150,7 +150,7 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
         assert run_response.status_code == 202, run_response.text
         run_id = run_response.json()["id"]
 
-        run = await evals.EvaluationRunService.get_run(run_id=run_id, owner_user_id=principal.user_id)
+        run = await evals.EvaluationRunService.get_run(run_id=run_id)
         assert run is not None
         job = await get_status(run.active_job_id)
         assert job is not None

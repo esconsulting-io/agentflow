@@ -232,6 +232,7 @@ def test_eval_question_set_create_preserves_ordered_questions_and_large_text(mon
     ]
     question_set = SimpleNamespace(
         id="question-set-1",
+        owner_user_id=principal.user_id,
         name="Launch review",
         eval_environment=None,
         created_at=created_at,
@@ -255,13 +256,12 @@ def test_eval_question_set_create_preserves_ordered_questions_and_large_text(mon
     assert response.status_code == 201
     assert [item["question"] for item in response.json()["questions"]] == [item["question"] for item in questions]
     create_mock.assert_awaited_once()
-    assert create_mock.await_args.kwargs["owner_user_id"] == principal.user_id
     assert create_mock.await_args.kwargs["question_set"].eval_environment == "demo"
     assert [item.question for item in create_mock.await_args.kwargs["question_set"].questions] == [
         item["question"] for item in questions
     ]
     assert create_mock.await_args.kwargs["question_set"].questions[0].expected_answer == large_expected_answer
-    get_mock.assert_awaited_once_with(question_set_id="question-set-1", owner_user_id=principal.user_id)
+    get_mock.assert_awaited_once_with(question_set_id="question-set-1")
 
 
 def test_eval_environment_list_exposes_registered_names() -> None:
@@ -288,39 +288,6 @@ def test_question_set_rejects_unknown_eval_environment() -> None:
     assert response.status_code == 422
 
 
-def test_eval_question_set_list_is_owner_scoped(monkeypatch) -> None:
-    principal = _user_principal()
-    client = TestClient(_build_test_app(principal))
-    now = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)
-    list_mock = AsyncMock(
-        return_value=(
-            [
-                SimpleNamespace(
-                    id="question-set-1",
-                    name="Launch review",
-                    eval_environment=None,
-                    created_at=now,
-                    updated_at=now,
-                    questions=[SimpleNamespace(question="What changed?", expected_answer="The release changed.")],
-                )
-            ],
-            3,
-        )
-    )
-    monkeypatch.setattr(evals, "packaged_question_set_count", lambda: 0)
-    monkeypatch.setattr(evals, "packaged_question_set_page", lambda **_: [])
-    monkeypatch.setattr(evals.EvaluationRunService, "list_question_sets", list_mock)
-
-    response = client.get("/api/v1/evals/question-sets?limit=1&offset=2")
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["total"] == 3
-    assert payload["has_more"] is False
-    assert [item["id"] for item in payload["question_sets"]] == ["question-set-1"]
-    list_mock.assert_awaited_once_with(owner_user_id=principal.user_id, limit=1, offset=2)
-
-
 def test_eval_question_set_list_paginates_shared_defaults_before_private_sets(monkeypatch) -> None:
     principal = _user_principal()
     client = TestClient(_build_test_app(principal))
@@ -336,6 +303,7 @@ def test_eval_question_set_list_paginates_shared_defaults_before_private_sets(mo
     ]
     user_set = SimpleNamespace(
         id="question-set-private",
+        owner_user_id=principal.user_id,
         name="Private",
         eval_environment=None,
         created_at=datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc),
@@ -356,19 +324,7 @@ def test_eval_question_set_list_paginates_shared_defaults_before_private_sets(mo
     assert [item["id"] for item in payload["question_sets"]] == ["packaged:demo:set-2", "question-set-private"]
     assert [item["source"] for item in payload["question_sets"]] == ["packaged", "user"]
     assert payload["question_sets"][0]["eval_environment"] == "demo"
-    list_mock.assert_awaited_once_with(owner_user_id=principal.user_id, limit=1, offset=0)
-
-
-def test_eval_question_set_delete_is_owner_scoped(monkeypatch) -> None:
-    principal = _user_principal()
-    client = TestClient(_build_test_app(principal))
-    delete_mock = AsyncMock(return_value=True)
-    monkeypatch.setattr(evals.EvaluationRunService, "delete_question_set", delete_mock)
-
-    response = client.delete("/api/v1/evals/question-sets/question-set-1")
-
-    assert response.status_code == 204
-    delete_mock.assert_awaited_once_with(question_set_id="question-set-1", owner_user_id=principal.user_id)
+    list_mock.assert_awaited_once_with(limit=1, offset=0)
 
 
 def test_eval_runs_list_returns_bounded_summaries_with_batched_cost_and_time(monkeypatch) -> None:
@@ -376,6 +332,7 @@ def test_eval_runs_list_returns_bounded_summaries_with_batched_cost_and_time(mon
     client = TestClient(_build_test_app(principal))
     run = SimpleNamespace(
         id="eval-1",
+        owner_user_id=principal.user_id,
         status="completed",
         created_at=datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc),
         updated_at=datetime(2026, 9, 19, 12, 1, tzinfo=timezone.utc),
@@ -415,8 +372,8 @@ def test_eval_runs_list_returns_bounded_summaries_with_batched_cost_and_time(mon
     assert response.json()["runs"][0]["question_count"] == 2
     assert response.json()["runs"][0]["candidate_attempt_count"] == 6
     assert response.json()["runs"][0]["first_question"] == "What changed?"
-    assert "questions" not in response.json()["runs"][0]
-    list_mock.assert_awaited_once_with(owner_user_id=principal.user_id, limit=50, offset=0)
+    assert response.json()["runs"][0]["owner_user_id"] == principal.user_id
+    list_mock.assert_awaited_once_with(limit=50, offset=0)
 
 
 def _judge_sections(message: str) -> dict[str, object]:
@@ -476,7 +433,6 @@ def test_eval_run_requires_existing_question_set_before_queueing(monkeypatch) ->
 
     assert response.status_code == 404
     create_mock.assert_awaited_once_with(
-        owner_user_id=principal.user_id,
         question_set_ids=["question-set-missing"],
         agent_id="agent-a",
         candidates=[EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
@@ -741,8 +697,8 @@ def test_eval_run_report_returns_metric_denominators_and_provenance(monkeypatch)
             )
         ],
     )
-    report_mock = AsyncMock(return_value=report)
-    monkeypatch.setattr(evals.EvaluationRunService, "get_report", report_mock)
+    monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(return_value=_run()))
+    monkeypatch.setattr(evals.EvaluationRunService, "get_reports", AsyncMock(return_value={"eval-1": report}))
 
     response = client.get("/api/v1/evals/runs/eval-1/report")
 
@@ -757,7 +713,6 @@ def test_eval_run_report_returns_metric_denominators_and_provenance(monkeypatch)
     assert candidate["cost"]["provenance"] == "execution_metrics"
     assert candidate["latency"]["value"] == 1.0
     assert candidate["tokens"]["value"] == 100.0
-    report_mock.assert_awaited_once_with(run_id="eval-1", owner_user_id=principal.user_id)
 
 
 async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separate(monkeypatch) -> None:
@@ -811,7 +766,6 @@ async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separ
 
     await evals._execute_evaluation_run(
         run_id="eval-1",
-        owner_user_id=principal.user_id,
         current_user=principal,
         pending_items=[PendingJobItem(index=0, data={"candidate_attempt_id": attempt.id})],
         ownership=make_batch_job_ownership("job-1"),
@@ -896,7 +850,6 @@ async def test_judge_does_not_dispatch_for_legacy_question_without_expected_answ
 
     await evals._execute_evaluation_run(
         run_id="eval-1",
-        owner_user_id=principal.user_id,
         current_user=principal,
         pending_items=[PendingJobItem(index=0, data={"judge_attempt_id": judge.id})],
         ownership=make_batch_job_ownership("job-1"),
@@ -954,7 +907,6 @@ async def test_worker_replay_skips_completed_candidate_and_resumes_pending_judge
 
     await evals._execute_evaluation_run(
         run_id="eval-1",
-        owner_user_id=principal.user_id,
         current_user=principal,
         pending_items=[PendingJobItem(index=0, data={"candidate_attempt_id": attempt.id})],
         ownership=make_batch_job_ownership("job-1"),
@@ -1083,7 +1035,6 @@ async def test_judge_receives_context_answers_and_curated_trace_in_execution_ord
 
     await evals._execute_evaluation_run(
         run_id="eval-1",
-        owner_user_id=principal.user_id,
         current_user=principal,
         pending_items=[PendingJobItem(index=0, data={"judge_attempt_id": "judge-1"})],
         ownership=make_batch_job_ownership("job-1"),
@@ -1172,7 +1123,6 @@ async def test_worker_does_not_judge_a_failed_persisted_candidate(monkeypatch, i
     attempt_id = attempt.id if item_type == "candidate_attempt_id" else attempt.judge_attempts[0].id
     await evals._execute_evaluation_run(
         run_id="eval-1",
-        owner_user_id=principal.user_id,
         current_user=principal,
         pending_items=[PendingJobItem(index=0, data={item_type: attempt_id})],
         ownership=make_batch_job_ownership("job-1"),
@@ -1249,7 +1199,6 @@ async def test_candidate_timeout_is_unknown_and_does_not_stop_sibling_attempt(mo
 
     await evals._execute_evaluation_run(
         run_id="eval-1",
-        owner_user_id=principal.user_id,
         current_user=principal,
         pending_items=[
             PendingJobItem(index=0, data={"candidate_attempt_id": failed_attempt.id}),
@@ -1329,7 +1278,6 @@ async def test_judge_timeout_cleanup_failure_does_not_stop_sibling_judge(monkeyp
 
     await evals._execute_evaluation_run(
         run_id="eval-1",
-        owner_user_id=principal.user_id,
         current_user=principal,
         pending_items=[
             PendingJobItem(index=0, data={"judge_attempt_id": "judge-1"}),
@@ -1396,7 +1344,6 @@ async def test_terminal_candidate_chat_outcome_is_not_recorded_as_success(
 
     await evals._execute_evaluation_run(
         run_id="eval-1",
-        owner_user_id=principal.user_id,
         current_user=principal,
         pending_items=[PendingJobItem(index=0, data={"candidate_attempt_id": attempt.id})],
         ownership=make_batch_job_ownership("job-1"),

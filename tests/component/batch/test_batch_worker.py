@@ -480,7 +480,6 @@ async def test_eval_preclaim_failure_is_terminalized_by_the_run_service(monkeypa
     fail_run_mock.assert_awaited_once()
     assert fail_run_mock.await_args.kwargs == {
         "run_id": "eval_456",
-        "owner_user_id": "auth0|user_123",
         "job_id": "evaluation_job_456",
         "error": "invalid persisted payload",
         "failed_claim_generation": 7,

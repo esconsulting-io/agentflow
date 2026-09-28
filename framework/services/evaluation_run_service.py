@@ -171,6 +171,7 @@ class EvaluationRunListItem:
     """Bounded summary for one row in the Runs table."""
 
     id: str
+    owner_user_id: str
     status: EvaluationRunStatus
     created_at: datetime
     updated_at: datetime
@@ -597,11 +598,11 @@ class EvaluationRunService:
 
     @staticmethod
     async def _existing_job_config(
-        *, owner_user_id: str, tenant_id: str, idempotency_key: str, request_fingerprint: str
+        *, caller: AuthenticatedPrincipal, idempotency_key: str, request_fingerprint: str
     ) -> dict[str, Any] | None:
         job = await find_job_by_idempotency_key(
-            user_id=owner_user_id,
-            tenant_id=tenant_id,
+            user_id=caller.user_id,
+            tenant_id=caller.tenant_name,
             idempotency_key=idempotency_key,
         )
         if job is None:
@@ -614,15 +615,13 @@ class EvaluationRunService:
     @staticmethod
     async def _existing_work_item_id(
         *,
-        owner_user_id: str,
-        tenant_id: str,
+        caller: AuthenticatedPrincipal,
         idempotency_key: str,
         request_fingerprint: str,
         item_key: str,
     ) -> str | None:
         config = await EvaluationRunService._existing_job_config(
-            owner_user_id=owner_user_id,
-            tenant_id=tenant_id,
+            caller=caller,
             idempotency_key=idempotency_key,
             request_fingerprint=request_fingerprint,
         )
@@ -641,7 +640,6 @@ class EvaluationRunService:
         *,
         job_id: str,
         run_id: str,
-        owner_user_id: str,
         execution_principal: AuthenticatedPrincipal,
         work_items: Sequence[dict[str, str]],
         idempotency_key: str,
@@ -653,7 +651,7 @@ class EvaluationRunService:
         await create_job_in_session(
             session,
             job_id=job_id,
-            user_id=owner_user_id,
+            user_id=execution_principal.user_id,
             items=list(work_items),
             metadata=JobMetadata(
                 operation="evaluation_run",
@@ -677,12 +675,8 @@ class EvaluationRunService:
         )
 
     @staticmethod
-    async def _owned_run(session: Any, *, run_id: str, owner_user_id: str) -> EvaluationRun:
-        run = await session.scalar(
-            select(EvaluationRun)
-            .where(EvaluationRun.id == run_id, EvaluationRun.owner_user_id == owner_user_id)
-            .with_for_update()
-        )
+    async def _locked_run(session: Any, *, run_id: str) -> EvaluationRun:
+        run = await session.scalar(select(EvaluationRun).where(EvaluationRun.id == run_id).with_for_update())
         if run is None:
             raise ValueError(f"Evaluation run '{run_id}' was not found")
         return run
@@ -781,7 +775,7 @@ class EvaluationRunService:
         run.updated_at = utc_now_naive()
 
     @staticmethod
-    async def count_questions(*, owner_user_id: str, question_set_ids: Sequence[str]) -> int:
+    async def count_questions(*, question_set_ids: Sequence[str]) -> int:
         """Count the questions a run over these sets would snapshot, without creating it."""
         count = 0
         database_question_set_ids = []
@@ -798,10 +792,7 @@ class EvaluationRunService:
                 await session.execute(
                     select(EvaluationQuestionSet.id, func.count(EvaluationQuestionSetItem.id))
                     .outerjoin(EvaluationQuestionSetItem)
-                    .where(
-                        EvaluationQuestionSet.id.in_(database_question_set_ids),
-                        EvaluationQuestionSet.owner_user_id == owner_user_id,
-                    )
+                    .where(EvaluationQuestionSet.id.in_(database_question_set_ids))
                     .group_by(EvaluationQuestionSet.id)
                 )
             ).all()
@@ -814,7 +805,6 @@ class EvaluationRunService:
     @staticmethod
     async def create_run(
         *,
-        owner_user_id: str,
         question_set_ids: Sequence[str],
         agent_id: str,
         candidates: Sequence[EvaluationCandidateConfig],
@@ -829,15 +819,7 @@ class EvaluationRunService:
         ``max_cost_usd`` caps every provider call the run makes, candidate and
         judge, including reruns; ``None`` leaves only the monthly caps.
         """
-        if (
-            not question_set_ids
-            or not agent_id
-            or not candidates
-            or not judge_agent_id
-            or not judge_model_id
-            or execution_principal.user_id != owner_user_id
-            or execution_principal.runtime_budget_context is None
-        ):
+        if not question_set_ids or not agent_id or not candidates or not judge_agent_id or not judge_model_id:
             raise ValueError("Evaluation run must contain at least one question set, one agent, and one model")
         if len(set(question_set_ids)) != len(question_set_ids):
             raise ValueError("Evaluation run question sets must not contain duplicates")
@@ -869,8 +851,7 @@ class EvaluationRunService:
             }
         )
         existing = await EvaluationRunService._existing_job_config(
-            owner_user_id=owner_user_id,
-            tenant_id=execution_principal.tenant_name,
+            caller=execution_principal,
             idempotency_key=job_key,
             request_fingerprint=fingerprint,
         )
@@ -886,10 +867,7 @@ class EvaluationRunService:
                     list(
                         await session.scalars(
                             select(EvaluationQuestionSet)
-                            .where(
-                                EvaluationQuestionSet.id.in_(database_question_set_ids),
-                                EvaluationQuestionSet.owner_user_id == owner_user_id,
-                            )
+                            .where(EvaluationQuestionSet.id.in_(database_question_set_ids))
                             .options(selectinload(EvaluationQuestionSet.questions))
                             .with_for_update()
                         )
@@ -910,7 +888,7 @@ class EvaluationRunService:
                     raise EvaluationQuestionSetNotFoundError(missing_question_set_id)
                 run = EvaluationRun(
                     id=run_id,
-                    owner_user_id=owner_user_id,
+                    owner_user_id=execution_principal.user_id,
                     status="queued",
                     active_job_id=job_id,
                     question_set_ids=list(question_set_ids),
@@ -982,7 +960,6 @@ class EvaluationRunService:
                     session,
                     job_id=job_id,
                     run_id=run_id,
-                    owner_user_id=owner_user_id,
                     execution_principal=execution_principal,
                     work_items=[{"candidate_attempt_id": attempt.id} for attempt in candidate_rows],
                     idempotency_key=job_key,
@@ -990,8 +967,7 @@ class EvaluationRunService:
                 )
         except IntegrityError as exc:
             existing = await EvaluationRunService._existing_job_config(
-                owner_user_id=owner_user_id,
-                tenant_id=execution_principal.tenant_name,
+                caller=execution_principal,
                 idempotency_key=job_key,
                 request_fingerprint=fingerprint,
             )
@@ -1047,31 +1023,22 @@ class EvaluationRunService:
         return question_set_ids
 
     @staticmethod
-    async def get_question_set(*, question_set_id: str, owner_user_id: str) -> EvaluationQuestionSet | None:
+    async def get_question_set(*, question_set_id: str) -> EvaluationQuestionSet | None:
         database = await get_database()
         async with database.async_session_factory() as session:
             return await session.scalar(
                 select(EvaluationQuestionSet)
-                .where(
-                    EvaluationQuestionSet.id == question_set_id,
-                    EvaluationQuestionSet.owner_user_id == owner_user_id,
-                )
+                .where(EvaluationQuestionSet.id == question_set_id)
                 .options(selectinload(EvaluationQuestionSet.questions))
             )
 
     @staticmethod
-    async def list_question_sets(
-        *, owner_user_id: str, limit: int, offset: int
-    ) -> tuple[list[EvaluationQuestionSet], int]:
+    async def list_question_sets(*, limit: int, offset: int) -> tuple[list[EvaluationQuestionSet], int]:
         database = await get_database()
         async with database.async_session_factory() as session:
-            where_clause = EvaluationQuestionSet.owner_user_id == owner_user_id
-            total = int(
-                await session.scalar(select(func.count()).select_from(EvaluationQuestionSet).where(where_clause)) or 0
-            )
+            total = int(await session.scalar(select(func.count()).select_from(EvaluationQuestionSet)) or 0)
             result = await session.scalars(
                 select(EvaluationQuestionSet)
-                .where(where_clause)
                 .options(selectinload(EvaluationQuestionSet.questions))
                 .order_by(EvaluationQuestionSet.updated_at.desc(), EvaluationQuestionSet.id.desc())
                 .limit(limit)
@@ -1080,9 +1047,7 @@ class EvaluationRunService:
             return list(result), total
 
     @staticmethod
-    async def replace_question_set(
-        *, owner_user_id: str, question_set_id: str, question_set: EvaluationQuestionSetInput
-    ) -> bool:
+    async def replace_question_set(*, question_set_id: str, question_set: EvaluationQuestionSetInput) -> bool:
         """Replace a set's editable content without changing existing run snapshots."""
         if not question_set.name or not question_set.questions:
             raise ValueError("Evaluation question set must contain a name and at least one question")
@@ -1092,10 +1057,7 @@ class EvaluationRunService:
         async with database.async_session_factory() as session, session.begin():
             existing = await session.scalar(
                 select(EvaluationQuestionSet)
-                .where(
-                    EvaluationQuestionSet.id == question_set_id,
-                    EvaluationQuestionSet.owner_user_id == owner_user_id,
-                )
+                .where(EvaluationQuestionSet.id == question_set_id)
                 .options(selectinload(EvaluationQuestionSet.questions))
                 .with_for_update()
             )
@@ -1117,17 +1079,12 @@ class EvaluationRunService:
         return True
 
     @staticmethod
-    async def delete_question_set(*, owner_user_id: str, question_set_id: str) -> bool:
-        """Delete an owned question set while preserving any run snapshots."""
+    async def delete_question_set(*, question_set_id: str) -> bool:
+        """Delete a question set while preserving any run snapshots."""
         database = await get_database()
         async with database.async_session_factory() as session, session.begin():
             existing = await session.scalar(
-                select(EvaluationQuestionSet)
-                .where(
-                    EvaluationQuestionSet.id == question_set_id,
-                    EvaluationQuestionSet.owner_user_id == owner_user_id,
-                )
-                .with_for_update()
+                select(EvaluationQuestionSet).where(EvaluationQuestionSet.id == question_set_id).with_for_update()
             )
             if existing is None:
                 return False
@@ -1135,14 +1092,12 @@ class EvaluationRunService:
         return True
 
     @staticmethod
-    async def start_candidate_attempt(
-        *, run_id: str, owner_user_id: str, ownership: BatchJobOwnership, attempt_id: str
-    ) -> bool:
+    async def start_candidate_attempt(*, run_id: str, ownership: BatchJobOwnership, attempt_id: str) -> bool:
         now = utc_now_naive()
         database = await get_database()
         async with database.async_session_factory() as session, session.begin():
             await EvaluationRunService._require_processing_claim(session, ownership)
-            run = await EvaluationRunService._owned_run(session, run_id=run_id, owner_user_id=owner_user_id)
+            run = await EvaluationRunService._locked_run(session, run_id=run_id)
             if cast(str | None, run.active_job_id) != ownership.job_id or cast(str, run.status) in {
                 "cancelled",
                 "failed",
@@ -1182,13 +1137,13 @@ class EvaluationRunService:
 
     @staticmethod
     async def record_candidate_attempt(
-        *, run_id: str, owner_user_id: str, ownership: BatchJobOwnership, outcome: EvaluationCandidateAttemptUpdate
+        *, run_id: str, ownership: BatchJobOwnership, outcome: EvaluationCandidateAttemptUpdate
     ) -> None:
         now = utc_now_naive()
         database = await get_database()
         async with database.async_session_factory() as session, session.begin():
             await EvaluationRunService._require_processing_claim(session, ownership)
-            run = await EvaluationRunService._owned_run(session, run_id=run_id, owner_user_id=owner_user_id)
+            run = await EvaluationRunService._locked_run(session, run_id=run_id)
             if cast(str | None, run.active_job_id) != ownership.job_id:
                 raise ValueError("Evaluation worker no longer owns the active run")
             attempt = await EvaluationRunService._owned_candidate(
@@ -1225,14 +1180,12 @@ class EvaluationRunService:
             await EvaluationRunService._refresh_run_status(session, run)
 
     @staticmethod
-    async def start_judge_attempt(
-        *, run_id: str, owner_user_id: str, ownership: BatchJobOwnership, judge_attempt_id: str
-    ) -> bool:
+    async def start_judge_attempt(*, run_id: str, ownership: BatchJobOwnership, judge_attempt_id: str) -> bool:
         now = utc_now_naive()
         database = await get_database()
         async with database.async_session_factory() as session, session.begin():
             await EvaluationRunService._require_processing_claim(session, ownership)
-            run = await EvaluationRunService._owned_run(session, run_id=run_id, owner_user_id=owner_user_id)
+            run = await EvaluationRunService._locked_run(session, run_id=run_id)
             if cast(str | None, run.active_job_id) != ownership.job_id or cast(str, run.status) in {
                 "cancelled",
                 "failed",
@@ -1270,7 +1223,7 @@ class EvaluationRunService:
 
     @staticmethod
     async def record_judge_attempt(
-        *, run_id: str, owner_user_id: str, ownership: BatchJobOwnership, outcome: EvaluationJudgeAttemptUpdate
+        *, run_id: str, ownership: BatchJobOwnership, outcome: EvaluationJudgeAttemptUpdate
     ) -> None:
         if outcome.status == "completed" and (outcome.verdict is None or outcome.conversation_id is None):
             raise ValueError("Completed judge attempts require a verdict and conversation")
@@ -1278,7 +1231,7 @@ class EvaluationRunService:
         database = await get_database()
         async with database.async_session_factory() as session, session.begin():
             await EvaluationRunService._require_processing_claim(session, ownership)
-            run = await EvaluationRunService._owned_run(session, run_id=run_id, owner_user_id=owner_user_id)
+            run = await EvaluationRunService._locked_run(session, run_id=run_id)
             if cast(str | None, run.active_job_id) != ownership.job_id:
                 raise ValueError("Evaluation worker no longer owns the active run")
             judge = await EvaluationRunService._owned_judge(
@@ -1300,7 +1253,6 @@ class EvaluationRunService:
     async def fail_run(
         *,
         run_id: str,
-        owner_user_id: str,
         job_id: str,
         error: str,
         ownership: BatchJobOwnership | None = None,
@@ -1332,7 +1284,7 @@ class EvaluationRunService:
                     session, job_id=job_id, claim_generation=failed_claim_generation
                 ):
                     return False
-            run = await EvaluationRunService._owned_run(session, run_id=run_id, owner_user_id=owner_user_id)
+            run = await EvaluationRunService._locked_run(session, run_id=run_id)
             run_status = cast(str, run.status)
             active_job_id = cast(str | None, run.active_job_id)
             if active_job_id != job_id or run_status not in {"queued", "running"}:
@@ -1393,7 +1345,7 @@ class EvaluationRunService:
             return True
 
     @staticmethod
-    async def cancel_run(*, run_id: str, owner_user_id: str, job_id: str) -> bool:
+    async def cancel_run(*, run_id: str, job_id: str) -> bool:
         now = utc_now_naive()
         database = await get_database()
         async with database.async_session_factory() as session, session.begin():
@@ -1409,7 +1361,7 @@ class EvaluationRunService:
             elif job_status != "cancelled":
                 return False
 
-            run = await EvaluationRunService._owned_run(session, run_id=run_id, owner_user_id=owner_user_id)
+            run = await EvaluationRunService._locked_run(session, run_id=run_id)
             run_status = cast(str, run.status)
             active_job_id = cast(str | None, run.active_job_id)
             if active_job_id != job_id or run_status not in {"queued", "running"}:
@@ -1483,18 +1435,14 @@ class EvaluationRunService:
     async def rerun_candidate_attempt(
         *,
         run_id: str,
-        owner_user_id: str,
         source_attempt_id: str,
         execution_principal: AuthenticatedPrincipal,
         idempotency_key: str,
     ) -> str:
-        if execution_principal.user_id != owner_user_id or execution_principal.runtime_budget_context is None:
-            raise ValueError("Evaluation reruns require the owning user's budget context")
         job_key = f"evaluation:candidate-rerun:{run_id}:{source_attempt_id}:{idempotency_key}"
         fingerprint = EvaluationRunService._fingerprint({"run_id": run_id, "source_attempt_id": source_attempt_id})
         existing_id = await EvaluationRunService._existing_work_item_id(
-            owner_user_id=owner_user_id,
-            tenant_id=execution_principal.tenant_name,
+            caller=execution_principal,
             idempotency_key=job_key,
             request_fingerprint=fingerprint,
             item_key="candidate_attempt_id",
@@ -1508,7 +1456,7 @@ class EvaluationRunService:
         database = await get_database()
         try:
             async with database.async_session_factory() as session, session.begin():
-                run = await EvaluationRunService._owned_run(session, run_id=run_id, owner_user_id=owner_user_id)
+                run = await EvaluationRunService._locked_run(session, run_id=run_id)
                 if cast(str, run.status) in {"queued", "running"}:
                     raise ValueError("An evaluation rerun cannot be queued while its run is active")
                 source = await EvaluationRunService._owned_candidate(
@@ -1567,7 +1515,6 @@ class EvaluationRunService:
                     session,
                     job_id=job_id,
                     run_id=run_id,
-                    owner_user_id=owner_user_id,
                     execution_principal=execution_principal,
                     work_items=[{"candidate_attempt_id": attempt.id}],
                     idempotency_key=job_key,
@@ -1575,8 +1522,7 @@ class EvaluationRunService:
                 )
         except (ValueError, IntegrityError):
             existing_id = await EvaluationRunService._existing_work_item_id(
-                owner_user_id=owner_user_id,
-                tenant_id=execution_principal.tenant_name,
+                caller=execution_principal,
                 idempotency_key=job_key,
                 request_fingerprint=fingerprint,
                 item_key="candidate_attempt_id",
@@ -1590,18 +1536,14 @@ class EvaluationRunService:
     async def rerun_question(
         *,
         run_id: str,
-        owner_user_id: str,
         question_id: str,
         execution_principal: AuthenticatedPrincipal,
         idempotency_key: str,
     ) -> None:
-        if execution_principal.user_id != owner_user_id or execution_principal.runtime_budget_context is None:
-            raise ValueError("Evaluation reruns require the owning user's budget context")
         job_key = f"evaluation:question-rerun:{run_id}:{question_id}:{idempotency_key}"
         fingerprint = EvaluationRunService._fingerprint({"run_id": run_id, "question_id": question_id})
         existing = await EvaluationRunService._existing_job_config(
-            owner_user_id=owner_user_id,
-            tenant_id=execution_principal.tenant_name,
+            caller=execution_principal,
             idempotency_key=job_key,
             request_fingerprint=fingerprint,
         )
@@ -1613,7 +1555,7 @@ class EvaluationRunService:
         database = await get_database()
         try:
             async with database.async_session_factory() as session, session.begin():
-                run = await EvaluationRunService._owned_run(session, run_id=run_id, owner_user_id=owner_user_id)
+                run = await EvaluationRunService._locked_run(session, run_id=run_id)
                 if cast(str, run.status) in {"queued", "running"}:
                     raise ValueError("An evaluation rerun cannot be queued while its run is active")
                 question = await session.scalar(
@@ -1698,7 +1640,6 @@ class EvaluationRunService:
                     session,
                     job_id=job_id,
                     run_id=run_id,
-                    owner_user_id=owner_user_id,
                     execution_principal=execution_principal,
                     work_items=work_items,
                     idempotency_key=job_key,
@@ -1706,8 +1647,7 @@ class EvaluationRunService:
                 )
         except (ValueError, IntegrityError):
             existing = await EvaluationRunService._existing_job_config(
-                owner_user_id=owner_user_id,
-                tenant_id=execution_principal.tenant_name,
+                caller=execution_principal,
                 idempotency_key=job_key,
                 request_fingerprint=fingerprint,
             )
@@ -1719,20 +1659,16 @@ class EvaluationRunService:
     async def rerun_judge_attempt(
         *,
         run_id: str,
-        owner_user_id: str,
         source_judge_attempt_id: str,
         execution_principal: AuthenticatedPrincipal,
         idempotency_key: str,
     ) -> str:
-        if execution_principal.user_id != owner_user_id or execution_principal.runtime_budget_context is None:
-            raise ValueError("Evaluation reruns require the owning user's budget context")
         job_key = f"evaluation:judge-rerun:{run_id}:{source_judge_attempt_id}:{idempotency_key}"
         fingerprint = EvaluationRunService._fingerprint(
             {"run_id": run_id, "source_judge_attempt_id": source_judge_attempt_id}
         )
         existing_id = await EvaluationRunService._existing_work_item_id(
-            owner_user_id=owner_user_id,
-            tenant_id=execution_principal.tenant_name,
+            caller=execution_principal,
             idempotency_key=job_key,
             request_fingerprint=fingerprint,
             item_key="judge_attempt_id",
@@ -1746,7 +1682,7 @@ class EvaluationRunService:
         database = await get_database()
         try:
             async with database.async_session_factory() as session, session.begin():
-                run = await EvaluationRunService._owned_run(session, run_id=run_id, owner_user_id=owner_user_id)
+                run = await EvaluationRunService._locked_run(session, run_id=run_id)
                 if run.status in {"queued", "running"}:
                     raise ValueError("An evaluation rerun cannot be queued while its run is active")
                 source = await EvaluationRunService._owned_judge(
@@ -1788,7 +1724,6 @@ class EvaluationRunService:
                     session,
                     job_id=job_id,
                     run_id=run_id,
-                    owner_user_id=owner_user_id,
                     execution_principal=execution_principal,
                     work_items=[{"judge_attempt_id": judge.id}],
                     idempotency_key=job_key,
@@ -1796,8 +1731,7 @@ class EvaluationRunService:
                 )
         except (ValueError, IntegrityError):
             existing_id = await EvaluationRunService._existing_work_item_id(
-                owner_user_id=owner_user_id,
-                tenant_id=execution_principal.tenant_name,
+                caller=execution_principal,
                 idempotency_key=job_key,
                 request_fingerprint=fingerprint,
                 item_key="judge_attempt_id",
@@ -1808,15 +1742,12 @@ class EvaluationRunService:
         return new_judge_id
 
     @staticmethod
-    async def get_run(*, run_id: str, owner_user_id: str) -> EvaluationRun | None:
+    async def get_run(*, run_id: str) -> EvaluationRun | None:
         database = await get_database()
         async with database.async_session_factory() as session:
             return await session.scalar(
                 select(EvaluationRun)
-                .where(
-                    EvaluationRun.id == run_id,
-                    EvaluationRun.owner_user_id == owner_user_id,
-                )
+                .where(EvaluationRun.id == run_id)
                 .options(
                     selectinload(EvaluationRun.questions)
                     .selectinload(EvaluationQuestion.candidate_attempts)
@@ -1825,24 +1756,17 @@ class EvaluationRunService:
             )
 
     @staticmethod
-    async def get_run_budget(*, run_id: str, owner_user_id: str) -> RunBudget | None:
+    async def get_run_budget(*, run_id: str) -> RunBudget | None:
         """The cap every provider call of this run is admitted against, if the run has one."""
         database = await get_database()
         async with database.async_session_factory() as session:
-            row = (
-                await session.execute(
-                    select(EvaluationRun.max_cost_usd).where(
-                        EvaluationRun.id == run_id, EvaluationRun.owner_user_id == owner_user_id
-                    )
-                )
-            ).one()
+            row = (await session.execute(select(EvaluationRun.max_cost_usd).where(EvaluationRun.id == run_id))).one()
         return RunBudget(run_id=run_id, cap_usd=row.max_cost_usd) if row.max_cost_usd is not None else None
 
     @staticmethod
     async def get_work_item_contexts(
         *,
         run_id: str,
-        owner_user_id: str,
         candidate_attempt_ids: Sequence[str],
         judge_attempt_ids: Sequence[str],
     ) -> tuple[
@@ -1868,11 +1792,7 @@ class EvaluationRunService:
                     EvaluationJudgeAttempt,
                     EvaluationJudgeAttempt.candidate_attempt_id == EvaluationCandidateAttempt.id,
                 )
-                .where(
-                    EvaluationRun.id == run_id,
-                    EvaluationRun.owner_user_id == owner_user_id,
-                    or_(*conditions),
-                )
+                .where(EvaluationRun.id == run_id, or_(*conditions))
                 .order_by(
                     EvaluationQuestion.position,
                     EvaluationCandidateAttempt.candidate_position,
@@ -1897,7 +1817,6 @@ class EvaluationRunService:
     async def record_attempt_conversation_id(
         *,
         run_id: str,
-        owner_user_id: str,
         ownership: BatchJobOwnership,
         attempt_id: str,
         attempt_type: Literal["candidate", "judge"],
@@ -1909,7 +1828,7 @@ class EvaluationRunService:
         database = await get_database()
         async with database.async_session_factory() as session, session.begin():
             await EvaluationRunService._require_processing_claim(session, ownership)
-            run: Any = await EvaluationRunService._owned_run(session, run_id=run_id, owner_user_id=owner_user_id)
+            run: Any = await EvaluationRunService._locked_run(session, run_id=run_id)
             if run.active_job_id != ownership.job_id:
                 raise ValueError("Evaluation worker no longer owns the active run")
             attempt: Any
@@ -1921,14 +1840,6 @@ class EvaluationRunService:
                 raise ValueError(f"Evaluation {attempt_type} attempt '{attempt_id}' is not running")
             attempt.conversation_id = conversation_id
             attempt.updated_at = utc_now_naive()
-
-    @staticmethod
-    async def get_report(*, run_id: str, owner_user_id: str) -> EvaluationRunReport | None:
-        """Return one run report using a fixed number of tenant-local queries."""
-        run = await EvaluationRunService.get_run(run_id=run_id, owner_user_id=owner_user_id)
-        if run is None:
-            return None
-        return (await EvaluationRunService.get_reports([run]))[run.id]
 
     @staticmethod
     async def get_reports(runs: Sequence[EvaluationRun]) -> dict[str, EvaluationRunReport]:
@@ -2202,26 +2113,20 @@ class EvaluationRunService:
         return totals
 
     @staticmethod
-    async def list_runs(
-        *,
-        owner_user_id: str,
-        limit: int,
-        offset: int,
-    ) -> tuple[list[EvaluationRunListItem], int]:
+    async def list_runs(*, limit: int, offset: int) -> tuple[list[EvaluationRunListItem], int]:
         database = await get_database()
         async with database.async_session_factory() as session:
-            where_clause = EvaluationRun.owner_user_id == owner_user_id
-            total = int(await session.scalar(select(func.count()).select_from(EvaluationRun).where(where_clause)) or 0)
+            total = int(await session.scalar(select(func.count()).select_from(EvaluationRun)) or 0)
             run_page = (
                 select(
                     EvaluationRun.id,
+                    EvaluationRun.owner_user_id,
                     EvaluationRun.status,
                     EvaluationRun.created_at,
                     EvaluationRun.updated_at,
                     EvaluationRun.question_set_ids,
                     EvaluationRun.max_cost_usd,
                 )
-                .where(where_clause)
                 .order_by(EvaluationRun.created_at.desc(), EvaluationRun.id.desc())
                 .limit(limit)
                 .offset(offset)
@@ -2255,6 +2160,7 @@ class EvaluationRunService:
             result = await session.execute(
                 select(
                     run_page.c.id,
+                    run_page.c.owner_user_id,
                     run_page.c.status,
                     run_page.c.created_at,
                     run_page.c.updated_at,
@@ -2274,6 +2180,7 @@ class EvaluationRunService:
         return [
             EvaluationRunListItem(
                 id=row.id,
+                owner_user_id=row.owner_user_id,
                 status=row.status,
                 created_at=row.created_at,
                 updated_at=row.updated_at,
