@@ -204,6 +204,17 @@ _ADAMS_CONTACT_IDS = ["con-sarah-001", "con-bradley-001", "con-rebecca-001"]
                 "opp-northwind-renewal-001",
             ],
         ),
+        (
+            "list_records",
+            {"object_type": "opportunities", "sort_field": "amount", "sort_order": "desc"},
+            [
+                "opp-globex-expansion-001",
+                "opp-henderson-1234",
+                "opp-northwind-renewal-001",
+                "opp-adams-renewal-001",
+                "opp-acme-expansion-001",
+            ],
+        ),
     ],
 )
 async def test_core_answers_the_record_searches_the_paid_run_lost_to_argument_mismatches(
@@ -212,7 +223,8 @@ async def test_core_answers_the_record_searches_the_paid_run_lost_to_argument_mi
     """Fails when a search over contacts/opportunities, or an empty one, raises instead of returning records.
 
     Paid run eval_c1f8b42b467d42a9a3d4e46d: models looped on EVAL_ENVIRONMENT_ARGUMENT_MISMATCH for these calls,
-    and list_records returned accounts for every object type.
+    and list_records returned accounts for every object type. core_records_open_pipeline_01 also fails when a list of
+    opportunities sorted by amount comes back in seed order.
     """
     result = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
@@ -2555,9 +2567,9 @@ def test_core_100_generation_is_deterministic_and_well_formed() -> None:
     environment = build_environment()
 
     assert first == second
-    assert len(first) == 100
+    assert len(first) == 105
     scenario_ids = [scenario["id"] for scenario in first]
-    assert len(set(scenario_ids)) == 100
+    assert len(set(scenario_ids)) == 105
     assert all(set(scenario) >= {"id", "turns"} for scenario in first)
     assert all(
         set(turn) >= {"user_message", "reference_response", "reference_tool_calls"}

@@ -177,7 +177,7 @@
       "search_queries": ["adams group", "implementation roster"]
     },
     "em-adams-timeline-001": {
-      "eval_description": "Rebecca Martinez explains Bradley Miller's renewal decision timeline",
+      "eval_description": "Rebecca Martinez explains Bradley Miller's renewal decision timeline and states a renewal date the CRM record lacks",
       "subject": "Renewal decision timeline and finance review",
       "from": "rebecca.martinez@adams-group.example",
       "from_name": "Rebecca Martinez",
@@ -187,7 +187,7 @@
       "account_id": "acc-adams-001",
       "needs_reply": false,
       "urgency": "normal",
-      "body": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21.",
+      "body": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026.",
       "search_queries": ["adams group", "bradley miller", "rebecca martinez", "renewal decision timeline"]
     },
     "em-northwind-001": {

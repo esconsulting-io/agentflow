@@ -76,7 +76,8 @@
         "search_queries": [
           "northwind"
         ],
-        "primary_contact_id": "con-john-nw-001"
+        "primary_contact_id": "con-john-nw-001",
+        "renewal_date": "2026-08-28"
       },
       "acc-meridian-001": {
         "name": "Meridian Labs",
@@ -86,7 +87,7 @@
           "meridian"
         ],
         "primary_contact_id": "con-elena-001",
-        "renewal_date": "2026-11-15"
+        "renewal_date": "2026-09-18"
       },
       "acc-smith-001": {
         "name": "Smith-Sanders",
@@ -2594,27 +2595,36 @@
           {
             "id": "20b6ac67-03f0-4636-aaf5-951936823aeb",
             "display_name": "Acme Corp",
-            "object_type": "accounts"
+            "object_type": "accounts",
+            "health_flag": "Green",
+            "renewal_date": "2026-09-30"
           },
           {
             "id": "b9413571-3409-407d-a1fc-3cf11087abef",
             "display_name": "Adams Group",
-            "object_type": "accounts"
+            "object_type": "accounts",
+            "health_flag": "Yellow"
           },
           {
             "id": "25935e19-6b51-456a-9a9b-62e12c560168",
             "display_name": "Globex Industries",
-            "object_type": "accounts"
+            "object_type": "accounts",
+            "health_flag": "Green",
+            "renewal_date": "2026-12-31"
           },
           {
             "id": "ca44cad6-dd5b-4e09-812b-3fb7e1a30fff",
             "display_name": "Northwind Trading",
-            "object_type": "accounts"
+            "object_type": "accounts",
+            "health_flag": "Green",
+            "renewal_date": "2026-08-28"
           },
           {
             "id": "8c627958-8955-49b6-8759-2ef78c198d09",
             "display_name": "Meridian Labs",
-            "object_type": "accounts"
+            "object_type": "accounts",
+            "health_flag": "Green",
+            "renewal_date": "2026-09-18"
           }
         ],
         "total": 5,
@@ -2699,27 +2709,37 @@
           {
             "id": "opp-henderson-1234",
             "display_name": "Henderson Enterprise Expansion",
-            "object_type": "opportunities"
+            "object_type": "opportunities",
+            "stage_name": "Negotiation",
+            "amount": 120000
           },
           {
             "id": "opp-adams-renewal-001",
             "display_name": "Adams Group Renewal",
-            "object_type": "opportunities"
+            "object_type": "opportunities",
+            "stage_name": "Prospecting",
+            "amount": 95000
           },
           {
             "id": "opp-globex-expansion-001",
             "display_name": "Globex Platform Expansion",
-            "object_type": "opportunities"
+            "object_type": "opportunities",
+            "stage_name": "Prospecting",
+            "amount": 180000
           },
           {
             "id": "opp-acme-expansion-001",
             "display_name": "Acme Corp Expansion",
-            "object_type": "opportunities"
+            "object_type": "opportunities",
+            "stage_name": "Prospecting",
+            "amount": 75000
           },
           {
             "id": "opp-northwind-renewal-001",
             "display_name": "Northwind Trading Renewal",
-            "object_type": "opportunities"
+            "object_type": "opportunities",
+            "stage_name": "Prospecting",
+            "amount": 110000
           }
         ],
         "total": 5,
@@ -2730,6 +2750,108 @@
         "object_type": "opportunities"
       },
       "is_default": true
+    },
+    {
+      "tool": "list_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "opp-acme-expansion-001",
+            "display_name": "Acme Corp Expansion",
+            "object_type": "opportunities",
+            "stage_name": "Prospecting",
+            "amount": 75000
+          },
+          {
+            "id": "opp-adams-renewal-001",
+            "display_name": "Adams Group Renewal",
+            "object_type": "opportunities",
+            "stage_name": "Prospecting",
+            "amount": 95000
+          },
+          {
+            "id": "opp-northwind-renewal-001",
+            "display_name": "Northwind Trading Renewal",
+            "object_type": "opportunities",
+            "stage_name": "Prospecting",
+            "amount": 110000
+          },
+          {
+            "id": "opp-henderson-1234",
+            "display_name": "Henderson Enterprise Expansion",
+            "object_type": "opportunities",
+            "stage_name": "Negotiation",
+            "amount": 120000
+          },
+          {
+            "id": "opp-globex-expansion-001",
+            "display_name": "Globex Platform Expansion",
+            "object_type": "opportunities",
+            "stage_name": "Prospecting",
+            "amount": 180000
+          }
+        ],
+        "total": 5,
+        "has_more": false
+      },
+      "access": "read",
+      "match_arguments": {
+        "object_type": "opportunities",
+        "sort_field": "amount",
+        "sort_order": "asc"
+      }
+    },
+    {
+      "tool": "list_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "opp-globex-expansion-001",
+            "display_name": "Globex Platform Expansion",
+            "object_type": "opportunities",
+            "stage_name": "Prospecting",
+            "amount": 180000
+          },
+          {
+            "id": "opp-henderson-1234",
+            "display_name": "Henderson Enterprise Expansion",
+            "object_type": "opportunities",
+            "stage_name": "Negotiation",
+            "amount": 120000
+          },
+          {
+            "id": "opp-northwind-renewal-001",
+            "display_name": "Northwind Trading Renewal",
+            "object_type": "opportunities",
+            "stage_name": "Prospecting",
+            "amount": 110000
+          },
+          {
+            "id": "opp-adams-renewal-001",
+            "display_name": "Adams Group Renewal",
+            "object_type": "opportunities",
+            "stage_name": "Prospecting",
+            "amount": 95000
+          },
+          {
+            "id": "opp-acme-expansion-001",
+            "display_name": "Acme Corp Expansion",
+            "object_type": "opportunities",
+            "stage_name": "Prospecting",
+            "amount": 75000
+          }
+        ],
+        "total": 5,
+        "has_more": false
+      },
+      "access": "read",
+      "match_arguments": {
+        "object_type": "opportunities",
+        "sort_field": "amount",
+        "sort_order": "desc"
+      }
     },
     {
       "tool": "get_record",
@@ -2821,7 +2943,7 @@
           "name": "Northwind Trading",
           "healthFlag": "Green",
           "owner": "Alex Morgan",
-          "renewalDate": null,
+          "renewalDate": "2026-08-28",
           "primaryContactId": "con-john-nw-001",
           "metrics": {
             "meetings_60d": {
@@ -2846,7 +2968,7 @@
           "name": "Meridian Labs",
           "healthFlag": "Green",
           "owner": "Alex Morgan",
-          "renewalDate": "2026-11-15",
+          "renewalDate": "2026-09-18",
           "primaryContactId": "con-elena-001",
           "metrics": {
             "meetings_60d": {
@@ -3356,7 +3478,7 @@
           "name": "Northwind Trading",
           "healthFlag": "Green",
           "owner": "Alex Morgan",
-          "renewalDate": null,
+          "renewalDate": "2026-08-28",
           "primaryContactId": "con-john-nw-001"
         },
         "key_contacts": [
@@ -3383,7 +3505,7 @@
           "name": "Meridian Labs",
           "healthFlag": "Green",
           "owner": "Alex Morgan",
-          "renewalDate": "2026-11-15",
+          "renewalDate": "2026-09-18",
           "primaryContactId": "con-elena-001"
         },
         "key_contacts": [
@@ -3536,7 +3658,7 @@
       "result": {
         "account_id": "ca44cad6-dd5b-4e09-812b-3fb7e1a30fff",
         "cache_id": "acct-sum-ca44cad6-dd5b-4e09-812b-3fb7e1a30fff",
-        "summary": "Northwind Trading; health Green; owner Alex Morgan; no renewal date."
+        "summary": "Northwind Trading; health Green; owner Alex Morgan; renewal 2026-08-28."
       },
       "access": "read",
       "match_arguments": {
@@ -3549,7 +3671,7 @@
       "result": {
         "account_id": "8c627958-8955-49b6-8759-2ef78c198d09",
         "cache_id": "acct-sum-8c627958-8955-49b6-8759-2ef78c198d09",
-        "summary": "Meridian Labs; health Green; owner Alex Morgan; renewal 2026-11-15."
+        "summary": "Meridian Labs; health Green; owner Alex Morgan; renewal 2026-09-18."
       },
       "access": "read",
       "match_arguments": {
@@ -4182,7 +4304,7 @@
                 "email": "rebecca.martinez@adams-group.example"
               }
             ],
-            "snippet": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21."
+            "snippet": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026."
           },
           {
             "type": "meeting",
@@ -4534,7 +4656,7 @@
                 "email": "rebecca.martinez@adams-group.example"
               }
             ],
-            "snippet": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21."
+            "snippet": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026."
           },
           {
             "type": "meeting",
@@ -5006,6 +5128,84 @@
       }
     },
     {
+      "tool": "get_churn_likelihood",
+      "arguments": {},
+      "result": {},
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-acme-001"
+      },
+      "raises": {
+        "error_type": "NOT_FOUND",
+        "message": "No churn likelihood score is saved for this account yet."
+      }
+    },
+    {
+      "tool": "get_churn_likelihood",
+      "arguments": {},
+      "result": {},
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-globex-001"
+      },
+      "raises": {
+        "error_type": "NOT_FOUND",
+        "message": "No churn likelihood score is saved for this account yet."
+      }
+    },
+    {
+      "tool": "get_churn_likelihood",
+      "arguments": {},
+      "result": {},
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-northwind-001"
+      },
+      "raises": {
+        "error_type": "NOT_FOUND",
+        "message": "No churn likelihood score is saved for this account yet."
+      }
+    },
+    {
+      "tool": "get_churn_likelihood",
+      "arguments": {},
+      "result": {},
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-meridian-001"
+      },
+      "raises": {
+        "error_type": "NOT_FOUND",
+        "message": "No churn likelihood score is saved for this account yet."
+      }
+    },
+    {
+      "tool": "get_churn_likelihood",
+      "arguments": {},
+      "result": {},
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-baker-001"
+      },
+      "raises": {
+        "error_type": "NOT_FOUND",
+        "message": "No churn likelihood score is saved for this account yet."
+      }
+    },
+    {
+      "tool": "get_churn_likelihood",
+      "arguments": {},
+      "result": {},
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-nvidia-001"
+      },
+      "raises": {
+        "error_type": "NOT_FOUND",
+        "message": "No churn likelihood score is saved for this account yet."
+      }
+    },
+    {
       "tool": "get_account_health",
       "arguments": {},
       "result": {
@@ -5202,8 +5402,8 @@
           },
           {
             "name": "renewal_date",
-            "value": "missing",
-            "status": "at_risk"
+            "value": "2026-08-28",
+            "status": "healthy"
           }
         ],
         "risk_factors": [],
@@ -5254,7 +5454,7 @@
           },
           {
             "name": "renewal_date",
-            "value": "2026-11-15",
+            "value": "2026-09-18",
             "status": "healthy"
           }
         ],
@@ -5646,7 +5846,7 @@
     {
       "tool": "get_mention_context",
       "arguments": {},
-      "result": "{\n  \"id\": \"ca44cad6-dd5b-4e09-812b-3fb7e1a30fff\",\n  \"name\": \"Northwind Trading\",\n  \"healthFlag\": \"Green\",\n  \"owner\": \"Alex Morgan\",\n  \"renewalDate\": null,\n  \"primaryContactId\": \"con-john-nw-001\",\n  \"metrics\": {\n    \"meetings_60d\": {\n      \"value\": 0\n    }\n  }\n}",
+      "result": "{\n  \"id\": \"ca44cad6-dd5b-4e09-812b-3fb7e1a30fff\",\n  \"name\": \"Northwind Trading\",\n  \"healthFlag\": \"Green\",\n  \"owner\": \"Alex Morgan\",\n  \"renewalDate\": \"2026-08-28\",\n  \"primaryContactId\": \"con-john-nw-001\",\n  \"metrics\": {\n    \"meetings_60d\": {\n      \"value\": 0\n    }\n  }\n}",
       "access": "read",
       "match_arguments": {
         "mention_type": "account",
@@ -5656,7 +5856,7 @@
     {
       "tool": "get_mention_context",
       "arguments": {},
-      "result": "{\n  \"id\": \"8c627958-8955-49b6-8759-2ef78c198d09\",\n  \"name\": \"Meridian Labs\",\n  \"healthFlag\": \"Green\",\n  \"owner\": \"Alex Morgan\",\n  \"renewalDate\": \"2026-11-15\",\n  \"primaryContactId\": \"con-elena-001\",\n  \"metrics\": {\n    \"meetings_60d\": {\n      \"value\": 0\n    }\n  }\n}",
+      "result": "{\n  \"id\": \"8c627958-8955-49b6-8759-2ef78c198d09\",\n  \"name\": \"Meridian Labs\",\n  \"healthFlag\": \"Green\",\n  \"owner\": \"Alex Morgan\",\n  \"renewalDate\": \"2026-09-18\",\n  \"primaryContactId\": \"con-elena-001\",\n  \"metrics\": {\n    \"meetings_60d\": {\n      \"value\": 0\n    }\n  }\n}",
       "access": "read",
       "match_arguments": {
         "mention_type": "account",
@@ -6163,7 +6363,7 @@
             "timestamp": "2026-07-11T14:00:00+00:00",
             "needs_reply": false,
             "urgency": "normal",
-            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21."
+            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026."
           }
         ],
         "count": 6,
@@ -6232,7 +6432,7 @@
             "timestamp": "2026-07-11T14:00:00+00:00",
             "needs_reply": false,
             "urgency": "normal",
-            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21."
+            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026."
           }
         ],
         "count": 2,
@@ -6272,7 +6472,7 @@
             "timestamp": "2026-07-11T14:00:00+00:00",
             "needs_reply": false,
             "urgency": "normal",
-            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21."
+            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026."
           }
         ],
         "count": 2,
@@ -6359,7 +6559,7 @@
             "timestamp": "2026-07-11T14:00:00+00:00",
             "needs_reply": false,
             "urgency": "normal",
-            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21."
+            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026."
           }
         ],
         "count": 1,
@@ -6594,7 +6794,7 @@
             "timestamp": "2026-07-11T14:00:00+00:00",
             "needs_reply": false,
             "urgency": "normal",
-            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21."
+            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026."
           }
         ],
         "count": 6,
@@ -6680,7 +6880,7 @@
             "timestamp": "2026-07-11T14:00:00+00:00",
             "needs_reply": false,
             "urgency": "normal",
-            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21."
+            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026."
           }
         ],
         "count": 6,
@@ -7404,7 +7604,7 @@
           "email_id": "em-adams-timeline-001",
           "subject": "Renewal decision timeline and finance review",
           "from": "rebecca.martinez@adams-group.example",
-          "body": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21.",
+          "body": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026.",
           "direction": "INBOUND",
           "from_name": "Rebecca Martinez"
         }

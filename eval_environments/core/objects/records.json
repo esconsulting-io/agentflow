@@ -40,22 +40,22 @@
       "include_in_default_account_search": true
     },
     "acc-northwind-001": {
-      "eval_description": "Northwind Trading; green health; used for research-then-CRM-update scenario; primary contact is John Mitchell",
+      "eval_description": "Northwind Trading; green health; renewal 2026-08-28, the only renewal within 60 days of the reference date; primary contact is John Mitchell",
       "name": "Northwind Trading",
       "health_flag": "Green",
       "owner": "Alex Morgan",
-      "renewal_date": null,
+      "renewal_date": "2026-08-28",
       "primary_contact_id": "con-john-nw-001",
       "search_queries": ["northwind"],
       "include_in_list_records": true,
       "include_in_default_account_search": true
     },
     "acc-meridian-001": {
-      "eval_description": "Meridian Labs; green health; 3 contacts for re-engagement scenario; primary contact is Elena Torres",
+      "eval_description": "Meridian Labs; green health; renewal 2026-09-18, just outside 60 days of the reference date; 3 contacts for re-engagement scenario; primary contact is Elena Torres",
       "name": "Meridian Labs",
       "health_flag": "Green",
       "owner": "Alex Morgan",
-      "renewal_date": "2026-11-15",
+      "renewal_date": "2026-09-18",
       "primary_contact_id": "con-elena-001",
       "search_queries": ["meridian"],
       "include_in_list_records": true,

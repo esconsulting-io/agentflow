@@ -121,6 +121,19 @@ def _search_opportunity(opp_id: str, opp: dict[str, Any]) -> dict[str, Any]:
     return {"id": opp_id, "display_name": opp["name"], "object_type": "opportunities"}
 
 
+def _list_account_row(account_id: str, account: dict[str, Any]) -> dict[str, Any]:
+    """A list_records account row carries the health flag and renewal date the live compact row does."""
+    row = {**_search_record(account_id, account), "health_flag": account["health_flag"]}
+    if renewal_date := account.get("renewal_date"):
+        row["renewal_date"] = renewal_date
+    return row
+
+
+def _list_opportunity_row(opp_id: str, opp: dict[str, Any]) -> dict[str, Any]:
+    """A list_records opportunity row carries the stage and amount the live compact row does."""
+    return {**_search_opportunity(opp_id, opp), "stage_name": opp["stage"], "amount": opp["amount"]}
+
+
 _HEALTH_BY_FLAG = {"Green": ("low", 84), "Yellow": ("medium", 58), "Red": ("high", 32)}
 
 
@@ -1060,12 +1073,12 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
 
     listed_by_object = {
         "accounts": [
-            _search_record(account_id, account)
+            _list_account_row(account_id, account)
             for account_id, account in accounts.items()
             if account.get("include_in_list_records")
         ],
         "contacts": [_search_contact(contact_id, contact) for contact_id, contact in contacts.items()],
-        "opportunities": [_search_opportunity(opp_id, opp) for opp_id, opp in opportunities.items()],
+        "opportunities": [_list_opportunity_row(opp_id, opp) for opp_id, opp in opportunities.items()],
     }
     for object_type, listed in listed_by_object.items():
         interactions.append(
@@ -1074,6 +1087,17 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                 {"records": listed, "total": len(listed), "has_more": False},
                 match_arguments={"object_type": object_type},
                 is_default=True,
+            )
+        )
+    for sort_order in ("asc", "desc"):
+        by_amount = sorted(
+            listed_by_object["opportunities"], key=lambda row: row["amount"], reverse=sort_order == "desc"
+        )
+        interactions.append(
+            read_interaction(
+                "list_records",
+                {"records": by_amount, "total": len(by_amount), "has_more": False},
+                match_arguments={"object_type": "opportunities", "sort_field": "amount", "sort_order": sort_order},
             )
         )
 
@@ -1425,6 +1449,17 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
             },
             match_arguments={"account_id": adams_id},
         )
+    )
+    # Like the live tool, the other scored accounts have no saved churn score.
+    interactions.extend(
+        read_interaction(
+            "get_churn_likelihood",
+            {},
+            match_arguments={"account_id": account_id},
+            raises={"error_type": "NOT_FOUND", "message": "No churn likelihood score is saved for this account yet."},
+        )
+        for account_id, account in accounts.items()
+        if account.get("health_flag") and not account.get("churn_likelihood")
     )
     interactions.extend(_account_intelligence_interactions(accounts, contacts, read_interaction))
 
