@@ -2535,6 +2535,21 @@ class UserBudgetLimitReached(BudgetLimitReached):
 _NO_SPEND_PROVIDER_STATUSES = frozenset({400, 401, 402, 403, 404, 413, 422, 429})
 
 
+def _provider_attempt_params(litellm_params: dict[str, Any]) -> dict[str, Any]:
+    """One provider attempt's kwargs, with a private copy of the tool definitions.
+
+    LiteLLM's Gemini adapter rewrites tool parameter schemas in place (it turns
+    ``type: [X, "null"]`` into ``anyOf: [{type: X, nullable: true}]`` and drops
+    ``additionalProperties``). The tool definitions are the shared, cached
+    ``Tool`` schemas, so without a copy one Gemini call corrupts every later
+    request in the process, including OpenAI's.
+    """
+    attempt_params = dict(litellm_params)
+    if attempt_params.get("tools"):
+        attempt_params["tools"] = copy.deepcopy(attempt_params["tools"])
+    return attempt_params
+
+
 def attach_provider_request_correlation(kwargs: dict[str, Any], model: str) -> str | None:
     """Attach a provider-documented request correlation value when available."""
     provider = provider_for_model(model)
@@ -8255,7 +8270,7 @@ class LiteLLMService:
                                 context,
                             )
                         )
-                        attempt_params = dict(litellm_params)
+                        attempt_params = _provider_attempt_params(litellm_params)
                         provider_request_id = attach_provider_request_correlation(attempt_params, target_model)
                         provider_started = False
                         provider_dispatch_attempt: ProviderDispatchAttempt | None = None
@@ -8506,7 +8521,7 @@ class LiteLLMService:
                                 pricing_version=get_pricing_version(),
                             )
                             await _mark_provider_budget_attempt_started(provider_budget_attempt)
-                            attempt_params = dict(litellm_params)
+                            attempt_params = _provider_attempt_params(litellm_params)
                             provider_request_id = attach_provider_request_correlation(attempt_params, target_model)
                             provider_dispatch_attempt = await arm_provider_dispatch_accounting(
                                 context=context,

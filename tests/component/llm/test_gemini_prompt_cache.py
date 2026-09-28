@@ -1,4 +1,4 @@
-"""Google Gemini implicit prompt-cache provider-boundary tests.
+"""Google Gemini provider-boundary tests.
 
 The direct Gemini adapter exposes Google's ``usageMetadata`` through LiteLLM's
 normalised ``Usage`` object.  These tests keep that dependency explicit: a
@@ -9,11 +9,14 @@ reported cache hit into full-price input tokens.
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
+import copy
 from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from litellm.llms.vertex_ai.gemini.vertex_and_google_ai_studio_gemini import VertexGeminiConfig
 import pytest
 
 from framework.billing.provider_receipts import provider_for_model, requires_exact_provider_cost_receipt
@@ -23,6 +26,7 @@ from framework.llm.litellm_service import (
     _BudgetReservationBundle,
     _code_catalog_rate_card,
 )
+from tools.wiki.wiki_tools import load_wiki
 
 pytestmark = [pytest.mark.component, pytest.mark.unit]
 
@@ -41,8 +45,6 @@ def _raw_gemini_response() -> dict[str, dict[str, int]]:
 
 
 def _normalised_gemini_usage():
-    from litellm.llms.vertex_ai.gemini.vertex_and_google_ai_studio_gemini import VertexGeminiConfig
-
     return VertexGeminiConfig._calculate_usage(_raw_gemini_response())
 
 
@@ -68,29 +70,9 @@ def _local_charge_plan() -> ProviderChargePlan:
     )
 
 
-@pytest.fixture()
-def service() -> LiteLLMService:
-    svc = LiteLLMService.__new__(LiteLLMService)
-    svc.default_model = _MODEL
-    svc.request_timeout = 60
-    svc.enable_token_counting = True
-    svc.enable_cost_tracking = True
-    svc.enable_overhead_monitoring = False
-    svc._tenant_llm_service = None
-    svc._llm_semaphore = asyncio.BoundedSemaphore(1)
-    return svc
-
-
-@pytest.mark.asyncio
-async def test_non_stream_gemini_usage_is_billed_at_cached_rate_without_cache_creation(service):
-    """The non-stream path preserves the implicit discount without markers."""
-    usage = _normalised_gemini_usage()
-    response = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None))],
-        usage=usage,
-        model="gemini-2.5-flash",
-        service_tier="default",
-    )
+@contextmanager
+def _non_stream_dispatch():
+    """Stub everything around ``litellm.acompletion`` except AgentFlow's own request assembly."""
     credentials = SimpleNamespace(
         params={},
         billing_scope_id="billing-scope-test",
@@ -98,7 +80,6 @@ async def test_non_stream_gemini_usage_is_billed_at_cached_rate_without_cache_cr
         billing_scope_kind="platform",
         pricing_authorization="standard_list",
     )
-
     with (
         patch("framework.llm.litellm_service.litellm") as mock_litellm,
         patch(
@@ -124,6 +105,33 @@ async def test_non_stream_gemini_usage_is_billed_at_cached_rate_without_cache_cr
         patch("framework.llm.litellm_service.start_span"),
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
+        yield mock_litellm, usage_event
+
+
+@pytest.fixture()
+def service() -> LiteLLMService:
+    svc = LiteLLMService.__new__(LiteLLMService)
+    svc.default_model = _MODEL
+    svc.request_timeout = 60
+    svc.enable_token_counting = True
+    svc.enable_cost_tracking = True
+    svc.enable_overhead_monitoring = False
+    svc._tenant_llm_service = None
+    svc._llm_semaphore = asyncio.BoundedSemaphore(1)
+    return svc
+
+
+@pytest.mark.asyncio
+async def test_non_stream_gemini_usage_is_billed_at_cached_rate_without_cache_creation(service):
+    """The non-stream path preserves the implicit discount without markers."""
+    usage = _normalised_gemini_usage()
+    response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None))],
+        usage=usage,
+        model="gemini-2.5-flash",
+        service_tier="default",
+    )
+    with _non_stream_dispatch() as (mock_litellm, usage_event):
         mock_litellm.acompletion = AsyncMock(return_value=response)
         result = await service.create_chat_completion(
             messages=[
@@ -189,3 +197,38 @@ async def test_streaming_gemini_usage_is_billed_at_cached_rate(service):
     assert recorded["cached_tokens"] == 160
     assert recorded["cache_write_tokens"] == 0
     assert recorded["cached_cost_usd"] == Decimal("0.0000048")
+
+
+@pytest.mark.asyncio
+async def test_gemini_call_leaves_shared_tool_schemas_as_emitted(service):
+    """eval_fcc6bafd7e224ed3bb6bce71: LiteLLM's Gemini adapter rewrote the shared cached
+    ``load_wiki`` schema in place (``type: [string, null]`` -> ``anyOf: [{string, nullable}]``),
+    so every later OpenAI request in the process was told ``query``/``cursor`` could not be
+    null, and gpt-5.4 filled them with ``"/"`` placeholders until its turns ran out."""
+    tool_definition = load_wiki.get_tool_definition()
+    emitted = copy.deepcopy(tool_definition)
+    response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None))],
+        usage=_normalised_gemini_usage(),
+        model="gemini-2.5-flash",
+        service_tier="default",
+    )
+
+    async def gemini_adapter(**kwargs):
+        VertexGeminiConfig()._map_function(kwargs["tools"], {})
+        return response
+
+    with _non_stream_dispatch() as (mock_litellm, _usage_event):
+        mock_litellm.acompletion = AsyncMock(side_effect=gemini_adapter)
+        await service.create_chat_completion(
+            messages=[{"role": "user", "content": "read projects/launch.md"}],
+            model=_MODEL,
+            temperature=0.7,
+            tools=[tool_definition],
+            stream=False,
+            _resolved_model=SimpleNamespace(model=_MODEL),
+        )
+
+    mock_litellm.acompletion.assert_awaited_once()
+    assert load_wiki.get_tool_definition() == emitted
+    assert emitted["function"]["parameters"]["properties"]["query"]["type"] == ["string", "null"]
