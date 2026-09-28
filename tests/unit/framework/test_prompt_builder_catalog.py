@@ -380,6 +380,7 @@ def test_prospective_agent_defaults_are_the_exact_neutral_composition(role: Exec
         "communication",
         "answer_format",
         "data_provenance",
+        "source_diligence",
         "tool_guidance",
         "artifact_reuse",
         "cached_results",

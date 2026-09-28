@@ -31,6 +31,7 @@ DEFAULT_AGENT_PROMPT_BLOCK_IDS: tuple[str, ...] = (
     "communication",
     "answer_format",
     "data_provenance",
+    "source_diligence",
     "tool_guidance",
     "artifact_reuse",
     "cached_results",

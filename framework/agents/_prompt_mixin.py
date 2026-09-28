@@ -207,6 +207,9 @@ class PromptMixin:
             "preserve any IDs, mentions, citations, and tool-result values the parent may need. If completion "
             "requires an approval-gated action, prepare the action or draft without requesting approval and tell "
             "the parent that it is ready and requires user approval.",
+            "Attribute each fact you return to its source, such as a record field, a dated email, a meeting note or "
+            "transcript, or a message, so the parent can tell a system-of-record value from a reported one. If you "
+            "find nothing, say which sources you searched.",
         ]
         if self.config.max_turns:
             lines.append(f"You may use at most {self.config.max_turns} tool-calling turns.")
