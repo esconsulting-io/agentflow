@@ -50,6 +50,7 @@ from framework.context.tool_context import (
     set_tools,
 )
 from framework.database.connection import get_database
+from framework.evals.dispatcher import require_eval_environment_tool_available
 from framework.exceptions import ToolExecutionError
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm.model_registry import normalize_supported_model_id
@@ -3367,6 +3368,14 @@ class ToolExecutor:
                 terminal_event_seen = True
                 terminal_error_seen = True
                 return
+
+            eval_environment = batch.request_context.eval_environment if batch.request_context is not None else None
+            if eval_environment is not None:
+                require_eval_environment_tool_available(
+                    eval_environment=eval_environment,
+                    tool_name=tool_name,
+                    arguments=tool_args,
+                )
 
             # Check for cancellation before executing the tool
             if context.cancellation_token and context.cancellation_token.is_set():

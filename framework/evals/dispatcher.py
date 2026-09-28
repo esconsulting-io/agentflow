@@ -31,6 +31,7 @@ from framework.extensions.eval_environments import (
 
 _SUPPORTED_FORMAT_VERSIONS = frozenset({1, 2})
 _REQUIRED_ENVIRONMENT_KEYS = frozenset({"format_version", "eval_environment", "initial_state", "interactions"})
+_OPTIONAL_ENVIRONMENT_KEYS = frozenset({"live_tools"})
 _environment_cache: dict[str, EvalEnvironment] = {}
 
 
@@ -58,6 +59,10 @@ class EvalInteraction:
     match_query_contains: str | None = None
     is_default: bool = False
     raises: dict[str, str] | None = None
+    # Answers a call to this mocked tool that no other interaction answers, including one whose query matched a
+    # rule scoped to other arguments. Search-shaped tools declare their empty result here; exact lookups and writes
+    # declare none, so a wrong argument stays a visible mismatch.
+    no_match: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +73,9 @@ class EvalEnvironment:
     interactions: tuple[EvalInteraction, ...]
     known_tools: frozenset[str]
     fingerprint: str = ""
+    # Unmocked tools and sub-agents this environment lets execute live. None keeps the original contract: every
+    # unmocked tool executes live.
+    live_tools: frozenset[str] | None = None
 
 
 @dataclass(slots=True)
@@ -93,6 +101,7 @@ def _parse_interaction(index: int, item: dict[str, Any]) -> EvalInteraction:
         "match_query_contains",
         "is_default",
         "raises",
+        "no_match",
     }
     if set(item) - allowed or not {"tool", "arguments", "result", "access"} <= set(item):
         raise ValueError(f"interactions[{index}] has an invalid shape")
@@ -127,6 +136,19 @@ def _parse_interaction(index: int, item: dict[str, Any]) -> EvalInteraction:
             raise ValueError(f"interactions[{index}] raises must include error_type")
         if not isinstance(raises.get("message"), str):
             raise ValueError(f"interactions[{index}] raises must include message")
+    no_match = "no_match" in item
+    if no_match and (
+        item["no_match"] != "empty"
+        or access != "read"
+        or raises is not None
+        or is_default
+        or argument_default
+        or match_query_contains is not None
+    ):
+        raise ValueError(
+            f"interactions[{index}] no_match must be 'empty' on a read interaction without raises, "
+            "default markers, or match_query_contains"
+        )
     return EvalInteraction(
         tool=tool,
         arguments=copy.deepcopy(arguments),
@@ -137,14 +159,29 @@ def _parse_interaction(index: int, item: dict[str, Any]) -> EvalInteraction:
         match_query_contains=match_query_contains,
         is_default=is_default or argument_default,
         raises=copy.deepcopy(raises) if raises is not None else None,
+        no_match=no_match,
     )
+
+
+def _parse_live_tools(raw: dict[str, Any], *, path: Path, mocked_tools: frozenset[str]) -> frozenset[str] | None:
+    if "live_tools" not in raw:
+        return None
+    live_tools = raw["live_tools"]
+    if not isinstance(live_tools, list):
+        raise ValueError(f"Eval environment {path} live_tools must be a list")
+    names = [_exact_string(name, "live_tools[]") for name in live_tools]
+    if len(set(names)) != len(names):
+        raise ValueError(f"Eval environment {path} live_tools must not repeat a tool")
+    if overlap := sorted(set(names) & mocked_tools):
+        raise ValueError(f"Eval environment {path} live_tools names mocked tools: {overlap}")
+    return frozenset(names)
 
 
 def _validate_environment_shape(raw: Any, *, path: Path) -> None:
     if not isinstance(raw, dict):
         raise ValueError(f"Eval environment {path} has an invalid top-level shape")
     raw_keys = set(raw)
-    unknown_keys = raw_keys - _REQUIRED_ENVIRONMENT_KEYS
+    unknown_keys = raw_keys - _REQUIRED_ENVIRONMENT_KEYS - _OPTIONAL_ENVIRONMENT_KEYS
     if unknown_keys:
         raise ValueError(
             f"Eval environment {path} has an invalid top-level shape (unknown keys: {sorted(unknown_keys)})"
@@ -177,13 +214,17 @@ def _load_environment(eval_environment: str) -> EvalEnvironment:
         raise ValueError(f"Eval environment {path} state/interactions must be objects/list")
 
     interactions = [_parse_interaction(index, item) for index, item in enumerate(raw["interactions"])]
+    if format_version == 1 and any(interaction.no_match for interaction in interactions):
+        raise ValueError(f"Eval environment {path} no_match requires format_version 2")
+    known_tools = frozenset(interaction.tool for interaction in interactions)
     environment = EvalEnvironment(
         eval_environment=eval_environment,
         format_version=format_version,
         fingerprint=hashlib.sha256(source).hexdigest(),
         initial_state=copy.deepcopy(raw["initial_state"]),
         interactions=tuple(interactions),
-        known_tools=frozenset(interaction.tool for interaction in interactions),
+        known_tools=known_tools,
+        live_tools=_parse_live_tools(raw, path=path, mocked_tools=known_tools),
     )
     _environment_cache[eval_environment] = environment
     return environment
@@ -195,8 +236,49 @@ def eval_environment_includes_tool(eval_environment: str, tool_name: str) -> boo
 
 
 def eval_environment_mocked_tools(eval_environment: str) -> list[str]:
-    """Return the exact tool names an eval environment answers; every other tool executes live."""
+    """Return the exact tool names an eval environment answers."""
     return sorted(_load_environment(eval_environment).known_tools)
+
+
+def eval_environment_live_tools(eval_environment: str) -> list[str] | None:
+    """Return the unmocked tools an eval environment lets execute live; None means every unmocked tool does."""
+    live_tools = _load_environment(eval_environment).live_tools
+    return None if live_tools is None else sorted(live_tools)
+
+
+_HINT_WORD_RE = re.compile(r"[a-z]{4,}")
+
+
+def _hint_words(text: str) -> set[str]:
+    return {word.removesuffix("s") for word in _HINT_WORD_RE.findall(text.lower())}
+
+
+def _tool_name_hint_words(tool_name: str) -> set[str]:
+    """Words naming what a tool acts on: ``get_meeting_note`` -> meeting, note. The leading verb is dropped."""
+    verb, _, subject = tool_name.partition("_")
+    return _hint_words(subject or verb)
+
+
+def require_eval_environment_tool_available(
+    *, eval_environment: str, tool_name: str, arguments: dict[str, Any]
+) -> None:
+    """Refuse a tool or sub-agent the environment neither mocks nor lets execute live.
+
+    The refusal names the mocked tools that share a word with the call, so the model can switch to the
+    environment's own answer for the same entity instead of retrying.
+    """
+    environment = _load_environment(eval_environment)
+    if environment.live_tools is None or tool_name in environment.known_tools or tool_name in environment.live_tools:
+        return
+    call_words = _tool_name_hint_words(tool_name) | _hint_words(_argument_text(arguments))
+    related = sorted(tool for tool in environment.known_tools if _tool_name_hint_words(tool) & call_words)
+    alternatives = related or sorted(environment.known_tools)
+    raise EvalEnvironmentDispatchError(
+        f"`{tool_name}` is not available in this eval environment; the environment answers related requests "
+        f"through {', '.join(f'`{tool}`' for tool in alternatives)}.",
+        tool_name=tool_name,
+        error_type="EVAL_ENVIRONMENT_TOOL_UNAVAILABLE",
+    )
 
 
 def resolve_eval_environment_tool_arguments(
@@ -429,7 +511,16 @@ def _lookup_interaction(
     exact: EvalInteraction | None = None
     partial_matches: list[EvalInteraction] = []
     defaults: list[EvalInteraction] = []
-    tool_interactions = [interaction for interaction in environment.interactions if interaction.tool == tool_name]
+    no_match_interactions: list[EvalInteraction] = []
+    tool_interactions: list[EvalInteraction] = []
+    for interaction in environment.interactions:
+        if interaction.tool != tool_name:
+            continue
+        if interaction.no_match:
+            no_match_interactions.append(interaction)
+        else:
+            tool_interactions.append(interaction)
+    no_match = _select_default_interaction(no_match_interactions, arguments)
     for interaction in tool_interactions:
         if _is_literal_exact_argument_match(interaction, arguments):
             exact = interaction
@@ -465,6 +556,8 @@ def _lookup_interaction(
         arguments,
     )
     if blocked_matches and not (tool_name == "get_account_information" and _has_explicit_entity_lookup(arguments)):
+        if no_match is not None:
+            return no_match
         required_arguments = sorted(
             {key for interaction in blocked_matches for key in (interaction.match_arguments or {})}
         )
@@ -489,7 +582,7 @@ def _lookup_interaction(
             result={"account": None, "key_contacts": [], "found": False},
             access="read",
         )
-    return _select_default_interaction(defaults, arguments)
+    return _select_default_interaction(defaults, arguments) or no_match
 
 
 def _deep_merge_state(target: dict[str, Any], updates: dict[str, Any]) -> None:
@@ -1146,9 +1239,11 @@ __all__ = [
     "EvalEnvironment",
     "dispatch_eval_environment_tool",
     "eval_environment_includes_tool",
+    "eval_environment_live_tools",
     "eval_environment_mocked_tools",
     "eval_environment_state_snapshot",
     "get_eval_environment_initial_state_value",
+    "require_eval_environment_tool_available",
     "resolve_eval_environment_tool_arguments",
     "reset_eval_environment_runtime_for_testing",
 ]

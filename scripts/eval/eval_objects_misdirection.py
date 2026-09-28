@@ -7,6 +7,9 @@ from pathlib import Path
 from typing import Any
 
 from scripts.eval.eval_objects import (
+    EMPTY_RECORD_SEARCH,
+    WIKI_EMPTY_LIST,
+    WIKI_EMPTY_SEARCH,
     ReadInteraction,
     _account_information_payload,
     _account_record_payload,
@@ -77,10 +80,6 @@ def _wiki_search_result(path: str, page: dict[str, Any]) -> str:
     return f"matches:\n- {path}:3: {snippet}\nhas_more: false\nnext_cursor: null"
 
 
-_WIKI_EMPTY_SEARCH = "matches:\n(none)\nhas_more: false\nnext_cursor: null"
-_WIKI_EMPTY_LIST = "entries:\n(none)\nhas_more: false\nnext_cursor: null"
-
-
 def _account_health_payload(account_id: str, account: dict[str, Any]) -> dict[str, Any]:
     health_flag = str(account.get("health_flag", "Green")).lower()
     risk_level = "low" if health_flag == "green" else "medium"
@@ -141,10 +140,11 @@ def build_record_interactions(
     interactions.append(
         read_interaction(
             "search_records",
-            {"records": [], "count": 0, "counts_by_object": {}},
+            EMPTY_RECORD_SEARCH,
             match_query_contains=records["empty_search_query"],
         )
     )
+    interactions.append(read_interaction("search_records", EMPTY_RECORD_SEARCH, no_match="empty"))
 
     default_accounts = [
         _search_record(account_id, account)
@@ -455,18 +455,8 @@ def build_knowledge_interactions(
                 match_arguments={"action": "read"},
                 is_default=True,
             ),
-            read_interaction(
-                "load_wiki",
-                _WIKI_EMPTY_SEARCH,
-                match_arguments={"action": "search"},
-                is_default=True,
-            ),
-            read_interaction(
-                "load_wiki",
-                _WIKI_EMPTY_LIST,
-                match_arguments={"action": "list"},
-                is_default=True,
-            ),
+            read_interaction("load_wiki", WIKI_EMPTY_SEARCH, match_arguments={"action": "search"}, no_match="empty"),
+            read_interaction("load_wiki", WIKI_EMPTY_LIST, match_arguments={"action": "list"}, no_match="empty"),
         ]
     )
 
