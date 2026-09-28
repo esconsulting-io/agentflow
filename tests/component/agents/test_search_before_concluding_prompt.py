@@ -1,10 +1,10 @@
-"""The search-before-concluding principle reaches the model on both sides of a delegation.
+"""The search-before-concluding guidance reaches the model on both sides of a delegation.
 
-Defect caught: a root agent that answers "not found" after checking one source, and
-child agents that return prose facts without saying where each came from. The root's
-seeded (system-default) prompt composition must carry the ``source_diligence`` block,
-and a child run under the delegated context the root hands it must carry the
-provenance line of the delegated invocation overlay.
+Defect caught: a root agent that answers "not found" after checking one source, reports
+correspondence-only facts as confirmed, or stops short of the obvious next step, and child
+agents that return prose facts without saying where each came from. The root's seeded
+(system-default) prompt composition must carry the three rules, and a child run under the
+delegated context the root hands it must carry the provenance line of the delegated overlay.
 """
 
 from __future__ import annotations
@@ -17,13 +17,17 @@ from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.models.enums import ExecutionType
-from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.catalog import build_prompt_block_catalog, default_prompt_block_ids
 from tests.utils.mock_services import MockLLMService
 
 pytestmark = [pytest.mark.component, pytest.mark.regression]
 
-_ROOT_DB_ID = "source-diligence-root-db-id"
+_ROOT_DB_ID = "search-before-concluding-root-db-id"
+_ROOT_RULES = (
+    "until you have checked every source that could reasonably contain it",
+    "Distinguish system-of-record facts from information reported",
+    "take the obvious next read-only step",
+)
 
 
 def _system_content(llm: MockLLMService) -> str:
@@ -37,7 +41,7 @@ async def _run(agent: Agent, request_context: RuntimeContext) -> None:
 
 
 @pytest.mark.asyncio
-async def test_root_request_carries_source_diligence_and_delegated_request_carries_provenance(
+async def test_root_request_carries_search_rules_and_delegated_request_carries_provenance(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def _no_guardrails(_agent_id: str | None) -> GuardrailExecutionPlan:
@@ -47,9 +51,9 @@ async def test_root_request_carries_source_diligence_and_delegated_request_carri
     monkeypatch.setattr(agent_module, "resolve_guardrail_execution_plan", _no_guardrails)
     root_llm = MockLLMService(responses=["Here is the meeting."], tool_calls_responses=[[]])
     child_llm = MockLLMService(responses=["Found in an email dated 2026-09-01."], tool_calls_responses=[[]])
-    root = Agent(name="SourceDiligenceRoot", llm_service=root_llm, enable_reflection=False, max_turns=1)
+    root = Agent(name="SearchBeforeConcludingRoot", llm_service=root_llm, enable_reflection=False, max_turns=1)
     root._db_agent_id = _ROOT_DB_ID
-    child = SubAgent(name="SourceDiligenceChild", llm_service=child_llm, enable_reflection=False, max_turns=1)
+    child = SubAgent(name="SearchBeforeConcludingChild", llm_service=child_llm, enable_reflection=False, max_turns=1)
     seeded_block_ids = default_prompt_block_ids(
         build_prompt_block_catalog(agent_name=root.name, role=ExecutionType.AGENT)
     )
@@ -62,9 +66,9 @@ async def test_root_request_carries_source_diligence_and_delegated_request_carri
     await _run(root, root_context)
     await _run(child, root_context.for_child_agent())
 
-    source_diligence = prompt_block_registry.get_block("source_diligence")
-    assert source_diligence is not None and source_diligence.content is not None
-    assert source_diligence.content in _system_content(root_llm)
+    root_system = _system_content(root_llm)
+    for rule in _ROOT_RULES:
+        assert rule in root_system
     child_system = _system_content(child_llm)
     assert '<agent_invocation mode="delegated">' in child_system
     assert "Attribute each fact you return to its source" in child_system
