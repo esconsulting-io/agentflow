@@ -54,11 +54,12 @@ The server rejects missing, misplaced, or extra fields. Required shape:
 - Top level: exactly `mdx` and `example_data`.
 - `mdx`: exactly `catalog_id: "basic"` and `source`, which is one complete A2MDX document: `@surface`, optional `@data`,
   then `@root` with one component tree.
-- `example_data`: a JSON object with flat keys. Use a top-level key for each value that should vary at runtime; nested
-  paths such as `{{/account/name}}` are unsupported. A reference may instead resolve from the optional source-level
-  `@data` object when it is a static default. Every array anywhere in `example_data` must contain exactly one
-  representative item. Keep values typed when a component expects structured data. If a key appears in both objects,
-  `example_data` overrides `@data`.
+- `example_data`: a JSON object with flat keys. “Flat” describes interpolation paths, not value types: each runtime
+  value is referenced by one top-level key such as `{{/title}}`, but values need not all be strings. Nested paths such
+  as `{{/account/name}}` are unsupported. A reference may instead resolve from the optional source-level `@data`
+  object when it is a static default. Every array anywhere in `example_data` must contain exactly one representative
+  item. Keep values typed when a component expects structured data. If a key appears in both objects, `example_data`
+  overrides `@data`.
 
 Before emitting, check that the outer body is valid JSON with the exact key nesting above, `source` decodes to real
 line breaks, directives appear in the required order, and each interpolation resolves from `example_data` or `@data`.
