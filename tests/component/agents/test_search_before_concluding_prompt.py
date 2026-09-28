@@ -2,9 +2,11 @@
 
 Defect caught: a root agent that answers "not found" after checking one source, reports
 correspondence-only facts as confirmed, or stops short of the obvious next step, and child
-agents that return prose facts without saying where each came from. The root's seeded
-(system-default) prompt composition must carry the three rules, and a child run under the
-delegated context the root hands it must carry the provenance line of the delegated overlay.
+agents that return prose facts without saying where each came from or that act on the
+root-only next-step rule, which contradicts the delegated overlay's "do not add unrequested
+summaries or recommendations". The root's seeded (system-default) prompt composition must
+carry the three rules, and a child run under the delegated context the root hands it must
+carry the provenance line of the delegated overlay and not the next-step rule.
 """
 
 from __future__ import annotations
@@ -23,10 +25,11 @@ from tests.utils.mock_services import MockLLMService
 pytestmark = [pytest.mark.component, pytest.mark.regression]
 
 _ROOT_DB_ID = "search-before-concluding-root-db-id"
+_NEXT_STEP_RULE = "take the obvious next read-only step"
 _ROOT_RULES = (
     "until you have checked every source that could reasonably contain it",
     "Distinguish system-of-record facts from information reported",
-    "take the obvious next read-only step",
+    _NEXT_STEP_RULE,
 )
 
 
@@ -41,7 +44,7 @@ async def _run(agent: Agent, request_context: RuntimeContext) -> None:
 
 
 @pytest.mark.asyncio
-async def test_root_request_carries_search_rules_and_delegated_request_carries_provenance(
+async def test_root_request_carries_search_rules_and_delegated_request_carries_provenance_without_next_step(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def _no_guardrails(_agent_id: str | None) -> GuardrailExecutionPlan:
@@ -72,3 +75,4 @@ async def test_root_request_carries_search_rules_and_delegated_request_carries_p
     child_system = _system_content(child_llm)
     assert '<agent_invocation mode="delegated">' in child_system
     assert "Attribute each fact you return to its source" in child_system
+    assert _NEXT_STEP_RULE not in child_system

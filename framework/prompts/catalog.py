@@ -28,6 +28,7 @@ PROMPT_BLOCK_LANE_ORDER: tuple[PromptBlockLane, ...] = (
 _PROMPT_BLOCK_LANE_RANK = {lane: index for index, lane in enumerate(PROMPT_BLOCK_LANE_ORDER)}
 DEFAULT_AGENT_PROMPT_BLOCK_IDS: tuple[str, ...] = (
     "execution_protocol",
+    "next_step",
     "communication",
     "answer_format",
     "data_provenance",

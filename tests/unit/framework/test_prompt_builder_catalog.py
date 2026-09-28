@@ -377,6 +377,7 @@ def test_prospective_agent_defaults_are_the_exact_neutral_composition(role: Exec
     assert next(item.label for item in catalog if item.id == "data_provenance") == "Data Provenance"
     assert default_prompt_block_ids(catalog) == [
         "execution_protocol",
+        "next_step",
         "communication",
         "answer_format",
         "data_provenance",

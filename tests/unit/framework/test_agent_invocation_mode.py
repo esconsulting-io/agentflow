@@ -199,7 +199,15 @@ def test_configured_prompt_cache_does_not_serve_cross_position_prompt() -> None:
     assert _ANSWER_FORMAT_MARKER in direct_again
 
 
-_HUMAN_FACING_BLOCK_IDS = ("answer_format", "soul", "role", "constitution", "action_guidance", "ui_core")
+_HUMAN_FACING_BLOCK_IDS = (
+    "answer_format",
+    "soul",
+    "role",
+    "constitution",
+    "next_step",
+    "action_guidance",
+    "ui_core",
+)
 
 
 def test_direct_only_static_block_ids_cover_all_human_facing_blocks() -> None:
