@@ -30,7 +30,7 @@ _ROOT_DB_ID = "search-before-concluding-root-db-id"
 _NEXT_STEP_RULE = "take the obvious next read-only step"
 _PARALLEL_SEARCH_RULE = "search those sources in the same batch"
 _ROOT_RULES = (
-    "until you have checked every source that could reasonably contain it",
+    "Complete the full picture before answering",
     "Distinguish system-of-record facts from information reported",
     _NEXT_STEP_RULE,
     _PARALLEL_SEARCH_RULE,
