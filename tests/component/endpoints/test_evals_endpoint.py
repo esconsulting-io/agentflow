@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections import defaultdict
+from dataclasses import replace
 from datetime import datetime, timezone
 import json
 from types import SimpleNamespace
@@ -21,6 +23,8 @@ from framework.identity.principal import PrincipalRef
 from framework.llm.model_registry import ReasoningConfig
 from framework.services import conversation_trace_service
 from framework.services.evaluation_run_service import (
+    EvaluationAttemptMetrics,
+    EvaluationAttemptTokens,
     EvaluationCandidateConfig,
     EvaluationCandidateReport,
     EvaluationJudgeAttemptUpdate,
@@ -121,6 +125,29 @@ def _candidate_attempt(
                 error_category=None,
             )
         ],
+    )
+
+
+@pytest.fixture(autouse=True)
+def _unstarted_attempt_metrics(monkeypatch) -> None:
+    """Run responses read attempt metrics from Postgres; these tests stub runs, so every attempt is unstarted."""
+    unfinished = EvaluationReportMetric(value=None, unit="usd_total", status="incomplete", provenance="usage_ledger")
+    unstarted = EvaluationAttemptMetrics(
+        cost=unfinished,
+        held_usd=None,
+        execution_time=replace(unfinished, unit="seconds_total", provenance="execution_metrics"),
+        tokens=EvaluationAttemptTokens(
+            status="incomplete", reason=None, input=None, output=None, cached=None, reasoning=None, total=None
+        ),
+        llm_calls=0,
+        tool_calls=0,
+        started_at=None,
+        completed_at=None,
+    )
+    monkeypatch.setattr(
+        evals.EvaluationRunService,
+        "get_attempt_metrics",
+        AsyncMock(return_value=defaultdict(lambda: unstarted)),
     )
 
 
