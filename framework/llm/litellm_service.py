@@ -439,15 +439,17 @@ _RESERVATION_CEILING_PRICING_VERSION = "budget-reservation-ceiling"
 _RESPONSES_LOW_REASONING_MIN_OUTPUT_TOKENS = 256
 
 
-def _responses_sent_reasoning_effort(params: Mapping[str, Any]) -> str | None:
-    """The effort actually sent on the Responses path.
+def _sent_reasoning_effort(params: Mapping[str, Any]) -> str | None:
+    """The effort actually carried by a provider request.
 
-    Responses carries the effort inside the ``reasoning`` object; the legacy
-    top-level ``reasoning_effort`` field is never sent there, so reading it
-    would report ``None`` for every request that did reason.
+    Direct Chat Completions providers carry it as top-level ``reasoning_effort``;
+    Responses and OpenRouter carry it inside the ``reasoning`` object, so reading
+    only the top-level field reports ``None`` for every such request that did reason.
     """
-    reasoning = params.get("reasoning")
-    return reasoning.get("effort") if isinstance(reasoning, Mapping) else None
+    effort = params.get("reasoning_effort")
+    if effort is None and isinstance(params.get("reasoning"), Mapping):
+        effort = params["reasoning"].get("effort")
+    return effort if isinstance(effort, str) else None
 
 
 class DiagnosticPhaseChannel:
@@ -1997,9 +1999,7 @@ def _provider_request_rate_dimensions(
     dimensions = {
         "service_tier": ("default" if normalized_tier in {"auto", "default", "standard"} else normalized_tier)
     }
-    reasoning_effort = params.get("reasoning_effort")
-    if reasoning_effort is None and isinstance(params.get("reasoning"), dict):
-        reasoning_effort = params["reasoning"].get("effort")
+    reasoning_effort = _sent_reasoning_effort(params)
     if isinstance(reasoning_effort, str) and reasoning_effort:
         dimensions["reasoning_effort"] = reasoning_effort
     if get_model_provider(model, default=None) != BEDROCK_PROVIDER_ID:
@@ -7964,7 +7964,7 @@ class LiteLLMService:
         operation_type = "stream" if stream else "completion"
         request_start = time.perf_counter()
 
-        sent_reasoning_effort = litellm_params.get("reasoning_effort")
+        sent_reasoning_effort = _sent_reasoning_effort(litellm_params)
         sent_reasoning = litellm_params.get("reasoning")
         sent_thinking_mechanism = (
             target_spec.thinking_mechanism
@@ -10059,7 +10059,7 @@ class LiteLLMService:
                     "has_response_format": response_format is not None,
                     "reasoning_mode": reasoning_config.mode,
                     "reasoning_decision": reasoning_decision.reason,
-                    "reasoning_effort": _responses_sent_reasoning_effort(params),
+                    "reasoning_effort": _sent_reasoning_effort(params),
                     "reasoning_disabled_reason": reasoning_disabled_reason,
                 }
 
@@ -10124,7 +10124,7 @@ class LiteLLMService:
 
         request_start = time.perf_counter()
         reasoning_param = params.get("reasoning")
-        sent_reasoning_effort = _responses_sent_reasoning_effort(params)
+        sent_reasoning_effort = _sent_reasoning_effort(params)
 
         # Capture the provider request before provider output can advance the
         # conversation. The snapshot is durable for root and delegated calls.
