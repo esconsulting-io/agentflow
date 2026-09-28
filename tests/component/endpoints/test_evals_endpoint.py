@@ -991,6 +991,7 @@ async def test_judge_receives_context_answers_and_curated_trace_in_execution_ord
         "mocked_tools": ["load_wiki"],
         "eval_reference_datetime": None,
         "eval_user": {"name": "Alex Morgan", "email": "alex.morgan@example.com"},
+        "entity_aliases": {},
     }
     assert sections["Question"] == "What changed?"
     assert sections["Expected answer"] == "The release added evaluations."

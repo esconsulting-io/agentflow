@@ -10,6 +10,8 @@ import uuid
 _NAMED_ACCOUNT_QUERY_MIN_LENGTH = 3
 
 EVAL_ACCOUNT_NAMESPACE = uuid.UUID("a3f2c1d0-4e5b-6789-abcd-ef0123456789")
+# Initial-state collections whose records the environment identifies by key or by the key's canonical UUID.
+EVAL_RECORD_COLLECTIONS = ("accounts", "contacts", "opportunities")
 
 
 def eval_account_key_to_uuid(account_key: str) -> str:
@@ -18,6 +20,16 @@ def eval_account_key_to_uuid(account_key: str) -> str:
     digest[6] = (digest[6] & 0x0F) | 0x40
     digest[8] = (digest[8] & 0x3F) | 0x80
     return str(uuid.UUID(bytes=bytes(digest)))
+
+
+def eval_record_uuids(initial_state: Mapping[str, object]) -> dict[str, str]:
+    """Map each seeded account, contact, and opportunity key to the canonical UUID the environment hands out for it."""
+    return {
+        key: eval_account_key_to_uuid(key)
+        for collection in EVAL_RECORD_COLLECTIONS
+        if isinstance(records := initial_state.get(collection), dict)
+        for key in records
+    }
 
 
 def resolve_eval_record_key(record_id: str, *, records: dict[str, Any]) -> str | None:
@@ -87,7 +99,9 @@ def resolve_eval_record_uuid(record_key: str, *, argument_schema: Mapping[str, o
 
 __all__ = [
     "EVAL_ACCOUNT_NAMESPACE",
+    "EVAL_RECORD_COLLECTIONS",
     "eval_account_key_to_uuid",
+    "eval_record_uuids",
     "resolve_eval_record_key",
     "resolve_eval_record_uuid",
     "resolve_named_account_key",

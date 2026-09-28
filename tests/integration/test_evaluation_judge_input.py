@@ -45,11 +45,15 @@ pytestmark = [
 ]
 
 
-async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_and_reference_time(monkeypatch) -> None:
+async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_reference_time_and_entity_aliases(
+    monkeypatch,
+) -> None:
     """Defects: a candidate that answered with a draft-email artifact was failed for "no subject or body", because
-    the judge saw only the artifact marker and never the persisted artifact; and a correct "you own this account" or
+    the judge saw only the artifact marker and never the persisted artifact; a correct "you own this account" or
     "next week" was failed because the judge knew neither the eval user the candidate acted for nor the eval
-    reference time it treated as now."""
+    reference time it treated as now; and a correct "Sarah Chen at Adams Group" citing the account UUID the core
+    environment handed out was failed as "b9413571-… instead of the expected acc-adams-001" (run
+    eval_f13c5bea50c347a99b93ad39) because the judge had no table of the environment's aliases for a record."""
     tenant = os.environ["TENANT"]
     set_current_tenant(tenant)
     await close_database()
@@ -57,9 +61,9 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_and_referen
     owner_user_id = canonical_test_user_id(f"eval-judge-input-{uuid4().hex}")
     principal = authenticated_principal_fixture(user_id=owner_user_id, tenant_name=tenant)
     conversation_ids: list[str] = []
-    artifact_ids: list[str] = []
+    artifact_ids_by_question: dict[str, str] = {}
     judge_messages: list[str] = []
-    question_set_id: str | None = None
+    question_set_ids: list[str] = []
 
     async def provider_chat(*, request, id, experiment_id, **_kwargs):  # noqa: A002
         conversation_id = f"conv_{uuid4().hex[:12]}"
@@ -90,7 +94,7 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_and_referen
                 created_by_part_id=f"msg_{uuid4().hex[:12]}",
                 validate_content=False,
             )
-            artifact_ids.append(artifact.id)
+            artifact_ids_by_question[request.message] = artifact.id
             answer = (
                 "Here is the draft.\n\n"
                 f'<artifact-marker type="draft_email" id="{artifact.id}" stream_status="complete" '
@@ -115,25 +119,29 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_and_referen
     app.dependency_overrides[evals_endpoint.get_current_principal] = lambda: principal
 
     try:
-        question_set_id = await EvaluationRunService.create_question_set(
-            owner_user_id=owner_user_id,
-            question_set=EvaluationQuestionSetInput(
-                name="Draft email",
-                questions=[
-                    EvaluationQuestionInput(
-                        question="Draft an email to john.carter@example.com about the Q2 review meeting next week.",
-                        expected_answer="A draft email to John Carter about the Q2 review meeting next week.",
-                    )
-                ],
-                eval_environment="core",
-            ),
-        )
+        core_question = "Draft an email to john.carter@example.com about the Q2 review meeting next week."
+        for question, eval_environment in ((core_question, "core"), (f"Without an environment: {core_question}", None)):
+            question_set_ids.append(
+                await EvaluationRunService.create_question_set(
+                    owner_user_id=owner_user_id,
+                    question_set=EvaluationQuestionSetInput(
+                        name=question,
+                        questions=[
+                            EvaluationQuestionInput(
+                                question=question,
+                                expected_answer="A draft email to John Carter about the Q2 review meeting next week.",
+                            )
+                        ],
+                        eval_environment=eval_environment,
+                    ),
+                )
+            )
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             created = await client.post(
                 "/api/v1/evals/runs",
                 headers={"Idempotency-Key": f"judge-input-{uuid4().hex}"},
                 json={
-                    "question_set_ids": [question_set_id],
+                    "question_set_ids": question_set_ids,
                     "agent_id": "agent-a",
                     "candidates": [{"model_id": judge_model, "reasoning": {"mode": "omitted"}}],
                 },
@@ -152,22 +160,27 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_and_referen
             )
             assert await mark_completed(ownership)
 
-        [message] = judge_messages
-        lines = message.split("\n")
-        sections = {
-            heading: json.loads(lines[lines.index(f"## {heading}") + 1])
-            for heading in ("Context", JUDGE_SECTION_HEADINGS[-1])
-        }
-        [artifact_id] = artifact_ids
-        persisted = await ArtifactService.get_artifact(artifact_id)
+        sections_by_environment = {}
+        for message in judge_messages:
+            lines = message.split("\n")
+            sections = {
+                heading: json.loads(lines[lines.index(f"## {heading}") + 1])
+                for heading in ("Context", JUDGE_SECTION_HEADINGS[-1])
+            }
+            sections_by_environment[sections["Context"]["eval_environment"]] = sections
+        core, no_environment = sections_by_environment["core"], sections_by_environment[None]
+        persisted = await ArtifactService.get_artifact(artifact_ids_by_question[core_question])
         assert persisted is not None
-        assert sections[JUDGE_SECTION_HEADINGS[-1]]["events"] == [
+        assert core[JUDGE_SECTION_HEADINGS[-1]]["events"] == [
             {"kind": "artifact", "id": persisted.id, "type": persisted.artifact_type, "content": persisted.content}
         ]
-        assert (sections["Context"]["eval_user"], sections["Context"]["eval_reference_datetime"]) == (
+        assert (core["Context"]["eval_user"], core["Context"]["eval_reference_datetime"]) == (
             {"name": eval_actor_name(), "email": eval_actor_email()},
             CORE_EVAL_REFERENCE_DATETIME.isoformat(),
         )
+        # The UUID the core environment handed candidates for Adams Group in run eval_f13c5bea50c347a99b93ad39.
+        assert core["Context"]["entity_aliases"]["acc-adams-001"] == "b9413571-3409-407d-a1fc-3cf11087abef"
+        assert no_environment["Context"]["entity_aliases"] is None
     finally:
         async with database.async_session_factory() as session, session.begin():
             await session.execute(
@@ -178,7 +191,7 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_and_referen
             )
             if conversation_ids:
                 await session.execute(delete(Conversation).where(Conversation.id.in_(conversation_ids)))
-            if question_set_id is not None:
+            for question_set_id in question_set_ids:
                 await session.execute(
                     text("DELETE FROM evaluation_question_sets WHERE id = :question_set_id"),
                     {"question_set_id": question_set_id},

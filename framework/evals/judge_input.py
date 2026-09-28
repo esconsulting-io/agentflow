@@ -17,7 +17,8 @@ from typing import Any
 from framework.billing.execution_charges import canonical_decimal
 from framework.database.base import ArtifactData
 from framework.evals.actor import eval_actor_email, eval_actor_name
-from framework.evals.dispatcher import eval_environment_mocked_tools
+from framework.evals.dispatcher import eval_environment_mocked_tools, get_eval_environment_initial_state_value
+from framework.evals.eval_accounts import EVAL_RECORD_COLLECTIONS, eval_record_uuids
 from framework.evals.reference import eval_environment_reference_datetime
 
 JUDGE_SECTION_HEADINGS = ("Context", "Question", "Expected answer", "Candidate final answer", "Candidate trace")
@@ -48,11 +49,13 @@ no tool in the trace returned it, is empty, leaves out content the question aske
 for information when the trace shows the data was retrievable. Tools named in the context's mocked_tools returned \
 eval-environment data; every other tool ran live. In an eval environment the candidate acted for the context's \
 eval_user ("you" in the question) at its eval_reference_datetime; judge ownership and relative dates against those, \
-not against today's date. An artifact event in the trace is an artifact the candidate produced: its content is part \
-of the candidate's answer, and an artifact-marker in the final answer refers to it by id. Each trace event names the \
-agent that produced it: a sub_agent_request is that agent delegating a message to a sub-agent, the sub-agent's own \
-events follow it, and the sub_agent_response result is what the sub-agent returned to it. Cost and latency are \
-reported for context.
+not against today's date. Each entry in the context's entity_aliases maps a seeded record's environment key to the \
+UUID the environment also hands out for that record: the two denote the same record, so an answer using either one \
+where the reference names the other is correct on that point. An artifact event in the trace is an artifact the \
+candidate produced: its content is part of the candidate's answer, and an artifact-marker in the final answer refers \
+to it by id. Each trace event names the agent that produced it: a sub_agent_request is that agent delegating a \
+message to a sub-agent, the sub-agent's own events follow it, and the sub_agent_response result is what the \
+sub-agent returned to it. Cost and latency are reported for context.
 
 Output: return only the structured verdict, "pass" or "fail", with a concise reason that cites the evidence. A fail \
 reason must name the content element that is wrong, missing, or unsupported.
@@ -69,7 +72,9 @@ def judge_context(
 
     In an eval environment the candidate acted for the environment's user at its frozen reference time, so the
     judge gets both: without them it checks "you own this account" or "next week" against the run owner and
-    today's date and fails a correct answer.
+    today's date and fails a correct answer. Expected answers name records by environment key while the environment
+    hands candidates the records' UUIDs, so the judge also gets each key's UUID: without it a correct answer citing
+    the UUID fails as a wrong identifier.
     """
     reference = eval_environment_reference_datetime(eval_environment)
     return {
@@ -81,6 +86,16 @@ def judge_context(
         "eval_reference_datetime": reference.isoformat() if reference is not None else None,
         "eval_user": (
             {"name": eval_actor_name(), "email": eval_actor_email()} if eval_environment is not None else None
+        ),
+        "entity_aliases": (
+            eval_record_uuids(
+                {
+                    collection: get_eval_environment_initial_state_value(eval_environment, collection)
+                    for collection in EVAL_RECORD_COLLECTIONS
+                }
+            )
+            if eval_environment is not None
+            else None
         ),
     }
 

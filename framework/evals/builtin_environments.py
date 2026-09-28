@@ -23,7 +23,6 @@ _REFERENCE_DATETIME = datetime(2026, 7, 15, 12, 0, 0, tzinfo=timezone.utc)
 # belongs to the collection its call's `object_type` names; the tools whose `record_id` has no `object_type`
 # (record_metric_drilldown, search_meetings) take an account.
 _RECORD_KEY_COLLECTIONS = {"account_id": "accounts", "contact_id": "contacts"}
-_RECORD_COLLECTIONS = ("accounts", "contacts", "opportunities")
 
 
 def _record_key_collection(argument_name: str, arguments: Mapping[str, object]) -> object:
@@ -47,7 +46,7 @@ def _environment_key(value: object, keys_by_uuid: Mapping[str, str]) -> object:
 
 def _resolve_customer_environment_keys(request: EvalEnvironmentArgumentRequest) -> Mapping[str, object]:
     from framework.evals.eval_accounts import (
-        eval_account_key_to_uuid,
+        eval_record_uuids,
         resolve_eval_record_uuid,
         resolve_named_account_key,
     )
@@ -64,11 +63,7 @@ def _resolve_customer_environment_keys(request: EvalEnvironmentArgumentRequest) 
 
     # Account ids the environment hands out, and keys mapped to UUIDs before validation, arrive as canonical UUIDs.
     # Interactions match on the keys, so every argument naming a record UUID is mapped back to that record's key.
-    keys_by_uuid = {
-        eval_account_key_to_uuid(key): key
-        for collection in _RECORD_COLLECTIONS
-        for key in _record_keys(collection, request.initial_state)
-    }
+    keys_by_uuid = {record_uuid: key for key, record_uuid in eval_record_uuids(request.initial_state).items()}
     arguments = {name: _environment_key(value, keys_by_uuid) for name, value in arguments.items()}
 
     if request.tool_name == "record_metric_drilldown":
