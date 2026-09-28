@@ -521,7 +521,7 @@ def test_static_catalog_defaults_ready_in_a_fresh_process() -> None:
 
 
 def test_static_catalog_is_the_runtime_candidate_registry() -> None:
-    assert len(model_registry._CANONICAL_REGISTRY) == 71
+    assert len(model_registry._CANONICAL_REGISTRY) == 70
     assert get_supported_model_ids() == list(model_registry._CANONICAL_REGISTRY)
     assert get_model_spec(DEFAULT_AGENT_LLM_MODEL) == model_registry._CANONICAL_REGISTRY[DEFAULT_AGENT_LLM_MODEL]
 
