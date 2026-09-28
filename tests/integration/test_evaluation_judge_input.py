@@ -29,6 +29,7 @@ from framework.services.evaluation_run_service import (
     EvaluationQuestionSetInput,
     EvaluationRunService,
 )
+from framework.services.execution_contract import build_execution_part_id
 from framework.services.execution_service import ExecutionService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.api.canonical_usage_columns import (
@@ -195,8 +196,8 @@ async def test_judge_trace_shows_the_delegation_and_only_the_root_agents_final_r
     await close_database()
     database = await get_database()
     conversation_id = f"conv_{uuid4().hex[:12]}"
-    # Part ids are call ids, which are unique per database, so each run gets its own.
-    root_call_id, sub_agent_call_id, tool_call_id = (f"{name}_{uuid4().hex[:8]}" for name in ("agent", "sub", "tool"))
+    # Provider-style call ids that repeat across conversations; request rows are keyed per conversation.
+    root_call_id, sub_agent_call_id, tool_call_id = "MainAgent_0", "RecordsAgent_0", "get_account_information_0"
     child_answer = "Acme Corp (acc-acme-001) is owned by Alex Morgan."
     try:
         async with database.async_session_factory() as session, session.begin():
@@ -276,10 +277,14 @@ async def test_judge_trace_shows_the_delegation_and_only_the_root_agents_final_r
             extra_metadata={"final_response": True},
         )
         await ExecutionService.complete_execution_part(
-            tool_call_id, output_data={"account": {"id": "acc-acme-001", "owner": "Alex Morgan"}}, seq=131072
+            build_execution_part_id(conversation_id, tool_call_id),
+            output_data={"account": {"id": "acc-acme-001", "owner": "Alex Morgan"}},
+            seq=131072,
         )
         await ExecutionService.complete_execution_part(
-            sub_agent_call_id, output_data={"type": "string", "result": child_answer}, seq=131080
+            build_execution_part_id(conversation_id, sub_agent_call_id),
+            output_data={"type": "string", "result": child_answer},
+            seq=131080,
         )
         await ExecutionService.record_agent_text_segment(
             conversation_id,
