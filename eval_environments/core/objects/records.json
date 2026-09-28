@@ -1,6 +1,7 @@
 {
   "description": "Canonical CRM eval records. Evaluators: use search_queries to find records via search_records, or id for get_record/get_account_information.",
   "empty_search_query": "xyznonexistent",
+  "empty_search_queries": ["tom reyes", "procurement", "training", "escalat", "security review", "order form"],
   "accounts": {
     "acc-acme-001": {
       "eval_description": "Acme Corp; green health; renewal 2026-09-30; primary contact is David Park",

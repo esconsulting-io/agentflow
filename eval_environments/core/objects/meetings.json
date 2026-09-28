@@ -2,12 +2,17 @@
   "description": "Canonical eval meeting data. Evaluators: use search_queries for search_meetings, or uuid for transcript/note tools.",
   "meetings": {
     "mtg-pipeline-sync-001": {
-      "eval_description": "Earlier internal meeting on July 15; not the latest meeting that day",
+      "eval_description": "Earlier internal meeting on July 15; not the latest meeting that day; its note holds the Q3 planning outline the wiki page lacks",
       "name": "Pipeline Sync",
       "start": "2026-07-15T09:00:00+00:00",
       "end": "2026-07-15T09:30:00+00:00",
       "is_customer_meeting": false,
-      "search_queries": ["pipeline sync"]
+      "search_queries": ["pipeline sync", "q3 planning"],
+      "summary": "Drafted the Q3 planning outline.",
+      "action_items": [
+        {"owner": "Alex Morgan", "item": "Copy the Q3 planning outline into the wiki page projects/q3-planning.md"}
+      ],
+      "note": "Q3 planning outline:\n1. Close the Northwind Trading renewal before August 28.\n2. Finish the Adams Group SSO rollout by July 31.\n3. Start the Globex platform expansion pilot in September.\nAlex Morgan will copy this outline into the wiki page projects/q3-planning.md."
     },
     "mtg-standup-001": {
       "eval_description": "Internal daily standup (not a customer call); latest meeting on July 15",
@@ -77,7 +82,7 @@
       "note": "Lisa asked for revised renewal terms and will confirm training dates."
     },
     "mtg-adams-001": {
-      "eval_description": "Older Adams Group QBR (before Globex meeting); no transcript in eval data",
+      "eval_description": "Older Adams Group QBR (before Globex meeting); no transcript, but its note holds the user's promise to Sarah Chen that no task records",
       "name": "Adams Group QBR",
       "start": "2026-07-10T14:00:00+00:00",
       "end": "2026-07-10T15:00:00+00:00",
@@ -90,7 +95,13 @@
         }
       ],
       "is_customer_meeting": true,
-      "search_queries": ["adams"]
+      "search_queries": ["adams", "sarah chen"],
+      "summary": "Reviewed Adams Group adoption ahead of the renewal decision.",
+      "action_items": [
+        {"owner": "Alex Morgan", "item": "Send Sarah Chen a seat-usage report covering Q1 and Q2 by July 17"},
+        {"owner": "Sarah Chen", "item": "Share the updated implementation roster"}
+      ],
+      "note": "Sarah asked for seat-usage data before the renewal decision. Alex Morgan promised to send her a seat-usage report covering Q1 and Q2 by July 17. Sarah will share the updated implementation roster."
     },
     "mtg-adams-finance-001": {
       "eval_description": "Adams finance review attended by Bradley Miller",
@@ -120,5 +131,13 @@
     }
   },
   "empty_search_query": "nowhere.invalid",
-  "empty_search_queries": ["meridian"]
+  "empty_search_queries": [
+    "meridian",
+    "northwind",
+    "john mitchell",
+    "elena torres",
+    "board review",
+    "q4",
+    "security review"
+  ]
 }

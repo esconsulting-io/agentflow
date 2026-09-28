@@ -768,8 +768,6 @@ def build_task_initial_state(task_objects: dict[str, Any]) -> dict[str, dict[str
 def build_knowledge_initial_state(knowledge: dict[str, Any]) -> dict[str, Any]:
     wiki_pages: dict[str, dict[str, Any]] = {}
     for path, page in knowledge["wiki_pages"].items():
-        if page.get("list_only"):
-            continue
         wiki_pages[path] = {
             "updated_at": page["updated_at"],
             "content": page["content"],
@@ -1022,12 +1020,9 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
 
     interactions.extend(_account_query_multi_object_searches(accounts, contacts, opportunities, read_interaction))
 
-    interactions.append(
-        read_interaction(
-            "search_records",
-            EMPTY_RECORD_SEARCH,
-            match_query_contains=records["empty_search_query"],
-        )
+    interactions.extend(
+        read_interaction("search_records", EMPTY_RECORD_SEARCH, match_query_contains=query)
+        for query in [records["empty_search_query"], *records["empty_search_queries"]]
     )
     interactions.append(read_interaction("search_records", EMPTY_RECORD_SEARCH, no_match="empty"))
 
@@ -1813,7 +1808,6 @@ def build_knowledge_interactions(
 ) -> list[dict[str, Any]]:
     launch = knowledge["wiki_pages"]["projects/launch.md"]
     memory = knowledge["memories"]["mem-001"]
-    archival_memory = knowledge["memories"]["mem-archive-001"]
     write_template = knowledge["write_templates"]["notes/q3-planning.md"]
     listing = knowledge["wiki_listings"]["projects/"]
     interactions: list[dict[str, Any]] = []
@@ -1825,15 +1819,17 @@ def build_knowledge_interactions(
             is_default=True,
         )
     )
-    launch_body = f"path: projects/launch.md\nupdated_at: {launch['updated_at']}\n\n{launch['content']}"
+    interactions.extend(
+        read_interaction(
+            "load_wiki",
+            f"path: {path}\nupdated_at: {page['updated_at']}\n\n{page['content']}",
+            match_arguments={"action": "read"},
+            match_query_contains=path,
+        )
+        for path, page in knowledge["wiki_pages"].items()
+    )
     interactions.extend(
         [
-            read_interaction(
-                "load_wiki",
-                launch_body,
-                match_arguments={"action": "read"},
-                match_query_contains="launch.md",
-            ),
             read_interaction(
                 "load_wiki",
                 "entries:\n"
@@ -1842,7 +1838,22 @@ def build_knowledge_interactions(
                 match_arguments={"action": "list"},
                 match_query_contains="projects",
             ),
-            read_interaction("load_wiki", launch_body, match_arguments={"action": "read"}, is_default=True),
+            # Every read path ends in .md (the live validator rejects others), so this answers any page the
+            # environment does not hold; the page rules above match longer paths and win.
+            read_interaction(
+                "load_wiki",
+                "",
+                match_arguments={"action": "read"},
+                match_query_contains=".md",
+                raises={"error_type": "WIKI_PAGE_NOT_FOUND", "message": "Wiki page not found: {path}"},
+            ),
+            read_interaction(
+                "load_wiki",
+                "",
+                match_arguments={"action": "read"},
+                is_default=True,
+                raises={"error_type": "WIKI_PAGE_NOT_FOUND", "message": "Wiki page not found: home.md"},
+            ),
             read_interaction("load_wiki", WIKI_EMPTY_SEARCH, match_arguments={"action": "search"}, no_match="empty"),
             read_interaction("load_wiki", WIKI_EMPTY_LIST, match_arguments={"action": "list"}, no_match="empty"),
             read_interaction(
@@ -1889,10 +1900,18 @@ def build_knowledge_interactions(
                 {"memories": [{"id": "mem-001", "content": memory["content"]}]},
                 is_default=True,
             ),
-            read_interaction(
-                "recall_memory",
-                {"memories": [{"id": "mem-archive-001", "content": archival_memory["content"]}]},
-                match_query_contains="adams group renewal pricing",
+            *(
+                read_interaction(
+                    "recall_memory",
+                    {"memories": [{"id": memory_id, "content": entry["content"]}]},
+                    match_query_contains=query,
+                )
+                for memory_id, entry in knowledge["memories"].items()
+                for query in entry.get("search_queries", [])
+            ),
+            *(
+                read_interaction("recall_memory", {"memories": []}, match_query_contains=query)
+                for query in knowledge["memory_empty_search_queries"]
             ),
             read_interaction(
                 "forget_memory",
@@ -1935,18 +1954,39 @@ def build_research_interactions(
     return interactions
 
 
+def _slack_search_item(message: dict[str, Any]) -> dict[str, Any]:
+    item = {"channel": message["channel"], "text": message["text"], "timestamp": message["timestamp"]}
+    if user := message.get("user"):
+        item["user"] = user
+    return item
+
+
 def build_slack_interactions(
     slack: dict[str, Any],
     read_interaction: ReadInteraction,
 ) -> list[dict[str, Any]]:
-    message = slack["messages"][0]
+    messages = slack["messages"]
     send = slack["send_message"]
     interactions: list[dict[str, Any]] = [
+        read_interaction("search_slack_messages", {"messages": [_slack_search_item(messages[0])]}, is_default=True),
+        *(
+            read_interaction("search_slack_messages", {"messages": []}, match_query_contains=query)
+            for query in slack["empty_search_queries"]
+        ),
+    ]
+    messages_by_query: dict[str, list[dict[str, Any]]] = {}
+    for message in messages:
+        for query in message["search_queries"]:
+            messages_by_query.setdefault(query, []).append(message)
+    interactions.extend(
         read_interaction(
             "search_slack_messages",
-            {"messages": [{"channel": message["channel"], "text": message["text"], "timestamp": message["timestamp"]}]},
-            is_default=True,
-        ),
+            {"messages": [_slack_search_item(message) for message in matches]},
+            match_query_contains=query,
+        )
+        for query, matches in messages_by_query.items()
+    )
+    interactions += [
         read_interaction(
             "send_slack_message",
             {"success": True, "channel": send["channel"], "message_ts": send["message_ts"]},
@@ -2321,10 +2361,8 @@ def build_email_interactions(
         )
     )
 
-    adams_email = emails.get("em-adams-001")
-    if adams_email and adams_email.get("attachments"):
-        attachment = adams_email["attachments"][0]
-        attachment_result = {
+    attachment_results = {
+        attachment["attachment_id"]: {
             "attachment": {
                 "attachment_id": attachment["attachment_id"],
                 "filename": attachment["name"],
@@ -2336,30 +2374,32 @@ def build_email_interactions(
                 "summary": attachment.get("summary", ""),
             }
         }
-        interactions.extend(
-            [
-                read_interaction(
-                    "get_email_attachment",
-                    attachment_result,
-                    match_arguments={"attachment_id": attachment["attachment_id"]},
-                ),
-                read_interaction("get_email_attachment", attachment_result, is_default=True),
-                read_interaction(
-                    "manage_email",
-                    {"success": True, "action": "mark_read", "message_id": "em-adams-001"},
-                    access="write",
-                    data_updates={"emails": {"em-adams-001": {"read": True}}},
-                    match_query_contains="em-adams-001",
-                ),
-                read_interaction(
-                    "manage_email",
-                    {"success": True, "action": "mark_read", "message_id": "em-adams-001"},
-                    access="write",
-                    data_updates={"emails": {"em-adams-001": {"read": True}}},
-                    is_default=True,
-                ),
-            ]
-        )
+        for email in emails.values()
+        for attachment in email.get("attachments", [])
+    }
+    interactions.extend(
+        read_interaction("get_email_attachment", result, match_arguments={"attachment_id": attachment_id})
+        for attachment_id, result in attachment_results.items()
+    )
+    interactions.extend(
+        [
+            read_interaction("get_email_attachment", attachment_results["att-001"], is_default=True),
+            read_interaction(
+                "manage_email",
+                {"success": True, "action": "mark_read", "message_id": "em-adams-001"},
+                access="write",
+                data_updates={"emails": {"em-adams-001": {"read": True}}},
+                match_query_contains="em-adams-001",
+            ),
+            read_interaction(
+                "manage_email",
+                {"success": True, "action": "mark_read", "message_id": "em-adams-001"},
+                access="write",
+                data_updates={"emails": {"em-adams-001": {"read": True}}},
+                is_default=True,
+            ),
+        ]
+    )
 
     dana_thread_id = "thread-dana-meeting-001"
     interactions.append(

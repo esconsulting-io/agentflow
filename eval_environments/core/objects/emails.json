@@ -79,6 +79,45 @@
         }
       ]
     },
+    "thread-acme-001": {
+      "eval_description": "Acme onboarding check-in thread with David Park",
+      "account_id": "acc-acme-001",
+      "email_count": 1,
+      "search_queries": ["acme", "david park"],
+      "participants": [
+        {
+          "name": "David Park",
+          "email": "david.park@acme-corp.example",
+          "account_id": "acc-acme-001"
+        }
+      ]
+    },
+    "thread-acme-procurement-001": {
+      "eval_description": "David Park introduces Acme's new procurement contact, who is not in the CRM",
+      "account_id": "acc-acme-001",
+      "email_count": 1,
+      "search_queries": ["acme", "david park", "procurement"],
+      "participants": [
+        {
+          "name": "David Park",
+          "email": "david.park@acme-corp.example",
+          "account_id": "acc-acme-001"
+        }
+      ]
+    },
+    "thread-acme-pricing-001": {
+      "eval_description": "The user's sent email with the revised Acme expansion pricing",
+      "account_id": "acc-acme-001",
+      "email_count": 1,
+      "search_queries": ["acme", "david park", "revised pricing"],
+      "participants": [
+        {
+          "name": "David Park",
+          "email": "david.park@acme-corp.example",
+          "account_id": "acc-acme-001"
+        }
+      ]
+    },
     "thread-northwind-001": {
       "eval_description": "Northwind Trading renewal thread (1 message)",
       "account_id": "acc-northwind-001",
@@ -177,7 +216,7 @@
       "search_queries": ["adams group", "implementation roster"]
     },
     "em-adams-timeline-001": {
-      "eval_description": "Rebecca Martinez explains Bradley Miller's renewal decision timeline and states a renewal date the CRM record lacks",
+      "eval_description": "Rebecca Martinez explains Bradley Miller's renewal decision timeline, states a renewal date the CRM record lacks, and gives her operations budget (a number Bradley never states)",
       "subject": "Renewal decision timeline and finance review",
       "from": "rebecca.martinez@adams-group.example",
       "from_name": "Rebecca Martinez",
@@ -187,11 +226,11 @@
       "account_id": "acc-adams-001",
       "needs_reply": false,
       "urgency": "normal",
-      "body": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026.",
+      "body": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026. On my side, the operations budget for the renewal year is capped at $90,000.",
       "search_queries": ["adams group", "bradley miller", "rebecca martinez", "renewal decision timeline"]
     },
     "em-northwind-001": {
-      "eval_description": "Northwind Trading renewal timeline email from John Mitchell",
+      "eval_description": "Northwind Trading renewal timeline email from John Mitchell; its attachment is the signed order form the CRM does not record",
       "subject": "Northwind Trading renewal timeline",
       "from": "john.mitchell@northwind.example",
       "from_name": "John Mitchell",
@@ -201,7 +240,18 @@
       "account_id": "acc-northwind-001",
       "needs_reply": true,
       "body": "Hi Alex — sharing the updated renewal paperwork for our records. Can you confirm receipt?",
-      "search_queries": ["northwind"]
+      "attachment_ids": ["att-northwind-001"],
+      "attachments": [
+        {
+          "attachment_id": "att-northwind-001",
+          "name": "Northwind-Order-Form-signed.pdf",
+          "content_type": "application/pdf",
+          "size_bytes": 48213,
+          "text": "Northwind Trading — Renewal Order Form\n\nTerm: August 28, 2026 to August 27, 2027\nAnnual subscription: $110,000\n\nSigned for Northwind Trading: John Mitchell, Director of Procurement\nDate signed: July 10, 2026",
+          "summary": "Northwind Trading's renewal order form for August 28, 2026 to August 27, 2027 at $110,000 per year, signed by John Mitchell (Director of Procurement) on July 10, 2026."
+        }
+      ],
+      "search_queries": ["northwind", "john mitchell", "order form"]
     },
     "em-acme-001": {
       "eval_description": "Oldest email in the inbox; Acme Corp onboarding check-in from David Park",
@@ -215,9 +265,46 @@
       "needs_reply": false,
       "body": "Quick check-in on the onboarding milestones we agreed to last month.",
       "search_queries": ["acme", "david park"]
+    },
+    "em-acme-procurement-001": {
+      "eval_description": "David Park introduces Tom Reyes, Acme's new Procurement Manager, who is not a CRM contact",
+      "subject": "New procurement contact at Acme",
+      "from": "david.park@acme-corp.example",
+      "from_name": "David Park",
+      "direction": "INBOUND",
+      "timestamp": "2026-07-13T15:00:00+00:00",
+      "thread_id": "thread-acme-procurement-001",
+      "account_id": "acc-acme-001",
+      "needs_reply": false,
+      "urgency": "low",
+      "body": "Hi Alex — quick heads-up: Tom Reyes has joined Acme as our Procurement Manager and will be your contact for order forms and invoicing from now on. I've copied him here; you can reach him at tom.reyes@acme-corp.example.\n\nDavid Park\nVP Customer Success, Acme Corp",
+      "search_queries": ["acme", "david park", "procurement"]
+    },
+    "em-acme-pricing-001": {
+      "eval_description": "The user's sent email giving David Park the revised Acme expansion pricing; no task or CRM field records it",
+      "subject": "Revised pricing for the Acme Corp expansion",
+      "from": "alex.morgan@example.com",
+      "from_name": "Alex Morgan",
+      "direction": "OUTBOUND",
+      "timestamp": "2026-07-11T10:00:00+00:00",
+      "thread_id": "thread-acme-pricing-001",
+      "account_id": "acc-acme-001",
+      "needs_reply": false,
+      "urgency": "normal",
+      "body": "Hi David — as promised, here is the revised pricing for the expansion: $42 per seat per month for the 150 additional seats, valid through August 31, 2026. Happy to walk your team through it.\n\nAlex",
+      "search_queries": ["acme", "david park", "revised pricing"]
     }
   },
   "empty_search_query": "nowhere.invalid",
-  "empty_search_queries": ["globex", "meridian"],
+  "empty_search_queries": [
+    "globex",
+    "meridian",
+    "lisa hammond",
+    "elena torres",
+    "training",
+    "board review",
+    "q4",
+    "security review"
+  ],
   "empty_account_ids": ["acc-globex-001", "acc-meridian-001"]
 }

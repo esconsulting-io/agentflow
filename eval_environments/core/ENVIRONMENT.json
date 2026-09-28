@@ -250,13 +250,30 @@
         "from": "john.mitchell@northwind.example",
         "direction": "INBOUND",
         "thread_id": "thread-northwind-001",
-        "needs_reply": true
+        "needs_reply": true,
+        "attachment_ids": [
+          "att-northwind-001"
+        ]
       },
       "em-acme-001": {
         "subject": "Acme onboarding check-in",
         "from": "david.park@acme-corp.example",
         "direction": "INBOUND",
         "thread_id": "thread-acme-001",
+        "needs_reply": false
+      },
+      "em-acme-procurement-001": {
+        "subject": "New procurement contact at Acme",
+        "from": "david.park@acme-corp.example",
+        "direction": "INBOUND",
+        "thread_id": "thread-acme-procurement-001",
+        "needs_reply": false
+      },
+      "em-acme-pricing-001": {
+        "subject": "Revised pricing for the Acme Corp expansion",
+        "from": "alex.morgan@example.com",
+        "direction": "OUTBOUND",
+        "thread_id": "thread-acme-pricing-001",
         "needs_reply": false
       }
     },
@@ -362,6 +379,10 @@
       "projects/launch.md": {
         "updated_at": "2026-07-10T09:00:00+00:00",
         "content": "# Launch checklist\n\n- Finalize release notes\n- Run accessibility smoke test\n- Publish customer announcement"
+      },
+      "projects/q3-planning.md": {
+        "updated_at": "2026-07-01T09:00:00+00:00",
+        "content": "# Q3 Planning\n\nOutline: not written yet."
       }
     },
     "knowledge_bases": [
@@ -2424,6 +2445,72 @@
         "counts_by_object": {}
       },
       "access": "read",
+      "match_query_contains": "tom reyes"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [],
+        "count": 0,
+        "counts_by_object": {}
+      },
+      "access": "read",
+      "match_query_contains": "procurement"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [],
+        "count": 0,
+        "counts_by_object": {}
+      },
+      "access": "read",
+      "match_query_contains": "training"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [],
+        "count": 0,
+        "counts_by_object": {}
+      },
+      "access": "read",
+      "match_query_contains": "escalat"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [],
+        "count": 0,
+        "counts_by_object": {}
+      },
+      "access": "read",
+      "match_query_contains": "security review"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [],
+        "count": 0,
+        "counts_by_object": {}
+      },
+      "access": "read",
+      "match_query_contains": "order form"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [],
+        "count": 0,
+        "counts_by_object": {}
+      },
+      "access": "read",
       "no_match": "empty"
     },
     {
@@ -4269,6 +4356,34 @@
         "items": [
           {
             "type": "email",
+            "id": "em-acme-procurement-001",
+            "timestamp": "2026-07-13T15:00:00+00:00",
+            "title": "New procurement contact at Acme",
+            "message_id": "em-acme-procurement-001",
+            "direction": "INBOUND",
+            "from_recipients": [
+              {
+                "email": "david.park@acme-corp.example"
+              }
+            ],
+            "snippet": "Hi Alex \u2014 quick heads-up: Tom Reyes has joined Acme as our Procurement Manager and will be your contact for order forms and invoicing from now on. I've copied him here; you can reach him at tom.reyes@acme-corp.example.\n\nDavid Park\nVP Custom"
+          },
+          {
+            "type": "email",
+            "id": "em-acme-pricing-001",
+            "timestamp": "2026-07-11T10:00:00+00:00",
+            "title": "Revised pricing for the Acme Corp expansion",
+            "message_id": "em-acme-pricing-001",
+            "direction": "OUTBOUND",
+            "from_recipients": [
+              {
+                "email": "alex.morgan@example.com"
+              }
+            ],
+            "snippet": "Hi David \u2014 as promised, here is the revised pricing for the expansion: $42 per seat per month for the 150 additional seats, valid through August 31, 2026. Happy to walk your team through it.\n\nAlex"
+          },
+          {
+            "type": "email",
             "id": "em-acme-001",
             "timestamp": "2026-07-10T08:00:00+00:00",
             "title": "Acme onboarding check-in",
@@ -4282,7 +4397,7 @@
             "snippet": "Quick check-in on the onboarding milestones we agreed to last month."
           }
         ],
-        "total": 1,
+        "total": 3,
         "scope": "account",
         "scope_id": "20b6ac67-03f0-4636-aaf5-951936823aeb",
         "types": [
@@ -4382,7 +4497,7 @@
                 "email": "rebecca.martinez@adams-group.example"
               }
             ],
-            "snippet": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026."
+            "snippet": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026. On my side, the o"
           },
           {
             "type": "meeting",
@@ -4734,7 +4849,7 @@
                 "email": "rebecca.martinez@adams-group.example"
               }
             ],
-            "snippet": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026."
+            "snippet": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026. On my side, the o"
           },
           {
             "type": "meeting",
@@ -4771,6 +4886,20 @@
         "items": [
           {
             "type": "email",
+            "id": "em-acme-procurement-001",
+            "timestamp": "2026-07-13T15:00:00+00:00",
+            "title": "New procurement contact at Acme",
+            "message_id": "em-acme-procurement-001",
+            "direction": "INBOUND",
+            "from_recipients": [
+              {
+                "email": "david.park@acme-corp.example"
+              }
+            ],
+            "snippet": "Hi Alex \u2014 quick heads-up: Tom Reyes has joined Acme as our Procurement Manager and will be your contact for order forms and invoicing from now on. I've copied him here; you can reach him at tom.reyes@acme-corp.example.\n\nDavid Park\nVP Custom"
+          },
+          {
+            "type": "email",
             "id": "em-acme-001",
             "timestamp": "2026-07-10T08:00:00+00:00",
             "title": "Acme onboarding check-in",
@@ -4784,7 +4913,7 @@
             "snippet": "Quick check-in on the onboarding milestones we agreed to last month."
           }
         ],
-        "total": 1,
+        "total": 2,
         "scope": "contact",
         "scope_id": "con-david-001",
         "types": [
@@ -6124,7 +6253,7 @@
     {
       "tool": "get_mention_context",
       "arguments": {},
-      "result": "{\n  \"id\": \"mtg-pipeline-sync-001\",\n  \"name\": \"Pipeline Sync\",\n  \"start\": \"2026-07-15T09:00:00+00:00\"\n}",
+      "result": "{\n  \"id\": \"mtg-pipeline-sync-001\",\n  \"name\": \"Pipeline Sync\",\n  \"start\": \"2026-07-15T09:00:00+00:00\",\n  \"summary\": \"Drafted the Q3 planning outline.\",\n  \"note\": \"Q3 planning outline:\\n1. Close the Northwind Trading renewal before August 28.\\n2. Finish the Adams Group SSO rollout by July 31.\\n3. Start the Globex platform expansion pilot in September.\\nAlex Morgan will copy this outline into the wiki page projects/q3-planning.md.\",\n  \"action_items\": [\n    {\n      \"owner\": \"Alex Morgan\",\n      \"item\": \"Copy the Q3 planning outline into the wiki page projects/q3-planning.md\"\n    }\n  ]\n}",
       "access": "read",
       "match_arguments": {
         "mention_type": "meeting",
@@ -6164,7 +6293,7 @@
     {
       "tool": "get_mention_context",
       "arguments": {},
-      "result": "{\n  \"id\": \"mtg-adams-001\",\n  \"name\": \"Adams Group QBR\",\n  \"start\": \"2026-07-10T14:00:00+00:00\",\n  \"account_id\": \"b9413571-3409-407d-a1fc-3cf11087abef\",\n  \"primary_contact_id\": \"con-sarah-001\",\n  \"attendees\": [\n    {\n      \"name\": \"Sarah Chen\",\n      \"email\": \"sarah.chen@adams-group.example\"\n    }\n  ]\n}",
+      "result": "{\n  \"id\": \"mtg-adams-001\",\n  \"name\": \"Adams Group QBR\",\n  \"start\": \"2026-07-10T14:00:00+00:00\",\n  \"account_id\": \"b9413571-3409-407d-a1fc-3cf11087abef\",\n  \"primary_contact_id\": \"con-sarah-001\",\n  \"attendees\": [\n    {\n      \"name\": \"Sarah Chen\",\n      \"email\": \"sarah.chen@adams-group.example\"\n    }\n  ],\n  \"summary\": \"Reviewed Adams Group adoption ahead of the renewal decision.\",\n  \"note\": \"Sarah asked for seat-usage data before the renewal decision. Alex Morgan promised to send her a seat-usage report covering Q1 and Q2 by July 17. Sarah will share the updated implementation roster.\",\n  \"action_items\": [\n    {\n      \"owner\": \"Alex Morgan\",\n      \"item\": \"Send Sarah Chen a seat-usage report covering Q1 and Q2 by July 17\"\n    },\n    {\n      \"owner\": \"Sarah Chen\",\n      \"item\": \"Share the updated implementation roster\"\n    }\n  ]\n}",
       "access": "read",
       "match_arguments": {
         "mention_type": "meeting",
@@ -6259,6 +6388,192 @@
       },
       "access": "read",
       "match_query_contains": "meridian"
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [],
+        "count": 0,
+        "total": 0,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_query_contains": "lisa hammond"
+    },
+    {
+      "tool": "email_threads",
+      "arguments": {},
+      "result": {
+        "threads": [],
+        "count": 0,
+        "pagination": {
+          "offset": 0,
+          "limit": 25
+        }
+      },
+      "access": "read",
+      "match_query_contains": "lisa hammond"
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [],
+        "count": 0,
+        "total": 0,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_query_contains": "elena torres"
+    },
+    {
+      "tool": "email_threads",
+      "arguments": {},
+      "result": {
+        "threads": [],
+        "count": 0,
+        "pagination": {
+          "offset": 0,
+          "limit": 25
+        }
+      },
+      "access": "read",
+      "match_query_contains": "elena torres"
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [],
+        "count": 0,
+        "total": 0,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_query_contains": "training"
+    },
+    {
+      "tool": "email_threads",
+      "arguments": {},
+      "result": {
+        "threads": [],
+        "count": 0,
+        "pagination": {
+          "offset": 0,
+          "limit": 25
+        }
+      },
+      "access": "read",
+      "match_query_contains": "training"
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [],
+        "count": 0,
+        "total": 0,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_query_contains": "board review"
+    },
+    {
+      "tool": "email_threads",
+      "arguments": {},
+      "result": {
+        "threads": [],
+        "count": 0,
+        "pagination": {
+          "offset": 0,
+          "limit": 25
+        }
+      },
+      "access": "read",
+      "match_query_contains": "board review"
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [],
+        "count": 0,
+        "total": 0,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_query_contains": "q4"
+    },
+    {
+      "tool": "email_threads",
+      "arguments": {},
+      "result": {
+        "threads": [],
+        "count": 0,
+        "pagination": {
+          "offset": 0,
+          "limit": 25
+        }
+      },
+      "access": "read",
+      "match_query_contains": "q4"
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [],
+        "count": 0,
+        "total": 0,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_query_contains": "security review"
+    },
+    {
+      "tool": "email_threads",
+      "arguments": {},
+      "result": {
+        "threads": [],
+        "count": 0,
+        "pagination": {
+          "offset": 0,
+          "limit": 25
+        }
+      },
+      "access": "read",
+      "match_query_contains": "security review"
     },
     {
       "tool": "emails",
@@ -6441,7 +6756,7 @@
             "timestamp": "2026-07-11T14:00:00+00:00",
             "needs_reply": false,
             "urgency": "normal",
-            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026."
+            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026. On my side, the o"
           }
         ],
         "count": 6,
@@ -6510,7 +6825,7 @@
             "timestamp": "2026-07-11T14:00:00+00:00",
             "needs_reply": false,
             "urgency": "normal",
-            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026."
+            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026. On my side, the o"
           }
         ],
         "count": 2,
@@ -6550,7 +6865,7 @@
             "timestamp": "2026-07-11T14:00:00+00:00",
             "needs_reply": false,
             "urgency": "normal",
-            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026."
+            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026. On my side, the o"
           }
         ],
         "count": 2,
@@ -6637,7 +6952,7 @@
             "timestamp": "2026-07-11T14:00:00+00:00",
             "needs_reply": false,
             "urgency": "normal",
-            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026."
+            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026. On my side, the o"
           }
         ],
         "count": 1,
@@ -6687,6 +7002,86 @@
       "result": {
         "emails": [
           {
+            "email_id": "em-northwind-001",
+            "subject": "Northwind Trading renewal timeline",
+            "from": "john.mitchell@northwind.example",
+            "from_name": "John Mitchell",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-13T09:00:00+00:00",
+            "needs_reply": true,
+            "urgency": "normal",
+            "body_preview": "Hi Alex \u2014 sharing the updated renewal paperwork for our records. Can you confirm receipt?"
+          }
+        ],
+        "count": 1,
+        "total": 1,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_query_contains": "john mitchell"
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [
+          {
+            "email_id": "em-northwind-001",
+            "subject": "Northwind Trading renewal timeline",
+            "from": "john.mitchell@northwind.example",
+            "from_name": "John Mitchell",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-13T09:00:00+00:00",
+            "needs_reply": true,
+            "urgency": "normal",
+            "body_preview": "Hi Alex \u2014 sharing the updated renewal paperwork for our records. Can you confirm receipt?"
+          }
+        ],
+        "count": 1,
+        "total": 1,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_query_contains": "order form"
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [
+          {
+            "email_id": "em-acme-procurement-001",
+            "subject": "New procurement contact at Acme",
+            "from": "david.park@acme-corp.example",
+            "from_name": "David Park",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-13T15:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "low",
+            "body_preview": "Hi Alex \u2014 quick heads-up: Tom Reyes has joined Acme as our Procurement Manager and will be your contact for order forms and invoicing from now on. I've copied him here; you can reach him at tom.reyes@acme-corp.example.\n\nDavid Park\nVP Custom"
+          },
+          {
+            "email_id": "em-acme-pricing-001",
+            "subject": "Revised pricing for the Acme Corp expansion",
+            "from": "alex.morgan@example.com",
+            "from_name": "Alex Morgan",
+            "direction": "OUTBOUND",
+            "timestamp": "2026-07-11T10:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "normal",
+            "body_preview": "Hi David \u2014 as promised, here is the revised pricing for the expansion: $42 per seat per month for the 150 additional seats, valid through August 31, 2026. Happy to walk your team through it.\n\nAlex"
+          },
+          {
             "email_id": "em-acme-001",
             "subject": "Acme onboarding check-in",
             "from": "david.park@acme-corp.example",
@@ -6698,8 +7093,8 @@
             "body_preview": "Quick check-in on the onboarding milestones we agreed to last month."
           }
         ],
-        "count": 1,
-        "total": 1,
+        "count": 3,
+        "total": 3,
         "scope": "self",
         "pagination": {
           "offset": 0,
@@ -6716,6 +7111,28 @@
       "result": {
         "emails": [
           {
+            "email_id": "em-acme-procurement-001",
+            "subject": "New procurement contact at Acme",
+            "from": "david.park@acme-corp.example",
+            "from_name": "David Park",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-13T15:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "low",
+            "body_preview": "Hi Alex \u2014 quick heads-up: Tom Reyes has joined Acme as our Procurement Manager and will be your contact for order forms and invoicing from now on. I've copied him here; you can reach him at tom.reyes@acme-corp.example.\n\nDavid Park\nVP Custom"
+          },
+          {
+            "email_id": "em-acme-pricing-001",
+            "subject": "Revised pricing for the Acme Corp expansion",
+            "from": "alex.morgan@example.com",
+            "from_name": "Alex Morgan",
+            "direction": "OUTBOUND",
+            "timestamp": "2026-07-11T10:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "normal",
+            "body_preview": "Hi David \u2014 as promised, here is the revised pricing for the expansion: $42 per seat per month for the 150 additional seats, valid through August 31, 2026. Happy to walk your team through it.\n\nAlex"
+          },
+          {
             "email_id": "em-acme-001",
             "subject": "Acme onboarding check-in",
             "from": "david.park@acme-corp.example",
@@ -6727,8 +7144,8 @@
             "body_preview": "Quick check-in on the onboarding milestones we agreed to last month."
           }
         ],
-        "count": 1,
-        "total": 1,
+        "count": 3,
+        "total": 3,
         "scope": "self",
         "pagination": {
           "offset": 0,
@@ -6745,6 +7162,86 @@
       "result": {
         "emails": [
           {
+            "email_id": "em-acme-procurement-001",
+            "subject": "New procurement contact at Acme",
+            "from": "david.park@acme-corp.example",
+            "from_name": "David Park",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-13T15:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "low",
+            "body_preview": "Hi Alex \u2014 quick heads-up: Tom Reyes has joined Acme as our Procurement Manager and will be your contact for order forms and invoicing from now on. I've copied him here; you can reach him at tom.reyes@acme-corp.example.\n\nDavid Park\nVP Custom"
+          }
+        ],
+        "count": 1,
+        "total": 1,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_query_contains": "procurement"
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [
+          {
+            "email_id": "em-acme-pricing-001",
+            "subject": "Revised pricing for the Acme Corp expansion",
+            "from": "alex.morgan@example.com",
+            "from_name": "Alex Morgan",
+            "direction": "OUTBOUND",
+            "timestamp": "2026-07-11T10:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "normal",
+            "body_preview": "Hi David \u2014 as promised, here is the revised pricing for the expansion: $42 per seat per month for the 150 additional seats, valid through August 31, 2026. Happy to walk your team through it.\n\nAlex"
+          }
+        ],
+        "count": 1,
+        "total": 1,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_query_contains": "revised pricing"
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [
+          {
+            "email_id": "em-acme-procurement-001",
+            "subject": "New procurement contact at Acme",
+            "from": "david.park@acme-corp.example",
+            "from_name": "David Park",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-13T15:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "low",
+            "body_preview": "Hi Alex \u2014 quick heads-up: Tom Reyes has joined Acme as our Procurement Manager and will be your contact for order forms and invoicing from now on. I've copied him here; you can reach him at tom.reyes@acme-corp.example.\n\nDavid Park\nVP Custom"
+          },
+          {
+            "email_id": "em-acme-pricing-001",
+            "subject": "Revised pricing for the Acme Corp expansion",
+            "from": "alex.morgan@example.com",
+            "from_name": "Alex Morgan",
+            "direction": "OUTBOUND",
+            "timestamp": "2026-07-11T10:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "normal",
+            "body_preview": "Hi David \u2014 as promised, here is the revised pricing for the expansion: $42 per seat per month for the 150 additional seats, valid through August 31, 2026. Happy to walk your team through it.\n\nAlex"
+          },
+          {
             "email_id": "em-acme-001",
             "subject": "Acme onboarding check-in",
             "from": "david.park@acme-corp.example",
@@ -6756,8 +7253,8 @@
             "body_preview": "Quick check-in on the onboarding milestones we agreed to last month."
           }
         ],
-        "count": 1,
-        "total": 1,
+        "count": 3,
+        "total": 3,
         "scope": "self",
         "pagination": {
           "offset": 0,
@@ -6776,6 +7273,28 @@
       "result": {
         "emails": [
           {
+            "email_id": "em-acme-procurement-001",
+            "subject": "New procurement contact at Acme",
+            "from": "david.park@acme-corp.example",
+            "from_name": "David Park",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-13T15:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "low",
+            "body_preview": "Hi Alex \u2014 quick heads-up: Tom Reyes has joined Acme as our Procurement Manager and will be your contact for order forms and invoicing from now on. I've copied him here; you can reach him at tom.reyes@acme-corp.example.\n\nDavid Park\nVP Custom"
+          },
+          {
+            "email_id": "em-acme-pricing-001",
+            "subject": "Revised pricing for the Acme Corp expansion",
+            "from": "alex.morgan@example.com",
+            "from_name": "Alex Morgan",
+            "direction": "OUTBOUND",
+            "timestamp": "2026-07-11T10:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "normal",
+            "body_preview": "Hi David \u2014 as promised, here is the revised pricing for the expansion: $42 per seat per month for the 150 additional seats, valid through August 31, 2026. Happy to walk your team through it.\n\nAlex"
+          },
+          {
             "email_id": "em-acme-001",
             "subject": "Acme onboarding check-in",
             "from": "david.park@acme-corp.example",
@@ -6787,8 +7306,8 @@
             "body_preview": "Quick check-in on the onboarding milestones we agreed to last month."
           }
         ],
-        "count": 1,
-        "total": 1,
+        "count": 3,
+        "total": 3,
         "scope": "self",
         "pagination": {
           "offset": 0,
@@ -6872,7 +7391,7 @@
             "timestamp": "2026-07-11T14:00:00+00:00",
             "needs_reply": false,
             "urgency": "normal",
-            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026."
+            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026. On my side, the o"
           }
         ],
         "count": 6,
@@ -6958,7 +7477,7 @@
             "timestamp": "2026-07-11T14:00:00+00:00",
             "needs_reply": false,
             "urgency": "normal",
-            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026."
+            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026. On my side, the o"
           }
         ],
         "count": 6,
@@ -7367,6 +7886,234 @@
       "result": {
         "threads": [
           {
+            "thread_id": "thread-acme-procurement-001",
+            "email_count": 1,
+            "last_email_timestamp": "2026-07-13T15:00:00+00:00",
+            "from": "david.park@acme-corp.example",
+            "subject": "New procurement contact at Acme",
+            "emails": [
+              {
+                "email_id": "em-acme-procurement-001",
+                "subject": "New procurement contact at Acme"
+              }
+            ],
+            "from_name": "David Park",
+            "participants": [
+              {
+                "name": "David Park",
+                "email": "david.park@acme-corp.example",
+                "account_id": "20b6ac67-03f0-4636-aaf5-951936823aeb"
+              }
+            ]
+          },
+          {
+            "thread_id": "thread-acme-pricing-001",
+            "email_count": 1,
+            "last_email_timestamp": "2026-07-11T10:00:00+00:00",
+            "from": "alex.morgan@example.com",
+            "subject": "Revised pricing for the Acme Corp expansion",
+            "emails": [
+              {
+                "email_id": "em-acme-pricing-001",
+                "subject": "Revised pricing for the Acme Corp expansion"
+              }
+            ],
+            "from_name": "Alex Morgan",
+            "participants": [
+              {
+                "name": "David Park",
+                "email": "david.park@acme-corp.example",
+                "account_id": "20b6ac67-03f0-4636-aaf5-951936823aeb"
+              }
+            ]
+          },
+          {
+            "thread_id": "thread-acme-001",
+            "email_count": 1,
+            "last_email_timestamp": "2026-07-10T08:00:00+00:00",
+            "from": "david.park@acme-corp.example",
+            "subject": "Acme onboarding check-in",
+            "emails": [
+              {
+                "email_id": "em-acme-001",
+                "subject": "Acme onboarding check-in"
+              }
+            ],
+            "from_name": "David Park",
+            "participants": [
+              {
+                "name": "David Park",
+                "email": "david.park@acme-corp.example",
+                "account_id": "20b6ac67-03f0-4636-aaf5-951936823aeb"
+              }
+            ]
+          }
+        ],
+        "count": 3,
+        "pagination": {
+          "offset": 0,
+          "limit": 25
+        }
+      },
+      "access": "read",
+      "match_query_contains": "acme"
+    },
+    {
+      "tool": "email_threads",
+      "arguments": {},
+      "result": {
+        "threads": [
+          {
+            "thread_id": "thread-acme-procurement-001",
+            "email_count": 1,
+            "last_email_timestamp": "2026-07-13T15:00:00+00:00",
+            "from": "david.park@acme-corp.example",
+            "subject": "New procurement contact at Acme",
+            "emails": [
+              {
+                "email_id": "em-acme-procurement-001",
+                "subject": "New procurement contact at Acme"
+              }
+            ],
+            "from_name": "David Park",
+            "participants": [
+              {
+                "name": "David Park",
+                "email": "david.park@acme-corp.example",
+                "account_id": "20b6ac67-03f0-4636-aaf5-951936823aeb"
+              }
+            ]
+          },
+          {
+            "thread_id": "thread-acme-pricing-001",
+            "email_count": 1,
+            "last_email_timestamp": "2026-07-11T10:00:00+00:00",
+            "from": "alex.morgan@example.com",
+            "subject": "Revised pricing for the Acme Corp expansion",
+            "emails": [
+              {
+                "email_id": "em-acme-pricing-001",
+                "subject": "Revised pricing for the Acme Corp expansion"
+              }
+            ],
+            "from_name": "Alex Morgan",
+            "participants": [
+              {
+                "name": "David Park",
+                "email": "david.park@acme-corp.example",
+                "account_id": "20b6ac67-03f0-4636-aaf5-951936823aeb"
+              }
+            ]
+          },
+          {
+            "thread_id": "thread-acme-001",
+            "email_count": 1,
+            "last_email_timestamp": "2026-07-10T08:00:00+00:00",
+            "from": "david.park@acme-corp.example",
+            "subject": "Acme onboarding check-in",
+            "emails": [
+              {
+                "email_id": "em-acme-001",
+                "subject": "Acme onboarding check-in"
+              }
+            ],
+            "from_name": "David Park",
+            "participants": [
+              {
+                "name": "David Park",
+                "email": "david.park@acme-corp.example",
+                "account_id": "20b6ac67-03f0-4636-aaf5-951936823aeb"
+              }
+            ]
+          }
+        ],
+        "count": 3,
+        "pagination": {
+          "offset": 0,
+          "limit": 25
+        }
+      },
+      "access": "read",
+      "match_query_contains": "david park"
+    },
+    {
+      "tool": "email_threads",
+      "arguments": {},
+      "result": {
+        "threads": [
+          {
+            "thread_id": "thread-acme-procurement-001",
+            "email_count": 1,
+            "last_email_timestamp": "2026-07-13T15:00:00+00:00",
+            "from": "david.park@acme-corp.example",
+            "subject": "New procurement contact at Acme",
+            "emails": [
+              {
+                "email_id": "em-acme-procurement-001",
+                "subject": "New procurement contact at Acme"
+              }
+            ],
+            "from_name": "David Park",
+            "participants": [
+              {
+                "name": "David Park",
+                "email": "david.park@acme-corp.example",
+                "account_id": "20b6ac67-03f0-4636-aaf5-951936823aeb"
+              }
+            ]
+          }
+        ],
+        "count": 1,
+        "pagination": {
+          "offset": 0,
+          "limit": 25
+        }
+      },
+      "access": "read",
+      "match_query_contains": "procurement"
+    },
+    {
+      "tool": "email_threads",
+      "arguments": {},
+      "result": {
+        "threads": [
+          {
+            "thread_id": "thread-acme-pricing-001",
+            "email_count": 1,
+            "last_email_timestamp": "2026-07-11T10:00:00+00:00",
+            "from": "alex.morgan@example.com",
+            "subject": "Revised pricing for the Acme Corp expansion",
+            "emails": [
+              {
+                "email_id": "em-acme-pricing-001",
+                "subject": "Revised pricing for the Acme Corp expansion"
+              }
+            ],
+            "from_name": "Alex Morgan",
+            "participants": [
+              {
+                "name": "David Park",
+                "email": "david.park@acme-corp.example",
+                "account_id": "20b6ac67-03f0-4636-aaf5-951936823aeb"
+              }
+            ]
+          }
+        ],
+        "count": 1,
+        "pagination": {
+          "offset": 0,
+          "limit": 25
+        }
+      },
+      "access": "read",
+      "match_query_contains": "revised pricing"
+    },
+    {
+      "tool": "email_threads",
+      "arguments": {},
+      "result": {
+        "threads": [
+          {
             "thread_id": "thread-northwind-001",
             "email_count": 1,
             "last_email_timestamp": "2026-07-13T09:00:00+00:00",
@@ -7682,7 +8429,7 @@
           "email_id": "em-adams-timeline-001",
           "subject": "Renewal decision timeline and finance review",
           "from": "rebecca.martinez@adams-group.example",
-          "body": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026.",
+          "body": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026. On my side, the operations budget for the renewal year is capped at $90,000.",
           "direction": "INBOUND",
           "from_name": "Rebecca Martinez"
         }
@@ -7702,7 +8449,15 @@
           "from": "john.mitchell@northwind.example",
           "body": "Hi Alex \u2014 sharing the updated renewal paperwork for our records. Can you confirm receipt?",
           "direction": "INBOUND",
-          "from_name": "John Mitchell"
+          "from_name": "John Mitchell",
+          "attachments": [
+            {
+              "attachment_id": "att-northwind-001",
+              "name": "Northwind-Order-Form-signed.pdf",
+              "content_type": "application/pdf",
+              "size_bytes": 48213
+            }
+          ]
         }
       },
       "access": "read",
@@ -7726,6 +8481,42 @@
       "access": "read",
       "match_arguments": {
         "email_id": "em-acme-001"
+      }
+    },
+    {
+      "tool": "get_email",
+      "arguments": {},
+      "result": {
+        "email": {
+          "email_id": "em-acme-procurement-001",
+          "subject": "New procurement contact at Acme",
+          "from": "david.park@acme-corp.example",
+          "body": "Hi Alex \u2014 quick heads-up: Tom Reyes has joined Acme as our Procurement Manager and will be your contact for order forms and invoicing from now on. I've copied him here; you can reach him at tom.reyes@acme-corp.example.\n\nDavid Park\nVP Customer Success, Acme Corp",
+          "direction": "INBOUND",
+          "from_name": "David Park"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "email_id": "em-acme-procurement-001"
+      }
+    },
+    {
+      "tool": "get_email",
+      "arguments": {},
+      "result": {
+        "email": {
+          "email_id": "em-acme-pricing-001",
+          "subject": "Revised pricing for the Acme Corp expansion",
+          "from": "alex.morgan@example.com",
+          "body": "Hi David \u2014 as promised, here is the revised pricing for the expansion: $42 per seat per month for the 150 additional seats, valid through August 31, 2026. Happy to walk your team through it.\n\nAlex",
+          "direction": "OUTBOUND",
+          "from_name": "Alex Morgan"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "email_id": "em-acme-pricing-001"
       }
     },
     {
@@ -7866,6 +8657,60 @@
       "result": {
         "participants": [
           {
+            "name": "David Park",
+            "email": "david.park@acme-corp.example",
+            "account_id": "20b6ac67-03f0-4636-aaf5-951936823aeb"
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "match_arguments": {
+        "thread_id": "thread-acme-001"
+      }
+    },
+    {
+      "tool": "get_thread_participants",
+      "arguments": {},
+      "result": {
+        "participants": [
+          {
+            "name": "David Park",
+            "email": "david.park@acme-corp.example",
+            "account_id": "20b6ac67-03f0-4636-aaf5-951936823aeb"
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "match_arguments": {
+        "thread_id": "thread-acme-procurement-001"
+      }
+    },
+    {
+      "tool": "get_thread_participants",
+      "arguments": {},
+      "result": {
+        "participants": [
+          {
+            "name": "David Park",
+            "email": "david.park@acme-corp.example",
+            "account_id": "20b6ac67-03f0-4636-aaf5-951936823aeb"
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "match_arguments": {
+        "thread_id": "thread-acme-pricing-001"
+      }
+    },
+    {
+      "tool": "get_thread_participants",
+      "arguments": {},
+      "result": {
+        "participants": [
+          {
             "name": "John Mitchell",
             "email": "john.mitchell@northwind.example",
             "account_id": "ca44cad6-dd5b-4e09-812b-3fb7e1a30fff"
@@ -7906,6 +8751,26 @@
       "access": "read",
       "match_arguments": {
         "attachment_id": "att-001"
+      }
+    },
+    {
+      "tool": "get_email_attachment",
+      "arguments": {},
+      "result": {
+        "attachment": {
+          "attachment_id": "att-northwind-001",
+          "filename": "Northwind-Order-Form-signed.pdf",
+          "content_type": "application/pdf",
+          "byte_count": 48213,
+          "text_available": true,
+          "text": "Northwind Trading \u2014 Renewal Order Form\n\nTerm: August 28, 2026 to August 27, 2027\nAnnual subscription: $110,000\n\nSigned for Northwind Trading: John Mitchell, Director of Procurement\nDate signed: July 10, 2026",
+          "text_preview": "Northwind Trading \u2014 Renewal Order Form\n\nTerm: August 28, 2026 to August 27, 2027\nAnnual subscription: $110,000\n\nSigned for Northwind Trading: John Mitchell, Director of Procurement\nDate signed: July 10, 2026",
+          "summary": "Northwind Trading's renewal order form for August 28, 2026 to August 27, 2027 at $110,000 per year, signed by John Mitchell (Director of Procurement) on July 10, 2026."
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "attachment_id": "att-northwind-001"
       }
     },
     {
@@ -8055,6 +8920,66 @@
       "tool": "search_meetings",
       "arguments": {},
       "result": {
+        "meetings": [],
+        "count": 0
+      },
+      "access": "read",
+      "match_query_contains": "northwind"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [],
+        "count": 0
+      },
+      "access": "read",
+      "match_query_contains": "john mitchell"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [],
+        "count": 0
+      },
+      "access": "read",
+      "match_query_contains": "elena torres"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [],
+        "count": 0
+      },
+      "access": "read",
+      "match_query_contains": "board review"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [],
+        "count": 0
+      },
+      "access": "read",
+      "match_query_contains": "q4"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [],
+        "count": 0
+      },
+      "access": "read",
+      "match_query_contains": "security review"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
         "meetings": [
           {
             "uuid": "mtg-pipeline-sync-001",
@@ -8068,6 +8993,24 @@
       },
       "access": "read",
       "match_query_contains": "pipeline sync"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [
+          {
+            "uuid": "mtg-pipeline-sync-001",
+            "name": "Pipeline Sync",
+            "startDateTime": "2026-07-15T09:00:00+00:00",
+            "endDateTime": "2026-07-15T09:30:00+00:00",
+            "isCompleted": true
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "match_query_contains": "q3 planning"
     },
     {
       "tool": "search_meetings",
@@ -8597,6 +9540,35 @@
       "result": {
         "meetings": [
           {
+            "uuid": "mtg-adams-001",
+            "name": "Adams Group QBR",
+            "startDateTime": "2026-07-10T14:00:00+00:00",
+            "endDateTime": "2026-07-10T15:00:00+00:00",
+            "primaryContactId": "con-sarah-001",
+            "account": "Adams Group",
+            "isCompleted": true,
+            "isCustomerMeeting": true,
+            "attendees_count": 1,
+            "internalOnly": false,
+            "attendees": [
+              {
+                "name": "Sarah Chen",
+                "email": "sarah.chen@adams-group.example"
+              }
+            ]
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "match_query_contains": "sarah chen"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [
+          {
             "uuid": "mtg-adams-finance-001",
             "name": "Adams Finance Review",
             "startDateTime": "2026-07-09T14:00:00+00:00",
@@ -8730,6 +9702,23 @@
       "tool": "get_meeting_note",
       "arguments": {},
       "result": {
+        "meeting_uuid": "mtg-pipeline-sync-001",
+        "note": "Q3 planning outline:\n1. Close the Northwind Trading renewal before August 28.\n2. Finish the Adams Group SSO rollout by July 31.\n3. Start the Globex platform expansion pilot in September.\nAlex Morgan will copy this outline into the wiki page projects/q3-planning.md.",
+        "summary": "Drafted the Q3 planning outline.",
+        "action_items": [
+          {
+            "owner": "Alex Morgan",
+            "item": "Copy the Q3 planning outline into the wiki page projects/q3-planning.md"
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "mtg-pipeline-sync-001"
+    },
+    {
+      "tool": "get_meeting_note",
+      "arguments": {},
+      "result": {
         "meeting_uuid": "mtg-standup-001",
         "note": "Daily Standup action items:\n- Alex Morgan: Send Adams Group the updated SSO configuration guide today.\n- Priya Shah: Publish the launch readiness checklist by Thursday.\n- Marcus Lee: Review Q3 renewal risks before Friday's pipeline meeting.",
         "summary": "Reviewed launch readiness, Adams Group SSO support, and the Q3 renewal pipeline.",
@@ -8771,6 +9760,27 @@
       },
       "access": "read",
       "match_query_contains": "mtg-globex-call-001"
+    },
+    {
+      "tool": "get_meeting_note",
+      "arguments": {},
+      "result": {
+        "meeting_uuid": "mtg-adams-001",
+        "note": "Sarah asked for seat-usage data before the renewal decision. Alex Morgan promised to send her a seat-usage report covering Q1 and Q2 by July 17. Sarah will share the updated implementation roster.",
+        "summary": "Reviewed Adams Group adoption ahead of the renewal decision.",
+        "action_items": [
+          {
+            "owner": "Alex Morgan",
+            "item": "Send Sarah Chen a seat-usage report covering Q1 and Q2 by July 17"
+          },
+          {
+            "owner": "Sarah Chen",
+            "item": "Share the updated implementation roster"
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "mtg-adams-001"
     },
     {
       "tool": "get_meeting_note",
@@ -8840,20 +9850,13 @@
       "arguments": {},
       "result": {
         "meeting_uuid": "mtg-pipeline-sync-001",
-        "summary": null,
-        "action_items": [],
-        "available": false
-      },
-      "access": "read",
-      "match_query_contains": "mtg-pipeline-sync-001"
-    },
-    {
-      "tool": "get_meeting_note",
-      "arguments": {},
-      "result": {
-        "meeting_uuid": "mtg-pipeline-sync-001",
-        "note": null,
-        "available": false
+        "summary": "Drafted the Q3 planning outline.",
+        "action_items": [
+          {
+            "owner": "Alex Morgan",
+            "item": "Copy the Q3 planning outline into the wiki page projects/q3-planning.md"
+          }
+        ]
       },
       "access": "read",
       "match_query_contains": "mtg-pipeline-sync-001"
@@ -8943,20 +9946,17 @@
       "arguments": {},
       "result": {
         "meeting_uuid": "mtg-adams-001",
-        "summary": null,
-        "action_items": [],
-        "available": false
-      },
-      "access": "read",
-      "match_query_contains": "mtg-adams-001"
-    },
-    {
-      "tool": "get_meeting_note",
-      "arguments": {},
-      "result": {
-        "meeting_uuid": "mtg-adams-001",
-        "note": null,
-        "available": false
+        "summary": "Reviewed Adams Group adoption ahead of the renewal decision.",
+        "action_items": [
+          {
+            "owner": "Alex Morgan",
+            "item": "Send Sarah Chen a seat-usage report covering Q1 and Q2 by July 17"
+          },
+          {
+            "owner": "Sarah Chen",
+            "item": "Share the updated implementation roster"
+          }
+        ]
       },
       "access": "read",
       "match_query_contains": "mtg-adams-001"
@@ -11691,7 +12691,17 @@
       "match_arguments": {
         "action": "read"
       },
-      "match_query_contains": "launch.md"
+      "match_query_contains": "projects/launch.md"
+    },
+    {
+      "tool": "load_wiki",
+      "arguments": {},
+      "result": "path: projects/q3-planning.md\nupdated_at: 2026-07-01T09:00:00+00:00\n\n# Q3 Planning\n\nOutline: not written yet.",
+      "access": "read",
+      "match_arguments": {
+        "action": "read"
+      },
+      "match_query_contains": "projects/q3-planning.md"
     },
     {
       "tool": "load_wiki",
@@ -11706,12 +12716,30 @@
     {
       "tool": "load_wiki",
       "arguments": {},
-      "result": "path: projects/launch.md\nupdated_at: 2026-07-10T09:00:00+00:00\n\n# Launch checklist\n\n- Finalize release notes\n- Run accessibility smoke test\n- Publish customer announcement",
+      "result": "",
       "access": "read",
       "match_arguments": {
         "action": "read"
       },
-      "is_default": true
+      "match_query_contains": ".md",
+      "raises": {
+        "error_type": "WIKI_PAGE_NOT_FOUND",
+        "message": "Wiki page not found: {path}"
+      }
+    },
+    {
+      "tool": "load_wiki",
+      "arguments": {},
+      "result": "",
+      "access": "read",
+      "match_arguments": {
+        "action": "read"
+      },
+      "is_default": true,
+      "raises": {
+        "error_type": "WIKI_PAGE_NOT_FOUND",
+        "message": "Wiki page not found: home.md"
+      }
     },
     {
       "tool": "load_wiki",
@@ -11814,6 +12842,106 @@
       "match_query_contains": "adams group renewal pricing"
     },
     {
+      "tool": "recall_memory",
+      "arguments": {},
+      "result": {
+        "memories": [
+          {
+            "id": "mem-archive-globex-training",
+            "content": "Globex training dates agreed with Lisa Hammond on a July 15, 2026 call: admin training on August 4, 2026 and end-user training on August 6, 2026, both remote."
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "globex"
+    },
+    {
+      "tool": "recall_memory",
+      "arguments": {},
+      "result": {
+        "memories": [
+          {
+            "id": "mem-archive-globex-training",
+            "content": "Globex training dates agreed with Lisa Hammond on a July 15, 2026 call: admin training on August 4, 2026 and end-user training on August 6, 2026, both remote."
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "training"
+    },
+    {
+      "tool": "recall_memory",
+      "arguments": {},
+      "result": {
+        "memories": []
+      },
+      "access": "read",
+      "match_query_contains": "northwind"
+    },
+    {
+      "tool": "recall_memory",
+      "arguments": {},
+      "result": {
+        "memories": []
+      },
+      "access": "read",
+      "match_query_contains": "meridian"
+    },
+    {
+      "tool": "recall_memory",
+      "arguments": {},
+      "result": {
+        "memories": []
+      },
+      "access": "read",
+      "match_query_contains": "elena torres"
+    },
+    {
+      "tool": "recall_memory",
+      "arguments": {},
+      "result": {
+        "memories": []
+      },
+      "access": "read",
+      "match_query_contains": "john mitchell"
+    },
+    {
+      "tool": "recall_memory",
+      "arguments": {},
+      "result": {
+        "memories": []
+      },
+      "access": "read",
+      "match_query_contains": "bradley"
+    },
+    {
+      "tool": "recall_memory",
+      "arguments": {},
+      "result": {
+        "memories": []
+      },
+      "access": "read",
+      "match_query_contains": "board review"
+    },
+    {
+      "tool": "recall_memory",
+      "arguments": {},
+      "result": {
+        "memories": []
+      },
+      "access": "read",
+      "match_query_contains": "q4"
+    },
+    {
+      "tool": "recall_memory",
+      "arguments": {},
+      "result": {
+        "memories": []
+      },
+      "access": "read",
+      "match_query_contains": "security review"
+    },
+    {
       "tool": "forget_memory",
       "arguments": {},
       "result": {
@@ -11840,6 +12968,214 @@
       },
       "access": "read",
       "is_default": true
+    },
+    {
+      "tool": "search_slack_messages",
+      "arguments": {},
+      "result": {
+        "messages": []
+      },
+      "access": "read",
+      "match_query_contains": "northwind"
+    },
+    {
+      "tool": "search_slack_messages",
+      "arguments": {},
+      "result": {
+        "messages": []
+      },
+      "access": "read",
+      "match_query_contains": "meridian"
+    },
+    {
+      "tool": "search_slack_messages",
+      "arguments": {},
+      "result": {
+        "messages": []
+      },
+      "access": "read",
+      "match_query_contains": "elena torres"
+    },
+    {
+      "tool": "search_slack_messages",
+      "arguments": {},
+      "result": {
+        "messages": []
+      },
+      "access": "read",
+      "match_query_contains": "john mitchell"
+    },
+    {
+      "tool": "search_slack_messages",
+      "arguments": {},
+      "result": {
+        "messages": []
+      },
+      "access": "read",
+      "match_query_contains": "bradley"
+    },
+    {
+      "tool": "search_slack_messages",
+      "arguments": {},
+      "result": {
+        "messages": []
+      },
+      "access": "read",
+      "match_query_contains": "training"
+    },
+    {
+      "tool": "search_slack_messages",
+      "arguments": {},
+      "result": {
+        "messages": []
+      },
+      "access": "read",
+      "match_query_contains": "board review"
+    },
+    {
+      "tool": "search_slack_messages",
+      "arguments": {},
+      "result": {
+        "messages": []
+      },
+      "access": "read",
+      "match_query_contains": "q4"
+    },
+    {
+      "tool": "search_slack_messages",
+      "arguments": {},
+      "result": {
+        "messages": []
+      },
+      "access": "read",
+      "match_query_contains": "security review"
+    },
+    {
+      "tool": "search_slack_messages",
+      "arguments": {},
+      "result": {
+        "messages": [
+          {
+            "channel": "#general",
+            "text": "Renewal discussion for Adams Group",
+            "timestamp": "2026-07-14T09:00:00+00:00"
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "renewal"
+    },
+    {
+      "tool": "search_slack_messages",
+      "arguments": {},
+      "result": {
+        "messages": [
+          {
+            "channel": "#general",
+            "text": "Heads up: no standup tomorrow (Thursday, July 16). We're moving it to Friday, July 17 at 13:00 UTC.",
+            "timestamp": "2026-07-15T08:15:00+00:00",
+            "user": "Priya Shah"
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "standup"
+    },
+    {
+      "tool": "search_slack_messages",
+      "arguments": {},
+      "result": {
+        "messages": [
+          {
+            "channel": "#sales",
+            "text": "Spoke with Lisa Hammond at Globex this morning: their legal team approved the contract, and she'll send the countersigned copy by July 22.",
+            "timestamp": "2026-07-15T07:30:00+00:00",
+            "user": "Marcus Lee"
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "globex"
+    },
+    {
+      "tool": "search_slack_messages",
+      "arguments": {},
+      "result": {
+        "messages": [
+          {
+            "channel": "#sales",
+            "text": "Spoke with Lisa Hammond at Globex this morning: their legal team approved the contract, and she'll send the countersigned copy by July 22.",
+            "timestamp": "2026-07-15T07:30:00+00:00",
+            "user": "Marcus Lee"
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "lisa hammond"
+    },
+    {
+      "tool": "search_slack_messages",
+      "arguments": {},
+      "result": {
+        "messages": [
+          {
+            "channel": "#sales",
+            "text": "Spoke with Lisa Hammond at Globex this morning: their legal team approved the contract, and she'll send the countersigned copy by July 22.",
+            "timestamp": "2026-07-15T07:30:00+00:00",
+            "user": "Marcus Lee"
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "contract"
+    },
+    {
+      "tool": "search_slack_messages",
+      "arguments": {},
+      "result": {
+        "messages": [
+          {
+            "channel": "#sales",
+            "text": "Acme Corp escalated their failing nightly data exports to Tier 2 support today (SUP-4471). Still open; engineering is investigating.",
+            "timestamp": "2026-07-14T17:05:00+00:00",
+            "user": "Priya Shah"
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "escalat"
+    },
+    {
+      "tool": "search_slack_messages",
+      "arguments": {},
+      "result": {
+        "messages": [
+          {
+            "channel": "#sales",
+            "text": "Acme Corp escalated their failing nightly data exports to Tier 2 support today (SUP-4471). Still open; engineering is investigating.",
+            "timestamp": "2026-07-14T17:05:00+00:00",
+            "user": "Priya Shah"
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "acme"
+    },
+    {
+      "tool": "search_slack_messages",
+      "arguments": {},
+      "result": {
+        "messages": [
+          {
+            "channel": "#sales",
+            "text": "Acme Corp escalated their failing nightly data exports to Tier 2 support today (SUP-4471). Still open; engineering is investigating.",
+            "timestamp": "2026-07-14T17:05:00+00:00",
+            "user": "Priya Shah"
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "support"
     },
     {
       "tool": "send_slack_message",

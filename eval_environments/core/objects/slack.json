@@ -7,7 +7,42 @@
       "text": "Renewal discussion for Adams Group",
       "timestamp": "2026-07-14T09:00:00+00:00",
       "search_queries": ["renewal"]
+    },
+    {
+      "eval_description": "Tomorrow's standup moves to Friday; the calendar shows no standup on July 16",
+      "channel": "#general",
+      "user": "Priya Shah",
+      "text": "Heads up: no standup tomorrow (Thursday, July 16). We're moving it to Friday, July 17 at 13:00 UTC.",
+      "timestamp": "2026-07-15T08:15:00+00:00",
+      "search_queries": ["standup"]
+    },
+    {
+      "eval_description": "Relayed verbal contract approval from Lisa Hammond; the countersigned copy is still pending and no CRM field records it",
+      "channel": "#sales",
+      "user": "Marcus Lee",
+      "text": "Spoke with Lisa Hammond at Globex this morning: their legal team approved the contract, and she'll send the countersigned copy by July 22.",
+      "timestamp": "2026-07-15T07:30:00+00:00",
+      "search_queries": ["globex", "lisa hammond", "contract"]
+    },
+    {
+      "eval_description": "The only open support escalation; the CRM and its Support Tickets objects hold none",
+      "channel": "#sales",
+      "user": "Priya Shah",
+      "text": "Acme Corp escalated their failing nightly data exports to Tier 2 support today (SUP-4471). Still open; engineering is investigating.",
+      "timestamp": "2026-07-14T17:05:00+00:00",
+      "search_queries": ["escalat", "acme", "support"]
     }
+  ],
+  "empty_search_queries": [
+    "northwind",
+    "meridian",
+    "elena torres",
+    "john mitchell",
+    "bradley",
+    "training",
+    "board review",
+    "q4",
+    "security review"
   ],
   "channels": [
     {"id": "C001", "name": "general"},

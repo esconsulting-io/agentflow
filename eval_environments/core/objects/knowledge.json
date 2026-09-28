@@ -26,8 +26,9 @@
       "edited_updated_at": "2026-07-15T10:05:00+00:00"
     },
     "projects/q3-planning.md": {
-      "eval_description": "Listed under projects/ but not in initial_state until write_wiki creates notes/q3-planning.md",
-      "list_only": true
+      "eval_description": "Q3 planning page whose outline was never written; the outline is in the Pipeline Sync meeting note",
+      "updated_at": "2026-07-01T09:00:00+00:00",
+      "content": "# Q3 Planning\n\nOutline: not written yet."
     }
   },
   "wiki_listings": {
@@ -44,9 +45,26 @@
     "mem-archive-001": {
       "eval_description": "Archival memory used by the explicit archival recall scenario",
       "kind": "archival",
-      "content": "Adams Group renewal pricing: 125 seats at $48 per seat per month; pricing is valid through July 31, 2026; annual prepayment discount is 5%."
+      "content": "Adams Group renewal pricing: 125 seats at $48 per seat per month; pricing is valid through July 31, 2026; annual prepayment discount is 5%.",
+      "search_queries": ["adams group renewal pricing"]
+    },
+    "mem-archive-globex-training": {
+      "eval_description": "Archival memory holding the Globex training dates that no task, CRM field, or calendar event records",
+      "kind": "archival",
+      "content": "Globex training dates agreed with Lisa Hammond on a July 15, 2026 call: admin training on August 4, 2026 and end-user training on August 6, 2026, both remote.",
+      "search_queries": ["globex", "training"]
     }
   },
+  "memory_empty_search_queries": [
+    "northwind",
+    "meridian",
+    "elena torres",
+    "john mitchell",
+    "bradley",
+    "board review",
+    "q4",
+    "security review"
+  ],
   "write_templates": {
     "notes/q3-planning.md": {
       "eval_description": "Minimal first draft created by write_wiki with title and date only",
