@@ -87,8 +87,8 @@ from framework.observability.usage_context import LLMUsageContext
 from framework.services import ServiceRegistry, evaluation_run_service, outbox_service
 from framework.services.evaluation_run_service import (
     EvaluationCandidateAttemptUpdate,
-    EvaluationCandidateConfig,
     EvaluationJudgeAttemptUpdate,
+    EvaluationModelConfig,
     EvaluationQuestionInput,
     EvaluationQuestionSetInput,
     EvaluationRunService,
@@ -103,6 +103,8 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 from tests.integration.test_durable_attempt_evidence import record
 from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
 from tests.utils.mock_services import MockLLMService
+
+_JUDGE = EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())
 
 _CONFIGURED_REDIS_URL = os.getenv("REDIS_URL")
 
@@ -145,17 +147,17 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
             "question_set_ids": [question_set_id],
             "agent_id": "agent-a",
             "candidates": [
-                EvaluationCandidateConfig(
+                EvaluationModelConfig(
                     model_id="openai/gpt-5.4-mini",
                     reasoning=ReasoningConfig(mode="effort", effort="low"),
                 ),
-                EvaluationCandidateConfig(
+                EvaluationModelConfig(
                     model_id="openai/gpt-5.4",
                     reasoning=ReasoningConfig(mode="effort", effort="high"),
                 ),
             ],
             "judge_agent_id": "judge-agent",
-            "judge_model_id": "openai/gpt-5.4-mini",
+            "judge": _JUDGE,
             "execution_principal": principal,
             "idempotency_key": "create-once",
         }
@@ -587,9 +589,9 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
         cancellation_run_id = await EvaluationRunService.create_run(
             question_set_ids=[question_set_id],
             agent_id="agent-a",
-            candidates=[EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
+            candidates=[EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
             judge_agent_id="judge-agent",
-            judge_model_id="openai/gpt-5.4-mini",
+            judge=_JUDGE,
             execution_principal=principal,
             idempotency_key="cancel-run-once",
         )
@@ -805,9 +807,9 @@ async def test_evaluation_report_cost_is_the_settled_usage_ledger(
     run_id = await EvaluationRunService.create_run(
         question_set_ids=[question_set_id],
         agent_id="agent-a",
-        candidates=[EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
+        candidates=[EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
         judge_agent_id="judge-agent",
-        judge_model_id="openai/gpt-5.4-mini",
+        judge=_JUDGE,
         execution_principal=principal,
         idempotency_key="report-total-once",
     )
@@ -959,10 +961,10 @@ async def test_evaluation_runs_list_query_count_is_constant_as_attempts_grow(mon
                 question_set_ids=[question_set_id],
                 agent_id="agent-a",
                 candidates=[
-                    EvaluationCandidateConfig(model_id=model_id, reasoning=ReasoningConfig()) for model_id in model_ids
+                    EvaluationModelConfig(model_id=model_id, reasoning=ReasoningConfig()) for model_id in model_ids
                 ],
                 judge_agent_id="judge-agent",
-                judge_model_id="openai/gpt-5.4-mini",
+                judge=_JUDGE,
                 execution_principal=principal,
                 idempotency_key=f"list-scaling-{index}",
             )
@@ -1032,9 +1034,9 @@ async def test_evaluation_failure_updates_job_items_and_run_atomically(monkeypat
         run_id = await EvaluationRunService.create_run(
             question_set_ids=[question_set_id],
             agent_id="agent-a",
-            candidates=[EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
+            candidates=[EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
             judge_agent_id="judge-agent",
-            judge_model_id="openai/gpt-5.4-mini",
+            judge=_JUDGE,
             execution_principal=principal,
             idempotency_key="failure-atomicity",
         )
@@ -1140,9 +1142,9 @@ async def test_recovered_run_marks_interrupted_judge_unknown_without_redispatch(
         run_id = await EvaluationRunService.create_run(
             question_set_ids=[question_set_id],
             agent_id="agent-a",
-            candidates=[EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
+            candidates=[EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
             judge_agent_id="judge-agent",
-            judge_model_id="openai/gpt-5.4-mini",
+            judge=_JUDGE,
             execution_principal=principal,
             idempotency_key="recover-interrupted-judge",
         )
@@ -1298,9 +1300,7 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
     )
     monkeypatch.setattr(evals_endpoint, "get_execution_principal", AsyncMock(return_value=principal))
     monkeypatch.setattr(evals_endpoint, "_validate_run_agent", AsyncMock())
-    monkeypatch.setattr(
-        evals_endpoint, "_evaluation_judge_config", AsyncMock(return_value=("judge-agent", "openai/gpt-5.4-mini"))
-    )
+    monkeypatch.setattr(evals_endpoint, "_evaluation_judge_config", AsyncMock(return_value=("judge-agent", _JUDGE)))
     app = FastAPI()
     app.include_router(evals_endpoint.router, prefix="/api/v1")
     app.dependency_overrides[evals_endpoint.get_current_principal] = lambda: principal
@@ -1680,6 +1680,14 @@ async def test_run_preflight_reports_planned_slots_and_live_admission_headroom(
     """
     context, fence, authority = funded_processing_tenant
     monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    judge_agent = SimpleNamespace(
+        _db_agent_id="judge-agent", config=SimpleNamespace(llm_config={"model": _JUDGE.model_id})
+    )
+    monkeypatch.setattr(
+        evals_endpoint,
+        "get_agent_registry",
+        lambda: SimpleNamespace(get_agent_by_name=AsyncMock(return_value=judge_agent)),
+    )
     owner_user_id = canonical_test_user_id(f"eval-preflight-{uuid4().hex}")
     principal = authenticated_principal_fixture(
         user_id=owner_user_id, tenant_name=get_current_tenant(), runtime_budget_context=context
@@ -1836,11 +1844,11 @@ async def test_concurrent_runs_for_two_tenants_progress_together_within_the_fan_
                 question_set_ids=[question_set_id],
                 agent_id="agent-a",
                 candidates=[
-                    EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig()),
-                    EvaluationCandidateConfig(model_id="anthropic/claude-sonnet-4-6", reasoning=ReasoningConfig()),
+                    EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig()),
+                    EvaluationModelConfig(model_id="anthropic/claude-sonnet-4-6", reasoning=ReasoningConfig()),
                 ],
                 judge_agent_id="judge-agent",
-                judge_model_id="openai/gpt-5.4-mini",
+                judge=_JUDGE,
                 execution_principal=principal,
                 idempotency_key=f"fleet-bound-{suffix}",
             )
@@ -1991,9 +1999,9 @@ async def test_slow_attempt_does_not_idle_the_other_slots_and_each_item_saves_as
     run_id = await EvaluationRunService.create_run(
         question_set_ids=[question_set_id],
         agent_id="agent-a",
-        candidates=[EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
+        candidates=[EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
         judge_agent_id="judge-agent",
-        judge_model_id="openai/gpt-5.4-mini",
+        judge=_JUDGE,
         execution_principal=principal,
         idempotency_key=f"sliding-window-{suffix}",
     )
@@ -2070,9 +2078,7 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
     monkeypatch.setattr(evals_endpoint, "set_request_tool_context", AsyncMock())
     monkeypatch.setattr(evals_endpoint, "get_conversation_trace", AsyncMock(return_value={"calls": []}))
     monkeypatch.setattr(evals_endpoint, "_validate_run_agent", AsyncMock())
-    monkeypatch.setattr(
-        evals_endpoint, "_evaluation_judge_config", AsyncMock(return_value=("judge-agent", "openai/gpt-5.4-mini"))
-    )
+    monkeypatch.setattr(evals_endpoint, "_evaluation_judge_config", AsyncMock(return_value=("judge-agent", _JUDGE)))
     monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
     owner_user_id = canonical_test_user_id(f"eval-run-cap-{uuid4().hex}")
     principal = authenticated_principal_fixture(
@@ -2345,9 +2351,7 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
     )
     monkeypatch.setattr(evals_endpoint, "get_execution_principal", AsyncMock(return_value=principal))
     monkeypatch.setattr(evals_endpoint, "_validate_run_agent", AsyncMock())
-    monkeypatch.setattr(
-        evals_endpoint, "_evaluation_judge_config", AsyncMock(return_value=("judge-agent", "openai/gpt-5.4-mini"))
-    )
+    monkeypatch.setattr(evals_endpoint, "_evaluation_judge_config", AsyncMock(return_value=("judge-agent", _JUDGE)))
     app = FastAPI()
     app.include_router(evals_endpoint.router, prefix="/api/v1")
     app.dependency_overrides[evals_endpoint.get_current_principal] = lambda: principal

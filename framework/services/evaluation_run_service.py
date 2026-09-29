@@ -89,8 +89,8 @@ class EvaluationQuestionSetInput:
 
 
 @dataclass(frozen=True)
-class EvaluationCandidateConfig:
-    """One selected model and its exact reasoning configuration."""
+class EvaluationModelConfig:
+    """One selected model and its exact reasoning configuration: a candidate, or a run's judge."""
 
     model_id: str
     reasoning: ReasoningConfig
@@ -162,6 +162,7 @@ class EvaluationRunReport:
     run_id: str
     status: EvaluationRunStatus
     max_cost_usd: Decimal | None
+    judge: EvaluationModelConfig
     planned_attempts: int
     eligible_attempts: int
     total_cost: EvaluationReportMetric
@@ -181,6 +182,7 @@ class EvaluationRunListItem:
     updated_at: datetime
     question_set_ids: list[str]
     max_cost_usd: Decimal | None
+    judge: EvaluationModelConfig
     first_question: str | None
     question_count: int
     candidate_attempt_count: int
@@ -556,6 +558,13 @@ def _attempt_metrics(row: Any) -> EvaluationAttemptMetrics:
     )
 
 
+def run_judge(run: Any) -> EvaluationModelConfig:
+    """The judge one persisted run was created with."""
+    return EvaluationModelConfig(
+        model_id=run.judge_model_id, reasoning=ReasoningConfig.model_validate(run.judge_reasoning)
+    )
+
+
 def build_evaluation_run_report(run: EvaluationRun, measures: Mapping[str, _AttemptMeasures]) -> EvaluationRunReport:
     """Report quality per original question/candidate slot, and ledger spend and execution time per attempt."""
     attempts_by_slot: dict[tuple[int, str], list[EvaluationCandidateAttempt]] = {}
@@ -715,6 +724,7 @@ def build_evaluation_run_report(run: EvaluationRun, measures: Mapping[str, _Atte
         run_id=run.id,
         status=run.status,
         max_cost_usd=run.max_cost_usd,
+        judge=run_judge(run),
         planned_attempts=planned_attempts,
         eligible_attempts=eligible_attempts,
         total_cost=_coverage_metric(map(_spend, run_measures), unit="usd_total", provenance="usage_ledger"),
@@ -1004,9 +1014,9 @@ class EvaluationRunService:
         *,
         question_set_ids: Sequence[str],
         agent_id: str,
-        candidates: Sequence[EvaluationCandidateConfig],
+        candidates: Sequence[EvaluationModelConfig],
         judge_agent_id: str,
-        judge_model_id: str,
+        judge: EvaluationModelConfig,
         execution_principal: AuthenticatedPrincipal,
         idempotency_key: str,
         max_cost_usd: Decimal | None = None,
@@ -1016,7 +1026,7 @@ class EvaluationRunService:
         ``max_cost_usd`` caps every provider call the run makes, candidate and
         judge, including reruns; ``None`` leaves only the monthly caps.
         """
-        if not question_set_ids or not agent_id or not candidates or not judge_agent_id or not judge_model_id:
+        if not question_set_ids or not agent_id or not candidates or not judge_agent_id or not judge.model_id:
             raise ValueError("Evaluation run must contain at least one question set, one agent, and one model")
         if len(set(question_set_ids)) != len(question_set_ids):
             raise ValueError("Evaluation run question sets must not contain duplicates")
@@ -1043,7 +1053,7 @@ class EvaluationRunService:
                     for candidate in candidates
                 ],
                 "judge_agent_id": judge_agent_id,
-                "judge_model_id": judge_model_id,
+                "judge": {"model_id": judge.model_id, "reasoning": judge.reasoning.model_dump(mode="json")},
                 "max_cost_usd": str(max_cost_usd) if max_cost_usd is not None else None,
             }
         )
@@ -1090,6 +1100,8 @@ class EvaluationRunService:
                     active_job_id=job_id,
                     question_set_ids=list(question_set_ids),
                     max_cost_usd=max_cost_usd,
+                    judge_model_id=judge.model_id,
+                    judge_reasoning=judge.reasoning.model_dump(mode="json"),
                     created_at=now,
                     updated_at=now,
                 )
@@ -1144,7 +1156,7 @@ class EvaluationRunService:
                         id=EvaluationRunService._new_id("judge"),
                         candidate_attempt_id=attempt.id,
                         judge_agent_id=judge_agent_id,
-                        model_id=judge_model_id,
+                        model_id=judge.model_id,
                         attempt_number=1,
                         status="pending",
                         created_at=now,
@@ -1683,7 +1695,7 @@ class EvaluationRunService:
                         id=EvaluationRunService._new_id("judge"),
                         candidate_attempt_id=attempt.id,
                         judge_agent_id=judge_template.judge_agent_id,
-                        model_id=judge_template.model_id,
+                        model_id=run.judge_model_id,
                         attempt_number=1,
                         status="pending",
                         created_at=now,
@@ -1805,7 +1817,7 @@ class EvaluationRunService:
                             id=EvaluationRunService._new_id("judge"),
                             candidate_attempt_id=attempt.id,
                             judge_agent_id=judge_template.judge_agent_id,
-                            model_id=judge_template.model_id,
+                            model_id=run.judge_model_id,
                             attempt_number=1,
                             status="pending",
                             created_at=now,
@@ -1883,14 +1895,14 @@ class EvaluationRunService:
                     select(func.max(EvaluationJudgeAttempt.attempt_number)).where(
                         EvaluationJudgeAttempt.candidate_attempt_id == candidate.id,
                         EvaluationJudgeAttempt.judge_agent_id == source.judge_agent_id,
-                        EvaluationJudgeAttempt.model_id == source.model_id,
+                        EvaluationJudgeAttempt.model_id == run.judge_model_id,
                     )
                 )
                 judge = EvaluationJudgeAttempt(
                     id=new_judge_id,
                     candidate_attempt_id=candidate.id,
                     judge_agent_id=source.judge_agent_id,
-                    model_id=source.model_id,
+                    model_id=run.judge_model_id,
                     attempt_number=int(next_number or 0) + 1,
                     status="pending",
                     created_at=now,
@@ -1950,6 +1962,20 @@ class EvaluationRunService:
         async with database.async_session_factory() as session:
             row = (await session.execute(select(EvaluationRun.max_cost_usd).where(EvaluationRun.id == run_id))).one()
         return RunBudget(run_id=run_id, cap_usd=row.max_cost_usd) if row.max_cost_usd is not None else None
+
+    @staticmethod
+    async def get_run_judge(*, run_id: str) -> EvaluationModelConfig:
+        """The judge every judge attempt of this run dispatches with."""
+        database = await get_database()
+        async with database.async_session_factory() as session:
+            row = (
+                await session.execute(
+                    select(EvaluationRun.judge_model_id, EvaluationRun.judge_reasoning).where(
+                        EvaluationRun.id == run_id
+                    )
+                )
+            ).one()
+        return run_judge(row)
 
     @staticmethod
     async def get_work_item_contexts(
@@ -2104,6 +2130,8 @@ class EvaluationRunService:
                     EvaluationRun.updated_at,
                     EvaluationRun.question_set_ids,
                     EvaluationRun.max_cost_usd,
+                    EvaluationRun.judge_model_id,
+                    EvaluationRun.judge_reasoning,
                 )
                 .order_by(EvaluationRun.created_at.desc(), EvaluationRun.id.desc())
                 .limit(limit)
@@ -2144,6 +2172,8 @@ class EvaluationRunService:
                     run_page.c.updated_at,
                     run_page.c.question_set_ids,
                     run_page.c.max_cost_usd,
+                    run_page.c.judge_model_id,
+                    run_page.c.judge_reasoning,
                     func.coalesce(question_summary.c.question_count, 0).label("question_count"),
                     question_summary.c.first_question,
                     func.coalesce(attempt_summary.c.candidate_attempt_count, 0).label("candidate_attempt_count"),
@@ -2164,6 +2194,7 @@ class EvaluationRunService:
                 updated_at=row.updated_at,
                 question_set_ids=row.question_set_ids,
                 max_cost_usd=row.max_cost_usd,
+                judge=run_judge(row),
                 first_question=row.first_question,
                 question_count=int(row.question_count),
                 candidate_attempt_count=int(row.candidate_attempt_count),

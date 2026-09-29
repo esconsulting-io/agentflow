@@ -8,7 +8,7 @@ import contextlib
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
-from typing import Any, Literal, cast
+from typing import Any, Literal, Self, cast
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Response
@@ -77,10 +77,13 @@ from framework.evals.question_sets import (
 )
 from framework.extensions.eval_environments import eval_environment_registry
 from framework.llm.model_registry import (
+    JsonSchemaModelId,
     ReasoningConfig,
     ReasoningNotSupportedError,
     SupportedModelId,
+    configured_llm_reasoning,
     get_model_spec,
+    reasoning_config_label,
     resolve_reasoning,
 )
 from framework.logging.enhanced_logger import get_logger
@@ -92,8 +95,8 @@ from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.evaluation_run_service import (
     EvaluationAttemptMetrics,
     EvaluationCandidateAttemptUpdate,
-    EvaluationCandidateConfig,
     EvaluationJudgeAttemptUpdate,
+    EvaluationModelConfig,
     EvaluationQuestionInput,
     EvaluationQuestionSetInput,
     EvaluationQuestionSetNotFoundError,
@@ -103,6 +106,7 @@ from framework.services.evaluation_run_service import (
     EvaluationRunListItem,
     EvaluationRunReport,
     EvaluationRunService,
+    run_judge,
 )
 from framework.services.tenant_llm_service import (
     TenantModelPolicyError,
@@ -204,14 +208,29 @@ class EvaluationCandidateCreateRequest(BaseModel):
     reasoning: ReasoningConfig
 
     @model_validator(mode="after")
-    def validate_candidate_reasoning(self) -> EvaluationCandidateCreateRequest:
+    def validate_reasoning(self) -> Self:
         if self.reasoning.mode == "budget":
-            raise ValueError("Evaluation candidates support reasoning effort, enabled, disabled, or default")
+            raise ValueError("Evaluation models support reasoning effort, enabled, disabled, or default")
         try:
             resolve_reasoning(self.reasoning, get_model_spec(self.model_id))
         except ReasoningNotSupportedError as exc:
             raise ValueError(str(exc)) from exc
         return self
+
+
+class EvaluationJudgeCreateRequest(EvaluationCandidateCreateRequest):
+    """The judge a run grades every candidate attempt with; its model must return strict JSON-schema output."""
+
+    model_id: JsonSchemaModelId
+
+
+class EvaluationJudgeResponse(BaseModel):
+    """The judge model and reasoning every judge attempt of a run dispatches with, reruns included."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model_id: str
+    reasoning: ReasoningConfig
 
 
 class EvaluationRunCreateRequest(BaseModel):
@@ -222,6 +241,13 @@ class EvaluationRunCreateRequest(BaseModel):
     question_set_ids: list[StrictStr] = Field(..., min_length=1)
     agent_id: StrictStr
     candidates: list[EvaluationCandidateCreateRequest] = Field(..., min_length=1)
+    judge: EvaluationJudgeCreateRequest | None = Field(
+        default=None,
+        description=(
+            "The judge model and reasoning every judge attempt of this run uses, reruns included. "
+            "Omit to use the evaluation judge agent's configured model and reasoning."
+        ),
+    )
     max_cost_usd: StrictStr | None = Field(
         default=None,
         pattern=r"^(0|[1-9][0-9]{0,6})(\.[0-9]{1,8})?$",
@@ -337,6 +363,7 @@ class EvaluationRunResponse(BaseModel):
     updated_at: datetime
     question_set_ids: list[str]
     max_cost_usd: Decimal | None
+    judge: EvaluationJudgeResponse
     questions: list[EvaluationQuestionResponse]
 
 
@@ -378,6 +405,7 @@ class EvaluationRunPreflightResponse(BaseModel):
 
     candidate_slots: int
     judge_slots: int
+    judge: EvaluationJudgeResponse
     max_cost_usd: Decimal | None
     budget_status: Literal["available", "unavailable"]
     budget_unavailable_reason: str | None
@@ -460,6 +488,7 @@ class EvaluationRunListItemResponse(BaseModel):
     updated_at: datetime
     question_set_ids: list[str]
     max_cost_usd: Decimal | None
+    judge: EvaluationJudgeResponse
     first_question: str | None
     question_count: int
     candidate_attempt_count: int
@@ -513,6 +542,7 @@ class EvaluationRunReportResponse(BaseModel):
     eligible_attempts: int
     total_cost: EvaluationReportMetricResponse
     max_cost_usd: Decimal | None
+    judge: EvaluationJudgeResponse
     run_budget: EvaluationRunBudgetResponse | None
     total_execution_time: EvaluationReportMetricResponse
     questions: list[EvaluationQuestionReportResponse]
@@ -551,6 +581,7 @@ async def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
         updated_at=run.updated_at,
         question_set_ids=run.question_set_ids,
         max_cost_usd=run.max_cost_usd,
+        judge=_evaluation_judge_response(run_judge(run)),
         questions=[
             EvaluationQuestionResponse(
                 id=question.id,
@@ -613,12 +644,17 @@ def _evaluation_run_list_item_response(
         updated_at=run.updated_at,
         question_set_ids=run.question_set_ids,
         max_cost_usd=run.max_cost_usd,
+        judge=_evaluation_judge_response(run.judge),
         first_question=run.first_question,
         question_count=run.question_count,
         candidate_attempt_count=run.candidate_attempt_count,
         total_cost=_evaluation_report_metric_response(run.total_cost),
         total_execution_time=_evaluation_report_metric_response(run.total_execution_time),
     )
+
+
+def _evaluation_judge_response(judge: EvaluationModelConfig) -> EvaluationJudgeResponse:
+    return EvaluationJudgeResponse(model_id=judge.model_id, reasoning=judge.reasoning)
 
 
 def _evaluation_report_metric_response(metric: EvaluationReportMetric) -> EvaluationReportMetricResponse:
@@ -654,6 +690,7 @@ def _evaluation_run_report_response(
         eligible_attempts=report.eligible_attempts,
         total_cost=_evaluation_report_metric_response(report.total_cost),
         max_cost_usd=report.max_cost_usd,
+        judge=_evaluation_judge_response(report.judge),
         run_budget=run_budget,
         total_execution_time=_evaluation_report_metric_response(report.total_execution_time),
         questions=[
@@ -837,7 +874,8 @@ async def _validate_run_agent(agent_id: str) -> None:
         raise HTTPException(status_code=404, detail=f"Evaluation agent was not found: {agent_id}")
 
 
-async def _evaluation_judge_config() -> tuple[str, str]:
+async def _evaluation_judge_config(requested: EvaluationJudgeCreateRequest | None) -> tuple[str, EvaluationModelConfig]:
+    """The judge agent and the judge a run uses: the requested one, else the agent's configured model and reasoning."""
     judge = await get_agent_registry().get_agent_by_name(EVALUATION_JUDGE_AGENT_NAME)
     if judge is None:
         raise HTTPException(
@@ -852,7 +890,11 @@ async def _evaluation_judge_config() -> tuple[str, str]:
         raise HTTPException(status_code=503, detail="The evaluation judge agent has invalid persisted identity.")
     if not isinstance(judge_model_id, str) or not judge_model_id or judge_model_id != judge_model_id.strip():
         raise HTTPException(status_code=503, detail="The evaluation judge agent has no configured model.")
-    return judge_agent_id, judge_model_id
+    if requested is not None:
+        return judge_agent_id, EvaluationModelConfig(model_id=requested.model_id, reasoning=requested.reasoning)
+    # An agent without a reasoning selector sends none, which is ReasoningConfig's omitted mode.
+    configured_reasoning = configured_llm_reasoning(judge_llm_config) or ReasoningConfig()
+    return judge_agent_id, EvaluationModelConfig(model_id=judge_model_id, reasoning=configured_reasoning)
 
 
 async def _require_runnable_evaluation_models(
@@ -901,18 +943,18 @@ async def _require_runnable_evaluation_models(
     for model_id in dict.fromkeys(judge_model_ids):
         if (reason := await unavailable_reason(model_id, judge=True)) is not None:
             raise HTTPException(
-                status_code=409,
+                status_code=422,
                 detail=f"The evaluation judge model '{model_id}' cannot run for this tenant: {reason}",
             )
 
 
-async def _require_runnable_candidate_reruns(tenant_id: str, sources: list[Any]) -> None:
-    """Check the models a rerun copies: each source candidate's and its latest judge's."""
+async def _require_runnable_candidate_reruns(tenant_id: str, run: Any, sources: list[Any]) -> None:
+    """Check the models a rerun uses: each source candidate's and the run's judge."""
     await _require_runnable_evaluation_models(
         tenant_id,
         # Legacy agent-based attempts carry no model override to check.
         candidate_model_ids=[source.model_id for source in sources if source.model_id is not None],
-        judge_model_ids=[source.judge_attempts[-1].model_id for source in sources if source.judge_attempts],
+        judge_model_ids=[run.judge_model_id],
     )
 
 
@@ -1023,6 +1065,7 @@ async def _execute_evaluation_run(
     )
     if set(candidate_attempt_ids) - candidate_contexts.keys() or set(judge_attempt_ids) - judge_contexts.keys():
         raise ValueError("Evaluation job references an attempt outside its run")
+    run_judge_config = await EvaluationRunService.get_run_judge(run_id=run_id)
 
     async def failure_status(
         exc: Exception,
@@ -1096,8 +1139,11 @@ async def _execute_evaluation_run(
                     message_id=f"message_{judge.id}",
                     stream=False,
                     automated=True,
-                    model=judge.model_id,
-                    title=f"Judge · {judge.model_id}",
+                    model=run_judge_config.model_id,
+                    reasoning=run_judge_config.reasoning,
+                    title=(
+                        f"Judge · {run_judge_config.model_id} · {reasoning_config_label(run_judge_config.reasoning)}"
+                    ),
                     response_format=EVALUATION_JUDGE_RESPONSE_FORMAT,
                 )
                 with observe_provider_dispatch_attempts() as armed:
@@ -1556,22 +1602,22 @@ async def create_evaluation_run(
         raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
     await _validate_run_agent(request.agent_id)
-    judge_agent_id, judge_model_id = await _evaluation_judge_config()
+    judge_agent_id, judge = await _evaluation_judge_config(request.judge)
     await _require_runnable_evaluation_models(
         current_user.tenant_name,
         candidate_model_ids=[candidate.model_id for candidate in request.candidates],
-        judge_model_ids=[judge_model_id],
+        judge_model_ids=[judge.model_id],
     )
     try:
         run_id = await EvaluationRunService.create_run(
             question_set_ids=request.question_set_ids,
             agent_id=request.agent_id,
             candidates=[
-                EvaluationCandidateConfig(model_id=candidate.model_id, reasoning=candidate.reasoning)
+                EvaluationModelConfig(model_id=candidate.model_id, reasoning=candidate.reasoning)
                 for candidate in request.candidates
             ],
             judge_agent_id=judge_agent_id,
-            judge_model_id=judge_model_id,
+            judge=judge,
             max_cost_usd=Decimal(request.max_cost_usd) if request.max_cost_usd is not None else None,
             execution_principal=current_user,
             idempotency_key=idempotency_key,
@@ -1597,6 +1643,10 @@ async def preflight_evaluation_run(
     require_user_principal(current_user, detail="Evaluation runs require a user principal.")
     _require_evaluation_budget_enforcement()
     current_user = await get_execution_principal(http_request, current_user)
+    _judge_agent_id, judge = await _evaluation_judge_config(request.judge)
+    await _require_runnable_evaluation_models(
+        current_user.tenant_name, candidate_model_ids=[], judge_model_ids=[judge.model_id]
+    )
     try:
         question_count = await EvaluationRunService.count_questions(question_set_ids=request.question_set_ids)
     except EvaluationQuestionSetNotFoundError as exc:
@@ -1622,6 +1672,7 @@ async def preflight_evaluation_run(
         return EvaluationRunPreflightResponse(
             candidate_slots=slots,
             judge_slots=slots,
+            judge=_evaluation_judge_response(judge),
             max_cost_usd=max_cost_usd,
             budget_status="unavailable",
             budget_unavailable_reason=str(exc),
@@ -1631,6 +1682,7 @@ async def preflight_evaluation_run(
     return EvaluationRunPreflightResponse(
         candidate_slots=slots,
         judge_slots=slots,
+        judge=_evaluation_judge_response(judge),
         max_cost_usd=max_cost_usd,
         budget_status="available",
         budget_unavailable_reason=None,
@@ -1711,7 +1763,7 @@ async def rerun_evaluation_candidate_attempt(
     )
     if source is None:
         raise HTTPException(status_code=404, detail=f"Evaluation candidate attempt '{attempt_id}' was not found")
-    await _require_runnable_candidate_reruns(current_user.tenant_name, [source])
+    await _require_runnable_candidate_reruns(current_user.tenant_name, run, [source])
     try:
         await EvaluationRunService.rerun_candidate_attempt(
             run_id=run_id,
@@ -1742,6 +1794,7 @@ async def rerun_evaluation_question(
         raise HTTPException(status_code=404, detail=f"Evaluation question '{question_id}' was not found")
     await _require_runnable_candidate_reruns(
         current_user.tenant_name,
+        run,
         [attempt for attempt in question.candidate_attempts if attempt.attempt_number == 1],
     )
     try:
@@ -1784,7 +1837,7 @@ async def rerun_evaluation_judge_attempt(
     if judge is None:
         raise HTTPException(status_code=404, detail=f"Evaluation judge attempt '{judge_attempt_id}' was not found")
     await _require_runnable_evaluation_models(
-        current_user.tenant_name, candidate_model_ids=[], judge_model_ids=[judge.model_id]
+        current_user.tenant_name, candidate_model_ids=[], judge_model_ids=[run.judge_model_id]
     )
     try:
         await EvaluationRunService.rerun_judge_attempt(

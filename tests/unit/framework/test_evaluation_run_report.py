@@ -84,6 +84,8 @@ def test_report_uses_original_slots_and_latest_rerun_verdicts() -> None:
         id="run-1",
         status="completed",
         max_cost_usd=None,
+        judge_model_id="openai/gpt-5.4-mini",
+        judge_reasoning={"mode": "omitted"},
         questions=[
             SimpleNamespace(
                 id="question-1",
@@ -179,6 +181,8 @@ def test_failed_rerun_does_not_erase_last_eligible_verdict(failure_stage: str) -
         id="run-1",
         status="completed",
         max_cost_usd=None,
+        judge_model_id="openai/gpt-5.4-mini",
+        judge_reasoning={"mode": "omitted"},
         questions=[
             SimpleNamespace(
                 id="question-1",
@@ -203,6 +207,8 @@ def test_report_ignores_failed_call_duration_but_counts_its_tokens() -> None:
         id="run-1",
         status="completed",
         max_cost_usd=None,
+        judge_model_id="openai/gpt-5.4-mini",
+        judge_reasoning={"mode": "omitted"},
         questions=[
             SimpleNamespace(
                 id="question-1",
@@ -244,6 +250,8 @@ def test_total_time_includes_judges_questions_and_preserved_reruns() -> None:
         id="run-1",
         status="completed",
         max_cost_usd=None,
+        judge_model_id="openai/gpt-5.4-mini",
+        judge_reasoning={"mode": "omitted"},
         questions=[
             SimpleNamespace(
                 id="question-1",

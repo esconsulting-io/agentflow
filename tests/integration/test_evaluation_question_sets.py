@@ -19,13 +19,15 @@ from framework.extensions.eval_environments import eval_environment_registry
 from framework.extensions.registry import LoadedExtension, extension_registry
 from framework.llm.model_registry import ReasoningConfig
 from framework.services.evaluation_run_service import (
-    EvaluationCandidateConfig,
+    EvaluationModelConfig,
     EvaluationQuestionInput,
     EvaluationQuestionSetInput,
     EvaluationQuestionSetNotFoundError,
     EvaluationRunService,
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+
+_JUDGE = EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())
 
 pytestmark = [
     pytest.mark.integration,
@@ -191,11 +193,11 @@ async def test_question_sets_are_tenant_shared_and_run_questions_are_snapshotted
             question_set_ids=[second_question_set_id, packaged.id, other_question_set_id, question_set_id],
             agent_id="agent-a",
             candidates=[
-                EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig()),
-                EvaluationCandidateConfig(model_id="openai/gpt-5.4", reasoning=ReasoningConfig()),
+                EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig()),
+                EvaluationModelConfig(model_id="openai/gpt-5.4", reasoning=ReasoningConfig()),
             ],
             judge_agent_id="judge-agent",
-            judge_model_id="openai/gpt-5.4-mini",
+            judge=_JUDGE,
             execution_principal=principal,
             idempotency_key=f"question-set-snapshot-{uuid4().hex}",
         )
@@ -262,9 +264,9 @@ async def test_question_sets_are_tenant_shared_and_run_questions_are_snapshotted
             await EvaluationRunService.create_run(
                 question_set_ids=[question_set_id],
                 agent_id="agent-a",
-                candidates=[EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
+                candidates=[EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
                 judge_agent_id="judge-agent",
-                judge_model_id="openai/gpt-5.4-mini",
+                judge=_JUDGE,
                 execution_principal=principal,
                 idempotency_key=f"missing-question-set-{uuid4().hex}",
             )

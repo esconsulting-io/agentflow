@@ -350,6 +350,9 @@ class EvaluationRun(Base):
     active_job_id = Column(String(255), nullable=True)
     question_set_ids = Column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
     max_cost_usd = Column(sa.Numeric(18, 8), nullable=True)
+    # The judge every judge attempt of the run dispatches with, reruns included.
+    judge_model_id = Column(String(255), nullable=False)
+    judge_reasoning = Column(JSONB, nullable=False)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
 

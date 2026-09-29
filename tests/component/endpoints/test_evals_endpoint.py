@@ -19,18 +19,20 @@ from framework.batch.job_store import PendingJobItem
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE, ConversationPartData
 from framework.evals.judge_input import JUDGE_SECTION_HEADINGS, build_judge_message
 from framework.identity.principal import PrincipalRef
-from framework.llm.model_registry import ReasoningConfig, get_default_enabled_model_ids
+from framework.llm.model_registry import ReasoningConfig, get_default_enabled_model_ids, get_model_spec
 from framework.services import conversation_trace_service
 from framework.services.evaluation_run_service import (
     EvaluationAttemptMetrics,
     EvaluationAttemptTokens,
-    EvaluationCandidateConfig,
     EvaluationJudgeAttemptUpdate,
+    EvaluationModelConfig,
     EvaluationReportMetric,
 )
 from framework.services.tenant_llm_service import TenantLLMService, TenantModelPolicy
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+
+_JUDGE = EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())
 
 
 def _user_principal() -> AuthenticatedPrincipal:
@@ -140,7 +142,8 @@ def _candidate_attempt(
 
 @pytest.fixture(autouse=True)
 def _unstarted_attempt_metrics(monkeypatch) -> None:
-    """Run responses read attempt metrics from Postgres; these tests stub runs, so every attempt is unstarted."""
+    """Run responses read attempt metrics and workers the run's judge from Postgres; these tests stub runs, so every
+    attempt is unstarted and every run uses ``_JUDGE``."""
     unfinished = EvaluationReportMetric(
         value=None,
         unit="usd_total",
@@ -166,6 +169,7 @@ def _unstarted_attempt_metrics(monkeypatch) -> None:
         "get_attempt_metrics",
         AsyncMock(return_value=defaultdict(lambda: unstarted)),
     )
+    monkeypatch.setattr(evals.EvaluationRunService, "get_run_judge", AsyncMock(return_value=_JUDGE))
 
 
 def _run(*, status: str = "queued", attempts: list[SimpleNamespace] | None = None) -> SimpleNamespace:
@@ -176,6 +180,8 @@ def _run(*, status: str = "queued", attempts: list[SimpleNamespace] | None = Non
         status=status,
         question_set_ids=["question-set-1"],
         max_cost_usd=None,
+        judge_model_id=_JUDGE.model_id,
+        judge_reasoning=_JUDGE.reasoning.model_dump(mode="json"),
         created_at=now,
         updated_at=now,
         questions=[
@@ -369,6 +375,7 @@ def test_eval_runs_list_returns_bounded_summaries_with_batched_cost_and_time(mon
         updated_at=datetime(2026, 9, 19, 12, 1, tzinfo=timezone.utc),
         question_set_ids=["question-set-1"],
         max_cost_usd=None,
+        judge=_JUDGE,
         first_question="What changed?",
         question_count=2,
         candidate_attempt_count=6,
@@ -451,9 +458,7 @@ def test_eval_run_requires_existing_question_set_before_queueing(monkeypatch) ->
     create_mock = AsyncMock(side_effect=evals.EvaluationQuestionSetNotFoundError("question-set-missing"))
     monkeypatch.setattr(evals.EvaluationRunService, "create_run", create_mock)
     _use_tenant_model_policy(monkeypatch)
-    monkeypatch.setattr(
-        evals, "_evaluation_judge_config", AsyncMock(return_value=("judge-agent", "openai/gpt-5.4-mini"))
-    )
+    monkeypatch.setattr(evals, "_evaluation_judge_config", AsyncMock(return_value=("judge-agent", _JUDGE)))
     monkeypatch.setattr(evals, "get_agent_registry", lambda: registry)
 
     response = client.post(
@@ -470,9 +475,9 @@ def test_eval_run_requires_existing_question_set_before_queueing(monkeypatch) ->
     create_mock.assert_awaited_once_with(
         question_set_ids=["question-set-missing"],
         agent_id="agent-a",
-        candidates=[EvaluationCandidateConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
+        candidates=[EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
         judge_agent_id="judge-agent",
-        judge_model_id="openai/gpt-5.4-mini",
+        judge=_JUDGE,
         max_cost_usd=None,
         execution_principal=principal,
         idempotency_key="create-run-1",
@@ -492,9 +497,7 @@ def test_eval_run_returns_queued_run_without_running_paid_calls(monkeypatch) -> 
     chat_mock = AsyncMock()
     monkeypatch.setattr(evals, "get_agent_registry", lambda: registry)
     _use_tenant_model_policy(monkeypatch)
-    monkeypatch.setattr(
-        evals, "_evaluation_judge_config", AsyncMock(return_value=("judge-agent", "openai/gpt-5.4-mini"))
-    )
+    monkeypatch.setattr(evals, "_evaluation_judge_config", AsyncMock(return_value=("judge-agent", _JUDGE)))
     monkeypatch.setattr(evals.EvaluationRunService, "create_run", create_mock)
     monkeypatch.setattr(evals.EvaluationRunService, "get_run", get_run_mock)
     monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
@@ -521,39 +524,86 @@ def test_eval_run_returns_queued_run_without_running_paid_calls(monkeypatch) -> 
     chat_mock.assert_not_awaited()
 
 
-def test_eval_run_refuses_a_judge_model_the_tenant_cannot_run_before_planning(monkeypatch) -> None:
-    """Defect: a judge model disabled for the tenant was planned for every slot, and every judge then failed."""
+def _post_run_with_judge(monkeypatch, path: str, judge: dict | None) -> tuple[object, AsyncMock, AsyncMock]:
+    """Post a run or preflight whose judge agent is configured with a model the tenant disabled."""
     principal = _user_principal()
     client = TestClient(_build_test_app(principal))
     monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(evals, "get_execution_principal", AsyncMock(return_value=principal))
-    judge = SimpleNamespace(
+    judge_agent = SimpleNamespace(
         _db_agent_id="judge-agent", config=SimpleNamespace(llm_config={"model": "openai/gpt-5.4-nano"})
     )
     registry = SimpleNamespace(
         get_agents_by_id=AsyncMock(return_value=SimpleNamespace(errors_by_id={}, agents_by_id={"agent-a": object()})),
-        get_agent_by_name=AsyncMock(return_value=judge),
+        get_agent_by_name=AsyncMock(return_value=judge_agent),
     )
     create_mock = AsyncMock(return_value="eval-1")
+    count_mock = AsyncMock(return_value=1)
     monkeypatch.setattr(evals, "get_agent_registry", lambda: registry)
     monkeypatch.setattr(evals.EvaluationRunService, "create_run", create_mock)
+    monkeypatch.setattr(evals.EvaluationRunService, "count_questions", count_mock)
     monkeypatch.setattr(evals.EvaluationRunService, "get_run", AsyncMock(return_value=_run()))
     _use_tenant_model_policy(monkeypatch, disabled_models=frozenset({"openai/gpt-5.4-nano"}))
-
     response = client.post(
-        "/api/v1/evals/runs",
-        headers={"Idempotency-Key": "judge-disabled"},
+        path,
+        headers={"Idempotency-Key": "judge-refused"},
         json={
             "question_set_ids": ["question-set-1"],
             "agent_id": "agent-a",
             "candidates": [{"model_id": "openai/gpt-5.4-mini", "reasoning": {"mode": "omitted"}}],
+            **({"judge": judge} if judge is not None else {}),
         },
     )
+    return response, create_mock, count_mock
 
-    assert response.status_code == 409
+
+@pytest.mark.parametrize("path", ["/api/v1/evals/runs", "/api/v1/evals/runs/preflight"])
+@pytest.mark.parametrize("judge", [None, {"model_id": "openai/gpt-5.4-nano", "reasoning": {"mode": "omitted"}}])
+def test_eval_run_refuses_a_judge_model_the_tenant_cannot_run_before_planning(
+    monkeypatch, path: str, judge: dict | None
+) -> None:
+    """Defect: a judge model disabled for the tenant, configured or requested, was planned for every slot, and every
+    judge then failed."""
+    response, create_mock, count_mock = _post_run_with_judge(monkeypatch, path, judge)
+
+    assert response.status_code == 422
     assert "openai/gpt-5.4-nano" in response.json()["detail"]
-    registry.get_agent_by_name.assert_awaited_once_with(evals.EVALUATION_JUDGE_AGENT_NAME)
     create_mock.assert_not_awaited()
+    count_mock.assert_not_awaited()
+
+
+@pytest.mark.parametrize("path", ["/api/v1/evals/runs", "/api/v1/evals/runs/preflight"])
+@pytest.mark.parametrize(
+    ("judge", "loc"),
+    [
+        # Cannot return the strict JSON-schema verdict.
+        (
+            {"model_id": "openrouter/poolside/laguna-s-2.1", "reasoning": {"mode": "omitted"}},
+            ["body", "judge", "model_id"],
+        ),
+        # Does not accept this reasoning effort.
+        (
+            {"model_id": "openrouter/deepseek/deepseek-v4-flash", "reasoning": {"mode": "effort", "effort": "low"}},
+            ["body", "judge"],
+        ),
+    ],
+)
+def test_eval_run_refuses_a_requested_judge_that_cannot_produce_its_verdict(
+    monkeypatch, path: str, judge: dict, loc: list[str]
+) -> None:
+    """Defect: a requested judge that cannot return the verdict schema or run at its reasoning would be planned for
+    every slot, and every judge would then fail."""
+    response, create_mock, count_mock = _post_run_with_judge(monkeypatch, path, judge)
+
+    assert response.status_code == 422
+    ((error_type, error_loc, message),) = [
+        (error["type"], error["loc"], error["msg"]) for error in response.json()["detail"]
+    ]
+    assert (error_type, error_loc) == ("value_error", loc)
+    # The refusal names the model: the schema check by id, the reasoning check by the catalog's model name.
+    assert judge["model_id"] in message or get_model_spec(judge["model_id"]).name in message
+    create_mock.assert_not_awaited()
+    count_mock.assert_not_awaited()
 
 
 def test_eval_run_fails_closed_when_budget_enforcement_is_disabled(monkeypatch) -> None:
@@ -699,7 +749,7 @@ async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separ
     assert lifecycle == [("candidate", "completed"), ("judge", "unknown")]
     assert attempt.status == "completed"
     judge_call = next(call for call in chat_mock.await_args_list if call.kwargs["request"].response_format)
-    assert judge_call.kwargs["request"].title == "Judge · openai/gpt-5.4-mini"
+    assert judge_call.kwargs["request"].title == "Judge · openai/gpt-5.4-mini · default"
     candidate_call = next(call for call in chat_mock.await_args_list if not call.kwargs["request"].response_format)
     assert candidate_call.kwargs["request"].title == "Candidate · openai/gpt-5.4-mini"
     cancel_mock.assert_awaited_once_with(
