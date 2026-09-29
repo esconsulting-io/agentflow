@@ -2,9 +2,9 @@
 
 Until now every judge attempt dispatched with the ``EvaluationJudgeAgent`` configuration of the moment. Runs now carry
 the judge they were created with, so every judge attempt and every rerun uses it. Existing runs take the model their
-judge attempts recorded; their reasoning is backfilled as ``{"mode": "omitted"}`` (the evaluation sent no reasoning
-control), because which agent configuration their judges ran with was never recorded. A run without any judge attempt
-has no judge to record, and the upgrade refuses until it is deleted.
+earliest judge attempt recorded; runs from before judge attempts existed take the judge agent's configured model, so a
+rerun of them judges with it. Every existing run's reasoning is backfilled as ``{"mode": "omitted"}`` (the evaluation
+sent no reasoning control), because which agent configuration their judges ran with was never recorded.
 
 Revision ID: 0264_evaluation_run_judge
 Revises: 0262_evaluation_tenant_viewer
@@ -18,6 +18,9 @@ revision = "0264_evaluation_run_judge"
 down_revision = "0262_evaluation_tenant_viewer"
 branch_labels = None
 depends_on = None
+
+# EvaluationJudgeAgent's configured model (config.settings.DEFAULT_GOAL_JUDGE_LLM_MODEL) here, frozen as data.
+JUDGE_AGENT_MODEL_ID = "openai/gpt-5.4-mini"
 
 
 def upgrade() -> None:
@@ -43,11 +46,16 @@ def upgrade() -> None:
             """
         )
     )
-    unjudged = bind.execute(sa.text("SELECT id FROM evaluation_runs WHERE judge_model_id IS NULL")).scalars().all()
-    if unjudged:
-        raise RuntimeError(
-            f"Evaluation runs without any judge attempt cannot record a judge; delete them first: {sorted(unjudged)}"
-        )
+    bind.execute(
+        sa.text(
+            """
+            UPDATE evaluation_runs
+            SET judge_model_id = :judge_model_id, judge_reasoning = '{"mode": "omitted"}'::jsonb
+            WHERE judge_model_id IS NULL
+            """
+        ),
+        {"judge_model_id": JUDGE_AGENT_MODEL_ID},
+    )
     op.alter_column("evaluation_runs", "judge_model_id", nullable=False)
     op.alter_column("evaluation_runs", "judge_reasoning", nullable=False)
 
