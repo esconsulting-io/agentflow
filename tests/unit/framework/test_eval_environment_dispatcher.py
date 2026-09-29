@@ -2712,9 +2712,9 @@ def test_core_100_generation_is_deterministic_and_well_formed() -> None:
     environment = build_environment()
 
     assert first == second
-    assert len(first) == 111
+    assert len(first) == 105
     scenario_ids = [scenario["id"] for scenario in first]
-    assert len(set(scenario_ids)) == 111
+    assert len(set(scenario_ids)) == 105
     assert all(set(scenario) >= {"id", "turns"} for scenario in first)
     assert all(
         set(turn) >= {"user_message", "reference_response", "reference_tool_calls"}

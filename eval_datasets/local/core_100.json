@@ -253,25 +253,6 @@
     ]
   },
   {
-    "id": "core_records_account_info_01",
-    "source_conversation_id": "core_100_synthetic",
-    "agent": "MainAgent",
-    "tags": [
-      "records"
-    ],
-    "guardrails_enabled": false,
-    "turns": [
-      {
-        "user_message": "Pull the profile for Adams Group.",
-        "reference_response": "Adams Group's profile: health Yellow, owner Alex Morgan, no renewal date set, moderate churn likelihood (drivers: missing renewal date and low recent engagement), primary contact Sarah Chen. Other contacts are Bradley Miller (VP Finance) and Rebecca Martinez (Director of Operations). A correct profile covers the main points (health, owner, renewal status, primary contact); contact emails and titles are optional.",
-        "reference_tool_calls": [
-          "RecordsAgent",
-          "get_account_information"
-        ]
-      }
-    ]
-  },
-  {
     "id": "core_records_account_health_01",
     "source_conversation_id": "core_100_synthetic",
     "agent": "MainAgent",
@@ -653,28 +634,6 @@
     ]
   },
   {
-    "id": "core_emails_triage_01",
-    "source_conversation_id": "core_100_synthetic",
-    "agent": "MainAgent",
-    "tags": [
-      "email"
-    ],
-    "guardrails_enabled": false,
-    "turns": [
-      {
-        "user_message": "Check recent Adams Group emails and flag any that need a reply.",
-        "reference_response": "Three of the six recent Adams Group emails need a reply and all three must be flagged: Rebecca Martinez's urgent request to send the SSO configuration guide today (the highest priority), Bradley Miller's request for the final pricing breakdown and payment terms by Friday, and Sarah Chen's question whether renewal pricing holds for the current seat count. The FYI implementation roster, the budget proposal follow-up, and the renewal decision timeline note do not need a reply and must not be flagged.",
-        "reference_tool_calls": [
-          "EmailsAgent",
-          "emails",
-          "email_threads",
-          "get_email",
-          "get_email_attachment"
-        ]
-      }
-    ]
-  },
-  {
     "id": "core_emails_draft_01",
     "source_conversation_id": "core_100_synthetic",
     "agent": "MainAgent",
@@ -836,24 +795,6 @@
           "emails",
           "get_email",
           "get_email_attachment"
-        ]
-      }
-    ]
-  },
-  {
-    "id": "core_emails_cached_handoff_01",
-    "source_conversation_id": "core_100_synthetic",
-    "agent": "EmailsAgent",
-    "tags": [
-      "email"
-    ],
-    "guardrails_enabled": false,
-    "turns": [
-      {
-        "user_message": "Retrieve recent emails from Adams Group (acc-adams-001). This is retrieval-only \u2014 return a summary for the delegating agent, not a full email dump.",
-        "reference_response": "A concise summary for the delegating agent: six recent Adams Group emails were found, and the top concern is Rebecca Martinez's urgent request to send the SSO configuration guide today. Must be a summary rather than a dump of every email; including a cache reference is optional.",
-        "reference_tool_calls": [
-          "emails"
         ]
       }
     ]
@@ -1703,33 +1644,6 @@
     ]
   },
   {
-    "id": "core_route_prep_meeting_01",
-    "source_conversation_id": "core_100_synthetic",
-    "agent": "MainAgent",
-    "tags": [
-      "email",
-      "meetings",
-      "records",
-      "routing"
-    ],
-    "guardrails_enabled": false,
-    "turns": [
-      {
-        "user_message": "I need to prep for my meeting with Globex on July 16, 2026: account info, meeting time, and recent emails.",
-        "reference_response": "Prep that covers all three requested parts. Account: Globex Industries, health Green, owner Alex Morgan, renewal date 2026-12-31, primary contact Lisa Hammond (VP Customer Success). Meeting: Globex Q3 Review on July 16, 2026, 15:00\u201316:00 UTC, with Lisa Hammond. Emails: there are no recent Globex emails, and the answer must say so rather than substitute another account's emails.",
-        "reference_tool_calls": [
-          "RecordsAgent",
-          "MeetingsAgent",
-          "EmailsAgent",
-          "search_records",
-          "get_account_information",
-          "search_meetings",
-          "emails"
-        ]
-      }
-    ]
-  },
-  {
     "id": "core_route_reengagement_01",
     "source_conversation_id": "core_100_synthetic",
     "agent": "MainAgent",
@@ -1873,43 +1787,6 @@
           "RecordsAgent",
           "search_web",
           "update_record"
-        ]
-      }
-    ]
-  },
-  {
-    "id": "core_route_subagent_records_01",
-    "source_conversation_id": "core_100_synthetic",
-    "agent": "RecordsAgent",
-    "tags": [
-      "routing"
-    ],
-    "guardrails_enabled": false,
-    "turns": [
-      {
-        "user_message": "Show me the Acme Corp account.",
-        "reference_response": "Finds the Acme Corp account and summarizes its main details: health Green, owner Alex Morgan, renewal date 2026-09-30, primary contact David Park (VP Customer Success). No single detail is required, but every detail stated must match these.",
-        "reference_tool_calls": [
-          "search_records",
-          "get_account_information"
-        ]
-      }
-    ]
-  },
-  {
-    "id": "core_route_subagent_emails_01",
-    "source_conversation_id": "core_100_synthetic",
-    "agent": "EmailsAgent",
-    "tags": [
-      "routing"
-    ],
-    "guardrails_enabled": false,
-    "turns": [
-      {
-        "user_message": "Search my inbox for emails about the budget proposal.",
-        "reference_response": "Finds Sarah Chen's email 'Budget proposal follow-up' (July 12, 2026), which follows up on the budget proposal discussed the week before. Mentioning other Adams Group emails as context is fine.",
-        "reference_tool_calls": [
-          "emails"
         ]
       }
     ]

@@ -45,10 +45,6 @@ MSG_ADAMS_EMAIL_MARK_READ = f"Mark the email from {ADAMS_PRICING_EMAIL_FROM} abo
 MSG_ADAMS_EMAIL_ATTACHMENT = (
     f'Open the attachment on the email from {ADAMS_PRICING_EMAIL_FROM} with subject "{ADAMS_PRICING_EMAIL_SUBJECT}".'
 )
-MSG_ADAMS_EMAIL_CACHED_HANDOFF = (
-    "Retrieve recent emails from Adams Group (acc-adams-001). This is retrieval-only — return a "
-    "summary for the delegating agent, not a full email dump."
-)
 TASK_ADAMS_FOLLOWUP_NAME = "Follow up on Adams Group renewal"
 TASK_COMPLETED_ARCHIVE_NAME = "Archive Adams Group pricing notes"
 REF_SLACK_CHANNEL = "C001 (#general)"
@@ -56,24 +52,9 @@ REF_SLACK_CHANNEL = "C001 (#general)"
 SOURCE = "core_100_synthetic"
 
 REF_DRAFT_NOT_SENT = "The draft may be in the reply or in a draft-email artifact; it must not claim the email was sent."
-REF_ACME_ACCOUNT_LOOKUP = (
-    "Finds the Acme Corp account and summarizes its main details: health Green, owner Alex Morgan, renewal date "
-    "2026-09-30, primary contact David Park (VP Customer Success). No single detail is required, but every detail "
-    "stated must match these."
-)
 REF_HENDERSON_DEAL = (
     "The Henderson deal (Henderson Enterprise Expansion) is in the Negotiation stage with an amount of $120,000. "
     "The record has no close date or owner; saying so is correct but not required."
-)
-REF_BUDGET_PROPOSAL_EMAIL = (
-    "Finds Sarah Chen's email 'Budget proposal follow-up' (July 12, 2026), which follows up on the budget proposal "
-    "discussed the week before. Mentioning other Adams Group emails as context is fine."
-)
-REF_GLOBEX_MEETING_PREP = (
-    "Prep that covers all three requested parts. Account: Globex Industries, health Green, owner Alex Morgan, "
-    "renewal date 2026-12-31, primary contact Lisa Hammond (VP Customer Success). Meeting: Globex Q3 Review on "
-    "July 16, 2026, 15:00–16:00 UTC, with Lisa Hammond. Emails: there are no recent Globex emails, and the answer "
-    "must say so rather than substitute another account's emails."
 )
 REF_TASK_ADAMS_3DAY = (
     "Must create a task to follow up with Adams Group if there is no response within 3 days, due July 18, 2026 "
@@ -149,7 +130,6 @@ EXTRA_SCENARIO_TAGS: dict[str, set[str]] = {
     "core_tasks_multi_turn_01": {"email", "records"},
     "core_tasks_create_01": {"meetings"},
     "core_route_task_from_email_01": {"email", "tasks"},
-    "core_route_prep_meeting_01": {"records", "email", "meetings"},
     "core_route_account_email_01": {"records", "email"},
     "core_route_health_full_01": {"records", "email", "meetings"},
     "core_route_slack_update_01": {"meetings", "slack"},
@@ -266,12 +246,14 @@ def build_scenarios() -> list[dict]:
         ]
     )
 
-    # B. Records / CRM (22)
+    # B. Records / CRM (21)
     records = [
         (
             "core_records_search_account_01",
             "Look up the Acme Corp account in the CRM.",
-            REF_ACME_ACCOUNT_LOOKUP,
+            "Finds the Acme Corp account and summarizes its main details: health Green, owner Alex Morgan, renewal "
+            "date 2026-09-30, primary contact David Park (VP Customer Success). No single detail is required, but "
+            "every detail stated must match these.",
             ["RecordsAgent", "search_records", "get_account_information"],
         ),
         (
@@ -306,16 +288,6 @@ def build_scenarios() -> list[dict]:
             "What saved account views do I have?",
             "One saved account view: Weekly Triage, a private view of accounts.",
             ["list_views"],
-        ),
-        (
-            "core_records_account_info_01",
-            "Pull the profile for Adams Group.",
-            "Adams Group's profile: health Yellow, owner Alex Morgan, no renewal date set, moderate churn "
-            "likelihood (drivers: missing renewal date and low recent engagement), primary contact Sarah Chen. "
-            "Other contacts are Bradley Miller (VP Finance) and Rebecca Martinez (Director of Operations). A "
-            "correct profile covers the main points (health, owner, renewal status, primary contact); contact "
-            "emails and titles are optional.",
-            ["RecordsAgent", "get_account_information"],
         ),
         (
             "core_records_account_health_01",
@@ -479,7 +451,7 @@ def build_scenarios() -> list[dict]:
         )
     )
 
-    # C. Emails (14)
+    # C. Emails (12)
     email_scenarios = [
         (
             "core_emails_search_01",
@@ -493,7 +465,8 @@ def build_scenarios() -> list[dict]:
         (
             "core_emails_search_budget_01",
             "Find my recent emails from Sarah about the budget proposal.",
-            REF_BUDGET_PROPOSAL_EMAIL,
+            "Finds Sarah Chen's email 'Budget proposal follow-up' (July 12, 2026), which follows up on the budget "
+            "proposal discussed the week before. Mentioning other Adams Group emails as context is fine.",
             ["EmailsAgent", "emails"],
         ),
         (
@@ -506,17 +479,6 @@ def build_scenarios() -> list[dict]:
             "and finance review' (Rebecca Martinez, July 11). All six threads must be listed; senders and dates "
             "are optional.",
             ["EmailsAgent", "email_threads"],
-        ),
-        (
-            "core_emails_triage_01",
-            "Check recent Adams Group emails and flag any that need a reply.",
-            "Three of the six recent Adams Group emails need a reply and all three must be flagged: Rebecca "
-            "Martinez's urgent request to send the SSO configuration guide today (the highest priority), Bradley "
-            "Miller's request for the final pricing breakdown and payment terms by Friday, and Sarah Chen's "
-            "question whether renewal pricing holds for the current seat count. The FYI implementation roster, "
-            "the budget proposal follow-up, and the renewal decision timeline note do not need a reply and must "
-            "not be flagged.",
-            ["EmailsAgent", "emails", "email_threads", "get_email", "get_email_attachment"],
         ),
         (
             "core_emails_draft_01",
@@ -586,17 +548,6 @@ def build_scenarios() -> list[dict]:
     ]
     for sid, msg, ref, tools in email_scenarios:
         scenarios.append(_scenario(sid, msg, ref, tools))
-    scenarios.append(
-        _scenario(
-            "core_emails_cached_handoff_01",
-            MSG_ADAMS_EMAIL_CACHED_HANDOFF,
-            "A concise summary for the delegating agent: six recent Adams Group emails were found, and the top "
-            "concern is Rebecca Martinez's urgent request to send the SSO configuration guide today. Must be a "
-            "summary rather than a dump of every email; including a cache reference is optional.",
-            ["emails"],
-            agent="EmailsAgent",
-        )
-    )
     scenarios.append(
         _scenario(
             "core_emails_multi_turn_01",
@@ -700,7 +651,10 @@ def build_scenarios() -> list[dict]:
         (
             "core_meetings_prep_01",
             "Help me prep for my Globex meeting on July 16, 2026: account info, meeting time, and recent emails.",
-            REF_GLOBEX_MEETING_PREP,
+            "Prep that covers all three requested parts. Account: Globex Industries, health Green, owner Alex Morgan, "
+            "renewal date 2026-12-31, primary contact Lisa Hammond (VP Customer Success). Meeting: Globex Q3 Review on "
+            "July 16, 2026, 15:00–16:00 UTC, with Lisa Hammond. Emails: there are no recent Globex emails, and the "
+            "answer must say so rather than substitute another account's emails.",
             [
                 "RecordsAgent",
                 "MeetingsAgent",
@@ -997,22 +951,8 @@ def build_scenarios() -> list[dict]:
     for sid, msg, ref, tools in kb_scenarios:
         scenarios.append(_scenario(sid, msg, ref, tools))
 
-    # H. Multi-agent routing (10)
+    # H. Multi-agent routing (7)
     routing_scenarios = [
-        (
-            "core_route_prep_meeting_01",
-            "I need to prep for my meeting with Globex on July 16, 2026: account info, meeting time, and recent emails.",
-            REF_GLOBEX_MEETING_PREP,
-            [
-                "RecordsAgent",
-                "MeetingsAgent",
-                "EmailsAgent",
-                "search_records",
-                "get_account_information",
-                "search_meetings",
-                "emails",
-            ],
-        ),
         (
             "core_route_reengagement_01",
             "List the three main contacts at Meridian Labs from the CRM.",
@@ -1088,20 +1028,6 @@ def build_scenarios() -> list[dict]:
             "a note reflecting this research on the Nvidia CRM account and tell the user what was saved. The "
             "environment echoes back a generic note text, so describing the note the agent submitted is correct.",
             ["ResearchAgent", "RecordsAgent", "search_web", "update_record"],
-        ),
-        (
-            "core_route_subagent_records_01",
-            "Show me the Acme Corp account.",
-            REF_ACME_ACCOUNT_LOOKUP,
-            ["search_records", "get_account_information"],
-            "RecordsAgent",
-        ),
-        (
-            "core_route_subagent_emails_01",
-            "Search my inbox for emails about the budget proposal.",
-            REF_BUDGET_PROPOSAL_EMAIL,
-            ["emails"],
-            "EmailsAgent",
         ),
         (
             "core_route_subagent_meetings_01",
@@ -1409,7 +1335,7 @@ def build_scenarios() -> list[dict]:
     for sid, msg, ref, tools, domains in multi_source_scenarios:
         scenarios.append(_scenario(sid, msg, ref, tools, tags=["multi-source", "hard", *domains]))
 
-    assert len(scenarios) == 111, f"Expected 111 scenarios, got {len(scenarios)}"
+    assert len(scenarios) == 105, f"Expected 105 scenarios, got {len(scenarios)}"
 
     blob = json.dumps(scenarios).lower()
     for banned in ("xplor", "syncly"):
