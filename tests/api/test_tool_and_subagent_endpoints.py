@@ -2013,14 +2013,20 @@ async def test_subagent_run_direct_rejects_signed_runtime_scope_denial(test_regi
 
 
 @pytest.mark.asyncio
-async def test_subagent_run_direct_applies_signed_settings_and_effective_resource_maximum(test_registry, monkeypatch):
+@pytest.mark.parametrize("configured_skills", [None, ["skill-scoped"]])
+async def test_subagent_run_direct_applies_signed_settings_and_effective_resource_maximum(
+    test_registry, monkeypatch, configured_skills
+):
     master = Agent(name="MainAgent", description="scoped direct sub-agent context")
     sub_agent = MinimalSubAgent()
     sub_agent._db_agent_id = "db-sub-agent-scoped-context"
     master.register_sub_agent(sub_agent)
     agent_id = test_registry.register(master)
     principal = _runtime_scoped_principal(
-        effective_config={"settings": {"capabilities": {"memoryEnabled": False}}},
+        effective_config={
+            "settings": {"capabilities": {"memoryEnabled": False}},
+            "resources": {"skills": configured_skills} if configured_skills is not None else {},
+        },
         effective_resource_bindings=[
             {"resource_type": "knowledge_base", "resource_id": "kb-scoped"},
             {"resource_type": "skill", "resource_id": "skill-scoped"},
@@ -2089,12 +2095,13 @@ async def test_subagent_run_direct_applies_signed_settings_and_effective_resourc
 
     assert resp.status_code == 200
     assert captured["settings"]["capabilities"]["memoryEnabled"] is False
-    assert captured["request_resources"] == (["kb-scoped"], ["skill-scoped"], ["artifact-scoped"])
+    assert captured["request_resources"] == (["kb-scoped"], configured_skills, ["artifact-scoped"])
     # The signed binding is a maximum, not an implicit selection. Omitted KBs
     # still resolve from the sub-agent's own assignments and are intersected
     # with the runtime scope by the resolver.
     assert captured["knowledge_bases"] is None
-    assert captured["skills"] == ["skill-scoped"]
+    # Sparse skill bindings do not replace the sub-agent's assigned catalog.
+    assert captured.get("skills") == configured_skills
     assert captured["artifacts"] == ["artifact-scoped"]
 
 
@@ -2119,6 +2126,7 @@ async def test_subagent_run_direct_rejects_resource_requests_that_broaden_signed
     master.register_sub_agent(sub_agent)
     agent_id = test_registry.register(master)
     principal = _runtime_scoped_principal(
+        effective_config={"resources": {request_field: [allowed_binding["resource_id"]]}},
         effective_resource_bindings=[allowed_binding],
         governed_resource_types=[allowed_binding["resource_type"]],
     )

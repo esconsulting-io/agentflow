@@ -263,7 +263,11 @@ def _runtime_effective_resources(
         ),
         skills=_overlay_catalog_resources(
             configured=config_resources.skills,
-            bound=binding_resources.skills,
+            # Skill bindings are sparse availability overrides, not a complete
+            # catalog. The tenant's active agent_skills assignments supply the
+            # baseline; runtime_resource_is_enabled applies individual decisions.
+            # Only an explicit resources.skills list may narrow that baseline.
+            bound=None,
             decisions=decisions,
             field="skills",
         ),

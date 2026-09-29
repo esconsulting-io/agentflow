@@ -1093,7 +1093,7 @@ async def test_runtime_exchange_projects_effective_resource_policy_into_chat_req
     assert chat_probe.status_code == 200, chat_probe.text
     assert chat_probe.json() == {
         "knowledgeBases": [],
-        "skills": ["skill-bound"],
+        "skills": ["skill-from-config"],
         "artifacts": ["artifact-from-config"],
     }
 
