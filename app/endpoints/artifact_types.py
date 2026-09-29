@@ -456,10 +456,7 @@ async def create_artifact_type(
     except IntegrityError as exc:
         if sqlstate(exc) != PG_UNIQUE_VIOLATION:
             raise
-        raise HTTPException(
-            status_code=409,
-            detail=f"Artifact type '{request.name}' already exists or is archived.",
-        ) from exc
+        raise HTTPException(status_code=409, detail=f"Artifact type '{request.name}' already exists.") from exc
     spec = await get_artifact(db, row["id"], include_unavailable=True)
     if spec is None:
         raise HTTPException(status_code=500, detail="Created row not found")
@@ -681,7 +678,15 @@ async def restore_artifact_type(
         raise HTTPException(status_code=404, detail=f"Archived artifact type '{id_or_name}' not found.")
     _require_catalog_exposed_artifact(spec, id_or_name)
     _guard_editable_artifact(spec)
-    restored = await db.restore_db_artifact(spec.id)
+    try:
+        restored = await db.restore_db_artifact(spec.id)
+    except IntegrityError as exc:
+        if sqlstate(exc) != PG_UNIQUE_VIOLATION:
+            raise
+        raise HTTPException(
+            status_code=409,
+            detail=f"Artifact type '{spec.name}' cannot be restored while another active type uses that name.",
+        ) from exc
     if restored is None:
         raise HTTPException(status_code=404, detail=f"Archived artifact type '{id_or_name}' not found.")
     _invalidate_artifact_catalog_caches(current_user.tenant_name)

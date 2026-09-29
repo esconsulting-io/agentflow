@@ -461,7 +461,7 @@ async def test_update_skill_upserts_and_deletes_support_files_explicitly(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_create_skill_returns_conflict_when_name_is_reserved_by_deleted_row(
+async def test_create_skill_returns_conflict_for_concurrent_active_name_creation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class _FakeDB:
@@ -489,7 +489,7 @@ async def test_create_skill_returns_conflict_when_name_is_reserved_by_deleted_ro
         )
 
     assert exc.value.status_code == 409
-    assert "already exists or was previously deleted" in exc.value.detail
+    assert exc.value.detail == "Skill 'custom-skill' already exists."
 
 
 @pytest.mark.asyncio

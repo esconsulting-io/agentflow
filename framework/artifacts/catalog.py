@@ -420,7 +420,10 @@ async def get_artifact(
         availability_filter = "" if include_unavailable else "AND available = true"
         active_filter = "true" if include_archived else "is_active = true"
         row = await session.execute(
-            sa_text(f"{_SELECT} WHERE (name = :v OR id::text = :v) AND {active_filter} {availability_filter} LIMIT 1"),
+            sa_text(
+                f"{_SELECT} WHERE (name = :v OR id::text = :v) AND {active_filter} {availability_filter} "
+                "ORDER BY (id::text = :v) DESC, is_active DESC, updated_at DESC LIMIT 1"
+            ),
             {"v": id_or_name},
         )
         result = row.first()
