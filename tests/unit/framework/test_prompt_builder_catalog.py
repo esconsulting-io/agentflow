@@ -386,6 +386,7 @@ def test_prospective_agent_defaults_are_the_exact_neutral_composition(role: Exec
         "mentions",
         "citations",
         "available_artifacts",
+        "available_knowledge_bases",
         "available_skills",
         "available_wiki",
     ]
