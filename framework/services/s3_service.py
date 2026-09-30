@@ -7,7 +7,9 @@ Each tenant gets their own S3 bucket:
 API verified: boto3 v1.x
 """
 
+import asyncio
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import mimetypes
@@ -22,7 +24,7 @@ from botocore.exceptions import ClientError
 
 from framework.database.connection import validate_tenant_name
 from framework.logging.enhanced_logger import get_logger
-from framework.utils.timeout_utils import run_with_timeout
+from framework.utils.timeout_utils import DEFAULT_TIMEOUTS, run_with_timeout
 
 logger = get_logger()
 _S3_BUCKET_SAFE_TENANT_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789-")
@@ -52,6 +54,15 @@ class TenantStorageNotProvisioned(RuntimeError):
             f"Tenant '{tenant}' storage bucket '{bucket_name}' does not exist. "
             "Run tenant provisioning to create it before using file-backed features."
         )
+
+
+@dataclass(frozen=True)
+class PendingS3FileUpload:
+    """A file upload whose executor remains observable after a deadline."""
+
+    s3_key: str
+    local_file_path: str
+    completion: asyncio.Task[None]
 
 
 def is_s3_object_missing_error(error: Exception) -> bool:
@@ -381,6 +392,43 @@ class S3Service:
         content_type: str | None = None,
     ) -> str:
         """Upload a file to S3. Returns S3 key."""
+        pending = self.start_file_upload(
+            local_file_path,
+            file_type,
+            *path_parts,
+            metadata=metadata,
+            content_type=content_type,
+        )
+        try:
+            return await self.await_file_upload(pending)
+        except (TimeoutError, asyncio.CancelledError):
+            self._observe_abandoned_file_upload(pending)
+            raise
+
+    def _observe_abandoned_file_upload(self, pending: PendingS3FileUpload) -> None:
+        """Retrieve and safely log a late executor failure after its caller leaves."""
+
+        def observe(completion: asyncio.Task[None]) -> None:
+            if completion.cancelled():
+                return
+            error = completion.exception()
+            if error is not None:
+                logger.warning(
+                    "S3 file upload failed after caller stopped waiting: "
+                    f"tenant={self.tenant}, key={pending.s3_key}, error_type={type(error).__name__}"
+                )
+
+        pending.completion.add_done_callback(observe)
+
+    def start_file_upload(
+        self,
+        local_file_path: str,
+        file_type: str,
+        *path_parts: str,
+        metadata: dict[str, str] | None = None,
+        content_type: str | None = None,
+    ) -> PendingS3FileUpload:
+        """Start an upload while retaining its real executor completion task."""
         s3_key = self._get_s3_key(file_type, *path_parts)
         local_path = Path(local_file_path)
         # Service callers pass paths created by AgentFlow upload/temp helpers;
@@ -412,10 +460,33 @@ class S3Service:
                     ExtraArgs={"ContentType": content_type, "Metadata": sanitized_metadata},
                 )
 
-        await self._run_upload(upload_sync)
+        completion = asyncio.create_task(asyncio.to_thread(upload_sync))
+        return PendingS3FileUpload(
+            s3_key=s3_key,
+            local_file_path=local_file_path,
+            completion=completion,
+        )
+
+    async def await_file_upload(
+        self,
+        pending: PendingS3FileUpload,
+        *,
+        timeout: float | None = None,
+    ) -> str:
+        """Wait for an upload deadline without cancelling executor work."""
+        if timeout is None:
+            timeout = DEFAULT_TIMEOUTS["general"]
+        try:
+            await asyncio.wait_for(asyncio.shield(pending.completion), timeout=timeout)
+        except ClientError as error:
+            error_code = str(error.response.get("Error", {}).get("Code", ""))
+            if error_code in _S3_BUCKET_MISSING_ERROR_CODES:
+                raise TenantStorageNotProvisioned(self.tenant, self.bucket_name) from error
+            raise
         # codeql[py/path-injection]
-        logger.info(f"Uploaded to S3: {s3_key} ({local_path.stat().st_size:,} bytes)")
-        return s3_key
+        size = Path(pending.local_file_path).stat().st_size
+        logger.info(f"Uploaded to S3: {pending.s3_key} ({size:,} bytes)")
+        return pending.s3_key
 
     @overload
     async def download_file(
