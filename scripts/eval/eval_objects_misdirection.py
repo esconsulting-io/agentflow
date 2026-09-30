@@ -24,6 +24,7 @@ from scripts.eval.eval_objects import (
     build_email_initial_state,
     build_knowledge_initial_state,
     build_records_initial_state,
+    build_research_interactions,
 )
 
 OBJECTS_ROOT = Path(__file__).resolve().parents[2] / "eval_environments" / "misdirection" / "objects"
@@ -600,30 +601,6 @@ def build_email_interactions(
         )
     )
 
-    return interactions
-
-
-def build_research_interactions(
-    research: dict[str, Any],
-    read_interaction: ReadInteraction,
-) -> list[dict[str, Any]]:
-    interactions: list[dict[str, Any]] = []
-    for spec in research["interactions"]:
-        kwargs: dict[str, Any] = {}
-        if query := spec.get("match_query_contains"):
-            kwargs["match_query_contains"] = query
-        if match_args := spec.get("match_arguments"):
-            kwargs["match_arguments"] = match_args
-        if spec.get("is_default"):
-            kwargs["is_default"] = True
-        interactions.append(
-            read_interaction(
-                spec["tool"],
-                spec["result"],
-                access=spec.get("access", "read"),
-                **kwargs,
-            )
-        )
     return interactions
 
 

@@ -208,8 +208,8 @@ async def test_misdirection_environment_company_news_matches_canonical_account_u
         tool_name="company_news",
         arguments={"account_id": account_uuid},
     )
-    assert result["company"] == "Pinnacle Logistics"
-    assert "bankruptcy" in result["articles"][0]["headline"].lower()
+    assert result["company_name"] == "Pinnacle Logistics"
+    assert "bankruptcy" in result["sources"][0]["title"].lower()
 
 
 @pytest.mark.asyncio
