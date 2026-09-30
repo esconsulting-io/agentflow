@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from framework.evals import dispatcher
-from framework.evals.datasets import load_standalone_questions
+from framework.evals.datasets import load_answered_questions
 from tests.unit.framework.eval_environment_test_support import install_in_memory_eval_environment_dispatcher
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -94,9 +94,9 @@ def test_core_packages_the_six_grounded_multi_source_questions():
     core gains one this module does not ground in the environment."""
     scenarios = json.loads(DATASET.read_text(encoding="utf-8"))
 
-    questions, excluded = load_standalone_questions(DATASET)
+    questions, excluded = load_answered_questions(DATASET)
 
-    assert (len(questions), excluded) == (120, 5)
+    assert (len(questions), excluded) == (125, 0)
     assert sorted(
         scenario["id"] for scenario in scenarios if {"multi-source", "hard"} <= set(scenario["tags"])
     ) == sorted(SOURCES)

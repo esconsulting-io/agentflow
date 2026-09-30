@@ -40,14 +40,14 @@ def test_load_question_set_imports_standalone_reference_pairs_and_skips_missing_
     question_set, skipped = load_question_set(dataset_file)
 
     assert question_set.name == "support"
-    assert [(item.question, item.expected_answer) for item in question_set.questions] == [
-        ("First question", "First answer"),
-        ("Second question", "Second answer"),
+    assert [[(turn.question, turn.expected_answer) for turn in item.turns] for item in question_set.questions] == [
+        [("First question", "First answer")],
+        [("Second question", "Second answer")],
     ]
     assert skipped == 1
 
 
-def test_load_question_set_does_not_flatten_a_multi_turn_scenario(tmp_path) -> None:
+def test_load_question_set_imports_a_multi_turn_scenario_as_one_question(tmp_path) -> None:
     dataset_file = tmp_path / "multi_turn.json"
     dataset_file.write_text(
         json.dumps(
@@ -73,8 +73,11 @@ def test_load_question_set_does_not_flatten_a_multi_turn_scenario(tmp_path) -> N
     question_set, skipped = load_question_set(dataset_file)
 
     assert question_set is not None
-    assert [(item.question, item.expected_answer) for item in question_set.questions] == [("What is 2 + 2?", "4")]
-    assert skipped == 1
+    assert [[(turn.question, turn.expected_answer) for turn in item.turns] for item in question_set.questions] == [
+        [("Remember 17.", "I will remember 17."), ("What number?", "17.")],
+        [("What is 2 + 2?", "4")],
+    ]
+    assert skipped == 0
 
 
 def test_load_demo_dataset_binds_its_registered_eval_environment() -> None:
@@ -82,12 +85,14 @@ def test_load_demo_dataset_binds_its_registered_eval_environment() -> None:
 
     assert question_set is not None
     assert question_set.eval_environment == "demo"
-    assert [(item.question, item.expected_answer) for item in question_set.questions] == [
-        (
-            "Read the wiki page projects/launch.md and briefly summarize the launch checklist.",
-            "The launch checklist is to finalize release notes, run an accessibility smoke test, and publish the "
-            "customer announcement.",
-        )
+    assert [[(turn.question, turn.expected_answer) for turn in item.turns] for item in question_set.questions] == [
+        [
+            (
+                "Read the wiki page projects/launch.md and briefly summarize the launch checklist.",
+                "The launch checklist is to finalize release notes, run an accessibility smoke test, and publish the "
+                "customer announcement.",
+            )
+        ]
     ]
     assert skipped == 1
 
