@@ -98,7 +98,12 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
     monkeypatch.setattr(creation, "operation_execution_context", AsyncMock(return_value=(operation, [manifest])))
     monkeypatch.setattr(creation, "_register_provisional_ledger", AsyncMock())
     monkeypatch.setattr(creation, "_mark_provisional_present", AsyncMock())
-    monkeypatch.setattr(creation_runtime, "create_kb_instance", lambda **_kwargs: kb)
+
+    def _create_kb_instance(**kwargs):
+        kb._id = kwargs["kb_id"]
+        return kb
+
+    monkeypatch.setattr(creation_runtime, "create_kb_instance", _create_kb_instance)
 
     async def _rebuild(_kb):
         rebuild_budget_contexts.append(get_current_budget_context())
@@ -158,6 +163,7 @@ async def test_worker_removes_owned_s3_download_directory(monkeypatch, tmp_path,
 
     def create_kb_instance(**kwargs):
         assert kwargs["source_paths"] == [str(downloaded_paths[0])]
+        kb._id = kwargs["kb_id"]
         return kb
 
     async def rebuild_provisional_kb(_kb):
@@ -244,6 +250,7 @@ def _patch_worker_happy_path(monkeypatch, tmp_path, settings: dict) -> tuple[str
 
     def _create(**kwargs):
         create_kwargs.update(kwargs)
+        kb._id = kwargs["kb_id"]
         return kb
 
     monkeypatch.setattr(creation, "set_current_tenant", lambda _tenant_id: None)
@@ -287,6 +294,7 @@ async def test_worker_generates_description_for_published_kb_from_original_filen
     await creation.process_kb_creation_job(job_id="job-desc", operation_id=operation_id, tenant_id="tenant-1")
 
     assert "enable_llm_enrichment" not in create_kwargs
+    assert create_kwargs["kb_id"] == str(target_kb_id)
     assert create_kwargs["owner_scope"] == ScopeRef(provider="xplor", scope_type="hq", scope_id="hq-1")
     assert len(llm_service.calls) == 1
     prompt = llm_service.calls[0]["messages"][0]["content"]

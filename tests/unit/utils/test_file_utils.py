@@ -8,7 +8,13 @@ import pytest
 
 from framework.knowledge.chunking import ChunkingOverrides
 from framework.knowledge.sources.file import FileKnowledgeSource
-from framework.utils.file_utils import cleanup_kb_data, save_uploaded_file, validate_single_file
+from framework.utils.file_utils import (
+    cleanup_kb_data,
+    cleanup_legacy_kb_source_paths,
+    resolve_kb_upload_dir,
+    save_uploaded_file,
+    validate_single_file,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -78,10 +84,87 @@ async def test_validate_then_save_round_trips_exact_bytes(tmp_path: Path) -> Non
 @pytest.mark.asyncio
 async def test_cleanup_kb_data_removes_local_upload_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.chdir(tmp_path)
-    kb_dir = tmp_path / "uploads" / "knowledge_bases" / "kb-a"
+    kb_id = "11111111-1111-1111-1111-111111111111"
+    kb_dir = resolve_kb_upload_dir(tenant="tenant-a", kb_id=kb_id)
     kb_dir.mkdir(parents=True)
     (kb_dir / "doc.txt").write_text("content")
 
-    await cleanup_kb_data("kb-a")
+    await cleanup_kb_data(tenant="tenant-a", kb_id=kb_id)
 
     assert not kb_dir.exists()
+
+
+def test_upload_directories_are_partitioned_by_tenant_and_stable_kb_id(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    kb_id = "11111111-1111-1111-1111-111111111111"
+
+    tenant_a = resolve_kb_upload_dir(tenant="tenant-a", kb_id=kb_id)
+    tenant_b = resolve_kb_upload_dir(tenant="tenant-b", kb_id=kb_id)
+
+    assert tenant_a != tenant_b
+    assert tenant_a.name == kb_id
+    assert tenant_b.name == kb_id
+    assert resolve_kb_upload_dir(tenant=" Tenant-A ", kb_id=kb_id) == tenant_a
+
+
+def test_legacy_cleanup_removes_only_tracked_files_from_shared_name_directory(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    legacy_dir = tmp_path / "uploads" / "knowledge_bases" / "Contracts"
+    legacy_dir.mkdir(parents=True)
+    owned = legacy_dir / "owned.pdf"
+    foreign = legacy_dir / "foreign.pdf"
+    owned.write_bytes(b"owned")
+    foreign.write_bytes(b"foreign")
+
+    assert cleanup_legacy_kb_source_paths(kb_name="Contracts", source_paths=[str(owned)]) is False
+
+    assert not owned.exists()
+    assert foreign.read_bytes() == b"foreign"
+
+
+def test_legacy_cleanup_never_follows_symlinks_or_outside_paths(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    legacy_dir = tmp_path / "uploads" / "knowledge_bases" / "Contracts"
+    legacy_dir.mkdir(parents=True)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("foreign")
+    symlink = legacy_dir / "linked.txt"
+    symlink.symlink_to(outside)
+
+    assert cleanup_legacy_kb_source_paths(
+        kb_name="Contracts",
+        source_paths=[str(symlink), str(outside)],
+    )
+
+    assert outside.read_text() == "foreign"
+    assert symlink.is_symlink()
+
+
+def test_legacy_cleanup_reports_failed_tracked_unlink(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.chdir(tmp_path)
+    legacy_dir = tmp_path / "uploads" / "knowledge_bases" / "Contracts"
+    legacy_dir.mkdir(parents=True)
+    owned = legacy_dir / "owned.pdf"
+    owned.write_bytes(b"owned")
+    monkeypatch.setattr(Path, "unlink", lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("denied")))
+
+    assert not cleanup_legacy_kb_source_paths(kb_name="Contracts", source_paths=[str(owned)])
+    assert owned.exists()
+
+
+def test_legacy_cleanup_treats_uncreatable_legacy_name_as_absent(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    assert cleanup_legacy_kb_source_paths(kb_name="../escape", source_paths=[]) is True

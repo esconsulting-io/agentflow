@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from framework.database._catalog_mixin import _ContentCatalogMixin
 from framework.database.connection import parse_database_url
 from framework.database.tenant_provisioning import TenantProvisioner
+from framework.knowledge import system_kbs as system_kbs_module
 from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.knowledge.system_kbs import SystemKBSpec, sync_system_kb_catalog
 from scripts.kb_owner_inventory import (
@@ -885,3 +886,79 @@ async def test_upload_custody_downgrade_requires_explicit_destructive_override()
                 == 0
             )
         engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_system_kb_catalog_sync_serializes_the_entire_transaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    async with _disposable_migration_database() as database_url:
+        await _alembic(database_url, "upgrade", "head")
+        async_engine = create_async_engine(database_url.replace("+psycopg", "+asyncpg"), poolclass=sa.pool.NullPool)
+        session_factory = async_sessionmaker(async_engine, expire_on_commit=False)
+
+        class AsyncDatabase(_ContentCatalogMixin):
+            async_session_factory = session_factory
+
+        database = AsyncDatabase()
+        spec_id = str(uuid4())
+        spec = SystemKBSpec(
+            id=spec_id,
+            name=f"serialized-system-kb-{spec_id}",
+            description="Catalog lock proof",
+            agents=(),
+        )
+        skipped_spec_id = str(uuid4())
+        skipped_spec = SystemKBSpec(
+            id=skipped_spec_id,
+            name=f"skipped-system-kb-{skipped_spec_id}",
+            description="Catalog contention proof",
+            agents=(),
+        )
+        reached_transaction_tail = asyncio.Event()
+        release_transaction = asyncio.Event()
+
+        async def pause_before_commit(_db, *, session) -> None:
+            reached_transaction_tail.set()
+            await release_transaction.wait()
+
+        monkeypatch.setattr(
+            system_kbs_module,
+            "sync_knowledge_base_capability_assignments",
+            pause_before_commit,
+        )
+        contender: asyncio.Task[dict[str, int]] | None = None
+        try:
+            contender = asyncio.create_task(sync_system_kb_catalog(database, specs=[spec]))
+            await asyncio.wait_for(reached_transaction_tail.wait(), timeout=10)
+
+            monkeypatch.setattr(system_kbs_module, "_SYSTEM_KB_CATALOG_LOCK_TIMEOUT_SECONDS", 0.1)
+            skipped = await sync_system_kb_catalog(database, specs=[skipped_spec])
+            assert skipped["skipped_locked"] == 1
+
+            async with session_factory() as observer:
+                acquired = await observer.scalar(
+                    sa.text("SELECT pg_try_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
+                    {"lock_key": "agentflow:system-kb-catalog-sync:v1"},
+                )
+                skipped_row_count = await observer.scalar(
+                    sa.text("SELECT count(*) FROM knowledge_bases WHERE id = CAST(:id AS uuid)"),
+                    {"id": skipped_spec_id},
+                )
+                await observer.rollback()
+            assert acquired is False
+            assert skipped_row_count == 0
+
+            release_transaction.set()
+            await asyncio.wait_for(contender, timeout=10)
+            async with session_factory() as verifier:
+                row_count = await verifier.scalar(
+                    sa.text("SELECT count(*) FROM knowledge_bases WHERE id = CAST(:id AS uuid)"),
+                    {"id": spec_id},
+                )
+            assert row_count == 1
+        finally:
+            release_transaction.set()
+            if contender is not None and not contender.done():
+                contender.cancel()
+            if contender is not None:
+                await asyncio.gather(contender, return_exceptions=True)
+            await async_engine.dispose()

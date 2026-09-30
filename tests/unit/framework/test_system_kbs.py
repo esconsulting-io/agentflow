@@ -32,6 +32,8 @@ class _Result:
 class _Session:
     def __init__(self) -> None:
         self.executed: list[tuple[str, dict[str, Any] | None]] = []
+        self.commits = 0
+        self.rollbacks = 0
 
     async def __aenter__(self) -> _Session:
         return self
@@ -48,7 +50,10 @@ class _Session:
         return "11111111-1111-1111-1111-111111111111"
 
     async def commit(self) -> None:
-        return None
+        self.commits += 1
+
+    async def rollback(self) -> None:
+        self.rollbacks += 1
 
 
 class _DB:
@@ -132,6 +137,20 @@ async def test_sync_system_kbs_uses_insert_only_assignment_defaults():
     assert "|| EXCLUDED.extra_metadata" in kb_upsert
     assert "owner_provider" not in kb_upsert
     assert "available =" not in kb_upsert
+    assert db.session.executed[0] == (
+        "SELECT set_config('lock_timeout', :lock_timeout, true)",
+        {"lock_timeout": "5000ms"},
+    )
+    assert db.session.executed[1] == (
+        "SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))",
+        {"lock_key": "agentflow:system-kb-catalog-sync:v1"},
+    )
+    assert db.session.executed[2] == (
+        "SELECT set_config('lock_timeout', '0', true)",
+        None,
+    )
+    assert db.session.commits == 1
+    assert db.session.rollbacks == 0
 
 
 @pytest.mark.asyncio
@@ -269,6 +288,22 @@ async def test_reindex_system_kb_sources_is_explicit_effectful_path(
         "initialize:False",
         f"replace_files:['{source}']",
     ]
+
+
+@pytest.mark.asyncio
+async def test_reindex_system_kb_sources_aborts_when_catalog_sync_is_locked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import framework.knowledge.system_kbs as system_kbs_module
+
+    monkeypatch.setattr(
+        system_kbs_module,
+        "sync_system_kb_catalog",
+        AsyncMock(return_value={"skipped_locked": 1}),
+    )
+
+    with pytest.raises(RuntimeError, match="already running"):
+        await reindex_system_kb_sources(_DB(), specs=[])
 
 
 @pytest.mark.asyncio

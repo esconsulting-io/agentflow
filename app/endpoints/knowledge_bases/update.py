@@ -140,9 +140,9 @@ def _parse_remove_filenames_form(value: str | None) -> list[str]:
     return names
 
 
-def _validate_kb_update_file_paths(paths_raw: list[str], *, kb_name: str) -> list[str]:
+def _validate_kb_update_file_paths(paths_raw: list[str], *, tenant: str, kb_id: str) -> list[str]:
     """Resolve append/replace paths and keep them inside this KB's upload directory."""
-    kb_root = resolve_kb_upload_dir(kb_name)
+    kb_root = resolve_kb_upload_dir(tenant=tenant, kb_id=kb_id)
 
     validated: list[str] = []
     for raw_path in paths_raw:
@@ -428,7 +428,7 @@ async def update_kb_files(
         from framework.utils.file_utils import save_uploaded_files, validate_uploaded_files
 
         await validate_uploaded_files(files)
-        saved = await save_uploaded_files(files, kb.name)
+        saved = await save_uploaded_files(files, tenant=current_user.tenant_name, kb_id=kb.id)
         new_paths.extend(saved)
     elif action == "remove":
         if files:
@@ -518,7 +518,11 @@ async def update_kb_files_json(
 
     elif request.action in ("append", "replace"):
         file_paths = cast(list[str], request.file_paths)
-        validated_paths = _validate_kb_update_file_paths(file_paths, kb_name=kb.name)
+        validated_paths = _validate_kb_update_file_paths(
+            file_paths,
+            tenant=current_user.tenant_name,
+            kb_id=kb.id,
+        )
 
         if request.action == "append":
             for path in validated_paths:

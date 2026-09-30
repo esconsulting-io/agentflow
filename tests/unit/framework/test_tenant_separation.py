@@ -76,6 +76,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
     @pytest.mark.asyncio
     async def test_agent_cache_isolated_between_tenants(self, registry, mock_db):  # noqa: ARG002
         """Agents cached for tenant A must not be visible from tenant B's context."""
+        from framework.bootstrap.tenant_bootstrap import BootstrapResult
 
         agent_a = _make_mock_agent("AgentA", "id-a")
         agent_b = _make_mock_agent("AgentB", "id-b")
@@ -101,7 +102,11 @@ class TestDatabaseBackedRegistryTenantIsolation:
         with (
             patch("framework.agents.database_registry.get_database", fake_get_database),
             patch("framework.agents.database_registry.AgentFactory") as mock_factory,
-            patch("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", new_callable=AsyncMock),
+            patch(
+                "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
+                new_callable=AsyncMock,
+                return_value=BootstrapResult(),
+            ),
         ):
             mock_factory.create_from_db = AsyncMock(side_effect=fake_create_from_db)
 
@@ -147,6 +152,45 @@ class TestDatabaseBackedRegistryTenantIsolation:
         db.list_agents.assert_not_awaited()
         assert "tenant_a" not in registry._name_to_id_cache
         assert "tenant_a" not in registry._bootstrapped_tenants
+
+    @pytest.mark.asyncio
+    async def test_deferred_tenant_bootstrap_retries_after_registry_cache_population(self, registry):
+        from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapDeferred
+
+        db = AsyncMock()
+        db.list_agents = AsyncMock(return_value=[])
+        bootstrap = AsyncMock(
+            side_effect=[
+                BootstrapResult(deferred=True, warnings=["catalog busy"]),
+                BootstrapResult(),
+            ]
+        )
+
+        async def fake_get_database():
+            return db
+
+        with (
+            patch("framework.agents.database_registry.get_database", fake_get_database),
+            patch("framework.agents.database_registry.get_current_tenant", return_value="tenant_a"),
+            patch("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", bootstrap),
+        ):
+            with pytest.raises(TenantBootstrapDeferred):
+                await registry._ensure_tenant_initialized()
+            assert "tenant_a" not in registry._name_to_id_cache
+            assert "tenant_a" in registry._bootstrap_deferred_tenants
+            assert "tenant_a" not in registry._bootstrapped_tenants
+
+            with pytest.raises(TenantBootstrapDeferred):
+                await registry._ensure_tenant_initialized()
+            assert bootstrap.await_count == 1
+
+            registry._bootstrap_retry_after["tenant_a"] = 0.0
+            await registry._ensure_tenant_initialized()
+
+        assert bootstrap.await_count == 2
+        assert "tenant_a" not in registry._bootstrap_deferred_tenants
+        assert "tenant_a" not in registry._bootstrap_retry_after
+        assert "tenant_a" in registry._bootstrapped_tenants
 
     @pytest.mark.asyncio
     async def test_tenant_bootstrap_unexpected_error_propagates(self, registry):

@@ -301,8 +301,10 @@ class _FakeBindingService:
     def __init__(self) -> None:
         self.upserts: list[dict[str, Any]] = []
         self.deletes: list[tuple[str, str, str, str, str]] = []
+        self.lists: list[dict[str, Any]] = []
 
-    async def list_bindings(self, *, provider: str, scope_type: str, scope_id: str, **_: Any):
+    async def list_bindings(self, *, provider: str, scope_type: str, scope_id: str, **filters: Any):
+        self.lists.append({"provider": provider, "scope_type": scope_type, "scope_id": scope_id, **filters})
         if (provider, scope_type, scope_id) != ("teams", "user", "avery"):
             return []
         return [
@@ -993,7 +995,7 @@ async def test_resource_binding_list_upsert_and_delete_use_scoped_service(
         "load_knowledge_base_without_initialization",
         AsyncMock(
             return_value=SimpleNamespace(
-                id="kb-account",
+                id="11111111-1111-1111-1111-111111111111",
                 owner_scope=ScopeRef(provider="teams", scope_type="hq", scope_id="hq-1"),
             )
         ),
@@ -1022,13 +1024,32 @@ async def test_resource_binding_list_upsert_and_delete_use_scoped_service(
         }
     ]
 
+    filtered_response = await scope_api_client.client.get(
+        "/api/v1/admin/scopes/resource-bindings",
+        params={
+            "provider_id": "teams",
+            "scope_type": "account",
+            "scope_id": "account-1",
+            "resource_type": "knowledge-base",
+            "resource_id": "kb-account",
+        },
+    )
+    assert filtered_response.status_code == 200
+    assert scope_api_client.binding_service.lists[-1] == {
+        "provider": "teams",
+        "scope_type": "account",
+        "scope_id": "account-1",
+        "resource_type": "knowledge_base",
+        "resource_id": "11111111-1111-1111-1111-111111111111",
+    }
+
     upsert_response = await scope_api_client.client.put(
         "/api/v1/admin/scopes/resource-bindings",
         json={
             "provider_id": "teams",
             "scope_type": "account",
             "scope_id": "account-1",
-            "resource_type": "knowledge_base",
+            "resource_type": "knowledge-base",
             "resource_id": "kb-account",
             "binding": "override",
             "binding_document": {"mode": "selected"},
@@ -1045,7 +1066,7 @@ async def test_resource_binding_list_upsert_and_delete_use_scoped_service(
             "scope_type": "account",
             "scope_id": "account-1",
             "resource_type": "knowledge_base",
-            "resource_id": "kb-account",
+            "resource_id": "11111111-1111-1111-1111-111111111111",
             "binding_action": "override",
             "binding_document": {"mode": "selected"},
             "inheritance_policy": "inherit",
@@ -1068,8 +1089,48 @@ async def test_resource_binding_list_upsert_and_delete_use_scoped_service(
     assert delete_response.status_code == 200
     assert delete_response.json() == {"deleted": True}
     assert scope_api_client.binding_service.deletes == [
-        ("teams", "account", "account-1", "knowledge_base", "kb-account")
+        ("teams", "account", "account-1", "knowledge_base", "11111111-1111-1111-1111-111111111111")
     ]
+
+
+@pytest.mark.asyncio
+async def test_resource_binding_list_and_delete_can_clean_up_an_unresolvable_kb_identity(
+    scope_api_client: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        admin_scopes,
+        "load_knowledge_base_without_initialization",
+        AsyncMock(return_value=None),
+    )
+    params = {
+        "provider_id": "teams",
+        "scope_type": "account",
+        "scope_id": "account-1",
+        "resource_type": "knowledge-base",
+        "resource_id": "deleted-kb-id",
+    }
+
+    list_response = await scope_api_client.client.get(
+        "/api/v1/admin/scopes/resource-bindings",
+        params=params,
+    )
+    delete_response = await scope_api_client.client.delete(
+        "/api/v1/admin/scopes/resource-bindings",
+        params=params,
+    )
+
+    assert list_response.status_code == 200
+    assert scope_api_client.binding_service.lists[-1]["resource_type"] == "knowledge_base"
+    assert scope_api_client.binding_service.lists[-1]["resource_id"] == "deleted-kb-id"
+    assert delete_response.status_code == 200
+    assert scope_api_client.binding_service.deletes[-1] == (
+        "teams",
+        "account",
+        "account-1",
+        "knowledge_base",
+        "deleted-kb-id",
+    )
 
 
 @pytest.mark.asyncio

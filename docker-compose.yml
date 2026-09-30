@@ -34,11 +34,15 @@ services:
       - DATABASE_URL=${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/agentflow}
       - AGENTFLOW_ALLOW_NO_DATABASE=${AGENTFLOW_ALLOW_NO_DATABASE:-false}
       - AGENTFLOW_RETIRED_DATABASE_NAMES=${AGENTFLOW_RETIRED_DATABASE_NAMES:-agentflow_control}
+      - BUCKET_PREFIX=${BUCKET_PREFIX:-agentflow}
+      - KB_CREATION_RETENTION_DAYS=${KB_CREATION_RETENTION_DAYS:-7}
       # Redis for LLM response caching.
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
       # Optional tenant object storage. Point at http://localstack:4566 when
       # running the local-s3 profile; leave unset to use AWS S3.
       - S3_ENDPOINT_URL=${S3_ENDPOINT_URL:-}
+      - S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT=${S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT:-false}
+      - S3_UNHARDENED_LOCAL_ENDPOINT_HOSTS=${S3_UNHARDENED_LOCAL_ENDPOINT_HOSTS:-}
       - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
       - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
       - AWS_SESSION_TOKEN=${AWS_SESSION_TOKEN:-}
@@ -115,11 +119,15 @@ services:
       - DATABASE_URL=${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/agentflow}
       - AGENTFLOW_ALLOW_NO_DATABASE=${AGENTFLOW_ALLOW_NO_DATABASE:-false}
       - AGENTFLOW_RETIRED_DATABASE_NAMES=${AGENTFLOW_RETIRED_DATABASE_NAMES:-agentflow_control}
+      - BUCKET_PREFIX=${BUCKET_PREFIX:-agentflow}
+      - KB_CREATION_RETENTION_DAYS=${KB_CREATION_RETENTION_DAYS:-7}
       # Redis for LLM response caching
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
       # Optional tenant object storage. Point at http://localstack:4566 when
       # running the local-s3 profile; leave unset to use AWS S3.
       - S3_ENDPOINT_URL=${S3_ENDPOINT_URL:-}
+      - S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT=${S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT:-false}
+      - S3_UNHARDENED_LOCAL_ENDPOINT_HOSTS=${S3_UNHARDENED_LOCAL_ENDPOINT_HOSTS:-}
       - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
       - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
       - AWS_SESSION_TOKEN=${AWS_SESSION_TOKEN:-}
@@ -244,6 +252,17 @@ services:
       - AURORA_PASSWORD=${AURORA_PASSWORD:-postgres}
       - AURORA_PORT=${AURORA_PORT:-5432}
       - AGENTFLOW_RETIRED_DATABASE_NAMES=${AGENTFLOW_RETIRED_DATABASE_NAMES:-agentflow_control}
+      - ENVIRONMENT=${ENVIRONMENT:-development}
+      - BUCKET_PREFIX=${BUCKET_PREFIX:-agentflow}
+      - S3_ENDPOINT_URL=${S3_ENDPOINT_URL:-}
+      - S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT=${S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT:-false}
+      - S3_UNHARDENED_LOCAL_ENDPOINT_HOSTS=${S3_UNHARDENED_LOCAL_ENDPOINT_HOSTS:-}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
+      - AWS_SESSION_TOKEN=${AWS_SESSION_TOKEN:-}
+      - AWS_REGION=${AWS_REGION:-us-east-1}
+      - KB_CREATION_OPERATIONS_ENABLED=${KB_CREATION_OPERATIONS_ENABLED:-false}
+      - KB_CREATION_RETENTION_DAYS=${KB_CREATION_RETENTION_DAYS:-7}
       # Tenant databases to migrate (comma or whitespace separated)
       - TENANT_NAMES=${TENANT_NAMES:-}
     networks:

@@ -1973,7 +1973,7 @@ async def test_create_from_files_processes_only_supported_files_from_zip(
 
     saved_filenames: list[str] = []
 
-    async def _fake_save_uploaded_files(files, _name: str):
+    async def _fake_save_uploaded_files(files, **_kwargs):
         saved_filenames.extend([f.filename for f in files])
         return [f"/tmp/{f.filename}" for f in files]
 
@@ -2100,7 +2100,7 @@ async def test_create_from_files_initializes_the_committed_kb(
     saved_file = tmp_path / "source.txt"
     saved_file.write_text("enterprise-ready content")
 
-    async def _save_uploaded_files(_files: list[Any], _name: str) -> list[str]:
+    async def _save_uploaded_files(_files: list[Any], **_kwargs) -> list[str]:
         return [str(saved_file)]
 
     indexed_sets: list[set[str]] = []

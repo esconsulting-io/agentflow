@@ -132,7 +132,8 @@ async def test_background_url_safety_failure_cleans_up_queued_kb(
             assert load_source is False
             raise UnsafeUrlError("URL host resolves to a non-public address")
 
-    async def _delete_kb_resources_by_identity(*, kb_id: str, kb_name: str) -> None:
+    async def _delete_kb_resources_by_identity(*, kb_id: str, kb_name: str, include_legacy_uploads: bool) -> None:
+        assert include_legacy_uploads is False
         deleted_kb_ids.append((kb_id, kb_name))
 
     monkeypatch.setattr("framework.database.connection.tenant_context", lambda _tenant: _TenantContext())
@@ -261,9 +262,10 @@ async def test_background_zero_chunk_ingestion_is_not_published(
             assert force_rebuild is True
             return set()
 
-    async def _delete_kb_resources_by_identity(*, kb_id: str, kb_name: str) -> None:
+    async def _delete_kb_resources_by_identity(*, kb_id: str, kb_name: str, include_legacy_uploads: bool) -> None:
         assert kb_id == _FakeKb.id
         assert kb_name == _FakeKb.name
+        assert include_legacy_uploads is False
         calls.append("delete")
 
     async def _register_kb_in_registry(_kb) -> None:

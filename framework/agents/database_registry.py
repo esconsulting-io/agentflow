@@ -13,6 +13,7 @@ from collections import OrderedDict
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 import logging
+from time import monotonic
 from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -187,6 +188,8 @@ class DatabaseBackedRegistry:
         self._db = None
         self._llm_service = llm_service
         self._bootstrapped_tenants: set[str] = set()
+        self._bootstrap_deferred_tenants: set[str] = set()
+        self._bootstrap_retry_after: dict[str, float] = {}
         # Per-tenant locks so concurrent first-requests don't race the
         # bootstrap_tenant() upserts. Lazy-created on first access.
         self._tenant_init_locks: dict[str, asyncio.Lock] = {}
@@ -202,6 +205,24 @@ class DatabaseBackedRegistry:
             logger.warning(f"Skipping invalid agent row while building registry cache for tenant '{tenant_key}'")
             return
         self._name_to_id_cache.setdefault(tenant_key, {})[name] = agent_id
+
+    def _enforce_bootstrap_retry_backoff(self, tenant_key: str) -> None:
+        """Fail fast while a deferred tenant bootstrap is cooling down."""
+        if tenant_key not in self._bootstrap_deferred_tenants:
+            return
+        if monotonic() >= self._bootstrap_retry_after.get(tenant_key, 0.0):
+            return
+
+        from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
+
+        raise TenantBootstrapDeferred(tenant_key)
+
+    def _defer_tenant_bootstrap(self, tenant_key: str) -> None:
+        """Record one tenant's catalog contention and start its retry cooldown."""
+        from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
+
+        self._bootstrap_deferred_tenants.add(tenant_key)
+        self._bootstrap_retry_after[tenant_key] = monotonic() + TenantBootstrapDeferred.retry_after_seconds
 
     async def _require_database(
         self,
@@ -244,13 +265,15 @@ class DatabaseBackedRegistry:
         per-tenant lock so bootstrap_tenant() runs exactly once.
         """
         tenant_key = self._tenant_key()
-        if tenant_key in self._name_to_id_cache:
+        self._enforce_bootstrap_retry_backoff(tenant_key)
+        if tenant_key in self._name_to_id_cache and tenant_key not in self._bootstrap_deferred_tenants:
             return
 
         lock = self._tenant_init_locks.setdefault(tenant_key, asyncio.Lock())
         async with lock:
+            self._enforce_bootstrap_retry_backoff(tenant_key)
             # Re-check after acquiring — a sibling task may have completed init.
-            if tenant_key in self._name_to_id_cache:
+            if tenant_key in self._name_to_id_cache and tenant_key not in self._bootstrap_deferred_tenants:
                 return
 
             db = await self._require_database(
@@ -260,11 +283,23 @@ class DatabaseBackedRegistry:
             )
 
             if tenant_key not in self._bootstrapped_tenants:
-                from framework.bootstrap.tenant_bootstrap import TenantBootstrapError, bootstrap_tenant
+                from framework.bootstrap.tenant_bootstrap import (
+                    TenantBootstrapDeferred,
+                    TenantBootstrapError,
+                    bootstrap_tenant,
+                )
 
                 try:
-                    await bootstrap_tenant(db)
-                    self._bootstrapped_tenants.add(tenant_key)
+                    bootstrap_result = await bootstrap_tenant(db)
+                    if bootstrap_result.deferred:
+                        self._defer_tenant_bootstrap(tenant_key)
+                        raise TenantBootstrapDeferred(tenant_key)
+                    else:
+                        self._bootstrap_deferred_tenants.discard(tenant_key)
+                        self._bootstrap_retry_after.pop(tenant_key, None)
+                        self._bootstrapped_tenants.add(tenant_key)
+                except TenantBootstrapDeferred:
+                    raise
                 except TenantBootstrapError as exc:
                     logger.error(f"Tenant bootstrap failed fatally for '{tenant_key}'")
                     raise TenantRegistryUnavailable(
@@ -730,6 +765,8 @@ class DatabaseBackedRegistry:
             self._cache.clear()
             self._name_to_id_cache.clear()
             self._bootstrapped_tenants.clear()
+            self._bootstrap_deferred_tenants.clear()
+            self._bootstrap_retry_after.clear()
             self._tenant_init_locks.clear()
             logger.info("Invalidated entire agent cache (all tenants)")
             return

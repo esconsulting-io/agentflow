@@ -160,7 +160,7 @@ async def upload_kb_documents(
     from framework.utils.file_utils import save_uploaded_files, validate_uploaded_files
 
     await validate_uploaded_files(files)
-    saved_files = await save_uploaded_files(files, kb.name)
+    saved_files = await save_uploaded_files(files, tenant=current_user.tenant_name, kb_id=kb.id)
 
     s3_service = get_s3_service(current_user.tenant_name)
     s3_keys: list[str] = []

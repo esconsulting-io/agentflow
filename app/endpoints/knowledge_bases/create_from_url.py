@@ -115,7 +115,11 @@ async def _process_url_kb_in_background(kb, tenant_name: str) -> None:  # noqa: 
 
     async def _remove_failed_provisional_kb(error: Exception) -> None:
         try:
-            await delete_kb_resources_by_identity(kb_id=kb.id, kb_name=kb.name)
+            await delete_kb_resources_by_identity(
+                kb_id=kb.id,
+                kb_name=kb.name,
+                include_legacy_uploads=False,
+            )
         except Exception as cleanup_error:  # noqa: BLE001 — keep the failed row hidden if cleanup breaks
             logger.error(
                 "Could not clean up failed background URL knowledge base",
