@@ -66,7 +66,13 @@ class _ScriptedProvider(_SlowProviderLLM):
         label, _ = self._label(messages)
         if label.startswith("judge:"):
             verdict = "fail" if label.removeprefix("judge:") in self.wrong else "pass"
-            return json.dumps({"verdict": verdict, "reason": "Compared with 42."}), None
+            return json.dumps(
+                {
+                    "verdict": verdict,
+                    "reason": "Compared with 42.",
+                    "turns": [{"turn": 1, "verdict": verdict, "reason": "Compared with 42."}],
+                }
+            ), None
         return "42", None
 
     async def create_response(self, messages, model, temperature, stream=True, context=None, **kwargs):
@@ -89,16 +95,27 @@ class _Harness:
         self.client = client
         self.tenant = tenant
         self.agent_id = agent_id
+        self.question_set_ids: list[str] = []
 
-    async def run(self, questions: list[str], **extra) -> dict:
+    async def run(self, questions: list[str | list[str]], **extra) -> dict:
+        """Start a run over ``questions``, each one turn or its ordered turns, every turn expecting 42."""
         question_set = await self.client.post(
             "/api/v1/evals/question-sets",
             json={
                 "name": f"Bulk {uuid4().hex}",
-                "questions": [{"question": question, "expected_answer": "42"} for question in questions],
+                "questions": [
+                    {
+                        "turns": [
+                            {"question": turn, "expected_answer": "42"}
+                            for turn in ([question] if isinstance(question, str) else question)
+                        ]
+                    }
+                    for question in questions
+                ],
             },
         )
         assert question_set.status_code == 201, question_set.text
+        self.question_set_ids.append(question_set.json()["id"])
         created = await self.client.post(
             "/api/v1/evals/runs",
             headers={"Idempotency-Key": uuid4().hex},
@@ -139,15 +156,15 @@ class _Harness:
         return response.json()
 
 
-@pytest.fixture
-async def harness(funded_processing_tenant, monkeypatch):
+async def evaluation_harness(funded_processing_tenant, monkeypatch, provider: _SlowProviderLLM):
+    """The evaluation API of the funded processing tenant with ``provider`` behind its MainAgent, torn down after."""
     from config import settings as config
 
     context, _fence, _authority = funded_processing_tenant
     tenant = get_current_tenant()
     # Chat cancellation crosses requests through Redis, as deployed.
     if not _CONFIGURED_REDIS_URL:
-        pytest.fail("REDIS_URL is required for evaluation bulk-action integration tests")
+        pytest.fail("REDIS_URL is required for evaluation integration tests")
     monkeypatch.setenv("REDIS_URL", _CONFIGURED_REDIS_URL)
     monkeypatch.setattr(config, "REDIS_URL", _CONFIGURED_REDIS_URL)
     await redis_pool.close_shared_redis()
@@ -160,7 +177,6 @@ async def harness(funded_processing_tenant, monkeypatch):
     monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
     monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
-    provider = _ScriptedProvider(("Q1", "Q2", "Q3", "Q4"))
     ServiceRegistry.register("llm_service", provider)
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id(f"eval-bulk-{uuid4().hex}"), tenant_name=tenant, runtime_budget_context=context
@@ -170,7 +186,7 @@ async def harness(funded_processing_tenant, monkeypatch):
     app.dependency_overrides[get_current_principal] = lambda: principal
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            yield _Harness(client, tenant, agent.id), provider, database
+            yield _Harness(client, tenant, agent.id), database
     finally:
         # The processing tenant is shared by the session; its question-set list and runs are tenant-wide.
         async with database.async_session_factory() as session, session.begin():
@@ -178,6 +194,13 @@ async def harness(funded_processing_tenant, monkeypatch):
             await session.execute(text("DELETE FROM batch_jobs WHERE created_by_user_id = :owner"), owner)
             await session.execute(text("DELETE FROM evaluation_runs WHERE owner_user_id = :owner"), owner)
             await session.execute(text("DELETE FROM evaluation_question_sets WHERE owner_user_id = :owner"), owner)
+
+
+@pytest.fixture
+async def harness(funded_processing_tenant, monkeypatch):
+    provider = _ScriptedProvider(("Q1", "Q2", "Q3", "Q4"))
+    async for bulk, database in evaluation_harness(funded_processing_tenant, monkeypatch, provider):
+        yield bulk, provider, database
 
 
 def _slots(run: dict) -> list[list[tuple]]:

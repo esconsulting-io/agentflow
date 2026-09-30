@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from framework.evals.builtin_environments import register_builtin_eval_environments
+from framework.evals.datasets import QuestionTurn
 from framework.extensions.eval_environments import eval_environment_registry
 from framework.extensions.registry import extension_registry
 
@@ -15,7 +16,7 @@ class PackagedEvaluationQuestionSet:
     id: str
     name: str
     eval_environment: str | None
-    questions: tuple[tuple[str, str], ...]
+    questions: tuple[tuple[QuestionTurn, ...], ...]
     excluded_scenario_count: int
 
 
@@ -59,13 +60,13 @@ def _question_set_sources() -> tuple[_QuestionSetSource, ...]:
 def load_packaged_question_set(
     source: _QuestionSetSource,
 ) -> PackagedEvaluationQuestionSet:
-    from framework.evals.datasets import load_standalone_questions
+    from framework.evals.datasets import load_answered_questions
 
     if source.eval_environment is not None:
         eval_environment_registry.require(source.eval_environment)
-    questions, excluded_scenario_count = load_standalone_questions(source.scenario_file)
+    questions, excluded_scenario_count = load_answered_questions(source.scenario_file)
     if not questions:
-        raise ValueError(f"Packaged evaluation question set {source.id!r} contains no standalone answered questions")
+        raise ValueError(f"Packaged evaluation question set {source.id!r} contains no answered questions")
     return PackagedEvaluationQuestionSet(
         id=source.id,
         name=source.name,

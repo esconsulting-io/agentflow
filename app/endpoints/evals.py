@@ -67,8 +67,9 @@ from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.database.connection import get_async_session
 from framework.database.migration_models import EvaluationQuestionSet, EvaluationRun
 from framework.evals.builtin_environments import register_builtin_eval_environments
+from framework.evals.datasets import QuestionTurn
 from framework.evals.dispatcher import eval_environment_live_tools, eval_environment_mocked_tools
-from framework.evals.judge_input import build_judge_message, curated_judge_trace, judge_context
+from framework.evals.judge_input import JudgeTurn, build_judge_message, curated_judge_trace, judge_context
 from framework.evals.question_sets import (
     PackagedEvaluationQuestionSet,
     find_packaged_question_set,
@@ -188,8 +189,8 @@ def _require_completed_evaluation_chat(response: dict[str, Any], *, role: str) -
     raise _EvaluationChatFailure(message, error_category)
 
 
-class EvaluationQuestionCreateRequest(BaseModel):
-    """One evaluation prompt and the answer it should be judged against."""
+class EvaluationQuestionTurn(BaseModel):
+    """One user turn of an evaluation question and the answer it should be judged against."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -204,6 +205,14 @@ class EvaluationQuestionCreateRequest(BaseModel):
         if len(value) > AGENT_REQUEST_MESSAGE_MAX_CHARS:
             raise ValueError(f"question and expected_answer cannot exceed {AGENT_REQUEST_MESSAGE_MAX_CHARS} characters")
         return value
+
+
+class EvaluationQuestionCreateRequest(BaseModel):
+    """One evaluation question: the ordered user turns a candidate answers in one conversation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    turns: list[EvaluationQuestionTurn] = Field(..., min_length=1)
 
 
 class EvaluationCandidateCreateRequest(BaseModel):
@@ -320,6 +329,26 @@ class EvaluationJudgeVerdict(BaseModel):
         return value
 
 
+class EvaluationJudgeTurnVerdict(EvaluationJudgeVerdict):
+    """The judge's verdict on one turn of the candidate's conversation."""
+
+    turn: int = Field(ge=1)
+
+
+class _EvaluationJudgeReply(EvaluationJudgeVerdict):
+    """The judge's structured reply: the conversation verdict and one verdict per turn."""
+
+    turns: list[EvaluationJudgeTurnVerdict]
+
+    @model_validator(mode="after")
+    def validate_turns(self) -> Self:
+        if [turn.turn for turn in self.turns] != list(range(1, len(self.turns) + 1)):
+            raise ValueError("judge turn verdicts must number every turn once, in order")
+        if (self.verdict == "pass") != all(turn.verdict == "pass" for turn in self.turns):
+            raise ValueError("judge verdict must be pass exactly when every turn passes")
+        return self
+
+
 class EvaluationJudgeAttemptResponse(BaseModel):
     id: str
     candidate_attempt_id: str
@@ -330,6 +359,9 @@ class EvaluationJudgeAttemptResponse(BaseModel):
     conversation_id: str | None
     status: EvaluationJudgeAttemptStatus
     verdict: EvaluationJudgeVerdict | None
+    turn_verdicts: list[EvaluationJudgeTurnVerdict] | None = Field(
+        description="The verdict on each turn of the candidate's conversation, in turn order; set with the verdict."
+    )
     error: str | None
     error_category: str | None
     metrics: EvaluationAttemptMetricsResponse
@@ -344,10 +376,13 @@ class EvaluationCandidateAttemptResponse(BaseModel):
     candidate_position: int
     attempt_number: int
     conversation_id: str | None
-    candidate_answer: str | None
+    candidate_answer: str | None = Field(description="The candidate's final answer to the question's last turn.")
     status: EvaluationCandidateAttemptStatus
     error: str | None
     error_category: str | None
+    failed_turn: int | None = Field(
+        description="The 1-based turn whose chat failed, timed out or was cancelled; null unless the worker failed it."
+    )
     metrics: EvaluationAttemptMetricsResponse
     judge_attempts: list[EvaluationJudgeAttemptResponse]
 
@@ -355,8 +390,7 @@ class EvaluationCandidateAttemptResponse(BaseModel):
 class EvaluationQuestionResponse(BaseModel):
     id: str
     position: int
-    question: str
-    expected_answer: str | None
+    turns: list[EvaluationQuestionTurn]
     eval_environment: str | None
     candidate_attempts: list[EvaluationCandidateAttemptResponse]
 
@@ -676,8 +710,7 @@ async def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
             EvaluationQuestionResponse(
                 id=question.id,
                 position=question.position,
-                question=question.question,
-                expected_answer=question.expected_answer,
+                turns=question.turns,
                 eval_environment=question.eval_environment,
                 candidate_attempts=[
                     EvaluationCandidateAttemptResponse(
@@ -693,6 +726,7 @@ async def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
                         status=attempt.status,
                         error=attempt.error,
                         error_category=attempt.error_category,
+                        failed_turn=attempt.failed_turn,
                         metrics=_evaluation_attempt_metrics_response(metrics[attempt.id]),
                         judge_attempts=[
                             EvaluationJudgeAttemptResponse(
@@ -709,6 +743,7 @@ async def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
                                     if judge_attempt.verdict is not None
                                     else None
                                 ),
+                                turn_verdicts=judge_attempt.turn_verdicts,
                                 error=judge_attempt.error,
                                 error_category=judge_attempt.error_category,
                                 metrics=_evaluation_attempt_metrics_response(metrics[judge_attempt.id]),
@@ -836,7 +871,7 @@ class EvaluationQuestionSetResponse(BaseModel):
     updated_at: datetime | None
     questions: list[EvaluationQuestionCreateRequest]
     excluded_scenario_count: int = Field(
-        description="Source scenarios left out because they are multi-turn or have no expected answer.",
+        description="Source scenarios left out because a turn of theirs has no expected answer.",
     )
 
 
@@ -914,8 +949,8 @@ def _evaluation_question_set_response(
             created_at=None,
             updated_at=None,
             questions=[
-                EvaluationQuestionCreateRequest(question=question, expected_answer=answer)
-                for question, answer in question_set.questions
+                EvaluationQuestionCreateRequest(turns=[turn.model_dump() for turn in turns])
+                for turns in question_set.questions
             ],
             excluded_scenario_count=question_set.excluded_scenario_count,
         )
@@ -929,11 +964,19 @@ def _evaluation_question_set_response(
         live_tools=live_tools,
         created_at=question_set.created_at,
         updated_at=question_set.updated_at,
-        questions=[
-            EvaluationQuestionCreateRequest(question=item.question, expected_answer=item.expected_answer)
-            for item in question_set.questions
-        ],
+        questions=[EvaluationQuestionCreateRequest(turns=item.turns) for item in question_set.questions],
         excluded_scenario_count=0,
+    )
+
+
+def _question_set_input(request: EvaluationQuestionSetRequest) -> EvaluationQuestionSetInput:
+    return EvaluationQuestionSetInput(
+        name=request.name,
+        questions=[
+            EvaluationQuestionInput(turns=[QuestionTurn(**turn.model_dump()) for turn in item.turns])
+            for item in request.questions
+        ],
+        eval_environment=request.eval_environment,
     )
 
 
@@ -1168,16 +1211,42 @@ def _require_bulk_action_headroom(preflight: EvaluationBulkActionPreflightRespon
         )
 
 
-def _parse_judge_verdict(response: dict[str, Any]) -> EvaluationJudgeVerdict:
+def _parse_judge_verdict(response: dict[str, Any], *, turn_count: int) -> _EvaluationJudgeReply:
     assistant_message = response.get("assistant_message")
     if not isinstance(assistant_message, str) or not assistant_message:
         raise _EvaluationChatFailure("Evaluation judge response is missing assistant_message", "invalid_judge_verdict")
     try:
-        return EvaluationJudgeVerdict.model_validate(json.loads(assistant_message))
+        reply = _EvaluationJudgeReply.model_validate(json.loads(assistant_message))
     except (json.JSONDecodeError, TypeError, ValueError) as exc:
         raise _EvaluationChatFailure(
             "Evaluation judge response did not match the verdict schema", "invalid_judge_verdict"
         ) from exc
+    if len(reply.turns) != turn_count:
+        raise _EvaluationChatFailure(
+            f"Evaluation judge response judged {len(reply.turns)} turns of a {turn_count}-turn question",
+            "invalid_judge_verdict",
+        )
+    return reply
+
+
+def _turn_message_id(attempt_id: str, turn: int) -> str:
+    """The user message id of one turn of a candidate attempt's conversation."""
+    return f"message_{attempt_id}_turn_{turn}"
+
+
+async def _candidate_turn_answers(attempt: Any, *, turn_count: int) -> list[str]:
+    """The completed candidate's final answer to every turn of its conversation, in turn order."""
+    answers: list[str] = []
+    for turn in range(1, turn_count + 1):
+        response = await _existing_chat_response_payload(attempt.conversation_id, _turn_message_id(attempt.id, turn))
+        if not isinstance(response, dict):
+            raise RuntimeError(f"Evaluation candidate response to turn {turn} was unavailable for judging.")
+        _require_completed_evaluation_chat(response, role="candidate")
+        answer = response.get("assistant_message")
+        if not isinstance(answer, str) or not answer:
+            raise RuntimeError(f"Evaluation candidate response to turn {turn} is unavailable for judging.")
+        answers.append(answer)
+    return answers
 
 
 async def _await_evaluation_chat_response(response: Any) -> dict[str, Any]:
@@ -1307,7 +1376,7 @@ async def _execute_evaluation_run(
             ),
         )
 
-    async def execute_judge(question: Any, attempt: Any, judge: Any, candidate_answer: str) -> None:
+    async def execute_judge(question: Any, attempt: Any, judge: Any, turn_answers: list[str]) -> None:
         if not await EvaluationRunService.start_judge_attempt(
             run_id=run_id,
             ownership=ownership,
@@ -1319,11 +1388,6 @@ async def _execute_evaluation_run(
         armed: list[ProviderDispatchAttempt] = []
         deadline = asyncio.timeout(AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS)
         try:
-            if not isinstance(question.expected_answer, str) or not question.expected_answer:
-                raise _EvaluationChatFailure(
-                    "Question has no expected answer; the judge was not run.",
-                    "invalid_evaluation_input",
-                )
             async with deadline:
                 raw_trace = await get_conversation_trace(attempt.conversation_id)
                 artifacts = await ArtifactService.get_artifacts_by_conversation(attempt.conversation_id)
@@ -1335,10 +1399,20 @@ async def _execute_evaluation_run(
                             reasoning=attempt.reasoning,
                             eval_environment=question.eval_environment,
                         ),
-                        question=question.question,
-                        expected_answer=question.expected_answer,
-                        candidate_answer=candidate_answer,
-                        trace=curated_judge_trace(raw_trace, artifacts),
+                        turns=[
+                            JudgeTurn(
+                                turn=turn,
+                                question=question_turn["question"],
+                                expected_answer=question_turn["expected_answer"],
+                                candidate_answer=answer,
+                            )
+                            for turn, (question_turn, answer) in enumerate(
+                                zip(question.turns, turn_answers, strict=True), start=1
+                            )
+                        ],
+                        trace=curated_judge_trace(
+                            raw_trace, artifacts, [question_turn["question"] for question_turn in question.turns]
+                        ),
                         max_chars=AGENT_REQUEST_MESSAGE_MAX_CHARS,
                     )
                 except ValueError as exc:
@@ -1381,12 +1455,13 @@ async def _execute_evaluation_run(
             if not isinstance(response_conversation_id, str) or not response_conversation_id:
                 raise RuntimeError("Evaluation judge response is missing conversation_id")
             judge_conversation_id = response_conversation_id
-            verdict = _parse_judge_verdict(judge_response)
+            reply = _parse_judge_verdict(judge_response, turn_count=len(question.turns))
             outcome = EvaluationJudgeAttemptUpdate(
                 judge_attempt_id=judge.id,
                 status="completed",
                 conversation_id=judge_conversation_id,
-                verdict=verdict.model_dump(),
+                verdict=reply.model_dump(include={"verdict", "reason"}),
+                turn_verdicts=[turn.model_dump() for turn in reply.turns],
             )
         except BatchJobClaimLost:
             raise
@@ -1420,59 +1495,71 @@ async def _execute_evaluation_run(
         ):
             conversation_id: str | None = None
             chat_running = False
-            armed: list[ProviderDispatchAttempt] = []
-            deadline = asyncio.timeout(AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS)
+            armed_turns: list[list[ProviderDispatchAttempt]] = []
+            turn_answers: list[str] = []
+            turn = 0
+            deadline: asyncio.Timeout | None = None
             try:
-                async with deadline:
-                    candidate_request = BaseAgentRequest(
-                        message=question.question,
-                        message_id=f"message_{attempt.id}",
-                        stream=False,
-                        automated=True,
-                        model=attempt.model_id,
-                        reasoning=ReasoningConfig.model_validate(attempt.reasoning),
-                        title=f"Candidate · {attempt.model_id}",
-                    )
-                    with observe_provider_dispatch_attempts() as armed:
-                        submitted = await _chat_with_agent_impl(
-                            request=candidate_request,
-                            id=attempt.agent_id,
-                            current_user=current_user,
-                            credentials=None,
-                            eval_environment=question.eval_environment,
-                            experiment_id=attempt.id,
+                for turn, question_turn in enumerate(question.turns, start=1):
+                    if turn > 1 and await EvaluationRunService.run_cancelled(run_id=run_id):
+                        raise _EvaluationChatFailure(f"Run cancelled before turn {turn} was sent.", "request_cancelled")
+                    deadline = asyncio.timeout(AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS)
+                    async with deadline:
+                        # Every turn resolves the attempt's conversation by its experiment origin, as the first did.
+                        candidate_request = BaseAgentRequest(
+                            message=question_turn["question"],
+                            message_id=_turn_message_id(attempt.id, turn),
+                            stream=False,
+                            automated=True,
+                            model=attempt.model_id,
+                            reasoning=ReasoningConfig.model_validate(attempt.reasoning),
+                            title=f"Candidate · {attempt.model_id}",
                         )
-                    chat_running = True
-                    submitted_conversation_id = (
-                        submitted.get("conversation_id") if isinstance(submitted, dict) else None
-                    )
-                    if isinstance(submitted_conversation_id, str):
-                        conversation_id = submitted_conversation_id
-                        if not await EvaluationRunService.record_attempt_conversation_id(
-                            run_id=run_id,
-                            ownership=ownership,
-                            attempt_id=attempt.id,
-                            attempt_type="candidate",
-                            conversation_id=conversation_id,
-                        ):
-                            await _cancel_evaluation_chat(conversation_id, tenant=current_user.tenant_name)
-                    response = await _await_evaluation_chat_response(submitted)
-                    chat_running = False
-                response_conversation_id = response.get("conversation_id")
-                _require_completed_evaluation_chat(response, role="candidate")
-                if not isinstance(response_conversation_id, str) or not response_conversation_id:
-                    raise RuntimeError("Evaluation attempt response is missing conversation_id")
-                conversation_id = response_conversation_id
-                candidate_answer = response.get("assistant_message")
-                if not isinstance(candidate_answer, str) or not candidate_answer:
-                    raise RuntimeError("Evaluation attempt response is missing assistant_message")
+                        with observe_provider_dispatch_attempts() as armed:
+                            armed_turns.append(armed)
+                            submitted = await _chat_with_agent_impl(
+                                request=candidate_request,
+                                id=attempt.agent_id,
+                                current_user=current_user,
+                                credentials=None,
+                                eval_environment=question.eval_environment,
+                                experiment_id=attempt.id,
+                            )
+                        chat_running = True
+                        submitted_conversation_id = (
+                            submitted.get("conversation_id") if isinstance(submitted, dict) else None
+                        )
+                        if conversation_id is None and isinstance(submitted_conversation_id, str):
+                            conversation_id = submitted_conversation_id
+                            if not await EvaluationRunService.record_attempt_conversation_id(
+                                run_id=run_id,
+                                ownership=ownership,
+                                attempt_id=attempt.id,
+                                attempt_type="candidate",
+                                conversation_id=conversation_id,
+                            ):
+                                await _cancel_evaluation_chat(conversation_id, tenant=current_user.tenant_name)
+                        response = await _await_evaluation_chat_response(submitted)
+                        chat_running = False
+                    response_conversation_id = response.get("conversation_id")
+                    _require_completed_evaluation_chat(response, role="candidate")
+                    if not isinstance(response_conversation_id, str) or not response_conversation_id:
+                        raise RuntimeError("Evaluation attempt response is missing conversation_id")
+                    if conversation_id is not None and response_conversation_id != conversation_id:
+                        raise RuntimeError(f"Evaluation attempt answered turn {turn} outside its conversation")
+                    conversation_id = response_conversation_id
+                    answer = response.get("assistant_message")
+                    if not isinstance(answer, str) or not answer:
+                        raise RuntimeError("Evaluation attempt response is missing assistant_message")
+                    turn_answers.append(answer)
             except Exception as exc:  # noqa: BLE001 - isolate provider failures to this attempt
                 if isinstance(exc, BatchJobClaimLost):
                     raise
-                if isinstance(exc, TimeoutError) and deadline.expired():
+                if isinstance(exc, TimeoutError) and deadline is not None and deadline.expired():
                     exc = await _expired_evaluation_chat("candidate", conversation_id, tenant=current_user.tenant_name)
                 elif isinstance(exc, TimeoutError) and conversation_id is not None:
                     await _cancel_evaluation_chat(conversation_id, tenant=current_user.tenant_name)
+                armed = [dispatch for turn_armed in armed_turns for dispatch in turn_armed]
                 await EvaluationRunService.record_candidate_attempt(
                     run_id=run_id,
                     ownership=ownership,
@@ -1482,6 +1569,7 @@ async def _execute_evaluation_run(
                         conversation_id=conversation_id,
                         error=redact_text(f"{type(exc).__name__}: {exc}", max_chars=500),
                         error_category=_evaluation_error_category(exc),
+                        failed_turn=turn,
                     ),
                 )
                 return
@@ -1493,23 +1581,14 @@ async def _execute_evaluation_run(
                     attempt_id=attempt.id,
                     status="completed",
                     conversation_id=conversation_id,
-                    candidate_answer=candidate_answer,
+                    candidate_answer=turn_answers[-1],
                 ),
             )
         elif attempt.status != "completed":
             return
         else:
             try:
-                response = await _existing_chat_response_payload(
-                    attempt.conversation_id,
-                    f"message_{attempt.id}",
-                )
-                if not isinstance(response, dict):
-                    raise RuntimeError("Evaluation candidate response was unavailable for judging.")
-                _require_completed_evaluation_chat(response, role="candidate")
-                candidate_answer = response.get("assistant_message")
-                if not isinstance(candidate_answer, str) or not candidate_answer:
-                    raise RuntimeError("Candidate response was unavailable for judging.")
+                turn_answers = await _candidate_turn_answers(attempt, turn_count=len(question.turns))
             except BatchJobClaimLost:
                 raise
             except Exception as exc:  # noqa: BLE001 - fail only the judge work item
@@ -1520,7 +1599,7 @@ async def _execute_evaluation_run(
 
         for judge in judge_attempts:
             if judge.status in {"pending", "running"}:
-                await execute_judge(question, attempt, judge, candidate_answer)
+                await execute_judge(question, attempt, judge, turn_answers)
 
     async def execute_work_item(item_type: str, attempt_id: str) -> None:
         if item_type == "candidate_attempt_id":
@@ -1531,22 +1610,13 @@ async def _execute_evaluation_run(
         if attempt.status != "completed" or not attempt.conversation_id:
             raise ValueError("Evaluation judge rerun requires its completed candidate attempt")
         try:
-            response = await _existing_chat_response_payload(
-                attempt.conversation_id,
-                f"message_{attempt.id}",
-            )
-            if not isinstance(response, dict):
-                raise RuntimeError("Evaluation candidate response was unavailable for judging.")
-            _require_completed_evaluation_chat(response, role="candidate")
-            candidate_answer = response.get("assistant_message")
-            if not isinstance(candidate_answer, str) or not candidate_answer:
-                raise RuntimeError("Evaluation candidate response is unavailable for judging.")
+            turn_answers = await _candidate_turn_answers(attempt, turn_count=len(question.turns))
         except BatchJobClaimLost:
             raise
         except Exception as exc:  # noqa: BLE001 - keep candidate complete when judge input lookup fails
             await record_judge_failure(judge, exc)
             return
-        await execute_judge(question, attempt, judge, candidate_answer)
+        await execute_judge(question, attempt, judge, turn_answers)
 
     workers = [
         asyncio.create_task(execute_work_item(item_type, attempt_id)) for _, item_type, attempt_id in parsed_items
@@ -1687,15 +1757,7 @@ async def create_evaluation_question_set(
 ) -> EvaluationQuestionSetResponse:
     require_user_principal(current_user, detail="Evaluation question sets require a user principal.")
     question_set_id = await EvaluationRunService.create_question_set(
-        owner_user_id=current_user.user_id,
-        question_set=EvaluationQuestionSetInput(
-            name=request.name,
-            questions=[
-                EvaluationQuestionInput(question=item.question, expected_answer=item.expected_answer)
-                for item in request.questions
-            ],
-            eval_environment=request.eval_environment,
-        ),
+        owner_user_id=current_user.user_id, question_set=_question_set_input(request)
     )
     question_set = await EvaluationRunService.get_question_set(question_set_id=question_set_id)
     if question_set is None:
@@ -1773,15 +1835,7 @@ async def replace_evaluation_question_set(
 ) -> EvaluationQuestionSetResponse:
     await _require_question_set_editor(question_set_id, current_user)
     replaced = await EvaluationRunService.replace_question_set(
-        question_set_id=question_set_id,
-        question_set=EvaluationQuestionSetInput(
-            name=request.name,
-            questions=[
-                EvaluationQuestionInput(question=item.question, expected_answer=item.expected_answer)
-                for item in request.questions
-            ],
-            eval_environment=request.eval_environment,
-        ),
+        question_set_id=question_set_id, question_set=_question_set_input(request)
     )
     if not replaced:
         raise HTTPException(status_code=404, detail=f"Evaluation question set '{question_set_id}' was not found")

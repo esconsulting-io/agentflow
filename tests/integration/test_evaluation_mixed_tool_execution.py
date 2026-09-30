@@ -25,6 +25,7 @@ from framework.batch.job_store import get_status, parse_metadata_dict
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
 from framework.database.migration_models import EvaluationEnvironmentSession
+from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService
 from framework.workers.batch_worker import _request_payload_from_job
@@ -60,8 +61,14 @@ class _ScriptedEvaluationLLM(MockLLMService):
 
     def _get_intelligent_response(self, messages, tools):
         user_text = "\n".join(str(message.get("content")) for message in messages if message.get("role") == "user")
-        if "Judge the candidate answer" in user_text:
-            return json.dumps({"verdict": "pass", "reason": "The answer matches."}), None
+        if JUDGE_INSTRUCTIONS.splitlines()[0] in user_text:
+            return json.dumps(
+                {
+                    "verdict": "pass",
+                    "reason": "The answer matches.",
+                    "turns": [{"turn": 1, "verdict": "pass", "reason": "The answer matches."}],
+                }
+            ), None
         if any(message.get("role") == "tool" for message in messages):
             return "Here is the link and the Anthropic news.", None
         if _MIXED_QUESTION in user_text:
@@ -130,8 +137,8 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
                 "name": f"Mixed tools {uuid4().hex}",
                 "eval_environment": "core",
                 "questions": [
-                    {"question": _MIXED_QUESTION, "expected_answer": "A link and Anthropic news."},
-                    {"question": _ANSWER_ONLY_QUESTION, "expected_answer": "ready"},
+                    {"turns": [{"question": _MIXED_QUESTION, "expected_answer": "A link and Anthropic news."}]},
+                    {"turns": [{"question": _ANSWER_ONLY_QUESTION, "expected_answer": "ready"}]},
                 ],
             },
         )

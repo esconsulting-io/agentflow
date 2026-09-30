@@ -1,10 +1,9 @@
 """Import the existing local eval reference answers as reusable question sets.
 
-Each JSON file under ``eval_datasets/local`` that contains standalone expected
-answers becomes one question set. Only scenarios with exactly one turn can be
-imported: this question-set format starts a fresh conversation for every
-question, so importing turns from a multi-turn scenario would discard required
-history. Tool-call expectations are not copied into the question-set contract.
+Each JSON file under ``eval_datasets/local`` that contains answered scenarios
+becomes one question set; a scenario's turns become one question's turns, and a
+scenario with an unanswered turn is skipped. Tool-call expectations are not
+copied into the question-set contract.
 
 Usage:
     uv run python -m scripts.eval.import_question_sets \
@@ -21,7 +20,7 @@ from pathlib import Path
 
 from framework.database.connection import close_database, tenant_context
 from framework.evals.builtin_environments import register_builtin_eval_environments
-from framework.evals.datasets import load_standalone_questions
+from framework.evals.datasets import load_answered_questions
 from framework.extensions.eval_environments import eval_environment_registry
 from framework.identity.principal import local_dev_principal_ref
 from framework.services.evaluation_run_service import (
@@ -43,8 +42,8 @@ def _eval_environment_for_dataset(path: Path) -> str | None:
 
 def load_question_set(path: Path) -> tuple[EvaluationQuestionSetInput | None, int]:
     """Read one legacy dataset without changing its source text."""
-    pairs, skipped_without_expected_answer = load_standalone_questions(path)
-    questions = [EvaluationQuestionInput(question=question, expected_answer=answer) for question, answer in pairs]
+    answered, skipped_without_expected_answer = load_answered_questions(path)
+    questions = [EvaluationQuestionInput(turns=turns) for turns in answered]
 
     if not questions:
         return None, skipped_without_expected_answer
@@ -103,7 +102,7 @@ async def _main() -> None:
     for question_set, question_set_id in zip(question_sets, question_set_ids, strict=True):
         print(f"Imported {question_set.name}: {len(question_set.questions)} questions ({question_set_id})")
     if skipped:
-        print(f"Skipped {skipped} unanswered or multi-turn scenario(s).")
+        print(f"Skipped {skipped} scenario(s) with an unanswered turn.")
 
 
 if __name__ == "__main__":

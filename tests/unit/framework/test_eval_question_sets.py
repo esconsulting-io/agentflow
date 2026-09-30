@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from framework.evals.datasets import QuestionTurn
 from framework.evals.question_sets import find_packaged_question_set, packaged_question_set_count
 from framework.extensions import AgentFlowExtension, EvaluationQuestionSetContribution
 from framework.extensions.eval_environments import eval_environment_registry
@@ -55,7 +56,7 @@ def test_extension_question_set_is_shared_and_keeps_its_environment(tmp_path: Pa
         assert question_set is not None
         assert question_set.name == "Basic checks"
         assert question_set.eval_environment == "demo"
-        assert question_set.questions == (("What is 2 + 2?", "4"),)
+        assert question_set.questions == ((QuestionTurn(question="What is 2 + 2?", expected_answer="4"),),)
         assert packaged_question_set_count() == before_count + 1
     finally:
         extension_registry.restore(extension_snapshot)

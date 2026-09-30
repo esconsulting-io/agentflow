@@ -20,6 +20,7 @@ from framework.batch.job_store import mark_completed, mark_processing
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.database.migration_models import Conversation
 from framework.evals.actor import eval_actor_email, eval_actor_name
+from framework.evals.datasets import QuestionTurn
 from framework.evals.judge_input import JUDGE_SECTION_HEADINGS, curated_judge_trace
 from framework.evals.reference import CORE_EVAL_REFERENCE_DATETIME
 from framework.services.artifact_service import ArtifactService
@@ -81,7 +82,10 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_reference_t
             )
         if request.response_format is not None:
             judge_messages.append(request.message)
-            answer = '{"verdict": "pass", "reason": "The draft covers the Q2 review."}'
+            answer = (
+                '{"verdict":"pass","reason":"The draft covers the Q2 review.",'
+                '"turns":[{"turn":1,"verdict":"pass","reason":"The draft covers the Q2 review."}]}'
+            )
         else:
             artifact = await ArtifactService.create_artifact(
                 conversation_id=conversation_id,
@@ -128,8 +132,14 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_reference_t
                         name=question,
                         questions=[
                             EvaluationQuestionInput(
-                                question=question,
-                                expected_answer="A draft email to John Carter about the Q2 review meeting next week.",
+                                turns=[
+                                    QuestionTurn(
+                                        question=question,
+                                        expected_answer=(
+                                            "A draft email to John Carter about the Q2 review meeting next week."
+                                        ),
+                                    )
+                                ]
                             )
                         ],
                         eval_environment=eval_environment,
@@ -172,7 +182,8 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_reference_t
         persisted = await ArtifactService.get_artifact(artifact_ids_by_question[core_question])
         assert persisted is not None
         assert core[JUDGE_SECTION_HEADINGS[-1]]["events"] == [
-            {"kind": "artifact", "id": persisted.id, "type": persisted.artifact_type, "content": persisted.content}
+            {"kind": "user_message", "turn": 1, "text": core_question},
+            {"kind": "artifact", "id": persisted.id, "type": persisted.artifact_type, "content": persisted.content},
         ]
         assert (core["Context"]["eval_user"], core["Context"]["eval_reference_datetime"]) == (
             {"name": eval_actor_name(), "email": eval_actor_email()},
@@ -309,10 +320,11 @@ async def test_judge_trace_shows_the_delegation_and_only_the_root_agents_final_r
             extra_metadata={"final_response": True},
         )
 
-        trace = curated_judge_trace(await get_conversation_trace(conversation_id), [])
+        trace = curated_judge_trace(await get_conversation_trace(conversation_id), [], ["Who owns Acme Corp?"])
 
         events = [{key: value for key, value in event.items() if key != "duration_ms"} for event in trace["events"]]
         assert events == [
+            {"kind": "user_message", "turn": 1, "text": "Who owns Acme Corp?"},
             {"kind": "assistant_message", "agent": "MainAgent", "text": "Let me ask RecordsAgent."},
             {
                 "kind": "sub_agent_request",

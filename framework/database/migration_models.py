@@ -318,7 +318,7 @@ class EvaluationQuestionSet(Base):
 
 
 class EvaluationQuestionSetItem(Base):
-    """One ordered question and expected answer in a reusable question set."""
+    """One ordered question in a reusable question set: its user turns, each with the answer it is judged against."""
 
     __tablename__ = "evaluation_question_set_items"
 
@@ -329,8 +329,8 @@ class EvaluationQuestionSetItem(Base):
         nullable=False,
     )
     position = Column(Integer, nullable=False)
-    question = Column(Text, nullable=False)
-    expected_answer = Column(Text, nullable=False)
+    # Ordered ``[{"question": ..., "expected_answer": ...}]``; a candidate answers every turn in one conversation.
+    turns = Column(JSONB, nullable=False)
 
     question_set = orm_relationship("EvaluationQuestionSet", back_populates="questions")
 
@@ -381,8 +381,7 @@ class EvaluationQuestion(Base):
     id = Column(String(255), primary_key=True)
     run_id = Column(String(255), ForeignKey("evaluation_runs.id", ondelete="CASCADE"), nullable=False)
     position = Column(Integer, nullable=False)
-    question = Column(Text, nullable=False)
-    expected_answer = Column(Text, nullable=True)
+    turns = Column(JSONB, nullable=False)
     eval_environment = Column(String(255), nullable=True)
 
     run = orm_relationship("EvaluationRun", back_populates="questions")
@@ -417,6 +416,8 @@ class EvaluationCandidateAttempt(Base):
     status = Column(String(32), nullable=False, server_default="pending")
     error = Column(Text, nullable=True)
     error_category = Column(String(64), nullable=True)
+    # The 1-based turn whose chat the worker recorded the failure at; null for a completed or never-started attempt.
+    failed_turn = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
 
@@ -430,6 +431,7 @@ class EvaluationCandidateAttempt(Base):
 
     __table_args__ = (
         CheckConstraint("attempt_number >= 1", name="check_evaluation_attempt_number"),
+        CheckConstraint("failed_turn >= 1", name="check_evaluation_attempt_failed_turn"),
         CheckConstraint(
             "status IN ('pending', 'running', 'completed', 'failed', 'unknown', 'not_run')",
             name="check_evaluation_attempt_status",
@@ -464,6 +466,8 @@ class EvaluationJudgeAttempt(Base):
     conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True)
     status = Column(String(32), nullable=False, server_default="pending")
     verdict = Column(JSONB, nullable=True)
+    # One ``{"turn", "verdict", "reason"}`` per question turn, in turn order; set with the verdict.
+    turn_verdicts = Column(JSONB, nullable=True)
     error = Column(Text, nullable=True)
     error_category = Column(String(64), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)

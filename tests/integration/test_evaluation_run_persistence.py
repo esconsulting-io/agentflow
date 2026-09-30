@@ -78,6 +78,7 @@ from framework.database.migration_models import (
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.evals.actor import eval_actor_identity
+from framework.evals.datasets import QuestionTurn
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.evals.question_sets import packaged_question_set_page
 from framework.llm import litellm_service as llm
@@ -138,8 +139,12 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
             question_set=EvaluationQuestionSetInput(
                 name="Evaluation run questions",
                 questions=[
-                    EvaluationQuestionInput(question="What changed?", expected_answer="The release changed."),
-                    EvaluationQuestionInput(question="What is next?", expected_answer="Review the new flow."),
+                    EvaluationQuestionInput(
+                        turns=[QuestionTurn(question="What changed?", expected_answer="The release changed.")]
+                    ),
+                    EvaluationQuestionInput(
+                        turns=[QuestionTurn(question="What is next?", expected_answer="Review the new flow.")]
+                    ),
                 ],
             ),
         )
@@ -167,7 +172,10 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
 
         assert run is not None
         assert run.status == "queued"
-        assert [question.question for question in run.questions] == ["What changed?", "What is next?"]
+        assert [question.turns for question in run.questions] == [
+            [{"question": "What changed?", "expected_answer": "The release changed."}],
+            [{"question": "What is next?", "expected_answer": "Review the new flow."}],
+        ]
         assert [[attempt.model_id for attempt in question.candidate_attempts] for question in run.questions] == [
             ["openai/gpt-5.4-mini", "openai/gpt-5.4"],
             ["openai/gpt-5.4-mini", "openai/gpt-5.4"],
@@ -285,6 +293,7 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
                 status="completed",
                 conversation_id=judge_conversation_id,
                 verdict={"verdict": "pass", "reason": "The expected behavior was observed."},
+                turn_verdicts=[{"turn": 1, "verdict": "pass", "reason": "The expected behavior was observed."}],
             ),
         )
         persisted_result = await EvaluationRunService.get_run(run_id=run_id)
@@ -293,7 +302,7 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
         persisted_candidate_attempt = next(
             attempt for attempt in persisted_question.candidate_attempts if attempt.id == successful_candidate.id
         )
-        assert persisted_question.expected_answer == "The release changed."
+        assert persisted_question.turns == [{"question": "What changed?", "expected_answer": "The release changed."}]
         assert persisted_candidate_attempt.candidate_answer == "The release added evaluation runs."
         assert persisted_candidate_attempt.conversation_id == candidate_conversation_id
         assert persisted_candidate_attempt.judge_attempts[0].verdict == {
@@ -325,7 +334,7 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
             await EvaluationRunService.record_candidate_attempt(
                 run_id=run_id,
                 ownership=ownership,
-                outcome=EvaluationCandidateAttemptUpdate(attempt_id=rerun_source.id, status="failed"),
+                outcome=EvaluationCandidateAttemptUpdate(attempt_id=rerun_source.id, status="failed", failed_turn=1),
             )
         ownership = recovered_ownership
         recovered_run = await EvaluationRunService.get_run(run_id=run_id)
@@ -345,6 +354,7 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
                     attempt_id=pending_candidate.id,
                     status="failed",
                     error_category="tenant_budget",
+                    failed_turn=1,
                 ),
             )
         completed_run = await EvaluationRunService.get_run(run_id=run_id)
@@ -398,6 +408,7 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
                 attempt_id=rerun_attempt_id,
                 status="failed",
                 error_category="provider_rate_limit",
+                failed_turn=1,
             ),
         )
         await save_results(
@@ -450,6 +461,7 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
                 status="completed",
                 conversation_id=second_judge_conversation_id,
                 verdict={"verdict": "pass", "reason": "The rerun passed."},
+                turn_verdicts=[{"turn": 1, "verdict": "pass", "reason": "The rerun passed."}],
             ),
         )
         await save_results(
@@ -801,7 +813,7 @@ async def test_evaluation_report_cost_is_the_settled_usage_ledger(
         owner_user_id=owner_user_id,
         question_set=EvaluationQuestionSetInput(
             name="Report totals",
-            questions=[EvaluationQuestionInput(question="Add two numbers", expected_answer="4")],
+            questions=[EvaluationQuestionInput(turns=[QuestionTurn(question="Add two numbers", expected_answer="4")])],
         ),
     )
     run_id = await EvaluationRunService.create_run(
@@ -858,6 +870,7 @@ async def test_evaluation_report_cost_is_the_settled_usage_ledger(
             status="completed",
             conversation_id=judge_conversation,
             verdict={"verdict": "pass", "reason": "The expected response was produced."},
+            turn_verdicts=[{"turn": 1, "verdict": "pass", "reason": "The expected response was produced."}],
         ),
     )
     async with database.async_session_factory() as session, session.begin():
@@ -951,7 +964,11 @@ async def test_evaluation_runs_list_query_count_is_constant_as_attempts_grow(mon
             owner_user_id=owner_user_id,
             question_set=EvaluationQuestionSetInput(
                 name="List scaling",
-                questions=[EvaluationQuestionInput(question="What changed?", expected_answer="The answer changed.")],
+                questions=[
+                    EvaluationQuestionInput(
+                        turns=[QuestionTurn(question="What changed?", expected_answer="The answer changed.")]
+                    )
+                ],
             ),
         )
         for index, model_ids in enumerate(
@@ -1028,7 +1045,7 @@ async def test_evaluation_failure_updates_job_items_and_run_atomically(monkeypat
             owner_user_id=owner_user_id,
             question_set=EvaluationQuestionSetInput(
                 name="Failure accounting",
-                questions=[EvaluationQuestionInput(question="Test?", expected_answer="Yes.")],
+                questions=[EvaluationQuestionInput(turns=[QuestionTurn(question="Test?", expected_answer="Yes.")])],
             ),
         )
         run_id = await EvaluationRunService.create_run(
@@ -1136,7 +1153,9 @@ async def test_recovered_run_marks_interrupted_judge_unknown_without_redispatch(
             owner_user_id=owner_user_id,
             question_set=EvaluationQuestionSetInput(
                 name="Interrupted judge recovery",
-                questions=[EvaluationQuestionInput(question="What is the answer?", expected_answer="42")],
+                questions=[
+                    EvaluationQuestionInput(turns=[QuestionTurn(question="What is the answer?", expected_answer="42")])
+                ],
             ),
         )
         run_id = await EvaluationRunService.create_run(
@@ -1403,8 +1422,14 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
         return {"conversation_id": conversation_id, "message_id": request.message_id, "in_progress": True}
 
     monkeypatch.setattr(evals_endpoint, "_chat_with_agent_impl", scripted_chat)
-    pass_verdict = '{"verdict":"pass","reason":"Matches the expected answer."}'
-    fail_verdict = '{"verdict":"fail","reason":"Contradicts the expected answer."}'
+    pass_verdict = (
+        '{"verdict":"pass","reason":"Matches the expected answer.",'
+        '"turns":[{"turn":1,"verdict":"pass","reason":"Matches the expected answer."}]}'
+    )
+    fail_verdict = (
+        '{"verdict":"fail","reason":"Contradicts the expected answer.",'
+        '"turns":[{"turn":1,"verdict":"fail","reason":"Contradicts the expected answer."}]}'
+    )
 
     async def run_queued_job(run: dict) -> dict:
         async with database.async_session_factory() as session:
@@ -1449,8 +1474,8 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
             json={
                 "name": "Failure isolation",
                 "questions": [
-                    {"question": "What changed?", "expected_answer": "The release changed."},
-                    {"question": "What is next?", "expected_answer": "Review the new flow."},
+                    {"turns": [{"question": "What changed?", "expected_answer": "The release changed."}]},
+                    {"turns": [{"question": "What is next?", "expected_answer": "Review the new flow."}]},
                 ],
             },
         )
@@ -1697,8 +1722,8 @@ async def test_run_preflight_reports_planned_slots_and_live_admission_headroom(
         question_set=EvaluationQuestionSetInput(
             name="Preflight",
             questions=[
-                EvaluationQuestionInput(question="One?", expected_answer="1"),
-                EvaluationQuestionInput(question="Two?", expected_answer="2"),
+                EvaluationQuestionInput(turns=[QuestionTurn(question="One?", expected_answer="1")]),
+                EvaluationQuestionInput(turns=[QuestionTurn(question="Two?", expected_answer="2")]),
             ],
         ),
     )
@@ -1821,7 +1846,11 @@ async def test_concurrent_runs_for_two_tenants_progress_together_within_the_fan_
                         origin_id=experiment_id,
                     )
                 )
-            answer = '{"verdict":"pass","reason":"Matches."}' if request.response_format is not None else "42"
+            answer = (
+                '{"verdict":"pass","reason":"Matches.","turns":[{"turn":1,"verdict":"pass","reason":"Matches."}]}'
+                if request.response_format is not None
+                else "42"
+            )
             return {"conversation_id": conversation_id, "assistant_message": answer, "run_status": "completed"}
         finally:
             active_by_tenant[tenant] -= 1
@@ -1835,7 +1864,8 @@ async def test_concurrent_runs_for_two_tenants_progress_together_within_the_fan_
                 question_set=EvaluationQuestionSetInput(
                     name="Fleet bound",
                     questions=[
-                        EvaluationQuestionInput(question=f"Q{index}?", expected_answer="42") for index in range(3)
+                        EvaluationQuestionInput(turns=[QuestionTurn(question=f"Q{index}?", expected_answer="42")])
+                        for index in range(3)
                     ],
                 ),
             )
@@ -1955,7 +1985,7 @@ async def test_slow_attempt_does_not_idle_the_other_slots_and_each_item_saves_as
                     await session.execute(
                         text(
                             """
-                            SELECT candidate.status, question.question
+                            SELECT candidate.status, question.turns -> 0 ->> 'question' AS question
                             FROM evaluation_judge_attempts AS judge
                             JOIN evaluation_candidate_attempts AS candidate ON candidate.id = judge.candidate_attempt_id
                             JOIN evaluation_questions AS question ON question.id = candidate.question_id
@@ -1984,7 +2014,11 @@ async def test_slow_attempt_does_not_idle_the_other_slots_and_each_item_saves_as
                     origin_id=experiment_id,
                 )
             )
-        answer = '{"verdict":"pass","reason":"Matches."}' if request.response_format is not None else "42"
+        answer = (
+            '{"verdict":"pass","reason":"Matches.","turns":[{"turn":1,"verdict":"pass","reason":"Matches."}]}'
+            if request.response_format is not None
+            else "42"
+        )
         return {"conversation_id": conversation_id, "assistant_message": answer, "run_status": "completed"}
 
     monkeypatch.setattr(evals_endpoint, "_chat_with_agent_impl", fake_provider)
@@ -1993,7 +2027,10 @@ async def test_slow_attempt_does_not_idle_the_other_slots_and_each_item_saves_as
         owner_user_id=principal.user_id,
         question_set=EvaluationQuestionSetInput(
             name="Sliding window",
-            questions=[EvaluationQuestionInput(question=f"Q{index}?", expected_answer="42") for index in range(4)],
+            questions=[
+                EvaluationQuestionInput(turns=[QuestionTurn(question=f"Q{index}?", expected_answer="42")])
+                for index in range(4)
+            ],
         ),
     )
     run_id = await EvaluationRunService.create_run(
@@ -2125,7 +2162,11 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
         if experiment_id == hang_experiment:
             interrupted.set()
             await asyncio.Event().wait()
-        answer = '{"verdict":"pass","reason":"Matches."}' if request.response_format is not None else "42"
+        answer = (
+            '{"verdict":"pass","reason":"Matches.","turns":[{"turn":1,"verdict":"pass","reason":"Matches."}]}'
+            if request.response_format is not None
+            else "42"
+        )
         return {"conversation_id": conversation_id, "assistant_message": answer, "run_status": "completed"}
 
     monkeypatch.setattr(evals_endpoint, "_chat_with_agent_impl", provider_turn)
@@ -2150,7 +2191,10 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
     question_set_id = await EvaluationRunService.create_question_set(
         owner_user_id=owner_user_id,
         question_set=EvaluationQuestionSetInput(
-            name="Run cap", questions=[EvaluationQuestionInput(question="What is the answer?", expected_answer="42")]
+            name="Run cap",
+            questions=[
+                EvaluationQuestionInput(turns=[QuestionTurn(question="What is the answer?", expected_answer="42")])
+            ],
         ),
     )
     app = FastAPI()
@@ -2430,7 +2474,10 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
         usage_event_keys: list[str] = []
         model = candidate_models.get(experiment_id)
         failure = None
-        answer = '{"verdict":"pass","reason":"Matches the expected answer."}'
+        answer = (
+            '{"verdict":"pass","reason":"Matches the expected answer.",'
+            '"turns":[{"turn":1,"verdict":"pass","reason":"Matches the expected answer."}]}'
+        )
         async with database.async_session_factory() as session, session.begin():
             session.add(
                 Conversation(
@@ -2520,7 +2567,7 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
             "/api/v1/evals/question-sets",
             json={
                 "name": "Recorded provider charge",
-                "questions": [{"question": "What changed?", "expected_answer": "The release changed."}],
+                "questions": [{"turns": [{"question": "What changed?", "expected_answer": "The release changed."}]}],
             },
         )
         assert question_set.status_code == 201, question_set.text
@@ -2672,7 +2719,10 @@ async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_ref
                 )
             )
         if request.response_format is not None:
-            answer = '{"verdict": "pass", "reason": "Matches the expected answer."}'
+            answer = (
+                '{"verdict":"pass","reason":"Matches the expected answer.",'
+                '"turns":[{"turn":1,"verdict":"pass","reason":"Matches the expected answer."}]}'
+            )
         else:
             dispatched_reasoning.append((request.model, request.reasoning.model_dump(exclude_none=True)))
             answer = "The release changed."
@@ -2708,7 +2758,11 @@ async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_ref
             owner_user_id=owner_user_id,
             question_set=EvaluationQuestionSetInput(
                 name="Reasoning comparison",
-                questions=[EvaluationQuestionInput(question="What changed?", expected_answer="The release changed.")],
+                questions=[
+                    EvaluationQuestionInput(
+                        turns=[QuestionTurn(question="What changed?", expected_answer="The release changed.")]
+                    )
+                ],
             ),
         )
         await set_enabled(set(original_policy.enabled_models) - {disabled_model})
@@ -2876,7 +2930,13 @@ class _SharingScriptedLLM(MockLLMService):
     def _get_intelligent_response(self, messages, tools):
         user_text = "\n".join(str(message.get("content")) for message in messages if message.get("role") == "user")
         if JUDGE_INSTRUCTIONS.splitlines()[0] in user_text:
-            return json.dumps({"verdict": "pass", "reason": "The answer matches."}), None
+            return json.dumps(
+                {
+                    "verdict": "pass",
+                    "reason": "The answer matches.",
+                    "turns": [{"turn": 1, "verdict": "pass", "reason": "The answer matches."}],
+                }
+            ), None
         if any(message.get("role") == "tool" for message in messages):
             return "ready", None
         tool, arguments = (
@@ -2983,7 +3043,7 @@ async def test_evaluations_are_shared_by_every_user_of_the_tenant(
                     json={
                         "name": f"Sharing {uuid4().hex}",
                         "eval_environment": eval_environment,
-                        "questions": [{"question": question, "expected_answer": expected}],
+                        "questions": [{"turns": [{"question": question, "expected_answer": expected}]}],
                     },
                 )
                 assert response.status_code == 201, response.text
@@ -3057,7 +3117,10 @@ async def test_evaluations_are_shared_by_every_user_of_the_tenant(
             )
 
             question_set_path = f"/api/v1/evals/question-sets/{question_set_ids[1]}"
-            edit = {"name": "Edited", "questions": [{"question": _SEARCH_QUESTION, "expected_answer": "ready"}]}
+            edit = {
+                "name": "Edited",
+                "questions": [{"turns": [{"question": _SEARCH_QUESTION, "expected_answer": "ready"}]}],
+            }
             question_set_status = {}
             for principal, method in ((teammate, "PUT"), (teammate, "DELETE"), (admin, "PUT")):
                 caller["principal"] = principal
@@ -3169,7 +3232,6 @@ async def test_evaluations_are_shared_by_every_user_of_the_tenant(
         readers = {conversation_id: set() for conversation_id in evaluation_ids}
         for conversation_id, grantee_id, access_level in grants:
             readers[conversation_id].add((grantee_id, access_level))
-        assert readers == dict.fromkeys(evaluation_ids, {(evaluation_owner, "owner"), ("*", "viewer")})
         # Environment questions run as the persona; the rerun runs as the teammate who asked for it.
         assert actors == {
             conversation_id: (
@@ -3179,6 +3241,11 @@ async def test_evaluations_are_shared_by_every_user_of_the_tenant(
                 if conversation_id in rerun_ids
                 else launcher.user_id
             )
+            for conversation_id in evaluation_ids
+        }
+        # The tenant reads every evaluation; the principal that ran the turns is its editor and sends its later turns.
+        assert readers == {
+            conversation_id: {(evaluation_owner, "owner"), ("*", "viewer"), (actors[conversation_id], "editor")}
             for conversation_id in evaluation_ids
         }
         # Each candidate's live tool reads its own conversation as the acting principal, through the tenant grant.
@@ -3272,7 +3339,13 @@ class _SlowProviderLLM(MockLLMService):
     def _get_intelligent_response(self, messages, tools):
         label, _ = self._label(messages)
         if label.startswith("judge:"):
-            return json.dumps({"verdict": "pass", "reason": "The answer is 42."}), None
+            return json.dumps(
+                {
+                    "verdict": "pass",
+                    "reason": "The answer is 42.",
+                    "turns": [{"turn": 1, "verdict": "pass", "reason": "The answer is 42."}],
+                }
+            ), None
         return "42", None
 
     async def create_response(self, messages, model, temperature, stream=True, context=None, **kwargs):
@@ -3395,7 +3468,9 @@ async def test_cancelled_run_stops_dispatch_keeps_results_and_survives_worker_re
                 json={
                     "name": f"Cancellation {uuid4().hex}",
                     "eval_environment": eval_environment,
-                    "questions": [{"question": question, "expected_answer": "42"} for question in questions],
+                    "questions": [
+                        {"turns": [{"question": question, "expected_answer": "42"}]} for question in questions
+                    ],
                 },
             )
             assert response.status_code == 201, response.text
@@ -3512,7 +3587,9 @@ async def test_cancelled_run_stops_dispatch_keeps_results_and_survives_worker_re
             "/api/v1/evals/question-sets",
             json={
                 "name": f"Cancellation restart {uuid4().hex}",
-                "questions": [{"question": "Q5: answer slowly, what is six times seven?", "expected_answer": "42"}],
+                "questions": [
+                    {"turns": [{"question": "Q5: answer slowly, what is six times seven?", "expected_answer": "42"}]}
+                ],
             },
         )
         assert response.status_code == 201, response.text
@@ -3659,7 +3736,13 @@ class _MeteredProviderLLM(MockLLMService):
 
     def _get_intelligent_response(self, messages, tools):
         if self._is_judge(messages):
-            return json.dumps({"verdict": "pass", "reason": "The answer matches."}), None
+            return json.dumps(
+                {
+                    "verdict": "pass",
+                    "reason": "The answer matches.",
+                    "turns": [{"turn": 1, "verdict": "pass", "reason": "The answer matches."}],
+                }
+            ), None
         if any(message.get("role") == "tool" for message in messages):
             return "ready", None
         return None, [
@@ -3776,7 +3859,7 @@ async def test_run_detail_reports_each_attempts_own_cost_time_tokens_and_tool_ca
             "/api/v1/evals/question-sets",
             json={
                 "name": f"Attempt metrics {uuid4().hex}",
-                "questions": [{"question": _SEARCH_QUESTION, "expected_answer": "ready"}],
+                "questions": [{"turns": [{"question": _SEARCH_QUESTION, "expected_answer": "ready"}]}],
             },
         )
         assert question_set.status_code == 201, question_set.text
