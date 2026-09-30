@@ -4,9 +4,8 @@ Requires a running AgentFlow API with a real LLM and embeddings. The server is `
 ``http://localhost:8000``). Requests authenticate with ``AGENTFLOW_E2E_BEARER_TOKEN`` when set; otherwise the server
 must run with ``DEV_AUTH_BYPASS=true``. The tenant must hold a knowledge base built from
 ``tests/fixtures/knowledge/heronfield_widget_handbook.md``, assigned to MainAgent and readable by the caller; its id is
-``AGENTFLOW_E2E_HERONFIELD_KB_ID``. MainAgent's prompt configuration must include the ``available_knowledge_bases``
-block (it is not in the default composition). Assertions are structural: which tools ran, their validated arguments,
-terminal success, and citation carry-through.
+``AGENTFLOW_E2E_HERONFIELD_KB_ID``. MainAgent keeps its default prompt composition, which lists its KBs. Assertions
+are structural: which tools ran, their validated arguments, terminal success, and citation carry-through.
 """
 
 from __future__ import annotations
