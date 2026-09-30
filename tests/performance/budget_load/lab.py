@@ -136,7 +136,7 @@ async def start_run(lab: Lab, tenant: Tenant, user: str, questions: list[str], m
             "/api/v1/evals/question-sets",
             json={
                 "name": f"budget lab {uuid.uuid4().hex[:8]}",
-                "questions": [{"question": q, "expected_answer": "42"} for q in questions],
+                "questions": [{"turns": [{"question": q, "expected_answer": "42"}]} for q in questions],
             },
         )
         question_set.raise_for_status()

@@ -48,7 +48,13 @@ class _JudgeWireLLM(MockLLMService):
     def _get_intelligent_response(self, messages, tools):
         user_text = "\n".join(str(message.get("content")) for message in messages if message.get("role") == "user")
         if JUDGE_INSTRUCTIONS.splitlines()[0] in user_text:
-            return json.dumps({"verdict": "pass", "reason": "The answer is 42."}), None
+            return json.dumps(
+                {
+                    "verdict": "pass",
+                    "reason": "The answer is 42.",
+                    "turns": [{"turn": 1, "verdict": "pass", "reason": "The answer is 42."}],
+                }
+            ), None
         return "42", None
 
 
@@ -118,7 +124,10 @@ async def test_run_judge_dispatches_every_judge_attempt_and_rerun_and_is_reporte
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             question_set = await client.post(
                 "/api/v1/evals/question-sets",
-                json={"name": f"Judge {uuid4().hex}", "questions": [{"question": "6 x 7?", "expected_answer": "42"}]},
+                json={
+                    "name": f"Judge {uuid4().hex}",
+                    "questions": [{"turns": [{"question": "6 x 7?", "expected_answer": "42"}]}],
+                },
             )
             assert question_set.status_code == 201, question_set.text
             body = {

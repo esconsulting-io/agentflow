@@ -1,0 +1,131 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from framework.evals.judge_input import JUDGE_SECTION_HEADINGS, JudgeTurn, build_judge_message, curated_judge_trace
+
+pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+def _usage(call_id: str, created_at: str) -> dict:
+    return {
+        "call_id": call_id,
+        "agent_name": "MainAgent",
+        "model_name": "openai/gpt-5.4-mini",
+        "duration_ms": 100,
+        "created_at": created_at,
+        "accounting_contract_version": 1,
+        "total_cost_usd": "0.01",
+        "adjustments": [],
+    }
+
+
+def _part(seq: int, root_call_id: str, part_type: str, **fields) -> dict:
+    return {
+        "seq": seq,
+        "root_call_id": root_call_id,
+        "call_id": root_call_id,
+        "parent_call_id": None,
+        "part_type": part_type,
+        "content": None,
+        "tool_name": None,
+        "input_data": None,
+        "output_data": None,
+        "error_info": None,
+        "status": None,
+        "duration_ms": None,
+        "extra_metadata": {},
+        **fields,
+    }
+
+
+def _sections(message: str) -> dict[str, object]:
+    lines = message.split("\n")
+    sections = lines[lines.index(f"## {JUDGE_SECTION_HEADINGS[0]}") :]
+    assert sections[0::3] == [f"## {heading}" for heading in JUDGE_SECTION_HEADINGS]
+    return dict(zip(JUDGE_SECTION_HEADINGS, (json.loads(body) for body in sections[1::3]), strict=True))
+
+
+def test_two_turn_judge_input_lists_both_turns_in_order_and_marks_each_turn_in_the_trace() -> None:
+    """Fails when the judge sees only one turn, sees the turns out of order or paired with the wrong expected
+    answer, or cannot tell where the second turn's trace begins."""
+    turns = [
+        JudgeTurn(turn=1, question="Find Acme.", expected_answer="David Park.", candidate_answer="David Park is it."),
+        JudgeTurn(turn=2, question="Email them.", expected_answer="A draft.", candidate_answer="Drafted."),
+    ]
+    trace = {
+        "calls": [
+            {
+                "usage": _usage("root-1", "2026-09-29T10:00:01+00:00"),
+                "child_parts": [
+                    _part(
+                        2, "root-1", "agent_text", content="David Park is it.", extra_metadata={"final_response": True}
+                    ),
+                    _part(
+                        1,
+                        "root-1",
+                        "tool_request",
+                        call_id="t1",
+                        parent_call_id="root-1",
+                        tool_name="find_account",
+                        input_data={"name": "Acme"},
+                    ),
+                    _part(
+                        65536,
+                        "root-1",
+                        "tool_response",
+                        call_id="t1",
+                        parent_call_id="root-1",
+                        tool_name="find_account",
+                        status="completed",
+                        output_data={"contact": "David Park"},
+                        duration_ms=3,
+                    ),
+                ],
+            },
+            {
+                "usage": _usage("root-2", "2026-09-29T10:00:02+00:00"),
+                "child_parts": [
+                    _part(3, "root-2", "agent_text", content="Drafted.", extra_metadata={"final_response": True}),
+                ],
+            },
+        ]
+    }
+
+    sections = _sections(
+        build_judge_message(
+            context={"agent": "MainAgent"},
+            turns=turns,
+            trace=curated_judge_trace(trace, [], [turn["question"] for turn in turns]),
+            max_chars=200_000,
+        )
+    )
+
+    assert sections["Turns"] == turns
+    assert [
+        (event["kind"], event.get("turn"), event.get("text")) for event in sections["Candidate trace"]["events"]
+    ] == [
+        ("user_message", 1, "Find Acme."),
+        ("tool_request", None, None),
+        ("tool_response", None, None),
+        ("final_response", None, "David Park is it."),
+        ("user_message", 2, "Email them."),
+        ("final_response", None, "Drafted."),
+    ]
+
+
+def test_trace_with_more_agent_turns_than_question_turns_is_rejected() -> None:
+    trace = {
+        "calls": [
+            {
+                "usage": _usage(f"root-{n}", "2026-09-29T10:00:01+00:00"),
+                "child_parts": [_part(n, f"root-{n}", "agent_text", content="x")],
+            }
+            for n in (1, 2)
+        ]
+    }
+
+    with pytest.raises(ValueError, match="2 agent turns but the question has 1"):
+        curated_judge_trace(trace, [], ["Only turn."])

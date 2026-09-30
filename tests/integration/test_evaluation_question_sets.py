@@ -13,6 +13,7 @@ from sqlalchemy import text
 from app.endpoints.evals import list_evaluation_question_sets
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
+from framework.evals.datasets import QuestionTurn
 from framework.evals.question_sets import find_packaged_question_set
 from framework.extensions import AgentFlowExtension, EvaluationQuestionSetContribution
 from framework.extensions.eval_environments import eval_environment_registry
@@ -122,8 +123,7 @@ async def test_question_sets_are_tenant_shared_and_run_questions_are_snapshotted
         assert packaged is not None
         questions = [
             EvaluationQuestionInput(
-                question=f"Question {index}",
-                expected_answer=f"Expected answer {index}.",
+                turns=[QuestionTurn(question=f"Question {index}", expected_answer=f"Expected answer {index}.")]
             )
             for index in range(11)
         ]
@@ -141,7 +141,7 @@ async def test_question_sets_are_tenant_shared_and_run_questions_are_snapshotted
             question_set=EvaluationQuestionSetInput(
                 name="Safety review",
                 eval_environment="core",
-                questions=[EvaluationQuestionInput(question="Safe?", expected_answer="Yes.")],
+                questions=[EvaluationQuestionInput(turns=[QuestionTurn(question="Safe?", expected_answer="Yes.")])],
             ),
         )
         question_set_ids.append(second_question_set_id)
@@ -149,7 +149,7 @@ async def test_question_sets_are_tenant_shared_and_run_questions_are_snapshotted
             owner_user_id=other_user_id,
             question_set=EvaluationQuestionSetInput(
                 name="Other user's set",
-                questions=[EvaluationQuestionInput(question="Shared?", expected_answer="Yes.")],
+                questions=[EvaluationQuestionInput(turns=[QuestionTurn(question="Shared?", expected_answer="Yes.")])],
             ),
         )
         question_set_ids.append(other_question_set_id)
@@ -158,10 +158,12 @@ async def test_question_sets_are_tenant_shared_and_run_questions_are_snapshotted
             question_set_id=question_set_id,
         )
         assert question_set is not None
-        assert [item.question for item in question_set.questions] == [item.question for item in questions]
+        assert [item.turns for item in question_set.questions] == [
+            [turn.model_dump() for turn in item.turns] for item in questions
+        ]
         assert await _listed_question_sets(processing_tenant, owner_user_id) == [
             (core_packaged_id, "packaged", 1),
-            (extension_packaged_id, "packaged", 1),
+            (extension_packaged_id, "packaged", 0),
             (other_question_set_id, "user", 0),
             (second_question_set_id, "user", 0),
             (question_set_id, "user", 0),
@@ -175,7 +177,7 @@ async def test_question_sets_are_tenant_shared_and_run_questions_are_snapshotted
             await provisioner.run_migrations(other_tenant)
             assert await _listed_question_sets(other_tenant, owner_user_id) == [
                 (core_packaged_id, "packaged", 1),
-                (extension_packaged_id, "packaged", 1),
+                (extension_packaged_id, "packaged", 0),
             ]
         finally:
             other_tenant_database = _tenant_database_registry.detach_for_testing(other_tenant)
@@ -211,8 +213,11 @@ async def test_question_sets_are_tenant_shared_and_run_questions_are_snapshotted
                 name="Launch review v2",
                 questions=[
                     EvaluationQuestionInput(
-                        question="What is next?",
-                        expected_answer="Review the candidate conversations first.",
+                        turns=[
+                            QuestionTurn(
+                                question="What is next?", expected_answer="Review the candidate conversations first."
+                            )
+                        ]
                     )
                 ],
             ),
@@ -224,17 +229,26 @@ async def test_question_sets_are_tenant_shared_and_run_questions_are_snapshotted
         )
         assert updated_set is not None
         assert updated_set.name == "Launch review v2"
-        assert [item.expected_answer for item in updated_set.questions] == ["Review the candidate conversations first."]
+        assert [item.turns for item in updated_set.questions] == [
+            [{"question": "What is next?", "expected_answer": "Review the candidate conversations first."}]
+        ]
 
         run = await EvaluationRunService.get_run(run_id=run_id)
         assert run is not None
         assert run.question_set_ids == [second_question_set_id, packaged.id, other_question_set_id, question_set_id]
-        assert [(item.question, item.expected_answer, item.eval_environment) for item in run.questions] == [
-            ("Safe?", "Yes.", "core"),
-            ("Which region?", "EMEA.", "core"),
-            ("Which quarter?", "Q3.", "core"),
-            ("Shared?", "Yes.", None),
-            *((item.question, item.expected_answer, "demo") for item in questions),
+        assert [(item.turns, item.eval_environment) for item in run.questions] == [
+            ([{"question": "Safe?", "expected_answer": "Yes."}], "core"),
+            ([{"question": "Which region?", "expected_answer": "EMEA."}], "core"),
+            (
+                [
+                    {"question": "Remember 17.", "expected_answer": "I will remember 17."},
+                    {"question": "What number?", "expected_answer": "17."},
+                ],
+                "core",
+            ),
+            ([{"question": "Which quarter?", "expected_answer": "Q3."}], "core"),
+            ([{"question": "Shared?", "expected_answer": "Yes."}], None),
+            *(([turn.model_dump() for turn in item.turns], "demo") for item in questions),
         ]
         assert [[attempt.model_id for attempt in question.candidate_attempts] for question in run.questions] == [
             ["openai/gpt-5.4-mini", "openai/gpt-5.4"]

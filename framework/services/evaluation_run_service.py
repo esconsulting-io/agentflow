@@ -40,6 +40,7 @@ from framework.database.migration_models import (
     EvaluationRun,
     ExecutionMetric,
 )
+from framework.evals.datasets import QuestionTurn
 from framework.evals.question_sets import find_packaged_question_set
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.model_registry import ReasoningConfig
@@ -57,6 +58,7 @@ class EvaluationCandidateAttemptUpdate:
     candidate_answer: str | None = None
     error: str | None = None
     error_category: str | None = None
+    failed_turn: int | None = None
 
 
 @dataclass(frozen=True)
@@ -67,6 +69,7 @@ class EvaluationJudgeAttemptUpdate:
     status: Literal["completed", "failed", "unknown"]
     conversation_id: str | None = None
     verdict: dict[str, str] | None = None
+    turn_verdicts: list[dict[str, Any]] | None = None
     error: str | None = None
     error_category: str | None = None
 
@@ -82,10 +85,9 @@ class EvaluationBulkActivity:
 
 @dataclass(frozen=True)
 class EvaluationQuestionInput:
-    """Question content captured when a new evaluation run is created."""
+    """One question's ordered turns, as supplied by the API boundary."""
 
-    question: str
-    expected_answer: str
+    turns: Sequence[QuestionTurn]
 
 
 @dataclass(frozen=True)
@@ -103,6 +105,11 @@ class EvaluationModelConfig:
 
     model_id: str
     reasoning: ReasoningConfig
+
+
+def _turn_rows(turns: Sequence[QuestionTurn]) -> list[dict[str, str]]:
+    """The JSON stored for a question's turns."""
+    return [turn.model_dump() for turn in turns]
 
 
 EvaluationRunStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
@@ -1172,19 +1179,18 @@ class EvaluationRunService:
                     packaged = packaged_question_sets.get(question_set_id)
                     if packaged is not None:
                         eval_environment = packaged.eval_environment
-                        question_answers = packaged.questions
+                        question_turns = [_turn_rows(turns) for turns in packaged.questions]
                     else:
                         question_set = question_sets_by_id[question_set_id]
                         eval_environment = question_set.eval_environment
-                        question_answers = [(item.question, item.expected_answer) for item in question_set.questions]
-                    for question, expected_answer in question_answers:
+                        question_turns = [list(item.turns) for item in question_set.questions]
+                    for turns in question_turns:
                         question_rows.append(
                             EvaluationQuestion(
                                 id=EvaluationRunService._new_id("question"),
                                 run_id=run_id,
                                 position=len(question_rows),
-                                question=question,
-                                expected_answer=expected_answer,
+                                turns=turns,
                                 eval_environment=eval_environment,
                             )
                         )
@@ -1282,8 +1288,7 @@ class EvaluationRunService:
                         EvaluationQuestionSetItem(
                             id=EvaluationRunService._new_id("question_set_item"),
                             position=position,
-                            question=item.question,
-                            expected_answer=item.expected_answer,
+                            turns=_turn_rows(item.turns),
                         )
                         for position, item in enumerate(question_set.questions)
                     ],
@@ -1341,8 +1346,7 @@ class EvaluationRunService:
                 EvaluationQuestionSetItem(
                     id=EvaluationRunService._new_id("question_set_item"),
                     position=position,
-                    question=item.question,
-                    expected_answer=item.expected_answer,
+                    turns=_turn_rows(item.turns),
                 )
                 for position, item in enumerate(question_set.questions)
             )
@@ -1427,11 +1431,14 @@ class EvaluationRunService:
                 raise ValueError("Completed candidate attempts require a conversation and candidate answer")
             if outcome.status != "completed" and outcome.candidate_answer is not None:
                 raise ValueError("Non-completed candidate attempts cannot have a candidate answer")
+            if (outcome.status == "completed") != (outcome.failed_turn is None):
+                raise ValueError("Exactly the non-completed candidate attempts record the turn they failed at")
             attempt.status = outcome.status
             attempt.conversation_id = outcome.conversation_id
             attempt.candidate_answer = outcome.candidate_answer
             attempt.error = outcome.error
             attempt.error_category = outcome.error_category
+            attempt.failed_turn = outcome.failed_turn
             attempt.updated_at = now
             if outcome.status != "completed":
                 await session.execute(
@@ -1495,8 +1502,12 @@ class EvaluationRunService:
     async def record_judge_attempt(
         *, run_id: str, ownership: BatchJobOwnership, outcome: EvaluationJudgeAttemptUpdate
     ) -> None:
-        if outcome.status == "completed" and (outcome.verdict is None or outcome.conversation_id is None):
-            raise ValueError("Completed judge attempts require a verdict and conversation")
+        if outcome.status == "completed" and (
+            outcome.verdict is None or outcome.turn_verdicts is None or outcome.conversation_id is None
+        ):
+            raise ValueError("Completed judge attempts require a verdict, its turn verdicts, and a conversation")
+        if outcome.status != "completed" and (outcome.verdict is not None or outcome.turn_verdicts is not None):
+            raise ValueError("Non-completed judge attempts cannot have a verdict")
         now = utc_now_naive()
         database = await get_database()
         async with database.async_session_factory() as session, session.begin():
@@ -1514,6 +1525,7 @@ class EvaluationRunService:
             judge.status = outcome.status
             judge.conversation_id = outcome.conversation_id
             judge.verdict = outcome.verdict
+            judge.turn_verdicts = outcome.turn_verdicts
             judge.error = outcome.error
             judge.error_category = outcome.error_category
             judge.updated_at = now
@@ -2444,7 +2456,7 @@ class EvaluationRunService:
                     func.count(EvaluationQuestion.id).label("question_count"),
                     func.max(
                         case(
-                            (EvaluationQuestion.position == 0, EvaluationQuestion.question),
+                            (EvaluationQuestion.position == 0, EvaluationQuestion.turns[0]["question"].astext),
                             else_=None,
                         )
                     ).label("first_question"),

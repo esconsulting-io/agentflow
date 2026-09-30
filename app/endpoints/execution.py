@@ -67,6 +67,7 @@ from app.endpoints.shared import (
     BaseAgentRequest,
     ChatResponseVariant,
     ConversationAccessPolicy,
+    ConversationAccessShare,
     _agent_text_response_payload,
     _existing_chat_response_payload,
     _existing_chat_stream_event,
@@ -2042,13 +2043,18 @@ def _conversation_owner_for_turn(
     """Return who owns a conversation this turn creates.
 
     Experiment (evaluation) conversations belong to the evaluation service and are shared read-only with the whole
-    tenant: every tenant user reviews every evaluation, and the principal running the turn (whoever queued it, or an
-    eval environment's persona) reads its own conversation through the same tenant grant.
+    tenant: every tenant user reviews every evaluation. The principal running the turn (whoever queued it, or an
+    eval environment's persona) is the conversation's editor, so it can send the question's later turns into it.
     """
     if experiment_id is None:
         return current_user.user_id
     policy = request.conversation_access or ConversationAccessPolicy()
-    request.conversation_access = policy.model_copy(update={"visibility": "tenant"})
+    request.conversation_access = policy.model_copy(
+        update={
+            "visibility": "tenant",
+            "shares": [*policy.shares, ConversationAccessShare(user_id=current_user.user_id, access_level="editor")],
+        }
+    )
     return EVALUATION_SERVICE_IDENTITY.user_id
 
 

@@ -1,11 +1,11 @@
-"""Schemas and standalone-answer extraction for replayable eval scenarios."""
+"""Schemas and answered-question extraction for replayable eval scenarios."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class EvalTurn(BaseModel):
@@ -32,8 +32,17 @@ class EvalDataset(BaseModel):
     turns: list[EvalTurn] = Field(default_factory=list)
 
 
-def load_standalone_questions(path: Path) -> tuple[list[tuple[str, str]], int]:
-    """Load independent prompt/answer pairs and count the unanswered or multi-turn scenarios left out."""
+class QuestionTurn(BaseModel):
+    """One user turn of an evaluation question and the answer it is judged against."""
+
+    model_config = ConfigDict(frozen=True)
+
+    question: str
+    expected_answer: str
+
+
+def load_answered_questions(path: Path) -> tuple[list[tuple[QuestionTurn, ...]], int]:
+    """Load every scenario whose turns all have a reference answer, and count the scenarios left out."""
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
@@ -43,17 +52,22 @@ def load_standalone_questions(path: Path) -> tuple[list[tuple[str, str]], int]:
     if not isinstance(raw, list):
         raise ValueError(f"Dataset file must contain a JSON array: {path}")
 
-    questions: list[tuple[str, str]] = []
+    questions: list[tuple[QuestionTurn, ...]] = []
     excluded_scenarios = 0
     for item in raw:
         scenario = EvalDataset.model_validate(item)
-        if len(scenario.turns) != 1 or not scenario.turns[0].reference_response:
+        if not scenario.turns or any(not turn.reference_response for turn in scenario.turns):
             excluded_scenarios += 1
             continue
-        turn = scenario.turns[0]
-        if not turn.user_message or turn.user_message != turn.user_message.strip():
-            raise ValueError(f"Dataset contains an invalid user_message: {path}")
-        if turn.reference_response != turn.reference_response.strip():
-            raise ValueError(f"Dataset contains an invalid reference_response: {path}")
-        questions.append((turn.user_message, turn.reference_response))
+        for turn in scenario.turns:
+            if not turn.user_message or turn.user_message != turn.user_message.strip():
+                raise ValueError(f"Dataset contains an invalid user_message: {path}")
+            if turn.reference_response != turn.reference_response.strip():
+                raise ValueError(f"Dataset contains an invalid reference_response: {path}")
+        questions.append(
+            tuple(
+                QuestionTurn(question=turn.user_message, expected_answer=turn.reference_response)
+                for turn in scenario.turns
+            )
+        )
     return questions, excluded_scenarios
