@@ -115,6 +115,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     | {
         "deep_research",
         "get_url_context",
+        "search_web",
     },
     "SlackAgent": _DOMAIN_AGENT_TOOLS,
 }

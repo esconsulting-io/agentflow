@@ -21,7 +21,8 @@ _WEB_WIKI_TOOL_NAMES = frozenset(
 
 def test_domain_agent_defaults_exclude_web_and_wiki_tools_without_changing_other_agent_roles() -> None:
     for agent_name in _DOMAIN_AGENT_NAMES:
-        assert SYSTEM_AGENT_TOOL_DEFAULTS[agent_name].isdisjoint(_WEB_WIKI_TOOL_NAMES)
+        allowed_web_tools = {"search_web"} if agent_name == "ResearchAgent" else set()
+        assert SYSTEM_AGENT_TOOL_DEFAULTS[agent_name] & _WEB_WIKI_TOOL_NAMES == allowed_web_tools
 
     assert SYSTEM_AGENT_TOOL_DEFAULTS[MAIN_AGENT_NAME] >= _WEB_WIKI_TOOL_NAMES
     assert SYSTEM_AGENT_TOOL_DEFAULTS["DefaultSubAgent"] >= _WEB_WIKI_TOOL_NAMES
