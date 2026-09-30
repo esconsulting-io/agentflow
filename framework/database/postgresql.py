@@ -71,6 +71,7 @@ from framework.database.base import (
     DatabaseConfig,
     ExecutionMetricData,
     GoalBackgroundTurnCountsData,
+    MemoryCreateResult,
     MemoryData,
     MemoryDedupProbeData,
     MemoryMutationData,
@@ -4962,7 +4963,7 @@ class PostgreSQLDatabase(
         valid_until: datetime | None = None,
         archival_dedup_threshold: float | None = None,
         scope_partition_key: str | None = None,
-    ) -> MemoryData:
+    ) -> MemoryCreateResult:
         """Create a memory row, optionally deduplicating archival content atomically."""
         if (content_embedding is None) != (content_embedding_model is None):
             raise ValueError("memory embedding and model must be written or cleared together")
@@ -5019,6 +5020,7 @@ class PostgreSQLDatabase(
                                         "similarity": round(similarity, 4),
                                     },
                                 )
+                                previous_content = typing_cast(str, target.content)
                                 target.content = content
                                 if source_conversation_id is not None:
                                     target.source_conversation_id = source_conversation_id
@@ -5031,7 +5033,15 @@ class PostgreSQLDatabase(
                                     [(target, content_embedding, content_embedding_model)],
                                 )
                                 await session.commit()
-                                return self._memory_to_data(target)
+                                if previous_content == content:
+                                    return MemoryCreateResult(
+                                        memory=self._memory_to_data(target), outcome="unchanged_duplicate"
+                                    )
+                                return MemoryCreateResult(
+                                    memory=self._memory_to_data(target),
+                                    outcome="merged",
+                                    previous_content=previous_content,
+                                )
                 if kind == "core":
                     key = (scope, agent_id, content)
                     duplicate = (
@@ -5047,7 +5057,7 @@ class PostgreSQLDatabase(
                         if source_conversation_id is not None:
                             duplicate.source_conversation_id = source_conversation_id
                         await session.commit()
-                        return self._memory_to_data(duplicate)
+                        return MemoryCreateResult(memory=self._memory_to_data(duplicate), outcome="unchanged_duplicate")
                     await self._validate_core_memory_scope_budget(
                         session,
                         owner_user_id,
@@ -5079,7 +5089,7 @@ class PostgreSQLDatabase(
                         [(row, content_embedding, content_embedding_model)],
                     )
                 await session.commit()
-                return self._memory_to_data(row)
+                return MemoryCreateResult(memory=self._memory_to_data(row), outcome="created")
         except SQLAlchemyError as e:
             logger.error(f"Failed to create memory for {owner_user_id}/{scope}/{kind}: {e}")
             raise

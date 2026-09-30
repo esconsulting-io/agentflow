@@ -217,16 +217,18 @@ async def test_new_labelled_writes_coexist_with_unlabelled_legacy_rows(
     case = provenance_case
     pending_id = await _insert_memory(case, "unlabelled legacy row")
 
-    created = await case.database.create_memory(
-        case.owner_user_id,
-        "user",
-        None,
-        "archival",
-        "new archival row",
-        content_embedding=[1.0] + [0.0] * 1535,
-        content_embedding_model=MEMORY_EMBEDDING_MODEL,
-        archival_dedup_threshold=dedup_threshold,
-    )
+    created = (
+        await case.database.create_memory(
+            case.owner_user_id,
+            "user",
+            None,
+            "archival",
+            "new archival row",
+            content_embedding=[1.0] + [0.0] * 1535,
+            content_embedding_model=MEMORY_EMBEDDING_MODEL,
+            archival_dedup_threshold=dedup_threshold,
+        )
+    ).memory
 
     async with case.database.async_session_factory() as session:
         rows = {

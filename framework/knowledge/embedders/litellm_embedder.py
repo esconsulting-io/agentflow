@@ -120,6 +120,7 @@ class LiteLLMEmbedder(BaseEmbedder):
         dimensions: int | None = None,
         encoding_format: str = "float",
         resolve_tenant_model_policy: bool = True,
+        request_timeout_seconds: float | None = None,
     ):
         """
         Initialize LiteLLM embedder.
@@ -131,12 +132,19 @@ class LiteLLMEmbedder(BaseEmbedder):
             resolve_tenant_model_policy: Whether to remap the model through the
                 tenant KB embedding selection. Memory embeddings keep this off
                 because their vector column is pinned to the default model.
+            request_timeout_seconds: Per-request provider timeout. When set, the
+                provider client does not retry, so a slow provider fails within
+                this bound; retry is left to the caller. ``None`` keeps the
+                provider client's own timeout and retry defaults.
         """
         self.model = model
         self.effective_model = model
         self.dimensions = dimensions
         self.encoding_format = encoding_format
         self.resolve_tenant_model_policy = resolve_tenant_model_policy
+        if request_timeout_seconds is not None and request_timeout_seconds <= 0:
+            raise ValueError("request_timeout_seconds must be positive")
+        self.request_timeout_seconds = request_timeout_seconds
         self._embedding_dim = self._dimension_for_model(model)
 
         # Detect if model supports asymmetric embeddings
@@ -505,6 +513,7 @@ class LiteLLMEmbedder(BaseEmbedder):
                 kwargs["input_type"] = "search_document"
             elif "voyage" in resolved_model.model.lower():
                 kwargs["input_type"] = "document"
+        self._apply_request_timeout(kwargs)
 
         if budget_reservations is None:
             budget_reservations = await reserve_tenant_budget_capacity(tenant_id)
@@ -615,8 +624,13 @@ class LiteLLMEmbedder(BaseEmbedder):
                 kwargs["input_type"] = "search_query"
             elif "voyage" in resolved_model.lower():
                 kwargs["input_type"] = "query"
-
+        self._apply_request_timeout(kwargs)
         return kwargs
+
+    def _apply_request_timeout(self, kwargs: dict[str, Any]) -> None:
+        if self.request_timeout_seconds is not None:
+            kwargs["timeout"] = self.request_timeout_seconds
+            kwargs["max_retries"] = 0
 
     async def _embed_query_resolved(
         self,

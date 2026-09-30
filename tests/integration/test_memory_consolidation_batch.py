@@ -176,15 +176,17 @@ async def test_memory_mutations_return_committed_embedding_provenance(
     memory_case: MemoryTestCase,
 ) -> None:
     database, user_id = memory_case.database, memory_case.user_id
-    created = await database.create_memory(
-        user_id,
-        "user",
-        None,
-        "archival",
-        "created with provenance",
-        content_embedding=_vector(0),
-        content_embedding_model=MEMORY_EMBEDDING_MODEL,
-    )
+    created = (
+        await database.create_memory(
+            user_id,
+            "user",
+            None,
+            "archival",
+            "created with provenance",
+            content_embedding=_vector(0),
+            content_embedding_model=MEMORY_EMBEDDING_MODEL,
+        )
+    ).memory
     assert created.content_embedding_model == MEMORY_EMBEDDING_MODEL
 
     updated = await database.update_memory(
@@ -219,22 +221,26 @@ async def test_memory_lookup_requires_owner_agent_and_runtime_partition(memory_c
     agent_a = "agent-alpha"
     agent_b = "agent-beta"
 
-    owner_row = await database.create_memory(
-        user_id,
-        "agent",
-        agent_a,
-        "core",
-        "owner / agent-alpha / athens",
-        scope_partition_key=partition_a,
-    )
-    wrong_partition = await database.create_memory(
-        user_id,
-        "agent",
-        agent_a,
-        "core",
-        "owner / agent-alpha / sparta",
-        scope_partition_key=partition_b,
-    )
+    owner_row = (
+        await database.create_memory(
+            user_id,
+            "agent",
+            agent_a,
+            "core",
+            "owner / agent-alpha / athens",
+            scope_partition_key=partition_a,
+        )
+    ).memory
+    wrong_partition = (
+        await database.create_memory(
+            user_id,
+            "agent",
+            agent_a,
+            "core",
+            "owner / agent-alpha / sparta",
+            scope_partition_key=partition_b,
+        )
+    ).memory
     await database.create_memory(
         user_id,
         "agent",
@@ -437,7 +443,7 @@ async def test_concurrent_archival_creates_coalesce_in_one_row(
 
     rows = await database.list_memories(user_id, kind="archival")
     assert len(rows) == 1
-    assert results[0].id == results[1].id == rows[0].id
+    assert results[0].memory.id == results[1].memory.id == rows[0].id
     assert rows[0].content in {
         "Acme renewal closes September 30.",
         "The Acme renewal closes September 30.",
@@ -452,16 +458,18 @@ async def test_archival_mutation_waits_for_inflight_dedup_probe(
 ) -> None:
     database, user_id = memory_case.database, memory_case.user_id
     vector = _vector(0)
-    existing = await database.create_memory(
-        user_id,
-        "user",
-        None,
-        "archival",
-        "original fact",
-        content_embedding=vector,
-        content_embedding_model=MEMORY_EMBEDDING_MODEL,
-        archival_dedup_threshold=0.92,
-    )
+    existing = (
+        await database.create_memory(
+            user_id,
+            "user",
+            None,
+            "archival",
+            "original fact",
+            content_embedding=vector,
+            content_embedding_model=MEMORY_EMBEDDING_MODEL,
+            archival_dedup_threshold=0.92,
+        )
+    ).memory
 
     probe_reached = asyncio.Event()
     release_probe = asyncio.Event()
@@ -730,8 +738,8 @@ async def test_exact_core_add_refreshes_existing_row_without_cross_scope_dedup(
     database, user_id = memory_case.database, memory_case.user_id
     content = "User prefers concise replies."
 
-    first = await memory_service.create_memory(user_id, content, "core", source_conversation_id="conv-1")
-    second = await memory_service.create_memory(user_id, content, "core", source_conversation_id="conv-2")
+    first = (await memory_service.create_memory(user_id, content, "core", source_conversation_id="conv-1")).memory
+    second = (await memory_service.create_memory(user_id, content, "core", source_conversation_id="conv-2")).memory
 
     assert second.id == first.id
     assert second.updated_at >= first.updated_at
@@ -752,13 +760,15 @@ async def test_exact_core_add_refreshes_existing_row_without_cross_scope_dedup(
     assert batch_result.source_conversation_id == "conv-3"
     assert await database.count_memories(user_id, scope="user", kind="core") == 1
 
-    agent_result = await memory_service.create_memory(
-        user_id,
-        content,
-        "core",
-        scope="agent",
-        agent_id="agent-x",
-    )
+    agent_result = (
+        await memory_service.create_memory(
+            user_id,
+            content,
+            "core",
+            scope="agent",
+            agent_id="agent-x",
+        )
+    ).memory
     assert agent_result.id != first.id
 
 

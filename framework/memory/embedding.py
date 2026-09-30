@@ -19,6 +19,9 @@ from framework.services.tenant_llm_service import resolve_tenant_litellm_credent
 # Pinned to the migration's ``vector(1536)`` column width.
 MEMORY_EMBEDDING_DIM = DEFAULT_EMBEDDING_DIMENSION
 MEMORY_EMBEDDING_MODEL = DEFAULT_EMBEDDING_MODEL
+# Memory embeds one short text per request inside a user's turn, so a slow provider must fail fast rather than hold
+# the turn until the 300 s tool timeout. The provider client does not retry; the failure reaches the caller.
+MEMORY_EMBEDDING_TIMEOUT_SECONDS = 10.0
 
 _embedder: LiteLLMEmbedder | None = None
 
@@ -47,6 +50,7 @@ def get_memory_embedder() -> LiteLLMEmbedder:
             model=MEMORY_EMBEDDING_MODEL,
             dimensions=MEMORY_EMBEDDING_DIM,
             resolve_tenant_model_policy=False,
+            request_timeout_seconds=MEMORY_EMBEDDING_TIMEOUT_SECONDS,
         )
         resolved_dim = embedder.get_embedding_dimension()
         if resolved_dim != MEMORY_EMBEDDING_DIM:
