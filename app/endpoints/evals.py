@@ -1235,10 +1235,19 @@ def _turn_message_id(attempt_id: str, turn: int) -> str:
 
 
 async def _candidate_turn_answers(attempt: Any, *, turn_count: int) -> list[str]:
-    """The completed candidate's final answer to every turn of its conversation, in turn order."""
+    """The completed candidate's final answer to every turn of its conversation, in turn order.
+
+    The k-th user message of the conversation opened turn k, whatever id it was sent under.
+    """
+    user_messages = await ConversationService.get_conversation_parts(attempt.conversation_id, part_type="user")
+    if len(user_messages) != turn_count:
+        raise RuntimeError(
+            f"Evaluation candidate conversation has {len(user_messages)} user messages for a {turn_count}-turn "
+            "question, so its answers cannot be judged."
+        )
     answers: list[str] = []
-    for turn in range(1, turn_count + 1):
-        response = await _existing_chat_response_payload(attempt.conversation_id, _turn_message_id(attempt.id, turn))
+    for turn, user_message in enumerate(user_messages, start=1):
+        response = await _existing_chat_response_payload(attempt.conversation_id, user_message.id)
         if not isinstance(response, dict):
             raise RuntimeError(f"Evaluation candidate response to turn {turn} was unavailable for judging.")
         _require_completed_evaluation_chat(response, role="candidate")

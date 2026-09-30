@@ -292,3 +292,39 @@ async def test_cancelling_a_run_between_turns_sends_no_further_turn(harness, mon
     assert (attempt["status"], attempt["failed_turn"], attempt["error_category"]) == ("failed", 2, "request_cancelled")
     assert "before turn 2" in attempt["error"]
     assert provider.requests == ["candidate:D1"]
+
+
+async def test_rejudging_an_attempt_recorded_before_turns_finds_its_answer(harness) -> None:
+    """Fails when a re-judge of a candidate attempt whose one user message was sent under the message id of the
+    time before turns cannot find that turn's answer, so every re-judge of an older run fails."""
+    api, provider, database = harness
+    created = await api.run(["B1: six times seven?"])
+    run_id = created["id"]
+    finished = await api.process(run_id)
+    attempt = _attempt(finished, 0)
+    assert _judged(attempt)[0] == "completed"
+    legacy_message_id = f"message_{attempt['id']}"
+    async with database.async_session_factory() as session, session.begin():
+        await session.execute(
+            text("UPDATE conversation_parts SET id = :legacy WHERE id = :current"),
+            {"legacy": legacy_message_id, "current": f"message_{attempt['id']}_turn_1"},
+        )
+        await session.execute(
+            text("UPDATE conversation_runs SET message_id = :legacy WHERE message_id = :current"),
+            {"legacy": legacy_message_id, "current": f"message_{attempt['id']}_turn_1"},
+        )
+
+    rejudge = await api.client.post(
+        f"/api/v1/evals/runs/{run_id}/rejudge", headers={"Idempotency-Key": uuid4().hex}, json={}
+    )
+    assert rejudge.status_code == 202, rejudge.text
+    rejudged = await api.process(run_id)
+
+    judge = _attempt(rejudged, 0)["judge_attempts"][-1]
+    assert (judge["attempt_number"], judge["status"], judge["error"], judge["turn_verdicts"]) == (
+        2,
+        "completed",
+        None,
+        [{"turn": 1, "verdict": "pass", "reason": "Turn 1 compared with 42."}],
+    )
+    assert provider.requests[-1] == "judge:B1"
