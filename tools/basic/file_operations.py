@@ -7,7 +7,6 @@ from datetime import datetime
 import glob
 import itertools
 import json
-import logging
 import mimetypes
 import os
 from pathlib import Path
@@ -58,13 +57,13 @@ from framework.knowledge.kb_source_objects import (
     read_kb_source_object,
 )
 from framework.knowledge.scope_policy import runtime_principal_can_read_owner
+from framework.logging.enhanced_logger import get_logger
 from framework.services.access_control_service import require_conversation_access
 from framework.services.s3_service import get_s3_service
 from framework.utils.timeout_utils import run_with_timeout
 from framework.utils.validation import validate_integer_range
 
-# Setup logger for this module
-logger = logging.getLogger(__name__)
+logger = get_logger()
 
 DirectoryPattern = Literal[
     "*",
@@ -422,7 +421,8 @@ async def _read_kb_document(
     except KBSourceObjectIntegrityError as exc:
         logger.error(
             "KB document source object integrity failure",
-            extra={"kb_id": kb_id, "document_id": document_id, "reason": exc.reason},
+            event="file.read.kb_source_integrity_failed",
+            data={"kb_id": kb_id, "document_id": document_id, "reason": exc.reason},
         )
         raise ToolError(
             tool_name=tool_name,
@@ -431,7 +431,8 @@ async def _read_kb_document(
     except KBSourceObjectStoreError as exc:
         logger.error(
             "KB document source object store unavailable",
-            extra={"kb_id": kb_id, "document_id": document_id},
+            event="file.read.kb_source_store_unavailable",
+            data={"kb_id": kb_id, "document_id": document_id},
         )
         raise ToolError(
             tool_name=tool_name,
