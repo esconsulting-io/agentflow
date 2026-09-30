@@ -1,0 +1,14 @@
+{
+  "id": "recorded-no-results",
+  "model": "sonar-pro",
+  "object": "chat.completion",
+  "created": 1790000000,
+  "citations": [],
+  "search_results": [],
+  "choices": [],
+  "usage": {
+    "prompt_tokens": 20,
+    "completion_tokens": 0,
+    "total_tokens": 20
+  }
+}
