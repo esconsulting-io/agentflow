@@ -350,7 +350,7 @@ class EvaluationRun(Base):
     active_job_id = Column(String(255), nullable=True)
     question_set_ids = Column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
     max_cost_usd = Column(sa.Numeric(18, 8), nullable=True)
-    # The judge every judge attempt of the run dispatches with, reruns included.
+    # The judge the run's judge attempts dispatch with, reruns included; a re-judge may name another.
     judge_model_id = Column(String(255), nullable=False)
     judge_reasoning = Column(JSONB, nullable=False)
     created_at = Column(DateTime, default=func.now(), nullable=False)
@@ -457,7 +457,9 @@ class EvaluationJudgeAttempt(Base):
         nullable=False,
     )
     judge_agent_id = Column(String(255), nullable=False)
+    # The exact judge this attempt dispatches with: the run's judge, or a re-judge's override.
     model_id = Column(String(255), nullable=False)
+    reasoning = Column(JSONB, nullable=False)
     attempt_number = Column(Integer, nullable=False, server_default="1")
     conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True)
     status = Column(String(32), nullable=False, server_default="pending")

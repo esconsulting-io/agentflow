@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -72,6 +72,15 @@ class EvaluationJudgeAttemptUpdate:
 
 
 @dataclass(frozen=True)
+class EvaluationBulkActivity:
+    """Progress of the bulk job a run is processing: its work items and how many have finished."""
+
+    kind: EvaluationBulkKind
+    enqueued: int
+    done: int
+
+
+@dataclass(frozen=True)
 class EvaluationQuestionInput:
     """Question content captured when a new evaluation run is created."""
 
@@ -97,6 +106,12 @@ class EvaluationModelConfig:
 
 
 EvaluationRunStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
+EvaluationBulkKind = Literal["rerun_failed", "rejudge"]
+EvaluationVerdict = Literal["pass", "fail"]
+_BULK_TARGETS: dict[EvaluationBulkKind, str] = {
+    "rerun_failed": "failed candidate attempts to rerun",
+    "rejudge": "completed candidate attempts to re-judge",
+}
 EvaluationReportMetricStatus = Literal["available", "partial", "incomplete", "unavailable"]
 EvaluationReportMetricProvenance = Literal["judge_verdicts", "execution_metrics", "usage_ledger"]
 EvaluationReportMetricUnit = Literal[
@@ -565,6 +580,48 @@ def run_judge(run: Any) -> EvaluationModelConfig:
     )
 
 
+def latest_candidate_attempts(questions: Iterable[EvaluationQuestion]) -> list[EvaluationCandidateAttempt]:
+    """The latest attempt of every question/candidate slot, in question and candidate order."""
+    latest: dict[tuple[str, int], EvaluationCandidateAttempt] = {}
+    for question in questions:
+        for attempt in question.candidate_attempts:
+            slot = (cast(str, question.id), cast(int, attempt.candidate_position))
+            if slot not in latest or attempt.attempt_number > latest[slot].attempt_number:
+                latest[slot] = attempt
+    return list(latest.values())
+
+
+def failed_candidate_attempts(
+    questions: Iterable[EvaluationQuestion], *, include_unknown: bool
+) -> list[EvaluationCandidateAttempt]:
+    """The latest slot attempts a rerun-failed reruns: ``failed``, and ``unknown`` when included."""
+    statuses = {"failed", "unknown"} if include_unknown else {"failed"}
+    return [attempt for attempt in latest_candidate_attempts(questions) if attempt.status in statuses]
+
+
+def rejudge_candidate_attempts(
+    questions: Iterable[EvaluationQuestion], *, only_verdict: EvaluationVerdict | None
+) -> list[EvaluationCandidateAttempt]:
+    """The latest slot attempts a re-judge judges again: every completed one, or those with ``only_verdict``.
+
+    An attempt's verdict is its newest completed judge verdict, the one the report scores.
+    """
+    targets = []
+    for attempt in latest_candidate_attempts(questions):
+        if cast(str, attempt.status) != "completed":
+            continue
+        if only_verdict is not None:
+            verdict = max(
+                (judge for judge in attempt.judge_attempts if judge.status == "completed" and judge.verdict),
+                key=lambda judge: judge.attempt_number,
+                default=None,
+            )
+            if verdict is None or verdict.verdict["verdict"] != only_verdict:
+                continue
+        targets.append(attempt)
+    return targets
+
+
 def build_evaluation_run_report(run: EvaluationRun, measures: Mapping[str, _AttemptMeasures]) -> EvaluationRunReport:
     """Report quality per original question/candidate slot, and ledger spend and execution time per attempt."""
     attempts_by_slot: dict[tuple[int, str], list[EvaluationCandidateAttempt]] = {}
@@ -808,6 +865,7 @@ class EvaluationRunService:
         work_items: Sequence[dict[str, str]],
         idempotency_key: str,
         request_fingerprint: str,
+        bulk_kind: EvaluationBulkKind | None = None,
     ) -> None:
         budget_context = execution_principal.runtime_budget_context
         if budget_context is None:
@@ -826,7 +884,9 @@ class EvaluationRunService:
                     "principal": EvaluationRunService._principal_snapshot(execution_principal),
                     "request_fingerprint": request_fingerprint,
                     **(
-                        {
+                        {"bulk_kind": bulk_kind, "result_ids": [next(iter(item.values())) for item in work_items]}
+                        if bulk_kind is not None
+                        else {
                             "result_item_key": next(iter(work_items[0])),
                             "result_id": next(iter(work_items[0].values())),
                         }
@@ -1157,6 +1217,7 @@ class EvaluationRunService:
                         candidate_attempt_id=attempt.id,
                         judge_agent_id=judge_agent_id,
                         model_id=judge.model_id,
+                        reasoning=judge.reasoning.model_dump(mode="json"),
                         attempt_number=1,
                         status="pending",
                         created_at=now,
@@ -1696,6 +1757,7 @@ class EvaluationRunService:
                         candidate_attempt_id=attempt.id,
                         judge_agent_id=judge_template.judge_agent_id,
                         model_id=run.judge_model_id,
+                        reasoning=run.judge_reasoning,
                         attempt_number=1,
                         status="pending",
                         created_at=now,
@@ -1818,6 +1880,7 @@ class EvaluationRunService:
                             candidate_attempt_id=attempt.id,
                             judge_agent_id=judge_template.judge_agent_id,
                             model_id=run.judge_model_id,
+                            reasoning=run.judge_reasoning,
                             attempt_number=1,
                             status="pending",
                             created_at=now,
@@ -1891,11 +1954,10 @@ class EvaluationRunService:
                 )
                 if cast(str, candidate.status) != "completed" or not cast(str | None, candidate.conversation_id):
                     raise ValueError("Judge reruns require a completed candidate conversation")
+                # Numbered across every judge of the candidate, whatever its model, so the newest sorts last.
                 next_number = await session.scalar(
                     select(func.max(EvaluationJudgeAttempt.attempt_number)).where(
-                        EvaluationJudgeAttempt.candidate_attempt_id == candidate.id,
-                        EvaluationJudgeAttempt.judge_agent_id == source.judge_agent_id,
-                        EvaluationJudgeAttempt.model_id == run.judge_model_id,
+                        EvaluationJudgeAttempt.candidate_attempt_id == candidate.id
                     )
                 )
                 judge = EvaluationJudgeAttempt(
@@ -1903,7 +1965,8 @@ class EvaluationRunService:
                     candidate_attempt_id=candidate.id,
                     judge_agent_id=source.judge_agent_id,
                     model_id=run.judge_model_id,
-                    attempt_number=int(next_number or 0) + 1,
+                    reasoning=run.judge_reasoning,
+                    attempt_number=int(next_number) + 1,
                     status="pending",
                     created_at=now,
                     updated_at=now,
@@ -1934,6 +1997,257 @@ class EvaluationRunService:
         return new_judge_id
 
     @staticmethod
+    async def _run_questions(session: Any, *, run_id: str) -> list[EvaluationQuestion]:
+        return list(
+            await session.scalars(
+                select(EvaluationQuestion)
+                .where(EvaluationQuestion.run_id == run_id)
+                .order_by(EvaluationQuestion.position)
+                .options(
+                    selectinload(EvaluationQuestion.candidate_attempts).selectinload(
+                        EvaluationCandidateAttempt.judge_attempts
+                    )
+                )
+            )
+        )
+
+    @staticmethod
+    def _latest_judge(attempt: EvaluationCandidateAttempt) -> EvaluationJudgeAttempt:
+        judge = max(attempt.judge_attempts, key=lambda item: item.attempt_number, default=None)
+        if judge is None:
+            raise ValueError("Evaluation candidate has no judge configuration")
+        return judge
+
+    @staticmethod
+    async def _enqueue_bulk(
+        *,
+        run_id: str,
+        kind: EvaluationBulkKind,
+        request: dict[str, Any],
+        execution_principal: AuthenticatedPrincipal,
+        idempotency_key: str,
+        select_targets: Callable[[list[EvaluationQuestion]], list[EvaluationCandidateAttempt]],
+        admit: Callable[[list[EvaluationCandidateAttempt]], Awaitable[None]],
+        plan: Callable[[EvaluationRun, list[EvaluationCandidateAttempt], datetime], list[EvaluationJudgeAttempt]],
+    ) -> list[str]:
+        """Queue one job holding a work item for every target of the run; return the new attempt IDs.
+
+        ``admit`` sees the targets before anything is queued and raises to refuse them. The targets are selected
+        again under the run lock, where ``plan`` builds the new attempts. A replay of the same Idempotency-Key and
+        request returns the IDs the first request queued.
+        """
+        job_key = f"evaluation:{kind}:{run_id}:{idempotency_key}"
+        fingerprint = EvaluationRunService._fingerprint({"run_id": run_id, "kind": kind, **request})
+        existing = await EvaluationRunService._existing_job_config(
+            caller=execution_principal, idempotency_key=job_key, request_fingerprint=fingerprint
+        )
+        if existing is not None:
+            return existing["result_ids"]
+
+        database = await get_database()
+        async with database.async_session_factory() as session:
+            targets = select_targets(await EvaluationRunService._run_questions(session, run_id=run_id))
+        if not targets:
+            raise ValueError(f"Evaluation run '{run_id}' has no {_BULK_TARGETS[kind]}")
+        await admit(targets)
+
+        now = utc_now_naive()
+        job_id = EvaluationRunService._new_id("evaljob")
+        try:
+            async with database.async_session_factory() as session, session.begin():
+                run = await EvaluationRunService._locked_run(session, run_id=run_id)
+                EvaluationRunService._require_rerunnable(run)
+                targets = select_targets(await EvaluationRunService._run_questions(session, run_id=run_id))
+                if not targets:
+                    raise ValueError(f"Evaluation run '{run_id}' has no {_BULK_TARGETS[kind]}")
+                new_judges = plan(run, targets, now)
+                session.add_all(new_judges)
+                run.status = "queued"
+                run.active_job_id = job_id
+                run.updated_at = now
+                await session.flush()
+                work_items = (
+                    [{"candidate_attempt_id": cast(str, judge.candidate_attempt.id)} for judge in new_judges]
+                    if kind == "rerun_failed"
+                    else [{"judge_attempt_id": cast(str, judge.id)} for judge in new_judges]
+                )
+                await EvaluationRunService._enqueue_work(
+                    session,
+                    job_id=job_id,
+                    run_id=run_id,
+                    execution_principal=execution_principal,
+                    work_items=work_items,
+                    idempotency_key=job_key,
+                    request_fingerprint=fingerprint,
+                    bulk_kind=kind,
+                )
+        except (ValueError, IntegrityError):
+            existing = await EvaluationRunService._existing_job_config(
+                caller=execution_principal, idempotency_key=job_key, request_fingerprint=fingerprint
+            )
+            if existing is not None:
+                return existing["result_ids"]
+            raise
+        return [next(iter(item.values())) for item in work_items]
+
+    @staticmethod
+    async def rerun_failed(
+        *,
+        run_id: str,
+        include_unknown: bool,
+        admit: Callable[[list[EvaluationCandidateAttempt]], Awaitable[None]],
+        execution_principal: AuthenticatedPrincipal,
+        idempotency_key: str,
+    ) -> list[str]:
+        """Queue a new attempt, judged by the run's judge, for every slot whose latest attempt failed.
+
+        ``include_unknown`` also reruns slots whose latest attempt is ``unknown``. Returns the new attempt IDs.
+        """
+
+        def plan(
+            run: EvaluationRun, sources: list[EvaluationCandidateAttempt], now: datetime
+        ) -> list[EvaluationJudgeAttempt]:
+            return [
+                EvaluationJudgeAttempt(
+                    id=EvaluationRunService._new_id("judge"),
+                    candidate_attempt=EvaluationCandidateAttempt(
+                        id=EvaluationRunService._new_id("attempt"),
+                        question_id=source.question_id,
+                        agent_id=source.agent_id,
+                        model_id=source.model_id,
+                        reasoning=source.reasoning,
+                        candidate_position=source.candidate_position,
+                        attempt_number=source.attempt_number + 1,
+                        status="pending",
+                        created_at=now,
+                        updated_at=now,
+                    ),
+                    judge_agent_id=EvaluationRunService._latest_judge(source).judge_agent_id,
+                    model_id=run.judge_model_id,
+                    reasoning=run.judge_reasoning,
+                    attempt_number=1,
+                    status="pending",
+                    created_at=now,
+                    updated_at=now,
+                )
+                for source in sources
+            ]
+
+        return await EvaluationRunService._enqueue_bulk(
+            run_id=run_id,
+            kind="rerun_failed",
+            request={"include_unknown": include_unknown},
+            execution_principal=execution_principal,
+            idempotency_key=idempotency_key,
+            select_targets=lambda questions: failed_candidate_attempts(questions, include_unknown=include_unknown),
+            admit=admit,
+            plan=plan,
+        )
+
+    @staticmethod
+    async def rejudge(
+        *,
+        run_id: str,
+        judge: EvaluationModelConfig,
+        only_verdict: EvaluationVerdict | None,
+        admit: Callable[[list[EvaluationCandidateAttempt]], Awaitable[None]],
+        execution_principal: AuthenticatedPrincipal,
+        idempotency_key: str,
+    ) -> list[str]:
+        """Queue a new judge attempt for every completed latest slot attempt, or those with ``only_verdict``.
+
+        ``judge`` judges these attempts only; the run's own judge is unchanged. Each new judge attempt records the
+        model and reasoning it dispatches with. Returns the new judge attempt IDs.
+        """
+
+        def plan(
+            _run: EvaluationRun, attempts: list[EvaluationCandidateAttempt], now: datetime
+        ) -> list[EvaluationJudgeAttempt]:
+            return [
+                EvaluationJudgeAttempt(
+                    id=EvaluationRunService._new_id("judge"),
+                    candidate_attempt_id=attempt.id,
+                    judge_agent_id=EvaluationRunService._latest_judge(attempt).judge_agent_id,
+                    model_id=judge.model_id,
+                    reasoning=judge.reasoning.model_dump(mode="json"),
+                    # Numbered across every judge of the candidate, whatever its model, so the newest sorts last.
+                    attempt_number=EvaluationRunService._latest_judge(attempt).attempt_number + 1,
+                    status="pending",
+                    created_at=now,
+                    updated_at=now,
+                )
+                for attempt in attempts
+            ]
+
+        return await EvaluationRunService._enqueue_bulk(
+            run_id=run_id,
+            kind="rejudge",
+            request={
+                "judge": {"model_id": judge.model_id, "reasoning": judge.reasoning.model_dump(mode="json")},
+                "only_verdict": only_verdict,
+            },
+            execution_principal=execution_principal,
+            idempotency_key=idempotency_key,
+            select_targets=lambda questions: rejudge_candidate_attempts(questions, only_verdict=only_verdict),
+            admit=admit,
+            plan=plan,
+        )
+
+    @staticmethod
+    async def projected_bulk_cost(run: EvaluationRun, *, kind: EvaluationBulkKind, count: int) -> Decimal | None:
+        """Project what ``count`` bulk work items cost from this run's own exact settled costs so far.
+
+        A rerun-failed item is priced as the mean of a completed candidate attempt plus its first completed judge; a
+        re-judge item as the mean completed judge attempt. ``None`` when no such item has an exact cost yet. This is
+        a projection that decides whether to queue the items, never spend: each provider call is still admitted.
+        """
+        metrics = await EvaluationRunService.get_attempt_metrics(cast(str, run.id))
+
+        def exact(attempt_id: str) -> Decimal | None:
+            cost = metrics[attempt_id].cost
+            return Decimal(str(cost.value)) if cost.status == "available" and cost.value is not None else None
+
+        samples: list[Decimal] = []
+        for question in run.questions:
+            for attempt in question.candidate_attempts:
+                judged = [
+                    cost
+                    for judge in attempt.judge_attempts
+                    if cast(str, judge.status) == "completed" and (cost := exact(cast(str, judge.id))) is not None
+                ]
+                if kind == "rejudge":
+                    samples.extend(judged)
+                elif (
+                    cast(str, attempt.status) == "completed"
+                    and judged
+                    and (cost := exact(cast(str, attempt.id))) is not None
+                ):
+                    samples.append(cost + judged[0])
+        if not samples:
+            return None
+        return sum(samples, Decimal(0)) / len(samples) * count
+
+    @staticmethod
+    async def get_bulk_activity(run: EvaluationRun) -> EvaluationBulkActivity | None:
+        """The progress of the bulk job the run is processing; ``None`` when its active job, if any, is not bulk."""
+        if run.active_job_id is None:
+            return None
+        database = await get_database()
+        async with database.async_session_factory() as session:
+            job = (
+                await session.execute(
+                    text(
+                        "SELECT total_items, processed_items, metadata->'config'->>'bulk_kind' AS bulk_kind "
+                        "FROM batch_jobs WHERE id = :job_id"
+                    ),
+                    {"job_id": run.active_job_id},
+                )
+            ).one()
+        if job.bulk_kind is None:
+            return None
+        return EvaluationBulkActivity(kind=job.bulk_kind, enqueued=job.total_items, done=job.processed_items)
+
+    @staticmethod
     async def get_run(*, run_id: str) -> EvaluationRun | None:
         database = await get_database()
         async with database.async_session_factory() as session:
@@ -1962,20 +2276,6 @@ class EvaluationRunService:
         async with database.async_session_factory() as session:
             row = (await session.execute(select(EvaluationRun.max_cost_usd).where(EvaluationRun.id == run_id))).one()
         return RunBudget(run_id=run_id, cap_usd=row.max_cost_usd) if row.max_cost_usd is not None else None
-
-    @staticmethod
-    async def get_run_judge(*, run_id: str) -> EvaluationModelConfig:
-        """The judge every judge attempt of this run dispatches with."""
-        database = await get_database()
-        async with database.async_session_factory() as session:
-            row = (
-                await session.execute(
-                    select(EvaluationRun.judge_model_id, EvaluationRun.judge_reasoning).where(
-                        EvaluationRun.id == run_id
-                    )
-                )
-            ).one()
-        return run_judge(row)
 
     @staticmethod
     async def get_work_item_contexts(

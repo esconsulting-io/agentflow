@@ -128,7 +128,8 @@ def _candidate_attempt(
                 id=judge_id,
                 candidate_attempt_id=attempt_id,
                 judge_agent_id="judge-agent",
-                model_id="openai/gpt-5.4-mini",
+                model_id=_JUDGE.model_id,
+                reasoning=_JUDGE.reasoning.model_dump(mode="json"),
                 attempt_number=1,
                 status="pending",
                 conversation_id=None,
@@ -142,8 +143,8 @@ def _candidate_attempt(
 
 @pytest.fixture(autouse=True)
 def _unstarted_attempt_metrics(monkeypatch) -> None:
-    """Run responses read attempt metrics and workers the run's judge from Postgres; these tests stub runs, so every
-    attempt is unstarted and every run uses ``_JUDGE``."""
+    """Run responses read attempt metrics and bulk activity from Postgres; these tests stub runs, so every attempt is
+    unstarted and no run is processing a bulk job."""
     unfinished = EvaluationReportMetric(
         value=None,
         unit="usd_total",
@@ -169,7 +170,7 @@ def _unstarted_attempt_metrics(monkeypatch) -> None:
         "get_attempt_metrics",
         AsyncMock(return_value=defaultdict(lambda: unstarted)),
     )
-    monkeypatch.setattr(evals.EvaluationRunService, "get_run_judge", AsyncMock(return_value=_JUDGE))
+    monkeypatch.setattr(evals.EvaluationRunService, "get_bulk_activity", AsyncMock(return_value=None))
 
 
 def _run(*, status: str = "queued", attempts: list[SimpleNamespace] | None = None) -> SimpleNamespace:
@@ -301,13 +302,22 @@ def test_eval_question_set_create_preserves_ordered_questions_and_large_text(mon
     get_mock.assert_awaited_once_with(question_set_id="question-set-1")
 
 
-def test_eval_environment_list_exposes_registered_names() -> None:
+def test_eval_environment_list_exposes_registered_names_and_reference_datetimes() -> None:
+    """Fails when an environment is missing or the question-set editor cannot show the instant its questions are
+    asked at (the frozen reference datetime, or null for the current time)."""
     client = TestClient(_build_test_app(_user_principal()))
 
     response = client.get("/api/v1/evals/environments")
 
     assert response.status_code == 200
-    assert response.json() == {"eval_environments": ["core", "demo", "misdirection"]}
+    assert response.json() == {
+        "eval_environments": ["core", "demo", "misdirection"],
+        "environments": [
+            {"name": "core", "reference_datetime": "2026-07-15T12:00:00Z"},
+            {"name": "demo", "reference_datetime": None},
+            {"name": "misdirection", "reference_datetime": "2026-07-15T12:00:00Z"},
+        ],
+    }
 
 
 def test_question_set_rejects_unknown_eval_environment() -> None:
