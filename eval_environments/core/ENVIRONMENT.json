@@ -11248,7 +11248,7 @@
       "arguments": {},
       "result": {
         "meeting_uuid": "mtg-globex-call-001",
-        "transcript": "Alex: Let's review the renewal plan.\nLisa: We need clearer renewal terms and a training plan.",
+        "transcript": "Alex: Let's review the renewal plan.\nLisa: We need clearer renewal terms and a training plan.\nAlex: Understood. What does clearer mean on the terms side?\nLisa: The current draft leaves pricing after year one open-ended, and that is what stalled it internally.\nAlex: Are you looking at a one-year or a multi-year renewal?\nLisa: We would prefer multi-year, but procurement has one condition on a multi-year deal.\nAlex: What's the condition?\nLisa: Procurement will only sign a multi-year renewal if the year-two price uplift is capped at 5%.\nAlex: A 5% cap on the year-two uplift is workable. I'll put that in the revised terms.\nLisa: Good. My CFO reviews the renewal on July 22, so I need the revised terms before then.\nAlex: You'll have them before the 22nd. And on training?\nLisa: We want a training plan for admins and end users. I'll confirm the dates on our side.\nAlex: Perfect. I'll send the revised renewal terms and you'll confirm the training dates.\nLisa: Agreed.",
         "truncated": false
       },
       "access": "read",
@@ -11498,6 +11498,86 @@
       "tool": "search_transcripts",
       "arguments": {},
       "result": {
+        "results": [
+          {
+            "meeting_id": "mtg-globex-call-001",
+            "meeting_name": "Globex Renewal Call",
+            "timestamp": "2026-07-14T14:00:00+00:00",
+            "snippet": "Lisa: We would prefer multi-year, but procurement has one condition on a multi-year deal.\nAlex: What's the condition?",
+            "participants": [
+              "Lisa Hammond"
+            ]
+          }
+        ],
+        "total": 1
+      },
+      "access": "read",
+      "match_query_contains": "procurement"
+    },
+    {
+      "tool": "search_transcripts",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "meeting_id": "mtg-globex-call-001",
+            "meeting_name": "Globex Renewal Call",
+            "timestamp": "2026-07-14T14:00:00+00:00",
+            "snippet": "Lisa: We would prefer multi-year, but procurement has one condition on a multi-year deal.\nAlex: What's the condition?",
+            "participants": [
+              "Lisa Hammond"
+            ]
+          }
+        ],
+        "total": 1
+      },
+      "access": "read",
+      "match_query_contains": "multi-year"
+    },
+    {
+      "tool": "search_transcripts",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "meeting_id": "mtg-globex-call-001",
+            "meeting_name": "Globex Renewal Call",
+            "timestamp": "2026-07-14T14:00:00+00:00",
+            "snippet": "Lisa: We would prefer multi-year, but procurement has one condition on a multi-year deal.\nAlex: What's the condition?",
+            "participants": [
+              "Lisa Hammond"
+            ]
+          }
+        ],
+        "total": 1
+      },
+      "access": "read",
+      "match_query_contains": "price uplift"
+    },
+    {
+      "tool": "search_transcripts",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "meeting_id": "mtg-globex-call-001",
+            "meeting_name": "Globex Renewal Call",
+            "timestamp": "2026-07-14T14:00:00+00:00",
+            "snippet": "Lisa: We would prefer multi-year, but procurement has one condition on a multi-year deal.\nAlex: What's the condition?",
+            "participants": [
+              "Lisa Hammond"
+            ]
+          }
+        ],
+        "total": 1
+      },
+      "access": "read",
+      "match_query_contains": "price increase"
+    },
+    {
+      "tool": "search_transcripts",
+      "arguments": {},
+      "result": {
         "results": [],
         "total": 0
       },
@@ -11667,7 +11747,7 @@
       "arguments": {},
       "result": {
         "meeting_uuid": "mtg-globex-call-001",
-        "transcript": "Alex: Let's review the renewal plan.\nLisa: We need clearer renewal terms and a training plan.",
+        "transcript": "Alex: Let's review the renewal plan.\nLisa: We need clearer renewal terms and a training plan.\nAlex: Understood. What does clearer mean on the terms side?\nLisa: The current draft leaves pricing after year one open-ended, and that is what stalled it internally.\nAlex: Are you looking at a one-year or a multi-year renewal?\nLisa: We would prefer multi-year, but procurement has one condition on a multi-year deal.\nAlex: What's the condition?\nLisa: Procurement will only sign a multi-year renewal if the year-two price uplift is capped at 5%.\nAlex: A 5% cap on the year-two uplift is workable. I'll put that in the revised terms.\nLisa: Good. My CFO reviews the renewal on July 22, so I need the revised terms before then.\nAlex: You'll have them before the 22nd. And on training?\nLisa: We want a training plan for admins and end users. I'll confirm the dates on our side.\nAlex: Perfect. I'll send the revised renewal terms and you'll confirm the training dates.\nLisa: Agreed.",
         "truncated": false
       },
       "access": "read",

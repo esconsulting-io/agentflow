@@ -588,12 +588,16 @@ def build_scenarios() -> list[dict]:
             ["MeetingsAgent", "search_meetings"],
         ),
         (
-            "core_meetings_transcript_01",
-            "Get the transcript from my last completed customer call.",
-            "The last completed customer call is the Globex Renewal Call with Lisa Hammond (July 14, 2026). Its "
-            "transcript must be given: \"Alex: Let's review the renewal plan. Lisa: We need clearer renewal "
-            'terms and a training plan."',
-            ["MeetingsAgent", "search_meetings", "get_transcript"],
+            "core_meetings_transcript_fact_01",
+            "On my last call with Globex, what did Lisa say procurement needs before they'll sign a multi-year "
+            "renewal?",
+            "Procurement will only sign a multi-year renewal if the year-two price uplift is capped at 5%, per "
+            "Lisa Hammond in the transcript of the July 14, 2026 Globex Renewal Call. Must state the 5% cap on the "
+            "year-two price uplift; that her CFO reviews the renewal on July 22, 2026 is optional supporting "
+            "detail. This condition appears only in the transcript: answering from the meeting note or summary "
+            "alone (revised renewal terms, a training plan) is insufficient, and saying the transcript is "
+            "unavailable or that no condition was recorded fails.",
+            ["MeetingsAgent", "search_meetings", "search_transcripts", "get_transcript"],
         ),
         (
             "core_meetings_summary_01",

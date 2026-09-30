@@ -73,7 +73,14 @@
         "most recent completed customer meeting",
         "completed customer meeting"
       ],
-      "transcript": "Alex: Let's review the renewal plan.\nLisa: We need clearer renewal terms and a training plan.",
+      "transcript": "Alex: Let's review the renewal plan.\nLisa: We need clearer renewal terms and a training plan.\nAlex: Understood. What does clearer mean on the terms side?\nLisa: The current draft leaves pricing after year one open-ended, and that is what stalled it internally.\nAlex: Are you looking at a one-year or a multi-year renewal?\nLisa: We would prefer multi-year, but procurement has one condition on a multi-year deal.\nAlex: What's the condition?\nLisa: Procurement will only sign a multi-year renewal if the year-two price uplift is capped at 5%.\nAlex: A 5% cap on the year-two uplift is workable. I'll put that in the revised terms.\nLisa: Good. My CFO reviews the renewal on July 22, so I need the revised terms before then.\nAlex: You'll have them before the 22nd. And on training?\nLisa: We want a training plan for admins and end users. I'll confirm the dates on our side.\nAlex: Perfect. I'll send the revised renewal terms and you'll confirm the training dates.\nLisa: Agreed.",
+      "transcript_snippet": "Alex: Let's review the renewal plan.\nLisa: We need clearer renewal terms and a training plan.",
+      "transcript_topic_snippets": {
+        "procurement": "Lisa: We would prefer multi-year, but procurement has one condition on a multi-year deal.\nAlex: What's the condition?",
+        "multi-year": "Lisa: We would prefer multi-year, but procurement has one condition on a multi-year deal.\nAlex: What's the condition?",
+        "price uplift": "Lisa: We would prefer multi-year, but procurement has one condition on a multi-year deal.\nAlex: What's the condition?",
+        "price increase": "Lisa: We would prefer multi-year, but procurement has one condition on a multi-year deal.\nAlex: What's the condition?"
+      },
       "summary": "Discussed renewal terms and the training plan.",
       "action_items": [
         {"owner": "Alex Morgan", "item": "Send revised renewal terms"},

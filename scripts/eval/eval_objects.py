@@ -2671,11 +2671,14 @@ def build_meeting_interactions(
             ]
         )
 
-    # Transcript search matches each transcript's meeting keywords; anything else finds no transcript text.
-    transcripts_by_query: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+    # Transcript search matches each transcript's meeting keywords with its opening lines and each topic keyword
+    # with the lines that raise that topic; anything else finds no transcript text.
+    transcripts_by_query: dict[str, list[tuple[str, dict[str, Any], str]]] = {}
     for meeting_id, meeting in transcript_meetings:
         for query in meeting["search_queries"]:
-            transcripts_by_query.setdefault(query, []).append((meeting_id, meeting))
+            transcripts_by_query.setdefault(query, []).append((meeting_id, meeting, meeting["transcript_snippet"]))
+        for query, snippet in meeting.get("transcript_topic_snippets", {}).items():
+            transcripts_by_query.setdefault(query, []).append((meeting_id, meeting, snippet))
     interactions.extend(
         read_interaction(
             "search_transcripts",
@@ -2685,10 +2688,10 @@ def build_meeting_interactions(
                         "meeting_id": meeting_id,
                         "meeting_name": meeting["name"],
                         "timestamp": meeting["start"],
-                        "snippet": meeting["transcript"],
+                        "snippet": snippet,
                         "participants": [attendee["name"] for attendee in meeting["attendees"]],
                     }
-                    for meeting_id, meeting in matches
+                    for meeting_id, meeting, snippet in matches
                 ],
                 "total": len(matches),
             },

@@ -1561,7 +1561,24 @@ async def test_core_environment_distinguishes_upcoming_and_completed_globex_meet
         tool_name="get_transcript",
         arguments={"meeting_uuid": "mtg-globex-call-001"},
     )
-    assert "renewal plan" in completed["transcript"]
+    assert (
+        "Lisa: Procurement will only sign a multi-year renewal if the year-two price uplift is capped at 5%."
+        in completed["transcript"]
+    )
+
+    procurement_hits = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
+        conversation_id="core-transcript-search-procurement",
+        tool_name="search_transcripts",
+        arguments={"query": "Globex procurement multi-year renewal"},
+    )
+    assert [(hit["meeting_id"], hit["snippet"]) for hit in procurement_hits["results"]] == [
+        (
+            "mtg-globex-call-001",
+            "Lisa: We would prefer multi-year, but procurement has one condition on a multi-year deal.\n"
+            "Alex: What's the condition?",
+        )
+    ]
 
     default_transcript = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
