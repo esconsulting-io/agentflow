@@ -63,9 +63,20 @@ from framework.models.executable import Event, EventType
 from framework.services.s3_service import get_s3_service
 from framework.tools.result_serialization import tool_result_to_jsonable
 from framework.tools.runtime_context import build_tool_runtime_context
+from framework.tools.tool import (
+    MAX_TOOL_EVENT_CONTENT_CHARS,
+    _bounded_tool_result_to_jsonable,
+    _ClientBoundedToolResult,
+)
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
-from tools.internal.retrieval import KNOWLEDGE_BASE_NOT_AVAILABLE_MESSAGE, list_knowledge_bases, retrieval
+from tools.internal.retrieval import (
+    _TOOL_EVENT_HEADROOM_CHARS,
+    KNOWLEDGE_BASE_NOT_AVAILABLE_MESSAGE,
+    SIZE_LIMITED_NOTE,
+    list_knowledge_bases,
+    retrieval,
+)
 
 pytestmark = [
     pytest.mark.integration,
@@ -83,6 +94,24 @@ _PROVIDER_KEY = "sk-retrievaltest0123456789abcdef"
 _REJECTED_QUERY_MODEL = "text-embedding-ada-002"
 _WARRANTY_QUERY = "How long is the widget warranty?"
 _CHUNK_SIZE = 40
+_LEDGER_SENTENCES = 150
+
+
+def _ledger_section(title: str, sentence: str, panel: int) -> str:
+    return f"## {title} {panel}\n\n" + "".join(sentence.format(p=panel, i=i) for i in range(_LEDGER_SENTENCES)) + "\n\n"
+
+
+# 60 sections of ~13-14k characters, each its own chunk: panel p is chunks 3p (enclosure), 3p+1 (calibration) and
+# 3p+2 (enclosure). Only the 20 calibration chunks match "calibration"; each has its two enclosure chunks as its own
+# neighbours. Twenty matches alone exceed the tool-event cap.
+_LEDGER = "# Heronfield Panel Ledger\n\n" + "".join(
+    _ledger_section("Enclosure A", "Enclosure note {p}.{i}: panel {p} housing uses brushed aluminium. ", panel)
+    + _ledger_section(
+        "Calibration", "Calibration record {p}.{i}: the calibration of panel {p} matched the gauge. ", panel
+    )
+    + _ledger_section("Enclosure B", "Enclosure note {p}.{i}: panel {p} gaskets are sealed. ", panel)
+    for panel in range(20)
+)
 
 
 class DeterministicEmbeddingProvider:
@@ -174,6 +203,9 @@ class Seeded:
     kb_d_name: str
     kb_e: KnowledgeBase
     kb_web: KnowledgeBase
+    kb_single_word: KnowledgeBase
+    kb_ledger: KnowledgeBase
+    agent_ledger: str
     agent_web: str
     agent_z: str
     document_id: str
@@ -241,17 +273,19 @@ async def _create_kb(
     name: str,
     owner: str,
     embedding_model: str | None = None,
+    text: str = _HANDBOOK,
+    chunk_size: int = _CHUNK_SIZE,
 ) -> KnowledgeBase:
-    """Create a file-backed KB from the handbook through the production build path (chunk, embed, store, upload)."""
-    source = source_dir / f"{uuid.uuid4().hex[:8]}-heronfield_widget_handbook.md"
-    source.write_text(_HANDBOOK)
+    """Create a file-backed KB from ``text`` through the production build path (chunk, embed, store, upload)."""
+    source = source_dir / f"{uuid.uuid4().hex[:8]}-{name.lower().replace(' ', '_')}.md"
+    source.write_text(text)
     kb = KnowledgeBase(
         name=name,
         description=f"{name} test knowledge base",
         source_paths=[str(source)],
         tenant=tenant,
         created_by_user_id=owner,
-        chunk_size=_CHUNK_SIZE,
+        chunk_size=chunk_size,
         embedding_model=embedding_model,
     )
     await kb.save_to_database()
@@ -293,6 +327,10 @@ async def seeded(
                 embedding_model=f"openai/{_REJECTED_QUERY_MODEL}",
             )
             kb_web = await _create_kb(tenant, source_dir, name="Heronfield Public Site", owner=_U1)
+            kb_single_word = await _create_kb(tenant, source_dir, name="Handbook", owner=_U1)
+            kb_ledger = await _create_kb(
+                tenant, source_dir, name="Heronfield Panel Ledger", owner=_U1, text=_LEDGER, chunk_size=4000
+            )
             db = await get_database()
             async with db.async_session_factory() as session:
                 # D's stored config loses a required key, so loading its runtime fails.
@@ -330,11 +368,13 @@ async def seeded(
             agent_w = await _create_agent("retrieval-w")
             agent_web = await _create_agent("retrieval-web")
             agent_z = await _create_agent("retrieval-z")
+            agent_ledger = await _create_agent("retrieval-ledger")
             for agent_id, kbs in (
                 (agent_x, (kb_a.id, kb_c.id)),
                 (agent_y, (kb_a.id, kb_d.id, kb_e.id)),
                 (agent_web, (kb_web.id,)),
-                (agent_z, (kb_a.id, kb_b.id, kb_web.id)),
+                (agent_z, (kb_a.id, kb_b.id, kb_web.id, kb_single_word.id)),
+                (agent_ledger, (kb_ledger.id,)),
             ):
                 for kb_id in kbs:
                     assert await db.assign_knowledge_base(agent_id, kb_id)
@@ -354,6 +394,9 @@ async def seeded(
             kb_web=kb_web,
             agent_web=agent_web,
             agent_z=agent_z,
+            kb_single_word=kb_single_word,
+            kb_ledger=kb_ledger,
+            agent_ledger=agent_ledger,
             document_id=document_id,
             provider=provider,
         )
@@ -768,3 +811,83 @@ async def test_list_knowledge_bases_lists_only_readable_assigned_kbs_with_their_
         "tags": [],
     }
     assert datetime.fromisoformat(entry["updated_at"])
+
+
+@pytest.mark.parametrize(
+    ("agent", "arguments", "searched_query"),
+    [
+        ("agent_x", {"query": "Heronfield Handbook: warranty period", "knowledge_bases": ["kb_a"]}, "warranty period"),
+        ("agent_x", {"query": "Heronfield Handbook", "knowledge_bases": ["kb_a"]}, "Heronfield Handbook"),
+        ("agent_z", {"query": "Handbook warranty period", "knowledge_bases": ["kb_single_word"]}, None),
+        ("agent_z", {"query": "Heronfield Handbook warranty period"}, None),
+    ],
+    ids=["selected-title-stripped", "title-only-kept", "single-word-title-kept", "unscoped-multi-kb-kept"],
+)
+async def test_the_searched_query_leaves_out_only_the_title_of_a_selected_kb(
+    seeded: Seeded, agent: str, arguments: dict[str, Any], searched_query: str | None
+) -> None:
+    """Fails when a selected KB's multi-word title is kept in the searched text, or when stripping removes the only
+    search terms, a one-word title, or titles that help choose among several unselected KBs."""
+    if "knowledge_bases" in arguments:
+        arguments = {
+            **arguments,
+            "knowledge_bases": [getattr(seeded, name).id for name in arguments["knowledge_bases"]],
+        }
+
+    result = _result(await _run(seeded, arguments, agent_id=getattr(seeded, agent)))
+
+    assert result["search_metadata"]["query"] == (searched_query or arguments["query"])
+
+
+def _within_the_tool_event_cap(result: dict[str, Any]) -> None:
+    encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str)
+    assert len(encoded) <= MAX_TOOL_EVENT_CONTENT_CHARS - _TOOL_EVENT_HEADROOM_CHARS
+    assert not isinstance(_bounded_tool_result_to_jsonable(result), _ClientBoundedToolResult)
+
+
+async def test_a_search_over_the_output_cap_drops_every_neighbour_then_the_lowest_ranked_hits(seeded: Seeded) -> None:
+    """Fails when a result over the tool-event cap is cut to an unreadable preview, keeps a neighbour while dropping
+    a hit, drops a hit that outranks a kept one, or does not say what it left out."""
+    result = _result(await _run(seeded, {"query": "calibration", "limit": 20}, agent_id=seeded.agent_ledger))
+
+    kept = result["total_results"]
+    assert 0 < kept < 20
+    assert len(result["results"]) == kept
+    assert all("context_chunks" not in hit["chunk"] for hit in result["results"])
+    assert all(hit["chunk"]["chunk_index"] % 3 == 1 for hit in result["results"])
+    assert [hit["score"] for hit in result["results"]] == sorted(
+        (hit["score"] for hit in result["results"]), reverse=True
+    )
+    metadata = result["search_metadata"]
+    assert (metadata["truncated"], metadata["omitted_for_size"], metadata["size_note"]) == (
+        True,
+        {"results": 20 - kept, "context_chunks": 40},
+        SIZE_LIMITED_NOTE,
+    )
+    _within_the_tool_event_cap(result)
+    model_view = build_kb_search_model_view(result)
+    assert (len(model_view["results"]), model_view["truncated"], model_view["note"]) == (kept, True, SIZE_LIMITED_NOTE)
+
+
+async def test_a_search_over_the_output_cap_drops_neighbours_of_the_lowest_ranked_hits_first(seeded: Seeded) -> None:
+    """Fails when trimming drops a hit while neighbours remain, or drops a higher-ranked hit's neighbours before a
+    lower-ranked hit's."""
+    result = _result(await _run(seeded, {"query": "calibration", "limit": 8}, agent_id=seeded.agent_ledger))
+
+    hits = result["results"]
+    assert (result["total_results"], len(hits)) == (8, 8)
+    with_neighbours = ["context_chunks" in hit["chunk"] for hit in hits]
+    assert with_neighbours[0] and not with_neighbours[-1]
+    assert with_neighbours == sorted(with_neighbours, reverse=True)
+    for hit in hits:
+        if "context_chunks" in hit["chunk"]:
+            index = hit["chunk"]["chunk_index"]
+            assert [chunk["chunk_index"] for chunk in hit["chunk"]["context_chunks"]] == [index - 1, index + 1]
+    metadata = result["search_metadata"]
+    # truncated is the search's own flag: 20 chunks match and the limit is 8.
+    assert (metadata["truncated"], metadata["omitted_for_size"], metadata["size_note"]) == (
+        True,
+        {"results": 0, "context_chunks": 2 * with_neighbours.count(False)},
+        SIZE_LIMITED_NOTE,
+    )
+    _within_the_tool_event_cap(result)
