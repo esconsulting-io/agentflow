@@ -62,7 +62,7 @@ DEFAULT_JOB_CONCURRENCY = 2
 UPLOAD_RUN_ID_RE = re.compile(r"Uploaded run ([^\s]+) to")
 DEFAULT_JUDGE_MODEL = os.environ.get("EVAL_JUDGE_MODEL", "openai/gpt-5.4")
 # Matches dashboard ids (foo__root_mainagent_t0) and bundled local paths
-# (local/core_100/foo__root_mainagent_t0).
+# (local/core/foo__root_mainagent_t0).
 _RESULTS_EVAL_ID_RE = re.compile(r"^.+__root_[a-zA-Z0-9-]+_t\d+$")
 
 STALE_JOB_MINUTES = 10

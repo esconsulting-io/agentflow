@@ -743,7 +743,7 @@ def test_build_run_payload_includes_judge_model_and_replay_id(tmp_path: Path) ->
     payload = upload_module.build_run_payload(
         scored_tsv=str(scored_path),
         run_log=None,
-        dataset_id="core_100",
+        dataset_id="core",
         tag="dashboard_tag_gpt_5_4",
         commit_sha="abc123",
         judge_model="openai/gpt-5.4",

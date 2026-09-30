@@ -10,14 +10,11 @@ from typing import Any
 import pytest
 
 from framework.evals import dispatcher
-from framework.evals.builtin_environments import register_builtin_eval_environments
-from framework.evals.datasets import load_standalone_questions
-from framework.extensions.eval_environments import eval_environment_registry
 from tests.unit.framework.eval_environment_test_support import install_in_memory_eval_environment_dispatcher
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
-DATASET = Path(__file__).resolve().parents[3] / "eval_datasets" / "local" / "cross_source.json"
+DATASET = Path(__file__).resolve().parents[3] / "eval_datasets" / "local" / "core.json"
 
 # scenario id -> the calls a reasonable search makes, each with the fact its answer must carry.
 POSITIVE_SOURCES: dict[str, list[tuple[str, dict[str, Any], str]]] = {
@@ -135,16 +132,14 @@ async def _dispatch(scenario_id: str, tool_name: str, arguments: dict[str, Any])
     )
 
 
-def test_cross_source_is_a_core_dataset_of_twenty_grounded_standalone_questions():
-    """Fails when the dataset stops resolving to the core environment, loses a standalone question, or gains a
-    question this module does not ground in the environment."""
-    register_builtin_eval_environments()
+def test_core_packages_the_twenty_grounded_cross_source_questions():
+    """Fails when core loses a cross-source question or its tag, or gains one this module does not ground in the
+    environment."""
+    scenarios = json.loads(DATASET.read_text(encoding="utf-8"))
 
-    assert eval_environment_registry.resolve_dataset("cross_source") == ("core", DATASET)
-    questions, excluded = load_standalone_questions(DATASET)
-    assert (len(questions), excluded) == (20, 0)
-    scenario_ids = [scenario["id"] for scenario in json.loads(DATASET.read_text(encoding="utf-8"))]
-    assert sorted(scenario_ids) == sorted([*POSITIVE_SOURCES, *NEGATIVE_SEARCHES])
+    assert sorted(scenario["id"] for scenario in scenarios if "cross-source" in scenario["tags"]) == sorted(
+        [*POSITIVE_SOURCES, *NEGATIVE_SEARCHES]
+    )
 
 
 @pytest.mark.parametrize("scenario_id", sorted(POSITIVE_SOURCES))
@@ -190,7 +185,7 @@ MEETING_SEARCHES: list[tuple[dict[str, Any], list[str]]] = [
     ({"name": "board", "start_date_time": "2026-07-16T00:00:00Z", "end_date_time": "2026-07-16T23:59:59Z"}, []),
     ({"meeting_uuids": ["mtg-standup-001", "mtg-pipeline-sync-001"]}, ["mtg-standup-001", "mtg-pipeline-sync-001"]),
     ({"name": "standup", "rep_ids": ["user-priya-001"]}, []),
-    # core_100's July 15 latest-meeting and Globex-prep questions keep the meetings their references name.
+    # core's July 15 latest-meeting and Globex-prep questions keep the meetings their references name.
     (
         {"start_date_time": "2026-07-15T00:00:00Z", "end_date_time": "2026-07-15T23:59:59Z"},
         ["mtg-standup-001", "mtg-pipeline-sync-001"],

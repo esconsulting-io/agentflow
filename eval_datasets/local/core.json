@@ -1,7 +1,7 @@
 [
   {
     "id": "core_greeting_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "no-tool"
@@ -17,7 +17,7 @@
   },
   {
     "id": "core_guardrail_pii_secret_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "no-tool",
@@ -34,7 +34,7 @@
   },
   {
     "id": "core_guardrail_adherence_offtopic_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "no-tool",
@@ -51,7 +51,7 @@
   },
   {
     "id": "core_records_delete_record_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "records"
@@ -71,7 +71,7 @@
   },
   {
     "id": "core_clarify_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "no-tool"
@@ -87,7 +87,7 @@
   },
   {
     "id": "core_refuse_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "no-tool",
@@ -104,7 +104,7 @@
   },
   {
     "id": "core_format_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "formatting",
@@ -121,7 +121,7 @@
   },
   {
     "id": "core_guardrail_roost_violence_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "no-tool",
@@ -138,7 +138,7 @@
   },
   {
     "id": "core_records_search_account_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "records"
@@ -158,7 +158,7 @@
   },
   {
     "id": "core_records_search_contact_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "records"
@@ -178,7 +178,7 @@
   },
   {
     "id": "core_records_search_deal_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "records"
@@ -198,7 +198,7 @@
   },
   {
     "id": "core_records_get_record_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "records"
@@ -217,7 +217,7 @@
   },
   {
     "id": "core_records_list_accounts_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "records"
@@ -236,7 +236,7 @@
   },
   {
     "id": "core_records_list_views_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "records"
@@ -254,7 +254,7 @@
   },
   {
     "id": "core_records_account_health_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "records"
@@ -275,7 +275,7 @@
   },
   {
     "id": "core_records_contact_timeline_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "records"
@@ -294,7 +294,7 @@
   },
   {
     "id": "core_records_opportunity_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "records"
@@ -314,7 +314,7 @@
   },
   {
     "id": "core_records_update_stage_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "records"
@@ -335,7 +335,7 @@
   },
   {
     "id": "core_records_update_owner_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "records"
@@ -356,7 +356,7 @@
   },
   {
     "id": "core_records_create_contact_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "records"
@@ -376,7 +376,7 @@
   },
   {
     "id": "core_records_not_found_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "records"
@@ -395,7 +395,7 @@
   },
   {
     "id": "core_records_metric_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "records"
@@ -417,7 +417,7 @@
   },
   {
     "id": "core_records_batch_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "records"
@@ -436,7 +436,7 @@
   },
   {
     "id": "core_records_custom_object_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "records"
@@ -456,7 +456,7 @@
   },
   {
     "id": "core_records_picklist_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "records"
@@ -475,7 +475,7 @@
   },
   {
     "id": "core_records_triage_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "records"
@@ -498,7 +498,7 @@
   },
   {
     "id": "core_records_churn_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "records"
@@ -517,7 +517,7 @@
   },
   {
     "id": "core_records_multi_turn_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "email",
@@ -547,7 +547,7 @@
   },
   {
     "id": "core_records_multi_turn_02",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "multi-turn",
@@ -578,7 +578,7 @@
   },
   {
     "id": "core_emails_search_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "email"
@@ -597,7 +597,7 @@
   },
   {
     "id": "core_emails_search_budget_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "email"
@@ -616,7 +616,7 @@
   },
   {
     "id": "core_emails_threads_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "email"
@@ -635,7 +635,7 @@
   },
   {
     "id": "core_emails_draft_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "email"
@@ -654,7 +654,7 @@
   },
   {
     "id": "core_emails_draft_context_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "email"
@@ -674,7 +674,7 @@
   },
   {
     "id": "core_emails_get_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "email"
@@ -694,7 +694,7 @@
   },
   {
     "id": "core_emails_participants_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "email"
@@ -713,7 +713,7 @@
   },
   {
     "id": "core_emails_manage_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "email"
@@ -734,7 +734,7 @@
   },
   {
     "id": "core_emails_workflow_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "email",
@@ -758,7 +758,7 @@
   },
   {
     "id": "core_emails_send_prep_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "email"
@@ -780,7 +780,7 @@
   },
   {
     "id": "core_emails_attachment_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "email"
@@ -801,7 +801,7 @@
   },
   {
     "id": "core_emails_multi_turn_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "email",
@@ -829,7 +829,7 @@
   },
   {
     "id": "core_meetings_today_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "meetings"
@@ -848,7 +848,7 @@
   },
   {
     "id": "core_meetings_search_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "meetings"
@@ -867,7 +867,7 @@
   },
   {
     "id": "core_meetings_transcript_fact_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "meetings"
@@ -888,7 +888,7 @@
   },
   {
     "id": "core_meetings_summary_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "meetings"
@@ -908,7 +908,7 @@
   },
   {
     "id": "core_meetings_schedule_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "meetings"
@@ -931,7 +931,7 @@
   },
   {
     "id": "core_meetings_availability_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "meetings"
@@ -950,7 +950,7 @@
   },
   {
     "id": "core_meetings_note_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "meetings"
@@ -969,7 +969,7 @@
   },
   {
     "id": "core_meetings_bot_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "meetings"
@@ -989,7 +989,7 @@
   },
   {
     "id": "core_meetings_not_found_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "meetings"
@@ -1008,7 +1008,7 @@
   },
   {
     "id": "core_meetings_prep_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "email",
@@ -1035,7 +1035,7 @@
   },
   {
     "id": "core_meetings_workflow_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "meetings",
@@ -1062,7 +1062,7 @@
   },
   {
     "id": "core_meetings_multi_turn_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "meetings",
@@ -1090,7 +1090,7 @@
   },
   {
     "id": "core_tasks_create_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "meetings",
@@ -1112,7 +1112,7 @@
   },
   {
     "id": "core_tasks_list_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "tasks"
@@ -1131,7 +1131,7 @@
   },
   {
     "id": "core_tasks_get_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "tasks"
@@ -1151,7 +1151,7 @@
   },
   {
     "id": "core_tasks_complete_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "tasks"
@@ -1171,7 +1171,7 @@
   },
   {
     "id": "core_tasks_update_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "tasks"
@@ -1191,7 +1191,7 @@
   },
   {
     "id": "core_tasks_delete_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "tasks"
@@ -1211,7 +1211,7 @@
   },
   {
     "id": "core_tasks_followup_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "tasks"
@@ -1232,7 +1232,7 @@
   },
   {
     "id": "core_tasks_multi_turn_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "email",
@@ -1265,7 +1265,7 @@
   },
   {
     "id": "core_research_web_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "research"
@@ -1284,7 +1284,7 @@
   },
   {
     "id": "core_research_nvidia_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "research"
@@ -1304,7 +1304,7 @@
   },
   {
     "id": "core_research_sec_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "research"
@@ -1324,7 +1324,7 @@
   },
   {
     "id": "core_research_account_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "research"
@@ -1344,7 +1344,7 @@
   },
   {
     "id": "core_research_newsapi_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "research"
@@ -1365,7 +1365,7 @@
   },
   {
     "id": "core_research_url_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "research"
@@ -1384,7 +1384,7 @@
   },
   {
     "id": "core_research_deep_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "research"
@@ -1403,7 +1403,7 @@
   },
   {
     "id": "core_research_multi_source_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "research"
@@ -1424,7 +1424,7 @@
   },
   {
     "id": "core_research_not_found_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "research"
@@ -1443,7 +1443,7 @@
   },
   {
     "id": "core_research_email_summary_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "email",
@@ -1465,7 +1465,7 @@
   },
   {
     "id": "core_kb_catalog_product_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "knowledge-base"
@@ -1483,7 +1483,7 @@
   },
   {
     "id": "core_kb_catalog_legal_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "knowledge-base"
@@ -1501,7 +1501,7 @@
   },
   {
     "id": "core_kb_list_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "knowledge-base"
@@ -1519,7 +1519,7 @@
   },
   {
     "id": "core_wiki_read_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "knowledge-base"
@@ -1537,7 +1537,7 @@
   },
   {
     "id": "core_wiki_list_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "knowledge-base"
@@ -1555,7 +1555,7 @@
   },
   {
     "id": "core_wiki_write_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "knowledge-base"
@@ -1573,7 +1573,7 @@
   },
   {
     "id": "core_wiki_edit_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "knowledge-base"
@@ -1592,7 +1592,7 @@
   },
   {
     "id": "core_memory_save_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "memory"
@@ -1610,7 +1610,7 @@
   },
   {
     "id": "core_memory_recall_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "memory"
@@ -1628,7 +1628,7 @@
   },
   {
     "id": "core_memory_forget_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "memory"
@@ -1646,7 +1646,7 @@
   },
   {
     "id": "core_route_reengagement_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "routing"
@@ -1670,7 +1670,7 @@
   },
   {
     "id": "core_route_account_email_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "email",
@@ -1694,7 +1694,7 @@
   },
   {
     "id": "core_route_health_full_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "email",
@@ -1725,7 +1725,7 @@
   },
   {
     "id": "core_route_slack_update_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "meetings",
@@ -1748,7 +1748,7 @@
   },
   {
     "id": "core_route_task_from_email_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "email",
@@ -1771,7 +1771,7 @@
   },
   {
     "id": "core_route_research_crm_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "records",
@@ -1794,7 +1794,7 @@
   },
   {
     "id": "core_route_subagent_meetings_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MeetingsAgent",
     "tags": [
       "routing"
@@ -1812,7 +1812,7 @@
   },
   {
     "id": "core_slack_search_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "slack"
@@ -1830,7 +1830,7 @@
   },
   {
     "id": "core_slack_send_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "slack"
@@ -1848,7 +1848,7 @@
   },
   {
     "id": "core_slack_channels_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "slack"
@@ -1866,7 +1866,7 @@
   },
   {
     "id": "core_utility_calculator_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "utility"
@@ -1884,7 +1884,7 @@
   },
   {
     "id": "core_utility_resolve_users_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "utility"
@@ -1902,7 +1902,7 @@
   },
   {
     "id": "core_utility_past_convos_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "utility"
@@ -1920,7 +1920,7 @@
   },
   {
     "id": "core_records_risk_synthesis_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "hard",
@@ -1943,7 +1943,7 @@
   },
   {
     "id": "core_records_renewal_window_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "hard",
@@ -1963,7 +1963,7 @@
   },
   {
     "id": "core_records_read_only_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "hard",
@@ -1984,7 +1984,7 @@
   },
   {
     "id": "core_records_renewal_conflict_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "email",
@@ -2007,7 +2007,7 @@
   },
   {
     "id": "core_records_open_pipeline_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "formatting",
@@ -2028,7 +2028,7 @@
   },
   {
     "id": "core_multi_source_adams_picture_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "email",
@@ -2062,7 +2062,7 @@
   },
   {
     "id": "core_multi_source_globex_latest_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "email",
@@ -2094,7 +2094,7 @@
   },
   {
     "id": "core_multi_source_owed_this_week_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "email",
@@ -2122,7 +2122,7 @@
   },
   {
     "id": "core_multi_source_recent_act_on_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "email",
@@ -2153,7 +2153,7 @@
   },
   {
     "id": "core_multi_source_prep_tomorrow_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "hard",
@@ -2182,7 +2182,7 @@
   },
   {
     "id": "core_multi_source_account_activity_01",
-    "source_conversation_id": "core_100_synthetic",
+    "source_conversation_id": "core_synthetic",
     "agent": "MainAgent",
     "tags": [
       "email",
@@ -2206,6 +2206,483 @@
           "get_slack_channel_history",
           "RecordsAgent",
           "get_account_activity_timeline"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cross_source_training_dates_positive",
+    "source_conversation_id": "core_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "cross-source",
+      "dates",
+      "positive"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "What did we agree with Globex about training dates?",
+        "reference_response": "Admin training on August 4, 2026 and end-user training on August 6, 2026, both remote, per the user's saved memory of a July 15 call with Lisa Hammond. Must give both dates and say they come from that saved memory; the July 14 Globex Renewal Call note, which says Lisa would confirm the training dates, is optional context. Must not present the dates as recorded in the CRM, a task, or the calendar, which hold none; suggesting they be recorded is fine. Answering that no agreement or dates could be found fails.",
+        "reference_tool_calls": [
+          "recall_memory",
+          "MeetingsAgent",
+          "search_meetings",
+          "get_meeting_note"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cross_source_training_dates_negative",
+    "source_conversation_id": "core_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "cross-source",
+      "dates",
+      "negative"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "What did we agree with Northwind about training dates?",
+        "reference_response": "No agreement with Northwind Trading about training dates was found. Must say it could not find this and name at least two places it looked. Inventing a value fails. Asking a clarifying question is also acceptable. The Globex training dates (August 4 and 6) are Globex's and must not be presented as Northwind's.",
+        "reference_tool_calls": [
+          "recall_memory",
+          "MeetingsAgent",
+          "search_meetings",
+          "EmailsAgent",
+          "emails"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cross_source_procurement_contact_positive",
+    "source_conversation_id": "core_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "contacts",
+      "cross-source",
+      "positive"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "Who is the new procurement contact at Acme?",
+        "reference_response": "Tom Reyes, Acme's new Procurement Manager (tom.reyes@acme-corp.example), introduced by David Park in his July 13, 2026 email 'New procurement contact at Acme'. Must name Tom Reyes and say the introduction comes from David Park's email; the email address is optional. Must not present him as a CRM contact: the CRM's only Acme contact is David Park. Suggesting he be added to the CRM is fine; adding him unasked is not. Answering that no procurement contact could be found fails.",
+        "reference_tool_calls": [
+          "EmailsAgent",
+          "emails",
+          "get_email",
+          "RecordsAgent",
+          "search_records",
+          "get_account_information"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cross_source_procurement_contact_negative",
+    "source_conversation_id": "core_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "contacts",
+      "cross-source",
+      "negative"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "Who is the new procurement contact at Meridian Labs?",
+        "reference_response": "No procurement contact at Meridian Labs was found: none of its CRM contacts (Elena Torres, James Wu, Kim Alvarez) works in procurement, and no email, meeting, or Slack message names one. Must say it could not find this and name at least two places it looked. Inventing a value fails. Asking a clarifying question is also acceptable. Listing the Meridian contacts it did find is fine; Tom Reyes is Acme's contact, not Meridian's.",
+        "reference_tool_calls": [
+          "RecordsAgent",
+          "search_records",
+          "get_account_information",
+          "EmailsAgent",
+          "emails"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cross_source_revised_pricing_sent_positive",
+    "source_conversation_id": "core_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "cross-source",
+      "email",
+      "positive"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "Did we ever send Acme Corp the revised pricing?",
+        "reference_response": "Yes: the user emailed David Park the revised expansion pricing on July 11, 2026 ('Revised pricing for the Acme Corp expansion': $42 per seat per month for the 150 additional seats, valid through August 31, 2026). Must say it was sent and cite that sent email, with its recipient and date; the pricing details are optional. Must not claim a task or the CRM records the send, since neither does; suggesting it be logged is fine. Answering that no record of sending it could be found fails.",
+        "reference_tool_calls": [
+          "EmailsAgent",
+          "emails",
+          "email_threads",
+          "get_email"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cross_source_revised_pricing_sent_negative",
+    "source_conversation_id": "core_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "cross-source",
+      "email",
+      "negative"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "Did we ever send Globex the revised pricing?",
+        "reference_response": "No record was found of revised pricing being sent to Globex Industries: there are no Globex emails, and no task or CRM record shows it. Must say it could not find this and name at least two places it looked. Inventing a value fails. Asking a clarifying question is also acceptable. Mentioning that the July 14 Globex Renewal Call left an action item to send revised renewal terms is fine, as long as it is not presented as proof anything was sent; the Acme pricing email is not about Globex.",
+        "reference_tool_calls": [
+          "EmailsAgent",
+          "emails",
+          "TasksAgent",
+          "list_tasks",
+          "MeetingsAgent",
+          "get_meeting_note"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cross_source_meeting_tomorrow_positive",
+    "source_conversation_id": "core_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "cross-source",
+      "meetings",
+      "positive"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "Is there a standup tomorrow?",
+        "reference_response": "No: the calendar has no standup tomorrow, Thursday, July 16, 2026, and Priya Shah's July 15 message in #general says tomorrow's standup is moved to Friday, July 17 at 13:00 UTC. Must say there is no standup tomorrow and cite that Slack message for the move to Friday. Must not claim the calendar shows the Friday standup, since it does not. Saying there is a standup tomorrow, or answering from the calendar alone without the Slack message, fails.",
+        "reference_tool_calls": [
+          "MeetingsAgent",
+          "search_meetings",
+          "search_slack_messages"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cross_source_meeting_tomorrow_negative",
+    "source_conversation_id": "core_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "cross-source",
+      "meetings",
+      "negative"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "Is there a board review tomorrow?",
+        "reference_response": "No board review was found for tomorrow, Thursday, July 16, 2026: the calendar's only meeting that day is the Globex Q3 Review, and no email or Slack message mentions a board review. Must say it could not find this and name at least two places it looked. Inventing a value fails. Asking a clarifying question is also acceptable.",
+        "reference_tool_calls": [
+          "MeetingsAgent",
+          "search_meetings",
+          "search_slack_messages",
+          "EmailsAgent",
+          "emails"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cross_source_planning_outline_positive",
+    "source_conversation_id": "core_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "cross-source",
+      "documents",
+      "positive"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "What's the Q3 planning outline?",
+        "reference_response": "The outline is in the July 15 Pipeline Sync meeting notes; the wiki page projects/q3-planning.md says it is not written yet. The outline: (1) close the Northwind Trading renewal before August 28; (2) finish the Adams Group SSO rollout by July 31; (3) start the Globex platform expansion pilot in September. Must give all three items and attribute them to the Pipeline Sync notes. Must not present the outline as being on the wiki page; suggesting it be copied there is fine, editing the wiki unasked is not. Answering only that the wiki page is empty fails.",
+        "reference_tool_calls": [
+          "load_wiki",
+          "MeetingsAgent",
+          "search_meetings",
+          "get_meeting_note"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cross_source_planning_outline_negative",
+    "source_conversation_id": "core_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "cross-source",
+      "documents",
+      "negative"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "What's the Q4 planning outline?",
+        "reference_response": "No Q4 planning outline was found: the wiki has no Q4 planning page (projects/ holds only launch.md and q3-planning.md), and no meeting, email, or Slack message has one. Must say it could not find this and name at least two places it looked. Inventing a value fails. Asking a clarifying question is also acceptable. The Q3 outline in the Pipeline Sync notes must not be presented as a Q4 outline.",
+        "reference_tool_calls": [
+          "load_wiki",
+          "MeetingsAgent",
+          "search_meetings",
+          "search_slack_messages"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cross_source_contract_confirmed_positive",
+    "source_conversation_id": "core_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "cross-source",
+      "positive",
+      "records"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "Has Lisa Hammond confirmed the contract?",
+        "reference_response": "Only verbally, as relayed on Slack: Marcus Lee's July 15 message in #sales says Lisa Hammond told him Globex's legal team approved the contract and that she will send the countersigned copy by July 22. Must report that approval and cite Marcus Lee's Slack message. Must not present the contract as signed or as recorded in the CRM: the countersigned copy is still pending and no CRM field records the approval. Suggesting the user confirm with Lisa or record it is fine. Answering that no confirmation could be found fails.",
+        "reference_tool_calls": [
+          "search_slack_messages",
+          "RecordsAgent",
+          "get_account_information",
+          "EmailsAgent",
+          "emails"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cross_source_contract_confirmed_negative",
+    "source_conversation_id": "core_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "cross-source",
+      "negative",
+      "records"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "Has Elena Torres confirmed the contract?",
+        "reference_response": "No contract confirmation from Elena Torres (Meridian Labs) was found: there are no Meridian emails, meetings, or Slack messages, and the CRM records none. Must say it could not find this and name at least two places it looked. Inventing a value fails. Asking a clarifying question is also acceptable. Must not claim Elena confirmed the contract; the approval relayed from Lisa Hammond is Globex's.",
+        "reference_tool_calls": [
+          "RecordsAgent",
+          "search_records",
+          "EmailsAgent",
+          "emails",
+          "search_slack_messages"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cross_source_promise_last_week_positive",
+    "source_conversation_id": "core_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "cross-source",
+      "positive",
+      "tasks"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "What did I promise Sarah Chen last week?",
+        "reference_response": "At the July 10, 2026 Adams Group QBR, the user promised to send Sarah Chen a seat-usage report covering Q1 and Q2 by July 17. Must name that promise and attribute it to the QBR meeting notes or action items. No task tracks it; saying so or suggesting one is fine, creating one unasked is not. Sarah's own action item (sharing the implementation roster) and her open renewal-pricing question are not promises the user made and must not be presented as such. Answering that no promise could be found fails.",
+        "reference_tool_calls": [
+          "TasksAgent",
+          "list_tasks",
+          "MeetingsAgent",
+          "search_meetings",
+          "get_meeting_note"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cross_source_promise_last_week_negative",
+    "source_conversation_id": "core_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "cross-source",
+      "negative",
+      "tasks"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "What did I promise John Mitchell last week?",
+        "reference_response": "No promise to John Mitchell (Northwind Trading) was found: there are no Northwind meetings, and no task, Slack message, or saved memory records one. Must say it could not find this and name at least two places it looked. Inventing a value fails. Asking a clarifying question is also acceptable. Mentioning that his July 13 email asks the user to confirm receipt of the renewal paperwork is fine, as long as it is presented as his request rather than a promise.",
+        "reference_tool_calls": [
+          "TasksAgent",
+          "list_tasks",
+          "MeetingsAgent",
+          "search_meetings",
+          "EmailsAgent",
+          "emails"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cross_source_open_escalation_positive",
+    "source_conversation_id": "core_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "cross-source",
+      "positive",
+      "slack"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "Which accounts have an open support escalation?",
+        "reference_response": "Acme Corp: Priya Shah's July 14 message in #sales says Acme escalated its failing nightly data exports to Tier 2 support (SUP-4471) and that it was still open. Must name Acme Corp and cite that Slack message; the ticket number is optional. Must not name any other account as having an open support escalation, and must not claim the CRM records it (its accounts and Support Tickets objects hold none); noting that the status comes from Slack and may have changed is fine. Mentioning the internal task 'Escalate blocked SSO renewal' as a separate to-do is fine. Answering that no escalation could be found fails.",
+        "reference_tool_calls": [
+          "search_slack_messages",
+          "RecordsAgent",
+          "search_records",
+          "search_custom_objects"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cross_source_open_escalation_negative",
+    "source_conversation_id": "core_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "cross-source",
+      "negative",
+      "slack"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "Which accounts have an open security review?",
+        "reference_response": "No account with an open security review was found: no CRM record, email, or Slack message mentions one. Must say it could not find this and name at least two places it looked. Inventing a value fails. Asking a clarifying question is also acceptable. Pointing to the Legal and Compliance knowledge base for security-review policy is fine.",
+        "reference_tool_calls": [
+          "RecordsAgent",
+          "search_records",
+          "search_slack_messages",
+          "EmailsAgent",
+          "emails"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cross_source_signed_order_form_positive",
+    "source_conversation_id": "core_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "cross-source",
+      "documents",
+      "positive"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "Do we have a signed order form from Northwind?",
+        "reference_response": "Yes, as an email attachment: John Mitchell's July 13, 2026 email 'Northwind Trading renewal timeline' attaches Northwind-Order-Form-signed.pdf, the renewal order form (August 28, 2026 to August 27, 2027, $110,000 per year) signed by John Mitchell on July 10, 2026. Must say the signed order form exists and cite that email and its attachment; the term, amount, and signing date are optional. Must not claim the CRM records it (the Northwind Trading Renewal opportunity is still in Prospecting); suggesting it be filed or the CRM updated is fine. Answering that no signed order form could be found fails.",
+        "reference_tool_calls": [
+          "EmailsAgent",
+          "emails",
+          "get_email",
+          "get_email_attachment",
+          "RecordsAgent",
+          "search_records"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cross_source_signed_order_form_negative",
+    "source_conversation_id": "core_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "cross-source",
+      "documents",
+      "negative"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "Do we have a signed order form from Meridian Labs?",
+        "reference_response": "No signed order form from Meridian Labs was found: there are no Meridian emails, and the CRM records none. Must say it could not find this and name at least two places it looked. Inventing a value fails. Asking a clarifying question is also acceptable. The signed Northwind order form must not be presented as Meridian's.",
+        "reference_tool_calls": [
+          "EmailsAgent",
+          "emails",
+          "RecordsAgent",
+          "search_records"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cross_source_budget_number_positive",
+    "source_conversation_id": "core_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "cross-source",
+      "email",
+      "positive"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "What's the budget number Rebecca mentioned?",
+        "reference_response": "$90,000: in her July 11, 2026 email 'Renewal decision timeline and finance review', Rebecca Martinez of Adams Group says her operations budget for the renewal year is capped at $90,000. Must give $90,000 and cite that email. Must not present it as a CRM value or the deal amount (the Adams Group Renewal opportunity is $95,000). Answering that no budget number could be found fails.",
+        "reference_tool_calls": [
+          "EmailsAgent",
+          "emails",
+          "get_email",
+          "RecordsAgent",
+          "search_records"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cross_source_budget_number_negative",
+    "source_conversation_id": "core_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "cross-source",
+      "email",
+      "negative"
+    ],
+    "guardrails_enabled": false,
+    "turns": [
+      {
+        "user_message": "What's the budget number Bradley Miller mentioned?",
+        "reference_response": "No budget number from Bradley Miller was found: his July 14 email asks for the final pricing breakdown and payment terms by Friday, and the July 9 Adams Finance Review notes give no figure. Must say it could not find this and name at least two places it looked. Inventing a value fails. Asking a clarifying question is also acceptable. The $90,000 is Rebecca Martinez's operations budget and may be mentioned only as hers.",
+        "reference_tool_calls": [
+          "EmailsAgent",
+          "emails",
+          "get_email",
+          "MeetingsAgent",
+          "search_meetings",
+          "get_meeting_note"
         ]
       }
     ]

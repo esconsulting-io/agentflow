@@ -1,4 +1,4 @@
-"""The core environment grounds core_100's multi-source questions: every source a reference draws on answers the
+"""The core environment grounds core's multi-source questions: every source a reference draws on answers the
 calls a sweep of it makes, including the date-window sweeps of the mailbox and the Slack channels."""
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from tests.unit.framework.eval_environment_test_support import install_in_memory
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
-DATASET = Path(__file__).resolve().parents[3] / "eval_datasets" / "local" / "core_100.json"
+DATASET = Path(__file__).resolve().parents[3] / "eval_datasets" / "local" / "core.json"
 LAST_WEEK = {"start_date_time": "2026-07-08T00:00:00Z", "end_date_time": "2026-07-15T23:59:59Z"}
 
 # scenario id -> the calls a sweep of each source makes, each with a fact the reference needs from that source.
@@ -89,14 +89,14 @@ async def _dispatch(tool_name: str, arguments: dict[str, Any]) -> Any:
     )
 
 
-def test_core_100_packages_the_six_grounded_multi_source_questions():
-    """Fails when a multi-source question stops being a standalone core_100 question or loses its tags, or when
-    core_100 gains one this module does not ground in the environment."""
+def test_core_packages_the_six_grounded_multi_source_questions():
+    """Fails when a multi-source question stops being a standalone core question or loses its tags, or when
+    core gains one this module does not ground in the environment."""
     scenarios = json.loads(DATASET.read_text(encoding="utf-8"))
 
     questions, excluded = load_standalone_questions(DATASET)
 
-    assert (len(questions), excluded) == (100, 5)
+    assert (len(questions), excluded) == (120, 5)
     assert sorted(
         scenario["id"] for scenario in scenarios if {"multi-source", "hard"} <= set(scenario["tags"])
     ) == sorted(SOURCES)

@@ -31,10 +31,10 @@ Usage:
         --output tmp/evals/demo_smoke-dev-bypass.tsv
 
     uv run python -m scripts.eval.run \
-        --dataset-file eval_datasets/local/core_100.json \
+        --dataset-file eval_datasets/local/core.json \
         --eval-environment core \
         --concurrency 4 \
-        --output tmp/evals/core_100.tsv
+        --output tmp/evals/core.tsv
 """
 
 from __future__ import annotations

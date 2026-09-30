@@ -374,6 +374,21 @@ def test_eval_question_set_list_paginates_shared_defaults_before_private_sets(mo
     list_mock.assert_awaited_once_with(limit=1, offset=0)
 
 
+@pytest.mark.parametrize(
+    "question_set_id",
+    ["packaged:extension:syncly-agentflow:core_100", "packaged:extension:syncly-agentflow:cross_source"],
+)
+def test_eval_question_set_read_reports_retired_packaged_ids_as_not_found(monkeypatch, question_set_id) -> None:
+    """Old runs still store these ids; reading one must answer 404 rather than fail packaged-set resolution."""
+    principal = _user_principal()
+    client = TestClient(_build_test_app(principal))
+    monkeypatch.setattr(evals.EvaluationRunService, "get_question_set", AsyncMock(return_value=None))
+
+    response = client.get(f"/api/v1/evals/question-sets/{question_set_id}")
+
+    assert response.status_code == 404
+
+
 def test_eval_runs_list_returns_bounded_summaries_with_batched_cost_and_time(monkeypatch) -> None:
     principal = _user_principal()
     client = TestClient(_build_test_app(principal))

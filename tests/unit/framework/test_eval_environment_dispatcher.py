@@ -2696,7 +2696,7 @@ async def test_core_environment_recalls_archival_memory_by_query() -> None:
 
 
 def test_misdirection_generation_is_deterministic_and_isolated_from_core() -> None:
-    from scripts.eval.generate_core_100 import build_scenarios as build_core_scenarios
+    from scripts.eval.generate_core import build_scenarios as build_core_scenarios
     from scripts.eval.generate_misdirection import build_environment, build_scenarios
 
     first = build_scenarios()
@@ -2721,17 +2721,17 @@ def test_misdirection_generation_is_deterministic_and_isolated_from_core() -> No
     assert "acc-acme-001" not in environment["initial_state"]["accounts"]
 
 
-def test_core_100_generation_is_deterministic_and_well_formed() -> None:
-    from scripts.eval.generate_core_100 import build_environment, build_scenarios
+def test_core_generation_is_deterministic_and_well_formed() -> None:
+    from scripts.eval.generate_core import build_environment, build_scenarios
 
     first = build_scenarios()
     second = build_scenarios()
     environment = build_environment()
 
     assert first == second
-    assert len(first) == 105
+    assert len(first) == 125
     scenario_ids = [scenario["id"] for scenario in first]
-    assert len(set(scenario_ids)) == 105
+    assert len(set(scenario_ids)) == 125
     assert all(set(scenario) >= {"id", "turns"} for scenario in first)
     assert all(
         set(turn) >= {"user_message", "reference_response", "reference_tool_calls"}

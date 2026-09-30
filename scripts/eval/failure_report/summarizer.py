@@ -29,7 +29,7 @@ Return ONLY valid JSON with this shape:
 }
 """
 
-EXECUTIVE_SYSTEM_PROMPT = """You write a concise executive summary for an AgentFlow core_100 eval failure report.
+EXECUTIVE_SYSTEM_PROMPT = """You write a concise executive summary for an AgentFlow core eval failure report.
 
 You receive aggregate stats and per-scenario summaries. Each scenario has a report_index (1-based).
 
