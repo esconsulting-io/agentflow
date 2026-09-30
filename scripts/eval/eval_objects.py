@@ -1984,6 +1984,8 @@ def build_research_interactions(
                 kwargs["match_query_contains"] = query
             if match_args := spec.get("match_arguments"):
                 kwargs["match_arguments"] = match_args
+            if raises := spec.get("raises"):
+                kwargs["raises"] = raises
             if spec.get("is_default"):
                 kwargs["is_default"] = True
             interactions.append(

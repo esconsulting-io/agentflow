@@ -408,47 +408,147 @@
       "tool": "company_news",
       "match_arguments": {"account_id": "acc-acme-001"},
       "result": {
-        "company": "Acme Corp",
-        "articles": [{"headline": "Acme Corp launches new platform", "source": "Example News"}]
+        "account_id": "acc-acme-001",
+        "company_name": "Acme Corp",
+        "domain": null,
+        "summary": "Acme Corp launched a new platform, expanding its enterprise offering (Example News, July 5, 2026).",
+        "entity_match": true,
+        "matched_company_name": "Acme Corp",
+        "matched_domain": null,
+        "sources": [
+          {
+            "title": "Acme Corp launches new platform",
+            "url": "https://news.example.com/acme",
+            "snippet": "Acme Corp expanded its enterprise offering.",
+            "published_date": "2026-07-05"
+          }
+        ],
+        "fresh_sources": [
+          {
+            "title": "Acme Corp launches new platform",
+            "url": "https://news.example.com/acme",
+            "snippet": "Acme Corp expanded its enterprise offering.",
+            "published_date": "2026-07-05",
+            "source_type": "web_search"
+          }
+        ],
+        "sec_filings": [],
+        "public_signals": {},
+        "search_query": "Find the latest news and developments about Acme Corp",
+        "provider": "multi_source",
+        "generated_at": "2026-07-15T12:00:00+00:00"
       }
     },
     {
       "tool": "company_news",
       "match_arguments": {"account_id": "acc-nvidia-001"},
       "result": {
-        "company": "Nvidia",
-        "articles": [
+        "account_id": "acc-nvidia-001",
+        "company_name": "Nvidia",
+        "domain": null,
+        "summary": "Nvidia reports strong data center demand: data center revenue continues to grow as AI training demand remains elevated (Example News, July 9, 2026).",
+        "entity_match": true,
+        "matched_company_name": "Nvidia",
+        "matched_domain": null,
+        "sources": [
           {
-            "headline": "Nvidia reports strong data center demand",
-            "source": "Example News",
-            "summary": "Data center revenue continues to grow as AI training demand remains elevated."
+            "title": "Nvidia reports strong data center demand",
+            "url": "https://news.example.com/nvidia",
+            "snippet": "Data center revenue continues to grow as AI training demand remains elevated.",
+            "published_date": "2026-07-09"
           }
-        ]
+        ],
+        "fresh_sources": [
+          {
+            "title": "Nvidia reports strong data center demand",
+            "url": "https://news.example.com/nvidia",
+            "snippet": "Data center revenue continues to grow as AI training demand remains elevated.",
+            "published_date": "2026-07-09",
+            "source_type": "web_search"
+          }
+        ],
+        "sec_filings": [],
+        "public_signals": {},
+        "search_query": "Find the latest news and developments about Nvidia",
+        "provider": "multi_source",
+        "generated_at": "2026-07-15T12:00:00+00:00"
       }
     },
     {
       "tool": "company_news",
       "match_arguments": {"account_id": "acc-adams-001"},
       "result": {
-        "company": "Adams Group",
-        "articles": [{"headline": "Adams Group evaluates renewal options", "source": "Example News"}]
+        "account_id": "acc-adams-001",
+        "company_name": "Adams Group",
+        "domain": null,
+        "summary": "Adams Group is evaluating its software renewal options for the coming year (Example News, July 8, 2026).",
+        "entity_match": true,
+        "matched_company_name": "Adams Group",
+        "matched_domain": null,
+        "sources": [
+          {
+            "title": "Adams Group evaluates renewal options",
+            "url": "https://news.example.com/adams",
+            "snippet": "Adams Group is evaluating its software renewal options for the coming year.",
+            "published_date": "2026-07-08"
+          }
+        ],
+        "fresh_sources": [
+          {
+            "title": "Adams Group evaluates renewal options",
+            "url": "https://news.example.com/adams",
+            "snippet": "Adams Group is evaluating its software renewal options for the coming year.",
+            "published_date": "2026-07-08",
+            "source_type": "web_search"
+          }
+        ],
+        "sec_filings": [],
+        "public_signals": {},
+        "search_query": "Find the latest news and developments about Adams Group",
+        "provider": "multi_source",
+        "generated_at": "2026-07-15T12:00:00+00:00"
       }
     },
     {
       "tool": "company_news",
       "match_arguments": {"account_id": "acc-northwind-001"},
       "result": {
-        "company": "Northwind Trading",
-        "articles": [{"headline": "Northwind Trading expands regional distribution", "source": "Example News"}]
+        "account_id": "acc-northwind-001",
+        "company_name": "Northwind Trading",
+        "domain": null,
+        "summary": "Northwind Trading expanded its regional distribution through new distribution partnerships (Example News, July 4, 2026).",
+        "entity_match": true,
+        "matched_company_name": "Northwind Trading",
+        "matched_domain": null,
+        "sources": [
+          {
+            "title": "Northwind Trading expands regional distribution",
+            "url": "https://news.example.com/northwind",
+            "snippet": "Northwind Trading announced expanded distribution partnerships.",
+            "published_date": "2026-07-04"
+          }
+        ],
+        "fresh_sources": [
+          {
+            "title": "Northwind Trading expands regional distribution",
+            "url": "https://news.example.com/northwind",
+            "snippet": "Northwind Trading announced expanded distribution partnerships.",
+            "published_date": "2026-07-04",
+            "source_type": "web_search"
+          }
+        ],
+        "sec_filings": [],
+        "public_signals": {},
+        "search_query": "Find the latest news and developments about Northwind Trading",
+        "provider": "multi_source",
+        "generated_at": "2026-07-15T12:00:00+00:00"
       }
     },
     {
       "tool": "company_news",
       "is_default": true,
-      "result": {
-        "company": "Example Company",
-        "articles": [{"headline": "Recent industry developments", "source": "Example News"}]
-      }
+      "result": {},
+      "raises": {"error_type": "NOT_FOUND", "message": "No account returned for account {account_id}."}
     },
     {
       "tool": "get_company_filings_sec",

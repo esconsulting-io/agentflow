@@ -852,6 +852,61 @@ def test_core_refuses_an_unavailable_tool_naming_only_its_declared_alternatives(
     assert exc_info.value.message == message
 
 
+# The keys the live ``company_news`` tool yields (syncly_agentflow_extensions
+# .../account_research/company_news.py, ``_company_news_stream``) and the
+# per-source keys its synthesis schema requires. The extension's
+# ``company_news`` artifact summarizer reads ``company_name``, ``summary``,
+# ``account_id``, ``generated_at`` and ``sources[].title/url/published_date``
+# from this payload, so a mock in any other shape renders an empty digest.
+COMPANY_NEWS_RESULT_KEYS = {
+    "account_id",
+    "company_name",
+    "domain",
+    "summary",
+    "entity_match",
+    "matched_company_name",
+    "matched_domain",
+    "sources",
+    "fresh_sources",
+    "sec_filings",
+    "public_signals",
+    "search_query",
+    "provider",
+    "generated_at",
+}
+COMPANY_NEWS_SOURCE_KEYS = {"title", "url", "snippet", "published_date"}
+
+
+@pytest.mark.asyncio
+async def test_core_company_news_returns_the_live_tool_payload_the_artifact_summarizer_reads():
+    """Fails when the ``company_news`` mock drifts from the live tool's yield: the artifact ref the agent emits
+    after the call resolves to this payload, and the summarizer builds the digest from its field names."""
+    nvidia_id = eval_account_key_to_uuid("acc-nvidia-001")
+
+    result = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment="core",
+        conversation_id="core-company-news-shape",
+        tool_name="company_news",
+        arguments={"account_id": nvidia_id},
+    )
+
+    assert set(result) == COMPANY_NEWS_RESULT_KEYS
+    assert (result["account_id"], result["company_name"], result["provider"]) == (nvidia_id, "Nvidia", "multi_source")
+    assert "Nvidia reports strong data center demand" in result["summary"]
+    assert result["sources"] and all(set(source) == COMPANY_NEWS_SOURCE_KEYS for source in result["sources"])
+    assert result["sources"][0]["published_date"] == "2026-07-09"
+    assert result["entity_match"] is True
+
+    with pytest.raises(dispatcher.EvalEnvironmentDispatchError) as exc_info:
+        await dispatcher.dispatch_eval_environment_tool(
+            eval_environment="core",
+            conversation_id="core-company-news-unknown-account",
+            tool_name="company_news",
+            arguments={"account_id": "8f4f9b1a-1c2d-4e3f-8a9b-0c1d2e3f4a5b"},
+        )
+    assert exc_info.value.error_type == "NOT_FOUND"
+
+
 @pytest.mark.asyncio
 async def test_core_environment_unknown_account_get_record_raises_not_found():
     empty_search = await dispatcher.dispatch_eval_environment_tool(
@@ -2090,26 +2145,6 @@ async def test_core_environment_contact_lookup_does_not_match_account_ids():
         arguments={"contact_id": "acc-northwind-001"},
     )
     assert northwind["contact"]["id"] == "con-john-001"
-
-
-@pytest.mark.asyncio
-async def test_core_environment_company_news_matches_nvidia_by_account_id():
-    search = await dispatcher.dispatch_eval_environment_tool(
-        eval_environment="core",
-        conversation_id="core-nvidia-search",
-        tool_name="search_records",
-        arguments={"query": "Nvidia", "objects": ["accounts"], "limit": 10},
-    )
-    assert search["records"][0]["id"] == eval_account_key_to_uuid("acc-nvidia-001")
-
-    news = await dispatcher.dispatch_eval_environment_tool(
-        eval_environment="core",
-        conversation_id="core-nvidia-news",
-        tool_name="company_news",
-        arguments={"account_id": "acc-nvidia-001"},
-    )
-    assert news["company"] == "Nvidia"
-    assert "data center" in news["articles"][0]["headline"].lower()
 
 
 @pytest.mark.asyncio
