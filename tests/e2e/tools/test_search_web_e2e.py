@@ -69,8 +69,13 @@ async def _main_agent_id(client: httpx.AsyncClient) -> str:
 
 
 async def _chat(message: str) -> ChatTurn:
+    """Stream one MainAgent turn, then read its child calls from the persisted conversation timeline.
+
+    The live chat stream carries only root-level start/end events; child tool starts, inputs, and results are
+    persisted and served by ``GET /api/v1/conversations/{id}/timeline`` as ``unifiedEvents``.
+    """
     turn = ChatTurn()
-    calls_by_id: dict[str, ToolCall] = {}
+    conversation_id: str | None = None
     async with httpx.AsyncClient(timeout=httpx.Timeout(_TURN_TIMEOUT_SECONDS, connect=10.0)) as client:
         try:
             agent_id = await _main_agent_id(client)
@@ -85,22 +90,35 @@ async def _chat(message: str) -> ChatTurn:
                 if not line.startswith("data: "):
                     continue
                 event = json.loads(line[6:])
-                event_type = event.get("type")
                 content = event.get("content")
-                call_id = event.get("call_id")
-                if event.get("parent_call_id") is None:
-                    if event_type == "end" and isinstance(content, dict) and isinstance(content.get("result"), str):
-                        turn.answer = content["result"]
-                        turn.root_succeeded = True
-                    continue
-                if event_type == "start" and isinstance(content, dict) and content.get("role") == "tool":
-                    call = ToolCall(name=content["name"], arguments=_json_object(content.get("input")) or {})
-                    calls_by_id[call_id] = call
-                    turn.tool_calls.append(call)
-                elif event_type == "end" and call_id in calls_by_id and isinstance(content, dict):
-                    calls_by_id[call_id].result = _json_object(content.get("result"))
-                    calls_by_id[call_id].succeeded = True
-    assert turn.root_succeeded, "MainAgent turn did not reach a successful root END event"
+                if event.get("type") == "stream_accepted":
+                    conversation_id = content["conversation_id"]
+                elif (
+                    event.get("type") == "end"
+                    and event.get("parent_call_id") is None
+                    and isinstance(content, dict)
+                    and isinstance(content.get("result"), str)
+                ):
+                    turn.answer = content["result"]
+                    turn.root_succeeded = True
+        assert turn.root_succeeded, "MainAgent turn did not reach a successful root END event"
+        assert conversation_id is not None
+        timeline = await client.get(f"{_BASE_URL}/api/v1/conversations/{conversation_id}/timeline", headers=_headers())
+        assert timeline.status_code == 200, timeline.text[:500]
+
+    calls_by_id: dict[str, ToolCall] = {}
+    for timeline_message in timeline.json()["messages"]:
+        for event in timeline_message.get("unifiedEvents", []):
+            call_id = event["call_id"]
+            if event.get("parent_call_id") is None:
+                continue
+            if event["type"] == "start" and event.get("call_type") == "tool":
+                call = ToolCall(name=event["call_name"], arguments=_json_object(event["content"].get("input")) or {})
+                calls_by_id[call_id] = call
+                turn.tool_calls.append(call)
+            elif event["type"] == "end" and call_id in calls_by_id:
+                calls_by_id[call_id].result = _json_object(event["content"])
+                calls_by_id[call_id].succeeded = True
     return turn
 
 
