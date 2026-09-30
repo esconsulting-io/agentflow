@@ -43,9 +43,9 @@ class _RecordingSubAgent(SubAgent):
 
 
 def _parent_agent(live_calls: list[str]) -> Agent:
-    async def search_transcripts(query: str) -> str:
-        live_calls.append("search_transcripts")
-        return f"live transcripts for {query}"
+    async def update_contact_account(contact_id: str, account_id: str) -> str:
+        live_calls.append("update_contact_account")
+        return f"live moved {contact_id} to {account_id}"
 
     async def get_current_conversation_link(label: str) -> str:
         live_calls.append("get_current_conversation_link")
@@ -55,7 +55,7 @@ def _parent_agent(live_calls: list[str]) -> Agent:
         raise AssertionError("a mocked tool must not execute live")
 
     parent = Agent(name="EvalParent", description="Parent agent for eval policy tests")
-    for func in (search_transcripts, get_current_conversation_link, get_record):
+    for func in (update_contact_account, get_current_conversation_link, get_record):
         parent.register_tool(
             Tool(name=func.__name__, description=func.__name__, func=func, strict_runtime_contract=True)
         )
@@ -116,18 +116,20 @@ def _context(conversation_id: str) -> ExecutionContext:
 async def test_core_refuses_unlisted_tools_and_sub_agents_and_names_the_environment_alternatives():
     """Fails when an unmocked tool or sub-agent reaches tenant data in an environment with a live-tool allowlist.
 
-    Paid run eval_c1f8b42b467d42a9a3d4e46d: search_transcripts called the tenant's GraphQL API for the mocked
-    Q2 review meeting, and SnowflakeAgent queried the warehouse from an eval.
+    Paid run eval_c1f8b42b467d42a9a3d4e46d: update_contact_account wrote to the tenant's CRM for mocked records, and
+    SnowflakeAgent queried the warehouse from an eval.
     """
+    # The refused tool must stay unmocked: #1652 mocked search_transcripts, which this test first used.
+    assert not dispatcher.eval_environment_includes_tool("core", "update_contact_account")
     live_calls: list[str] = []
     executor = _executor(_parent_agent(live_calls))
     context = _context("core-live-policy")
-    transcript_arguments = {"query": "Q2 review"}
+    update_arguments = {"contact_id": "contact-lisa-hammond", "account_id": "acct-globex"}
 
     await _run(
         executor,
         [
-            _call("search_transcripts", "transcripts", transcript_arguments),
+            _call("update_contact_account", "update", update_arguments),
             _call("SnowflakeAgent", "snowflake", {"message": "List the account tables"}),
             _call("get_current_conversation_link", "link", {"label": "Eval"}),
         ],
@@ -136,7 +138,7 @@ async def test_core_refuses_unlisted_tools_and_sub_agents_and_names_the_environm
     )
     await _run(
         executor,
-        [_call("search_transcripts", "transcripts-again", transcript_arguments)],
+        [_call("update_contact_account", "update-again", update_arguments)],
         eval_environment="core",
         context=context,
     )
@@ -144,14 +146,19 @@ async def test_core_refuses_unlisted_tools_and_sub_agents_and_names_the_environm
     results = _tool_results(context)
     assert live_calls == ["get_current_conversation_link"]
     assert results["link"] == "live link Eval"
-    assert [results[call_id]["error_type"] for call_id in ("transcripts", "snowflake")] == [
+    assert [results[call_id]["error_type"] for call_id in ("update", "snowflake")] == [
         "EVAL_ENVIRONMENT_TOOL_UNAVAILABLE",
         "EVAL_ENVIRONMENT_TOOL_UNAVAILABLE",
     ]
-    assert _named_tools(results["transcripts"]["error_message"]) == [
-        "search_transcripts",
-        "get_transcript",
-        "get_transcript_summary",
+    assert _named_tools(results["update"]["error_message"]) == [
+        "update_contact_account",
+        "generate_account_recommendations",
+        "get_account_activity_timeline",
+        "get_account_health",
+        "get_account_information",
+        "get_contact_activity_timeline",
+        "get_contact_information",
+        "update_account_owner",
     ]
     assert _named_tools(results["snowflake"]["error_message"]) == [
         "SnowflakeAgent",
@@ -162,11 +169,11 @@ async def test_core_refuses_unlisted_tools_and_sub_agents_and_names_the_environm
         "update_account_owner",
     ]
     # An identical retry is answered from the run's failed-call memory, carrying the refusal forward.
-    retry = results["transcripts-again"]
+    retry = results["update-again"]
     assert (retry["error_type"], retry["previous_error_type"], retry["previous_error_message"]) == (
         "RepeatedFailedToolCall",
         "EVAL_ENVIRONMENT_TOOL_UNAVAILABLE",
-        results["transcripts"]["error_message"],
+        results["update"]["error_message"],
     )
 
 
@@ -179,10 +186,14 @@ async def test_environment_without_live_tools_keeps_every_unmocked_call_live():
 
     await _run(
         executor,
-        [_call("search_transcripts", "transcripts", {"query": "Q2 review"})],
+        [
+            _call(
+                "update_contact_account", "update", {"contact_id": "contact-lisa-hammond", "account_id": "acct-globex"}
+            )
+        ],
         eval_environment="demo",
         context=context,
     )
 
-    assert live_calls == ["search_transcripts"]
-    assert _tool_results(context) == {"transcripts": "live transcripts for Q2 review"}
+    assert live_calls == ["update_contact_account"]
+    assert _tool_results(context) == {"update": "live moved contact-lisa-hammond to acct-globex"}
