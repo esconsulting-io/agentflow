@@ -244,6 +244,10 @@ def _category_from_error(
         return "tenant_budget"
     if error_type in {"UserBudgetExceeded", "user_budget_exceeded"}:
         return "user_budget"
+    if error_type == "BudgetEnforcementUnavailable":
+        # Fail-closed admission: no provider call can dispatch until an operator restores the budget authority.
+        # Same category the HTTP handler in app/asgi.py reports for this exception.
+        return "budget_enforcement"
     if error_type in {"LLMRateLimitExceeded", "llm_rate_limit_exceeded"}:
         return "agent_rate_limit"
     if (

@@ -183,8 +183,11 @@ def redact_value(
                 redacted.append(f"<truncated {len(items) - max_items} items>")
             return redacted
         if dataclasses.is_dataclass(value) and not isinstance(value, type):
+            # Read fields shallowly: ``dataclasses.asdict`` deep-copies every leaf, which raises for fields that hold
+            # live objects (an event loop, a database driver's statement cache) and would replace the error being
+            # redacted with that TypeError.
             return redact_value(
-                dataclasses.asdict(value),
+                {field.name: getattr(value, field.name) for field in dataclasses.fields(value)},
                 max_depth=max_depth,
                 max_items=max_items,
                 max_string=max_string,

@@ -1240,7 +1240,9 @@ class Tool(Executable):
                     else:
                         execution_error = e
                 else:
-                    error_type = "TIMEOUT" if isinstance(e, asyncio.TimeoutError) else None
+                    # The original exception type is the error_type the classifier maps (budget, model policy,
+                    # provider failures); a generic wrapper type would hide it.
+                    error_type = "TIMEOUT" if isinstance(e, asyncio.TimeoutError) else type(e).__name__
                     execution_error = ToolExecutionError(
                         message=redact_text(str(e)),
                         tool_name=self.name,
@@ -1275,7 +1277,7 @@ class Tool(Executable):
             except ToolError:
                 raise
             except Exception as e:
-                error_type = "TIMEOUT" if isinstance(e, asyncio.TimeoutError) else "EXECUTION_ERROR"
+                error_type = "TIMEOUT" if isinstance(e, asyncio.TimeoutError) else type(e).__name__
                 execution_error = ToolExecutionError(
                     message=redact_text(str(e)),
                     tool_name=self.name,
@@ -1618,22 +1620,25 @@ class Tool(Executable):
         if self.credentials is not None or "credentials" in self._param_names:
             framework_kwargs["credentials"] = self._credentials_for_injection()
 
+        # Inject into a copy: the caller reports ``validated_args`` as the failed call's inputs, which must stay the
+        # model's arguments rather than live runtime objects.
+        call_args = dict(validated_args)
         if self.strict_runtime_contract:
             if self._runtime_param_name is not None:
-                validated_args[self._runtime_param_name] = runtime
+                call_args[self._runtime_param_name] = runtime
         elif self._accepts_var_kwargs:
-            validated_args = {**validated_args, **framework_kwargs}
+            call_args.update(framework_kwargs)
         else:
             for key, value in framework_kwargs.items():
                 if key in self._param_names:
-                    validated_args[key] = value
+                    call_args[key] = value
 
-        # Execute function (empty validated_args is harmless for **-unpacking)
+        # Execute function (empty call_args is harmless for **-unpacking)
         if self._is_async:
-            return await func(**validated_args) if self._has_params else await func()
+            return await func(**call_args) if self._has_params else await func()
 
         def _call_sync_tool() -> Any:
-            return func(**validated_args) if self._has_params else func()
+            return func(**call_args) if self._has_params else func()
 
         # Intentional: blocking sync tools must not pin the event loop, or
         # cancellation/SSE heartbeats cannot complete until the function returns.
