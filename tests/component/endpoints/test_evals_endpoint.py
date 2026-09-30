@@ -218,6 +218,24 @@ def _work_item_context_loader(attempts: list[SimpleNamespace], question: SimpleN
     return load_contexts
 
 
+def _legacy_user_message(conversation_id: str = "candidate-conversation") -> ConversationPartData:
+    """The one user message of a candidate conversation recorded before turns, under the message id of that time."""
+    return ConversationPartData(
+        id="message_attempt-1", conversation_id=conversation_id, part_type="user", seq=0, content="What changed?"
+    )
+
+
+def _conversation_parts(*trace_parts: ConversationPartData):
+    """``ConversationService.get_conversation_parts`` for a conversation of one legacy user message and its trace."""
+
+    async def get_conversation_parts(conversation_id: str, **filters):
+        if filters.get("part_type") == "user":
+            return [_legacy_user_message(conversation_id)]
+        return list(trace_parts)
+
+    return get_conversation_parts
+
+
 def test_eval_chat_uses_user_auth_and_server_owned_experiment(monkeypatch) -> None:
     principal = _user_principal()
     client = TestClient(_build_test_app(principal))
@@ -856,11 +874,11 @@ async def test_worker_replay_skips_completed_candidate_and_resumes_pending_judge
         recorded_judges.append(kwargs["outcome"])
 
     monkeypatch.setattr(evals.EvaluationRunService, "record_judge_attempt", record_judge)
-    monkeypatch.setattr(
-        evals,
-        "_existing_chat_response_payload",
-        AsyncMock(return_value={"assistant_message": "The completed answer.", "run_status": "completed"}),
+    monkeypatch.setattr(evals.ConversationService, "get_conversation_parts", _conversation_parts())
+    candidate_answer_mock = AsyncMock(
+        return_value={"assistant_message": "The completed answer.", "run_status": "completed"}
     )
+    monkeypatch.setattr(evals, "_existing_chat_response_payload", candidate_answer_mock)
     monkeypatch.setattr(
         evals,
         "get_conversation_trace",
@@ -896,6 +914,8 @@ async def test_worker_replay_skips_completed_candidate_and_resumes_pending_judge
     assert recorded_judges[0].turn_verdicts == [
         {"turn": 1, "verdict": "pass", "reason": "The trace supports the answer."}
     ]
+    # The turn's answer is found through the conversation's user message, whatever id it was sent under.
+    candidate_answer_mock.assert_awaited_once_with("candidate-conversation", "message_attempt-1")
 
 
 def _usage_row(call_id: str, *, created_at: str, duration_ms: int, contract: int, cost: str | None) -> dict:
@@ -965,54 +985,52 @@ async def test_judge_receives_context_answers_and_curated_trace_in_execution_ord
     monkeypatch.setattr(
         conversation_trace_service.ConversationService,
         "get_conversation_parts",
-        AsyncMock(
-            return_value=[
-                _candidate_part(1, "agent_text", content="Checking the wiki first.", call_id="call-1"),
-                _candidate_part(
-                    2,
-                    "tool_request",
-                    tool_name="load_wiki",
-                    input_data={"page": "release"},
-                    call_id="t1",
-                    parent_call_id="call-1",
-                ),
-                _candidate_part(
-                    65536,
-                    "tool_response",
-                    tool_name="load_wiki",
-                    call_id="t1",
-                    parent_call_id="call-1",
-                    status="completed",
-                    output_data={"text": "Evaluations shipped."},
-                    duration_ms=4,
-                ),
-                _candidate_part(
-                    4,
-                    "tool_request",
-                    tool_name="web_search",
-                    input_data={"query": "notes"},
-                    call_id="t2",
-                    parent_call_id="call-1",
-                ),
-                _candidate_part(
-                    65537,
-                    "tool_response",
-                    tool_name="web_search",
-                    call_id="t2",
-                    parent_call_id="call-1",
-                    status="failed",
-                    output_data={"result": live_output, "type": "string"},
-                    error_info={"error_message": "partial results"},
-                    duration_ms=900,
-                ),
-                _candidate_part(
-                    6,
-                    "agent_text",
-                    content="The release added evaluations.",
-                    call_id="call-1",
-                    extra_metadata={"final_response": True, "trace_phase_name": "text_output"},
-                ),
-            ]
+        _conversation_parts(
+            _candidate_part(1, "agent_text", content="Checking the wiki first.", call_id="call-1"),
+            _candidate_part(
+                2,
+                "tool_request",
+                tool_name="load_wiki",
+                input_data={"page": "release"},
+                call_id="t1",
+                parent_call_id="call-1",
+            ),
+            _candidate_part(
+                65536,
+                "tool_response",
+                tool_name="load_wiki",
+                call_id="t1",
+                parent_call_id="call-1",
+                status="completed",
+                output_data={"text": "Evaluations shipped."},
+                duration_ms=4,
+            ),
+            _candidate_part(
+                4,
+                "tool_request",
+                tool_name="web_search",
+                input_data={"query": "notes"},
+                call_id="t2",
+                parent_call_id="call-1",
+            ),
+            _candidate_part(
+                65537,
+                "tool_response",
+                tool_name="web_search",
+                call_id="t2",
+                parent_call_id="call-1",
+                status="failed",
+                output_data={"result": live_output, "type": "string"},
+                error_info={"error_message": "partial results"},
+                duration_ms=900,
+            ),
+            _candidate_part(
+                6,
+                "agent_text",
+                content="The release added evaluations.",
+                call_id="call-1",
+                extra_metadata={"final_response": True, "trace_phase_name": "text_output"},
+            ),
         ),
     )
     monkeypatch.setattr(
@@ -1116,6 +1134,7 @@ async def test_worker_does_not_judge_a_failed_persisted_candidate(monkeypatch, i
         "record_judge_attempt",
         AsyncMock(side_effect=lambda **kwargs: recorded_judges.append(kwargs["outcome"])),
     )
+    monkeypatch.setattr(evals.ConversationService, "get_conversation_parts", _conversation_parts())
     monkeypatch.setattr(
         evals,
         "_existing_chat_response_payload",
@@ -1267,6 +1286,7 @@ async def test_judge_timeout_cleanup_failure_does_not_stop_sibling_judge(monkeyp
     )
     monkeypatch.setattr(evals, "get_conversation_trace", AsyncMock(return_value={"calls": []}))
     monkeypatch.setattr(evals.ArtifactService, "get_artifacts_by_conversation", AsyncMock(return_value=[]))
+    monkeypatch.setattr(evals.ConversationService, "get_conversation_parts", _conversation_parts())
     monkeypatch.setattr(
         evals,
         "_existing_chat_response_payload",
