@@ -341,7 +341,7 @@ async def _read_kb_document(
 ) -> str:
     """Fetch a KB source document by `kb://<kb_id>/<document_id>` and return its decoded text.
 
-    Authorization mirrors ``tools.internal.retrieval._get_available_kbs`` and the
+    Authorization mirrors the retrieval tool's KB resolution and the
     ``app.endpoints.document_viewer`` endpoint: the KB must be inside the signed
     runtime entitlement, the calling agent must have ``kb_id`` in its
     ``agent_knowledge_bases`` assignments, and the requesting user must satisfy

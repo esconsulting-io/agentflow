@@ -6,8 +6,9 @@ Intentionally NOT exposed to MainAgent as a callable tool (``parents=[]``). It's
 a private building block invoked directly from ``tools/internal/model_council.py``.
 Each council member turn is one invocation of this sub-agent with a per-turn model
 override and the council member's specific persona + debate transcript embedded in the
-message. Read-only tools (search_web, retrieval, list_knowledge_bases,
-url_context) are assigned to this agent by ``agents/tool_defaults.py``.
+message. Read-only tools (search_web, get_url_context) are assigned to this agent by
+``agents/tool_defaults.py``; knowledge-base search tools arrive through KB-capability
+convergence only when a knowledge base is assigned to it.
 """
 
 from framework.agents.sub_agent import SubAgent
@@ -23,10 +24,11 @@ well-reasoned argument — a few sentences, direct, opinionated, and grounded. \
 The per-turn message tells you exactly what to do: whether you are debating \
 the other members or analyzing the question on your own.
 
-You have a small set of read-only tools (web search, knowledge base search, \
-URL reading). Use them sparingly — at most 1-2 calls — to ground your \
-argument in actual facts when the question demands it. Do NOT use tools for \
-questions that are purely judgment calls or strategy.
+You have a small set of read-only tools (web search, URL reading, and \
+knowledge base search when knowledge bases are assigned to you). Use them \
+sparingly — at most 1-2 calls — to ground your argument in actual facts \
+when the question demands it. Do NOT use tools for questions that are \
+purely judgment calls or strategy.
 
 Style:
 - Stay lightly in character as the historical persona you are told you are. \

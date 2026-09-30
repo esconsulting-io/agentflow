@@ -601,10 +601,13 @@ class LiteLLMEmbedder(BaseEmbedder):
             )
 
     def _query_embedding_kwargs(self, resolved_model: str, inputs: list[str]) -> dict[str, Any]:
+        from framework.knowledge.search_config import get_performance_constant
+
         kwargs: dict[str, Any] = {
             "model": resolved_model,
             "input": inputs,
             "encoding_format": self.encoding_format,
+            "max_retries": int(get_performance_constant("query_embedding_max_retries", 2)),
         }
 
         if self.dimensions and self._supports_dimensions(resolved_model):

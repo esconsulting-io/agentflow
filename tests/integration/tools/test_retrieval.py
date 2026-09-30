@@ -1,0 +1,770 @@
+"""Integration contract for the ``retrieval`` tool executed through ``Tool.run``.
+
+Every case runs against a real, freshly provisioned and bootstrapped tenant database with real PostgreSQL/pgvector
+and the production ingestion, KB loading, access policy, search, neighbour expansion and model-view code. Two
+external services are replaced at their transport boundary and nowhere else:
+
+* Embeddings: LiteLLM's OpenAI client sends its requests through ``litellm.aclient_session``, an
+  ``httpx.AsyncClient`` backed by ``DeterministicEmbeddingProvider``. It answers each embedding request with a
+  deterministic bag-of-words vector, so documents and queries that share words are close, and it can answer a
+  given model's query requests with the provider's 401 error body.
+* S3: the tenant S3 client's ``before-send`` hook stores and serves the uploaded source objects in memory.
+
+Scoping fixture: users U1 and U2 are non-admin. Agent X is assigned KB A (U1, private) and KB C (U2, private);
+KB B (U1, private) is not assigned to X. Agent Y is assigned A, D (U1, whose stored config cannot be loaded) and
+E (U1, embedded with a different model whose query embeddings the provider rejects). Agent W has no KBs.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import hashlib
+import io
+import json
+import math
+import os
+from pathlib import Path
+import re
+from typing import Any
+import uuid
+
+import asyncpg
+from botocore.awsrequest import AWSResponse
+from botocore.response import StreamingBody
+import httpx
+import litellm
+import pytest
+import pytest_asyncio
+import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import JSONB
+
+from config import settings as config
+from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.budget.funder_runtime import close_funder_runtime, runtime_authority, start_funder_runtime
+from framework.budget.identity import TenantShardIdentity
+from framework.budget.user_reconciliation import reconcile_users
+from framework.context.tool_context import clear_context
+from framework.database.connection import (
+    _tenant_database_registry,
+    get_async_session,
+    get_database,
+    tenant_context,
+)
+from framework.database.migration_models import Agent, KnowledgeBaseModel
+from framework.database.tenant_provisioning import TenantProvisioner
+from framework.execution.runtime_context import RuntimeContext
+from framework.knowledge import kb_registry
+from framework.knowledge.citation_locator import build_kb_chunk_locator
+from framework.knowledge.kb_search_model_view import build_kb_search_model_view
+from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.models.executable import Event, EventType
+from framework.services.s3_service import get_s3_service
+from framework.tools.result_serialization import tool_result_to_jsonable
+from framework.tools.runtime_context import build_tool_runtime_context
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.utils.real_data_factory import RealTestDataFactory
+from tools.internal.retrieval import KNOWLEDGE_BASE_NOT_AVAILABLE_MESSAGE, list_knowledge_bases, retrieval
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.knowledge,
+    pytest.mark.asyncio(loop_scope="module"),
+]
+
+_FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "knowledge"
+_HANDBOOK = (_FIXTURES / "heronfield_widget_handbook.md").read_text()
+_TENANT_PREFIX = "processing-test-retrieval-"
+_U1 = canonical_test_user_id("retrieval-integration-u1")
+_U2 = canonical_test_user_id("retrieval-integration-u2")
+_PROVIDER_KEY = "sk-retrievaltest0123456789abcdef"
+_REJECTED_QUERY_MODEL = "text-embedding-ada-002"
+_WARRANTY_QUERY = "How long is the widget warranty?"
+_CHUNK_SIZE = 40
+
+
+class DeterministicEmbeddingProvider:
+    """OpenAI-compatible embeddings endpoint serving deterministic topic vectors.
+
+    Each vector counts the handbook's topic words, one hashed axis per word, plus a constant axis so no vector is
+    zero. A question and a chunk are close exactly when they share topic words. Query requests for
+    ``rejected_query_model`` get the provider's 401 body, which quotes the API key the request carried.
+    """
+
+    TOPIC_WORDS = frozenset({"warranty", "calibration", "calibrate", "firmware", "support", "vibration", "conveyor"})
+
+    def __init__(self) -> None:
+        self.rejected_query_model: str | None = None
+        self.rejected_query: str | None = None
+
+    @classmethod
+    def vector(cls, text: str, dimensions: int) -> list[float]:
+        values = [0.0] * dimensions
+        values[0] = 0.1
+        for word in re.findall(r"[a-z]+", text.lower()):
+            if word in cls.TOPIC_WORDS:
+                values[1 + int(hashlib.sha256(word.encode()).hexdigest(), 16) % (dimensions - 1)] += 1.0
+        norm = math.sqrt(sum(value * value for value in values))
+        return [value / norm for value in values]
+
+    async def handle(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        inputs = body["input"] if isinstance(body["input"], list) else [body["input"]]
+        if body["model"] == self.rejected_query_model and self.rejected_query in inputs:
+            api_key = request.headers["authorization"].removeprefix("Bearer ")
+            return httpx.Response(
+                401,
+                json={
+                    "error": {
+                        "message": f"Incorrect API key provided: {api_key}. You can find your API key in settings.",
+                        "type": "invalid_request_error",
+                        "code": "invalid_api_key",
+                    }
+                },
+            )
+        dimensions = body.get("dimensions") or 1536
+        return httpx.Response(
+            200,
+            json={
+                "object": "list",
+                "model": body["model"],
+                "data": [
+                    {"object": "embedding", "index": index, "embedding": self.vector(text, dimensions)}
+                    for index, text in enumerate(inputs)
+                ],
+                "usage": {"prompt_tokens": 8 * len(inputs), "total_tokens": 8 * len(inputs)},
+            },
+        )
+
+
+class InMemoryS3:
+    """Serve the tenant bucket from memory at botocore's ``before-call`` stage, before any request is signed or sent."""
+
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+
+    def __call__(self, model: Any, params: dict[str, Any], **_kwargs: Any) -> tuple[AWSResponse, dict[str, Any]]:
+        operation = model.name
+        key = params["url_path"]
+        if operation == "PutObject":
+            body = params["body"]
+            self.objects[key] = body if isinstance(body, bytes) else body.read()
+            return AWSResponse(params["url"], 200, {}, None), {"ETag": '"etag"'}
+        if operation in {"GetObject", "HeadObject"} and key in self.objects:
+            content = self.objects[key]
+            parsed: dict[str, Any] = {"ContentLength": len(content), "ETag": '"etag"'}
+            if operation == "GetObject":
+                parsed["Body"] = StreamingBody(io.BytesIO(content), len(content))
+            return AWSResponse(params["url"], 200, {}, None), parsed
+        raise AssertionError(f"Unexpected S3 {operation} for {key}")
+
+
+@dataclass(frozen=True)
+class Seeded:
+    tenant: str
+    agent_x: str
+    agent_y: str
+    agent_w: str
+    kb_a: KnowledgeBase
+    kb_b: KnowledgeBase
+    kb_c: KnowledgeBase
+    kb_d_id: str
+    kb_d_name: str
+    kb_e: KnowledgeBase
+    kb_web: KnowledgeBase
+    agent_web: str
+    agent_z: str
+    document_id: str
+    provider: DeterministicEmbeddingProvider
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _provider_environment() -> Iterator[None]:
+    """Use a test platform key and give boto3 no credentials at all, so no AWS service is ever reached."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("OPENAI_API_KEY", _PROVIDER_KEY)
+        patch.setenv("AWS_SHARED_CREDENTIALS_FILE", os.devnull)
+        patch.setenv("AWS_CONFIG_FILE", os.devnull)
+        patch.setenv("AWS_REGION", "us-east-1")
+        for name in (
+            "AWS_PROFILE",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_SESSION_TOKEN",
+            "S3_ENDPOINT_URL",
+            "AWS_ENDPOINT_URL_S3",
+        ):
+            patch.delenv(name, raising=False)
+        yield
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def budget_runtime() -> AsyncIterator[None]:
+    """The process-owned Redis admission pool every provider attempt is admitted through."""
+    await start_funder_runtime()
+    try:
+        yield
+    finally:
+        await close_funder_runtime()
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def provider() -> AsyncIterator[DeterministicEmbeddingProvider]:
+    embedding_provider = DeterministicEmbeddingProvider()
+    previous = litellm.aclient_session
+    client = httpx.AsyncClient(transport=httpx.MockTransport(embedding_provider.handle))
+    litellm.aclient_session = client
+    litellm.in_memory_llm_clients_cache.flush_cache()
+    try:
+        yield embedding_provider
+    finally:
+        litellm.aclient_session = previous
+        litellm.in_memory_llm_clients_cache.flush_cache()
+        await client.aclose()
+
+
+async def _create_agent(name: str) -> str:
+    agent_id = f"agent-{uuid.uuid4().hex[:12]}"
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        session.add(Agent(id=agent_id, name=f"{name}-{agent_id[-6:]}", description=f"retrieval test agent {name}"))
+        await session.commit()
+    return agent_id
+
+
+async def _create_kb(
+    tenant: str,
+    source_dir: Path,
+    *,
+    name: str,
+    owner: str,
+    embedding_model: str | None = None,
+) -> KnowledgeBase:
+    """Create a file-backed KB from the handbook through the production build path (chunk, embed, store, upload)."""
+    source = source_dir / f"{uuid.uuid4().hex[:8]}-heronfield_widget_handbook.md"
+    source.write_text(_HANDBOOK)
+    kb = KnowledgeBase(
+        name=name,
+        description=f"{name} test knowledge base",
+        source_paths=[str(source)],
+        tenant=tenant,
+        created_by_user_id=owner,
+        chunk_size=_CHUNK_SIZE,
+        embedding_model=embedding_model,
+    )
+    await kb.save_to_database()
+    await kb.initialize()
+    return kb
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def seeded(
+    provider: DeterministicEmbeddingProvider,
+    budget_runtime: None,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> AsyncIterator[Seeded]:
+    if not os.getenv("DATABASE_URL"):
+        pytest.fail("retrieval integration tests require DATABASE_URL for a disposable tenant database")
+    provisioner = TenantProvisioner()
+    tenant = f"{_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
+    if not await provisioner.create_database(tenant):
+        raise RuntimeError(f"Disposable tenant database already exists: {tenant}")
+    try:
+        await provisioner.run_migrations(tenant)
+        async with tenant_context(tenant):
+            result = await bootstrap_tenant(await get_database())
+            assert result.errors == []
+            await _publish_user_budget_projection(tenant)
+            get_s3_service(tenant)._get_s3_client().meta.events.register("before-call.s3", InMemoryS3())
+            set_full_context_fixture(bearer_token=None, tenant_id=tenant, user_id=_U1)
+
+            source_dir = tmp_path_factory.mktemp("retrieval-sources")
+            kb_a = await _create_kb(tenant, source_dir, name="Heronfield Handbook", owner=_U1)
+            kb_b = await _create_kb(tenant, source_dir, name="Heronfield Archive", owner=_U1)
+            kb_c = await _create_kb(tenant, source_dir, name="Heronfield Private Notes", owner=_U2)
+            kb_d = await _create_kb(tenant, source_dir, name="Heronfield Broken Config", owner=_U1)
+            kb_e = await _create_kb(
+                tenant,
+                source_dir,
+                name="Heronfield Legacy Embeddings",
+                owner=_U1,
+                embedding_model=f"openai/{_REJECTED_QUERY_MODEL}",
+            )
+            kb_web = await _create_kb(tenant, source_dir, name="Heronfield Public Site", owner=_U1)
+            db = await get_database()
+            async with db.async_session_factory() as session:
+                # D's stored config loses a required key, so loading its runtime fails.
+                await session.execute(
+                    sa.update(KnowledgeBaseModel)
+                    .where(KnowledgeBaseModel.id == uuid.UUID(kb_d.id))
+                    .values(config=KnowledgeBaseModel.config.op("-")("contextual_mode"))
+                )
+                # The web KB becomes a website-sourced KB whose chunks predate cache fingerprints; loading it
+                # stamps the fingerprint of its website config, as for every such legacy index.
+                await session.execute(
+                    sa.update(KnowledgeBaseModel)
+                    .where(KnowledgeBaseModel.id == uuid.UUID(kb_web.id))
+                    .values(
+                        config=KnowledgeBaseModel.config.op("||")(
+                            sa.cast(
+                                {"source_type": "website", "source_paths": ["https://heronfield.example/handbook"]},
+                                JSONB,
+                            )
+                        )
+                    )
+                )
+                await session.execute(
+                    sa.text(
+                        "UPDATE kb_documents SET chunk_metadata = chunk_metadata - 'kb_cache_fingerprint' "
+                        "WHERE kb_id = :kb_id"
+                    ),
+                    {"kb_id": kb_web.id},
+                )
+                await session.commit()
+            kb_registry.clear(global_clear=True)
+
+            agent_x = await _create_agent("retrieval-x")
+            agent_y = await _create_agent("retrieval-y")
+            agent_w = await _create_agent("retrieval-w")
+            agent_web = await _create_agent("retrieval-web")
+            agent_z = await _create_agent("retrieval-z")
+            for agent_id, kbs in (
+                (agent_x, (kb_a.id, kb_c.id)),
+                (agent_y, (kb_a.id, kb_d.id, kb_e.id)),
+                (agent_web, (kb_web.id,)),
+                (agent_z, (kb_a.id, kb_b.id, kb_web.id)),
+            ):
+                for kb_id in kbs:
+                    assert await db.assign_knowledge_base(agent_id, kb_id)
+            document_id = await _document_id(kb_a.id)
+            clear_context()
+        yield Seeded(
+            tenant=tenant,
+            agent_x=agent_x,
+            agent_y=agent_y,
+            agent_w=agent_w,
+            kb_a=kb_a,
+            kb_b=kb_b,
+            kb_c=kb_c,
+            kb_d_id=kb_d.id,
+            kb_d_name=kb_d.name,
+            kb_e=kb_e,
+            kb_web=kb_web,
+            agent_web=agent_web,
+            agent_z=agent_z,
+            document_id=document_id,
+            provider=provider,
+        )
+    finally:
+        clear_context()
+        entry = _tenant_database_registry.detach_for_testing(tenant)
+        if entry is not None:
+            await entry.close()
+        await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
+
+
+async def _publish_user_budget_projection(tenant: str) -> None:
+    """Publish the tenant's user budget baseline, as the funder recovery worker does for every tenant."""
+    shard = TenantShardIdentity.from_tenant_database(environment=config.settings.ENVIRONMENT, tenant_database=tenant)
+    period = datetime.now(timezone.utc).date().replace(day=1)
+    assert await reconcile_users(
+        get_async_session, runtime_authority(), tenant_id=tenant, shard=shard, period_start=period
+    )
+
+
+async def _document_id(kb_id: str) -> str:
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        rows = await session.execute(
+            sa.text("SELECT DISTINCT document_id FROM kb_documents WHERE kb_id = :kb_id"), {"kb_id": kb_id}
+        )
+        [document_id] = [row[0] for row in rows]
+    return document_id
+
+
+async def _run(
+    seeded: Seeded,
+    arguments: dict[str, Any],
+    *,
+    agent_id: str | None,
+    user_id: str = _U1,
+    knowledge_base_scope: list[str] | None = None,
+) -> list[Event]:
+    async with tenant_context(seeded.tenant):
+        set_full_context_fixture(bearer_token=None, tenant_id=seeded.tenant, user_id=user_id, agent_id=agent_id)
+        try:
+            runtime = build_tool_runtime_context(
+                call_id=RealTestDataFactory.create_unique_id("retrieval-call"),
+                tenant_id=seeded.tenant,
+                user_id=user_id,
+                agent_id=agent_id,
+                request_context=RuntimeContext(knowledge_bases=knowledge_base_scope)
+                if knowledge_base_scope is not None
+                else None,
+            )
+            return [event async for event in retrieval.get().run(arguments, runtime=runtime)]
+        finally:
+            clear_context()
+
+
+def _result(events: list[Event]) -> dict[str, Any]:
+    errors = [event.content for event in events if event.type == EventType.ERROR]
+    assert errors == []
+    [end] = [event for event in events if event.type == EventType.END]
+    result = tool_result_to_jsonable(end.content)
+    return result["result"] if isinstance(result, dict) and "result" in result else result
+
+
+def _error(events: list[Event]) -> dict[str, Any]:
+    errors = [event.content for event in events if event.type == EventType.ERROR]
+    assert len(errors) == 1
+    return tool_result_to_jsonable(errors[0])
+
+
+async def _stored_chunks(seeded: Seeded, kb_id: str) -> list[tuple[str, int, str]]:
+    async with tenant_context(seeded.tenant):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            rows = await session.execute(
+                sa.text("SELECT id, chunk_index, content FROM kb_documents WHERE kb_id = :kb_id ORDER BY chunk_index"),
+                {"kb_id": kb_id},
+            )
+            return [(row[0], row[1], row[2]) for row in rows]
+
+
+def _model_view(events: list[Event]) -> dict[str, Any]:
+    return build_kb_search_model_view(_result(events))
+
+
+async def _document_description(seeded: Seeded, kb: KnowledgeBase) -> dict[str, Any]:
+    async with tenant_context(seeded.tenant):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            [modified_date] = (
+                await session.execute(
+                    sa.text("SELECT DISTINCT chunk_metadata->>'modified_date' FROM kb_documents WHERE kb_id = :kb_id"),
+                    {"kb_id": kb.id},
+                )
+            ).scalars()
+    return {
+        "kb_name": kb.name,
+        "file_name": Path(kb.source_paths[0]).name,
+        "document_title": "Heronfield Widget Handbook",
+        "modified_date": datetime.fromisoformat(modified_date).date().isoformat(),
+        "outline": [
+            "# Heronfield Widget Handbook",
+            "## Overview",
+            "## Warranty",
+            "## Calibration",
+            "## Firmware",
+            "## Support",
+        ],
+    }
+
+
+_OVERVIEW = (
+    "The Heronfield Widget is a fictional industrial sensor used only in AgentFlow tests.\n"
+    "It measures conveyor belt vibration and reports readings every 250 milliseconds."
+)
+_WARRANTY = (
+    "Heronfield Widgets carry a 37-month limited warranty that covers manufacturing defects.\n"
+    "Water damage and firmware modifications void the warranty."
+)
+_CALIBRATION = (
+    "Calibrate the widget every 90 days using the blue calibration key. The procedure\n"
+    "takes about 12 minutes and must be done while the conveyor is stopped."
+)
+
+
+async def test_retrieval_returns_the_matching_passage_with_stored_chunk_citations(seeded: Seeded) -> None:
+    """Fails when the model view, the passage window, the kb:// source or the citation_id contract changes, or when
+    agent X's assigned but U2-private KB C is searched for U1."""
+    result = _result(await _run(seeded, {"query": _WARRANTY_QUERY, "limit": 1}, agent_id=seeded.agent_x))
+
+    assert result["search_metadata"]["knowledge_bases_searched"] == [seeded.kb_a.name]
+    stored_ids = {index: chunk_id for chunk_id, index, _content in await _stored_chunks(seeded, seeded.kb_a.id)}
+    assert all(chunk_id.startswith(f"{seeded.kb_a.id}:") for chunk_id in stored_ids.values())
+    source = f"kb://{seeded.kb_a.id}/{seeded.document_id}"
+    assert build_kb_search_model_view(result) == {
+        "results": [
+            {
+                "chunks": [
+                    {
+                        "content": _OVERVIEW,
+                        "chunk_index": 0,
+                        "citation_id": stored_ids[0],
+                        "section": "Heronfield Widget Handbook > Overview",
+                    },
+                    {
+                        "content": _WARRANTY,
+                        "chunk_index": 1,
+                        "citation_id": stored_ids[1],
+                        "section": "Heronfield Widget Handbook > Warranty",
+                        "matched": True,
+                    },
+                    {
+                        "content": _CALIBRATION,
+                        "chunk_index": 2,
+                        "citation_id": stored_ids[2],
+                        "section": "Heronfield Widget Handbook > Calibration",
+                    },
+                ],
+                "source": source,
+            }
+        ],
+        "truncated": False,
+        "documents": {source: await _document_description(seeded, seeded.kb_a)},
+    }
+
+
+async def test_a_five_part_citation_from_an_existing_conversation_still_resolves(seeded: Seeded) -> None:
+    """Fails when the chunk a persisted five-part citation names can no longer be found, or when an old result no
+    longer renders its citations for the model."""
+    chunk_id, chunk_index, content = (await _stored_chunks(seeded, seeded.kb_a.id))[1]
+    persisted_citation = f"{seeded.kb_a.id}:{chunk_id}:{chunk_index}"
+    assert build_kb_chunk_locator(seeded.kb_a.id, chunk_id, chunk_index) == chunk_id
+
+    # The citation preview looks a chunk up by the id between the first and last ':' of a five-part citation and by
+    # the whole id of a three-part one; both name the stored chunk.
+    old_lookup_id = persisted_citation[persisted_citation.index(":") + 1 : persisted_citation.rindex(":")]
+    async with tenant_context(seeded.tenant):
+        runtime = await KnowledgeBase.load_from_database(seeded.kb_a.id)
+        assert runtime is not None
+        await runtime.initialize(load_source=False)
+        try:
+            old = await runtime.vector_db.fetch_document_by_id(old_lookup_id)
+            new = await runtime.vector_db.fetch_document_by_id(chunk_id)
+        finally:
+            await runtime.close()
+    assert old is not None and new is not None
+    assert (old.id, old.content) == (new.id, new.content) == (chunk_id, content)
+
+    persisted_result = {
+        "results": [
+            {
+                "kb_id": seeded.kb_a.id,
+                "kb_name": seeded.kb_a.name,
+                "score": 0.03,
+                "chunk": {
+                    "id": chunk_id,
+                    "content": content,
+                    "chunk_index": chunk_index,
+                    "citation_id": persisted_citation,
+                    "source": f"kb://{seeded.kb_a.id}/{seeded.document_id}",
+                    "metadata": {},
+                },
+            }
+        ],
+        "total_results": 1,
+        "search_metadata": {
+            "errors": [{"kb_id": "kb-old", "kb_name": "Old KB", "error": "timeout", "message": "Search exceeded 28s"}]
+        },
+    }
+    model_view = build_kb_search_model_view(persisted_result)
+    assert model_view["results"][0]["chunks"][0]["citation_id"] == persisted_citation
+    assert model_view["errors"] == [{"kb_name": "Old KB", "error": "timeout"}]
+
+
+@pytest.mark.parametrize("kb_under_test", ["unknown", "readable_unassigned", "assigned_unreadable"])
+async def test_a_requested_kb_that_is_not_available_is_reported_without_revealing_why(
+    seeded: Seeded, kb_under_test: str
+) -> None:
+    """Fails when a KB outside the agent's assignments or the user's read policy is searched, or when the error
+    distinguishes a nonexistent KB from one the caller may not read."""
+    kb_id = {
+        "unknown": str(uuid.uuid4()),
+        "readable_unassigned": seeded.kb_b.id,
+        "assigned_unreadable": seeded.kb_c.id,
+    }[kb_under_test]
+
+    error = _error(await _run(seeded, {"query": _WARRANTY_QUERY, "knowledge_bases": [kb_id]}, agent_id=seeded.agent_x))
+
+    assert (error["error_type"], error["retryable"], error["error_message"]) == (
+        "KNOWLEDGE_BASE_NOT_AVAILABLE",
+        False,
+        KNOWLEDGE_BASE_NOT_AVAILABLE_MESSAGE,
+    )
+
+
+async def test_a_context_less_caller_cannot_read_another_users_private_kb(seeded: Seeded) -> None:
+    """Fails when an explicit filter from a caller with no agent bypasses the owner read policy."""
+    error = _error(
+        await _run(seeded, {"query": _WARRANTY_QUERY, "knowledge_bases": [seeded.kb_a.id]}, agent_id=None, user_id=_U2)
+    )
+
+    assert (error["error_type"], error["error_message"]) == (
+        "KNOWLEDGE_BASE_NOT_AVAILABLE",
+        KNOWLEDGE_BASE_NOT_AVAILABLE_MESSAGE,
+    )
+
+
+async def test_an_empty_run_scope_searches_nothing(seeded: Seeded) -> None:
+    """Fails when an explicitly empty run-scoped KB allowlist still searches the agent's KBs."""
+    result = _result(await _run(seeded, {"query": _WARRANTY_QUERY}, agent_id=seeded.agent_x, knowledge_base_scope=[]))
+
+    assert (result["results"], result["search_metadata"]["explanation"]) == (
+        [],
+        "No knowledge bases are available to you; no search was performed.",
+    )
+
+
+async def test_an_agent_without_kbs_gets_an_empty_search_that_says_why(seeded: Seeded) -> None:
+    """Fails when an unfiltered search by an agent with no KBs errors or reads as an empty search."""
+    model_view = _model_view(await _run(seeded, {"query": _WARRANTY_QUERY}, agent_id=seeded.agent_w))
+
+    assert model_view == {
+        "results": [],
+        "truncated": False,
+        "explanation": "No knowledge bases are available to you; no search was performed.",
+        "knowledge_bases_searched": [],
+    }
+
+
+async def test_requested_kbs_that_do_not_resolve_are_named_beside_the_results(seeded: Seeded) -> None:
+    """Fails when an unavailable KB in a partly resolvable filter is dropped silently."""
+    model_view = _model_view(
+        await _run(
+            seeded,
+            {"query": _WARRANTY_QUERY, "knowledge_bases": [seeded.kb_a.id, seeded.kb_b.id], "limit": 1},
+            agent_id=seeded.agent_x,
+        )
+    )
+
+    assert [passage["source"] for passage in model_view["results"]] == [f"kb://{seeded.kb_a.id}/{seeded.document_id}"]
+    assert model_view["unresolved_knowledge_bases"] == [seeded.kb_b.id]
+
+
+async def test_kbs_that_all_fail_to_load_are_a_retryable_error_not_an_empty_search(seeded: Seeded) -> None:
+    """Fails when a KB whose runtime cannot be loaded is reported as a successful search with no evidence."""
+    error = _error(
+        await _run(seeded, {"query": _WARRANTY_QUERY, "knowledge_bases": [seeded.kb_d_id]}, agent_id=seeded.agent_y)
+    )
+
+    assert (error["error_type"], error["retryable"], error["error_message"]) == (
+        "RETRIEVAL_EXECUTION_ERROR",
+        True,
+        f"The knowledge bases could not be loaded ({seeded.kb_d_name}); try again later.",
+    )
+
+
+async def test_a_kb_that_fails_to_load_is_listed_beside_the_results_of_the_others(seeded: Seeded) -> None:
+    """Fails when a KB load failure next to a successful search is hidden from the model."""
+    model_view = _model_view(
+        await _run(
+            seeded,
+            {"query": _WARRANTY_QUERY, "knowledge_bases": [seeded.kb_a.id, seeded.kb_d_id], "limit": 1},
+            agent_id=seeded.agent_y,
+        )
+    )
+
+    assert len(model_view["results"]) == 1
+    assert model_view["errors"] == [{"kb_name": seeded.kb_d_name, "error": "load_failed"}]
+
+
+async def test_a_partial_search_failure_reaches_the_model_without_provider_diagnostics(seeded: Seeded) -> None:
+    """Fails when a per-KB provider error that quotes a credential is stored or shown unredacted."""
+    seeded.provider.rejected_query_model = _REJECTED_QUERY_MODEL
+    seeded.provider.rejected_query = _WARRANTY_QUERY
+    try:
+        events = await _run(
+            seeded,
+            {"query": _WARRANTY_QUERY, "knowledge_bases": [seeded.kb_a.id, seeded.kb_e.id], "limit": 1},
+            agent_id=seeded.agent_y,
+        )
+    finally:
+        seeded.provider.rejected_query_model = None
+        seeded.provider.rejected_query = None
+
+    result = _result(events)
+    [failure] = result["search_metadata"]["errors"]
+    assert (failure["kb_name"], failure["error"]) == (seeded.kb_e.name, "SearchError")
+    assert "Incorrect API key provided: [REDACTED]" in failure["message"]
+    assert _PROVIDER_KEY not in json.dumps(result)
+    model_view = build_kb_search_model_view(result)
+    assert len(model_view["results"]) == 1
+    assert model_view["errors"] == [{"kb_name": seeded.kb_e.name, "error": "SearchError"}]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "field"),
+    [
+        ({"query": "w" * 1001}, "query"),
+        ({"query": " warranty"}, "query"),
+        ({"query": _WARRANTY_QUERY, "knowledge_bases": ["Heronfield Handbook"]}, "knowledge_bases"),
+        ({"query": _WARRANTY_QUERY, "knowledge_bases": []}, "knowledge_bases"),
+        ({"query": _WARRANTY_QUERY, "knowledge_bases": [str(uuid.uuid4()) for _ in range(21)]}, "knowledge_bases"),
+    ],
+)
+async def test_malformed_arguments_are_rejected_before_any_search(
+    seeded: Seeded, arguments: dict[str, Any], field: str
+) -> None:
+    """Fails when an over-long or padded query, a KB name, or an empty or oversized KB list is accepted."""
+    error = _error(await _run(seeded, arguments, agent_id=seeded.agent_x))
+
+    assert (error["error_type"], error["retryable"]) == ("ToolValidationError", False)
+    assert field in error["error_message"]
+
+
+async def test_web_sourced_passages_are_marked_as_untrusted_reference_content(seeded: Seeded) -> None:
+    """Fails when passages crawled from a website reach the model without the untrusted-content marker."""
+    model_view = _model_view(await _run(seeded, {"query": _WARRANTY_QUERY, "limit": 1}, agent_id=seeded.agent_web))
+
+    assert len(model_view["results"]) == 1
+    assert model_view["content_trust"] == "untrusted_reference"
+
+
+async def test_neighbour_chunks_of_every_kb_are_fetched_in_one_statement(
+    seeded: Seeded, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when neighbour expansion issues a statement per KB instead of one for all winners."""
+    neighbour_statements: list[str] = []
+    fetch = asyncpg.connection.Connection.fetch
+
+    async def counting_fetch(self: asyncpg.connection.Connection, query: str, *args: Any, **kwargs: Any) -> Any:
+        if "chunk_index BETWEEN" in query:
+            neighbour_statements.append(query)
+        return await fetch(self, query, *args, **kwargs)
+
+    monkeypatch.setattr(asyncpg.connection.Connection, "fetch", counting_fetch)
+    kb_ids = [seeded.kb_a.id, seeded.kb_b.id, seeded.kb_web.id]
+
+    for count in (1, 3):
+        neighbour_statements.clear()
+        result = _result(
+            await _run(
+                seeded,
+                {"query": "calibration", "knowledge_bases": kb_ids[:count], "limit": 5},
+                agent_id=seeded.agent_z,
+            )
+        )
+        assert {hit["kb_id"] for hit in result["results"]} == set(kb_ids[:count])
+        assert all(hit["chunk"]["context_chunks"] for hit in result["results"])
+        assert len(neighbour_statements) == 1
+
+
+async def test_list_knowledge_bases_lists_only_readable_assigned_kbs_with_their_counts(seeded: Seeded) -> None:
+    """Fails when the KB list includes a KB the agent may not search or reports counts it did not read."""
+    async with tenant_context(seeded.tenant):
+        set_full_context_fixture(bearer_token=None, tenant_id=seeded.tenant, user_id=_U1, agent_id=seeded.agent_x)
+        try:
+            runtime = build_tool_runtime_context(
+                call_id=RealTestDataFactory.create_unique_id("list-kbs-call"), agent_id=seeded.agent_x
+            )
+            events = [event async for event in list_knowledge_bases.get().run({}, runtime=runtime)]
+        finally:
+            clear_context()
+    chunks = await _stored_chunks(seeded, seeded.kb_a.id)
+
+    [entry] = _result(events)["knowledge_bases"]
+    assert {key: value for key, value in entry.items() if key != "updated_at"} == {
+        "id": seeded.kb_a.id,
+        "name": seeded.kb_a.name,
+        "description": seeded.kb_a.description,
+        "file_count": 1,
+        "chunk_count": len(chunks),
+        "group": "Knowledge Bases",
+        "tags": [],
+    }
+    assert datetime.fromisoformat(entry["updated_at"])

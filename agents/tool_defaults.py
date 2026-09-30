@@ -92,7 +92,8 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     # ArtifactAuthorAgent is a purpose-built authoring agent. It only needs a
     # small set of read-only context tools: read the conversation, load
     # artifact specs and skills, search the web/wiki for reference material,
-    # and recall memory. It MUST NOT receive any tool
+    # and recall memory. Knowledge-base tools come from KB-capability
+    # convergence once a KB is assigned to it. It MUST NOT receive any tool
     # that could be misused to "render" the artifact (no html_canvas /
     # motion_html_canvas / write_file / save_as_file / etc.).
     "ArtifactAuthorAgent": frozenset(
@@ -104,13 +105,14 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
             "load_wiki",
             "read_conversation",
             "recall_memory",
-            "retrieval",
             "search_web",
         }
     ),
     # The council is an internal tool implementation, not a normal delegated
-    # worker. Keep its catalog exactly aligned with its read-only prompt.
-    "ModelCouncilAgent": frozenset({"get_url_context", "list_knowledge_bases", "retrieval", "search_web"}),
+    # worker. Keep its catalog exactly aligned with its read-only prompt;
+    # knowledge-base tools come from KB-capability convergence once a KB is
+    # assigned to it.
+    "ModelCouncilAgent": frozenset({"get_url_context", "search_web"}),
     "ResearchAgent": _DOMAIN_AGENT_TOOLS
     | {
         "deep_research",

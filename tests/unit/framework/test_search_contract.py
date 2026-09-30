@@ -53,7 +53,8 @@ def test_keyword_contract_names_fts_qualification_without_a_numeric_cutoff() -> 
 
 def test_citation_locator_is_stable_and_rejects_missing_parts() -> None:
     assert build_kb_chunk_locator("kb-1", "chunk-7", 3) == "kb-1:chunk-7:3"
-    assert build_kb_chunk_locator("kb-1", "kb-1:doc-uuid:3", 3) == "kb-1:kb-1:doc-uuid:3:3"
+    assert build_kb_chunk_locator("kb-1", "kb-1:doc-uuid:3", 3) == "kb-1:doc-uuid:3"
+    assert build_kb_chunk_locator("kb-1", "kb-2:doc-uuid:3", 3) == "kb-1:kb-2:doc-uuid:3:3"
     assert build_kb_chunk_locator("kb-1", "chunk-7", "3") == "kb-1:chunk-7:3"
     assert build_kb_chunk_locator("kb-1", "chunk-7", None) is None
     assert build_kb_chunk_locator("kb-1", "chunk-7", -1) is None

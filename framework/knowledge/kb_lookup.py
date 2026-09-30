@@ -14,7 +14,7 @@ import contextlib
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import AsyncIterator
+from typing import AsyncIterator, Sequence
 
 import sqlalchemy as sa
 
@@ -325,7 +325,12 @@ async def list_knowledge_bases(
     kb_ids: list[str] | None = None,
     include_unavailable: bool = False,
 ) -> list[KnowledgeBase]:
-    """List knowledge bases from the database, optionally filtered by UUID or name."""
+    """List knowledge bases from the database, optionally filtered by UUID or name.
+
+    Catalog callers tolerate a KB that fails to load: it is logged and left
+    out. Callers that must report load failures use
+    :func:`resolve_knowledge_base_records` instead.
+    """
     import uuid as _uuid
 
     from framework.database.connection import get_database
@@ -346,7 +351,75 @@ async def list_knowledge_bases(
             query = query.where(sa.or_(*clauses))
         query = query.limit(limit)
         result = await session.execute(query)
-        kb_records = result.scalars().all()
+        kb_records = list(result.scalars().all())
+
+    kbs, failures = await resolve_knowledge_base_records(kb_records, include_unavailable=include_unavailable)
+    for failure in failures:
+        logger.warning(
+            f"Failed to load KB {failure.kb_id} ({failure.kb_name}): {failure.message}",
+            event="kb_lookup.load_failed",
+            data={"kb_id": failure.kb_id, "error_type": failure.error_type},
+        )
+    return kbs
+
+
+@dataclass(frozen=True, slots=True)
+class KnowledgeBaseLoadFailure:
+    """A readable KB row whose runtime could not be loaded; ``message`` is redacted."""
+
+    kb_id: str
+    kb_name: str
+    error_type: str
+    message: str
+
+
+async def list_agent_knowledge_base_records(
+    *,
+    agent_id: str | None,
+    kb_ids: Sequence[str] | None,
+) -> list[KnowledgeBaseModel]:
+    """Return active, available KB rows by exact UUID, in one query, ordered by id.
+
+    ``agent_id`` limits the rows to the agent's active assignments; ``kb_ids``
+    limits them to those UUIDs. At least one of the two is required.
+    """
+    import uuid as _uuid
+
+    from framework.database.connection import get_database
+    from framework.database.migration_models import AgentKnowledgeBases
+
+    if agent_id is None and kb_ids is None:
+        raise ValueError("list_agent_knowledge_base_records requires agent_id or kb_ids")
+    if kb_ids is not None and not kb_ids:
+        return []
+    query = sa.select(KnowledgeBaseModel).where(
+        KnowledgeBaseModel.is_active.is_(True),
+        KnowledgeBaseModel.available.is_(True),
+    )
+    if agent_id is not None:
+        query = query.join(
+            AgentKnowledgeBases,
+            sa.and_(
+                AgentKnowledgeBases.knowledge_base_id == KnowledgeBaseModel.id,
+                AgentKnowledgeBases.agent_id == agent_id,
+                AgentKnowledgeBases.is_active.is_(True),
+            ),
+        )
+    if kb_ids is not None:
+        query = query.where(KnowledgeBaseModel.id.in_([_uuid.UUID(kb_id) for kb_id in kb_ids]))
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(query.order_by(KnowledgeBaseModel.id))
+        return list(result.scalars().all())
+
+
+async def resolve_knowledge_base_records(
+    records: Sequence[KnowledgeBaseModel],
+    *,
+    include_unavailable: bool = False,
+) -> tuple[list[KnowledgeBase], list[KnowledgeBaseLoadFailure]]:
+    """Load the search runtime for each row; return the loaded KBs and the rows that failed, in row order."""
+    from framework.security.redaction import redact_text
 
     sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
 
@@ -359,14 +432,23 @@ async def list_knowledge_bases(
             )
 
     results = await asyncio.gather(
-        *(_resolve(record) for record in kb_records),
+        *(_resolve(record) for record in records),
         return_exceptions=True,
     )
-    kbs = []
-    for record, result in zip(kb_records, results, strict=True):
-        if isinstance(result, Exception):
-            logger.warning(f"Failed to load KB {record.id} ({record.name}): {result}")
-        elif result:
+    kbs: list[KnowledgeBase] = []
+    failures: list[KnowledgeBaseLoadFailure] = []
+    for record, result in zip(records, results, strict=True):
+        if isinstance(result, BaseException):
+            if not isinstance(result, Exception):
+                raise result
+            failures.append(
+                KnowledgeBaseLoadFailure(
+                    kb_id=str(record.id),
+                    kb_name=str(record.name),
+                    error_type=type(result).__name__,
+                    message=redact_text(str(result))[:500],
+                )
+            )
+        elif result is not None:
             kbs.append(result)
-
-    return kbs
+    return kbs, failures

@@ -1,16 +1,6 @@
-"""
-Timeout management for knowledge framework operations.
+"""Timeout budget of the retrieval tool, which fails loudly with ``TimeoutError`` instead of hanging."""
 
-Provides structured timeout configuration for async operations so they fail
-loudly via `asyncio.TimeoutError` instead of hanging.
-"""
-
-import asyncio
-from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TypeVar
-
-T = TypeVar("T")
 
 
 @dataclass
@@ -41,24 +31,3 @@ class TimeoutConfig:
             timeout *= min(self.batch_multiplier, 1 + (batch_size / 100))
 
         return timeout
-
-
-class TimeoutManager:
-    """Executes async search work with a configurable timeout."""
-
-    def __init__(self, config: TimeoutConfig | None = None):
-        self.config = config or TimeoutConfig()
-
-    async def execute_with_timeout(
-        self,
-        func: Callable[..., T],
-        batch_size: int | None = None,
-        *args,
-        **kwargs,
-    ) -> T:
-        """Execute a function with the search timeout."""
-        timeout = self.config.get_timeout(batch_size)
-        return await asyncio.wait_for(func(*args, **kwargs), timeout=timeout)
-
-
-timeout_manager = TimeoutManager()

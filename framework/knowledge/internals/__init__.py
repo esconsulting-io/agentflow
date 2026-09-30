@@ -7,12 +7,11 @@ This package contains utility modules for the knowledge framework including:
 """
 
 from framework.knowledge.internals.concurrency import semaphore_gather
-from framework.knowledge.internals.timeout_utils import TimeoutManager, timeout_manager
+from framework.knowledge.internals.timeout_utils import TimeoutConfig
 
 __all__ = [
     # Concurrency
     "semaphore_gather",
     # Timeout management
-    "timeout_manager",
-    "TimeoutManager",
+    "TimeoutConfig",
 ]
