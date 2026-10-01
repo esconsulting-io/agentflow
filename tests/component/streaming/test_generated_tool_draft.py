@@ -191,3 +191,45 @@ async def test_reviewed_calculator_runs_with_registration_parameter_order(calcul
                 invoke(args)
     finally:
         worker.close()
+
+
+@pytest.mark.asyncio
+async def test_defaulted_parameters_survive_draft_registration_and_invocation(calculator, storage, tmp_path):
+    calculator["function_code"] = (
+        "export function calculate_discount(price, discount_percent = 20) { "
+        "return {final_price: price * (1 - discount_percent / 100)}; }"
+    )
+    calculator["args_schema"]["required"] = ["price"]
+    output, _ = await emit(calculator)
+    assert 'id="art_discount"' in output
+    draft = storage[0]["art_discount"].content
+    resolved = resolve_deno_tool_registration(
+        name=draft["name"],
+        description=draft["description"],
+        function_code=draft["function_code"],
+        args_schema=draft["args_schema"],
+    )
+    assert resolved.param_names == ["price", "discount_percent"]
+    materialize_sandbox_bundle(bundle_dir=str(tmp_path), source=draft["function_code"])
+    worker = SandboxWorker(bundle_dir=str(tmp_path), network_allowlist=())
+    try:
+        for args, expected in [
+            ({"price": 100}, 80),
+            ({"price": 100, "discount_percent": 0}, 100),
+            ({"price": 100, "discount_percent": 50}, 50),
+        ]:
+            assert worker.invoke(
+                export_name=resolved.export_name,
+                args=args,
+                param_names=resolved.param_names,
+                network_allowlist=(),
+                timeout=5,
+            ) == {"final_price": expected}
+    finally:
+        worker.close()
+
+    invalid = copy.deepcopy(calculator)
+    invalid["args_schema"]["required"] = ["price", "discount_percent"]
+    output, _ = await emit(invalid, artifact_id="art_discount")
+    assert "parameters do not match" in output
+    assert storage[0]["art_discount"].content == calculator
