@@ -120,7 +120,8 @@ class SavedFileResult(BaseModel):
         "Convert an existing artifact (art_xxx) or cached query result (cr_xxx) into a downloadable file_id. "
         "Use this immediately before drafting an outbound message when you want to attach an existing result. "
         "Use the export format shown for that reference in conversation context. "
-        "The returned {file_id, name} drops straight into <draft_email attachments=[...]>."
+        "The returned {file_id, name} drops straight into <draft_email attachments=[...]>. "
+        "To author a new text file, use write_file."
     ),
     tags=["attachment", "export"],
     group="Agent Capabilities",

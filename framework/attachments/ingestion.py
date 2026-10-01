@@ -342,7 +342,7 @@ async def ingest_file(
 
         # Count parsed text for prompt budgeting. A document over the per-file
         # inline limit remains a valid stored original; the prompt formatter
-        # bounds its inline body and read_file provides full paginated access.
+        # bounds its inline body and read_attachment provides full paginated access.
         parsed_text = parsed_content["text"]
         try:
             token_count = await count_attachment_tokens(parsed_text)
@@ -976,32 +976,59 @@ async def search_attachment_files(
             offset=offset,
         )
 
-        # Convert database rows to the public attachment metadata shape.
-        results = []
-        for att in attachments:
-            results.append(
-                {
-                    "file_id": att.id,
-                    "original_name": att.filename,
-                    "file_type": att.file_type,
-                    "file_size": att.file_size,
-                    "conversation_id": att.conversation_id,
-                    "uploaded_at": att.uploaded_at.isoformat() if att.uploaded_at else None,
-                    "file_path": att.file_path,
-                    "agent_id": att.metadata.get("agent_id") if att.metadata else None,
-                    "uploaded_by_user_id": att.metadata.get("uploaded_by_user_id") if att.metadata else None,
-                    "estimated_tokens": att.metadata.get("estimated_tokens") if att.metadata else None,
-                    "summary": att.metadata.get("summary") if att.metadata else None,
-                    "processing_status": (att.metadata.get("processing_status", "ready") if att.metadata else "ready"),
-                    "processing_error_code": (att.metadata.get("processing_error_code") if att.metadata else None),
-                    "processing_error": att.metadata.get("processing_error") if att.metadata else None,
-                    "content_preview_truncated": (
-                        att.metadata.get("content_preview_truncated", False) if att.metadata else False
-                    ),
-                }
-            )
+        return [_attachment_search_result(att) for att in attachments]
 
-        return results
+
+async def search_attachment_page(
+    *,
+    query: str,
+    file_type: str,
+    conversation_id: str,
+    generated: bool | None,
+    viewer_user_id: str | None,
+    limit: int,
+    offset: int,
+    tenant: str,
+) -> tuple[list[dict[str, Any]], int]:
+    """One page of matching attachments and the total match count, in a single database round trip."""
+    from framework.database.connection import get_database
+
+    async with _optional_tenant_context(tenant):
+        db = await get_database()
+        attachments, total = await db.search_attachments_page(
+            query=query,
+            file_type=file_type or None,
+            conversation_id=conversation_id or None,
+            generated=generated,
+            viewer_user_id=viewer_user_id,
+            scope_partition_key=current_runtime_scope_partition(),
+            limit=limit,
+            offset=offset,
+        )
+    return [_attachment_search_result(att) for att in attachments], total
+
+
+def _attachment_search_result(att: Any) -> dict[str, Any]:
+    """The public attachment metadata shape of one searched attachment row."""
+    metadata = att.metadata or {}
+    return {
+        "file_id": att.id,
+        "original_name": att.filename,
+        "file_type": att.file_type,
+        "file_size": att.file_size,
+        "conversation_id": att.conversation_id,
+        "uploaded_at": att.uploaded_at.isoformat() if att.uploaded_at else None,
+        "file_path": att.file_path,
+        "agent_id": metadata.get("agent_id"),
+        "uploaded_by_user_id": metadata.get("uploaded_by_user_id"),
+        "estimated_tokens": metadata.get("estimated_tokens"),
+        "summary": metadata.get("summary"),
+        "source": metadata.get("source"),
+        "processing_status": metadata.get("processing_status", "ready"),
+        "processing_error_code": metadata.get("processing_error_code"),
+        "processing_error": metadata.get("processing_error"),
+        "content_preview_truncated": metadata.get("content_preview_truncated", False),
+    }
 
 
 async def count_attachment_files(

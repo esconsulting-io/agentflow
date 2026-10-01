@@ -2648,6 +2648,52 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to search attachments: {e}")
             raise
 
+    async def search_attachments_page(
+        self,
+        *,
+        query: str,
+        file_type: str | None,
+        conversation_id: str | None,
+        generated: bool | None,
+        viewer_user_id: str | None,
+        scope_partition_key: str | None,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[AttachmentData], int]:
+        """One page of matching attachments, newest first, with the total match count from the same statement.
+
+        ``generated`` selects agent-produced attachments (a provenance ``source`` tag) when true and user uploads
+        when false. An empty page returns a zero total.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                filters = self._attachment_search_filters(
+                    query=query,
+                    file_type=file_type,
+                    file_types=None,
+                    size_category=None,
+                    conversation_id=conversation_id,
+                    agent_id=None,
+                    viewer_user_id=viewer_user_id,
+                    scope_partition_key=scope_partition_key,
+                )
+                if generated is not None:
+                    source = Attachment.extra_metadata["source"].as_string()
+                    filters.append(source.is_not(None) if generated else source.is_(None))
+                stmt = (
+                    select(Attachment, func.count().over().label("total"))
+                    .where(*filters)
+                    .order_by(Attachment.uploaded_at.desc(), Attachment.id.desc())
+                    .offset(offset)
+                    .limit(limit)
+                )
+                rows = (await session.execute(stmt)).all()
+                total = int(rows[0].total) if rows else 0
+                return [self._attachment_to_data(row.Attachment) for row in rows], total
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to search attachments: {e}")
+            raise
+
     async def count_attachments(
         self,
         query: str = "",
