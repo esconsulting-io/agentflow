@@ -86,6 +86,7 @@ async def import_customer_toolkit(
     tenant_id: str,
     user_id: str,
     agent_id: str,
+    assign_to_agent: bool = True,
     source: str,
     module_name: str,
     filename: str = "module.ts",
@@ -177,7 +178,8 @@ async def import_customer_toolkit(
                 )
                 status = "created"
             try:
-                await db.assign_tool_to_agent(agent_id, tool_data.id, session=session)
+                if assign_to_agent:
+                    await db.assign_tool_to_agent(agent_id, tool_data.id, session=session)
             except ValueError as exc:
                 raise CustomerToolkitError(str(exc)) from exc
             dependency_updates[tool_spec.name] = configuration["integration_dependencies"]

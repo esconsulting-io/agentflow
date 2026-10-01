@@ -6,7 +6,7 @@ from dataclasses import asdict
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import invalidate_tenant_runtime_caches
@@ -52,6 +52,7 @@ class ToolkitImportRequest(ToolkitValidateRequest):
     """Request body for importing a module and assigning its tools to an agent."""
 
     agent_id: str
+    assign_to_agent: StrictBool = True
 
 
 class ToolkitToolPreviewResponse(BaseModel):
@@ -152,6 +153,7 @@ async def import_toolkit(
             tenant_id=current_user.tenant_name,
             user_id=current_user.user_id,
             agent_id=request.agent_id,
+            assign_to_agent=request.assign_to_agent,
             source=request.source,
             module_name=request.module_name,
             filename=request.filename,
