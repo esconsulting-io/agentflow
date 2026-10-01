@@ -61,6 +61,53 @@ def _context_ref(definition: MentionDefinition, mention_id: str) -> dict[str, An
     return ref
 
 
+# reason from ``resolve_entities`` -> (message template, error_type, retryable). Unreadable and
+# nonexistent entities share MENTION_NOT_FOUND so the result never reveals that a hidden entity exists.
+_UNRESOLVED_REASONS: dict[str, tuple[str, str, bool]] = {
+    "not_found": (
+        "No {label} with id `{id}` is visible to you. It may have been deleted, or it was never shared with you.",
+        "MENTION_NOT_FOUND",
+        False,
+    ),
+    "disabled": ("Mention type `{key}` is not enabled for this tenant.", "MENTION_TYPE_DISABLED", False),
+    "unsupported": (
+        "Mention type `{key}` cannot be resolved in this deployment: no resolver is registered for it.",
+        "MENTION_TYPE_UNSUPPORTED",
+        False,
+    ),
+    "error": (
+        "The {label} source failed while looking up `{id}`, so it could not be checked. "
+        "It was not reported missing; retry once before telling the user it is unavailable.",
+        "MENTION_PROVIDER_ERROR",
+        True,
+    ),
+    "timeout": (
+        "The {label} source did not respond in time while looking up `{id}`. "
+        "It was not reported missing; retry once before telling the user it is unavailable.",
+        "MENTION_PROVIDER_TIMEOUT",
+        True,
+    ),
+}
+
+
+def _mention_error(
+    message: str,
+    *,
+    error_type: str,
+    mention_type: str,
+    mention_id: str,
+    reason: str,
+    retryable: bool = False,
+) -> ToolError:
+    return ToolError(
+        message,
+        tool_name=TOOL_NAME,
+        error_type=error_type,
+        is_retryable=retryable,
+        details={"mention_type": mention_type, "mention_id": mention_id, "reason": reason},
+    )
+
+
 @tool(
     label="Get Mention Context",
     tags=["mentions", "context"],
@@ -82,15 +129,34 @@ async def get_mention_context(mention_type: MentionTypeKey, mention_id: MentionI
 
     definition = await get_mention_type(db, mention_type)
     if definition is None:
-        raise ToolError(f"Unknown mention type `{mention_type}`.", tool_name=TOOL_NAME)
+        raise _mention_error(
+            f"Unknown mention type `{mention_type}`. Use a type key from <available_mention_types>.",
+            error_type="MENTION_TYPE_UNKNOWN",
+            mention_type=mention_type,
+            mention_id=mention_id,
+            reason="unknown_type",
+        )
     if not definition.is_enabled:
-        raise ToolError(f"Mention type `{definition.key}` is not enabled for this tenant.", tool_name=TOOL_NAME)
+        raise _mention_error(
+            f"Mention type `{definition.key}` is not enabled for this tenant.",
+            error_type="MENTION_TYPE_DISABLED",
+            mention_type=definition.key,
+            mention_id=mention_id,
+            reason="disabled",
+        )
 
     resolution = await resolve_entities([_context_ref(definition, mention_id)], db=db)
-    if not resolution.entities:
-        raise ToolError(
-            f"No {definition.label.lower()} found for id `{mention_id}`. It may have been deleted, "
-            "or it is not visible to this workspace.",
-            tool_name=TOOL_NAME,
-        )
-    return resolution.entities[0]["content"]
+    if resolution.entities:
+        return resolution.entities[0]["content"]
+
+    [unavailable] = resolution.unavailable
+    reason = unavailable["reason"]
+    message, error_type, retryable = _UNRESOLVED_REASONS[reason]
+    raise _mention_error(
+        message.format(label=definition.label.lower(), key=definition.key, id=mention_id),
+        error_type=error_type,
+        mention_type=definition.key,
+        mention_id=mention_id,
+        reason=reason,
+        retryable=retryable,
+    )

@@ -142,7 +142,7 @@ async def test_tenant_mention_type_resolves_with_no_per_type_code(db):
 async def test_deleted_entity_raises_instead_of_returning_a_stale_stub(db):
     _register_kb_resolver()
 
-    with pytest.raises(ToolError, match="No knowledge base found for id `kb-gone`"):
+    with pytest.raises(ToolError, match="No knowledge base with id `kb-gone` is visible to you"):
         await mention_tools.get_mention_context.func(mention_type="knowledge_base", mention_id="kb-gone")
 
 

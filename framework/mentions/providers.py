@@ -358,15 +358,25 @@ def _render_template(template: str, fields: dict[str, Any]) -> str:
     return result
 
 
+async def hydrate_mention(
+    definition: MentionDefinition,
+    *,
+    ref_id: str,
+    ref: dict[str, Any] | None = None,
+) -> MentionHydrationResult | None:
+    """Resolve a ref through its provider's scoped ``hydrate``; ``None`` when it is absent or not visible."""
+    provider = get_provider(definition.provider_key)
+    await require_mention_provider_available(provider)
+    return await provider.hydrate(definition, ref_id=ref_id, ref=ref)
+
+
 async def hydrate_mention_context(
     definition: MentionDefinition,
     *,
     ref_id: str,
     ref: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    provider = get_provider(definition.provider_key)
-    await require_mention_provider_available(provider)
-    hydrated = await provider.hydrate(definition, ref_id=ref_id, ref=ref)
+    hydrated = await hydrate_mention(definition, ref_id=ref_id, ref=ref)
     if hydrated is None:
         return None
     fields = {**hydrated.fields, "id": hydrated.id, "name": hydrated.name}

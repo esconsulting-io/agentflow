@@ -79,6 +79,18 @@ def entity_resolver(system: str) -> Callable[[EntityResolverFn], EntityResolverF
     return decorator
 
 
+UNRESOLVED_REF_REASON_KEY = "unresolved_reason"
+
+
+def build_unresolved_ref(ref_id: str) -> dict[str, str]:
+    """A resolver's claim that its source failed for ``ref_id``.
+
+    Distinct from leaving the ref unclaimed, which reports the entity as not found:
+    a provider error must never read to the model as a deleted entity.
+    """
+    return {"ref_id": ref_id, UNRESOLVED_REF_REASON_KEY: "error"}
+
+
 def _unavailable(ref: dict[str, Any], reason: str) -> dict[str, str]:
     return {
         "system": ref.get("ref_system", ""),
@@ -189,10 +201,20 @@ async def resolve_entities(refs: list[dict[str, Any]], *, db: Any) -> ContextRef
         if not isinstance(result, list):
             unavailable.extend(_unavailable(ref, "error") for ref in system_refs)
             continue
-        entities.extend(result)
+        failed = {
+            entity["ref_id"] for entity in result if isinstance(entity, dict) and UNRESOLVED_REF_REASON_KEY in entity
+        }
+        resolved = [
+            entity for entity in result if not (isinstance(entity, dict) and UNRESOLVED_REF_REASON_KEY in entity)
+        ]
+        entities.extend(resolved)
         # A resolver claims a ref by echoing its ref_id. Anything unclaimed no
         # longer exists or is not visible, which the model needs to be told.
-        claimed = {entity.get("ref_id") for entity in result if isinstance(entity, dict)}
-        unavailable.extend(_unavailable(ref, "not_found") for ref in system_refs if ref["ref_id"] not in claimed)
+        claimed = {entity.get("ref_id") for entity in resolved if isinstance(entity, dict)}
+        for ref in system_refs:
+            if ref["ref_id"] in failed:
+                unavailable.append(_unavailable(ref, "error"))
+            elif ref["ref_id"] not in claimed:
+                unavailable.append(_unavailable(ref, "not_found"))
 
     return ContextRefResolution(entities, unavailable)
