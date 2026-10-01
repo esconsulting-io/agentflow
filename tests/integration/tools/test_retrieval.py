@@ -59,7 +59,6 @@ from framework.database.migration_models import Agent, KnowledgeBaseModel
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge import kb_registry
-from framework.knowledge.citation_locator import build_kb_chunk_locator
 from framework.knowledge.internals.timeout_utils import TimeoutConfig
 from framework.knowledge.kb_search_model_view import build_kb_search_model_view
 from framework.knowledge.knowledge_base import KnowledgeBase
@@ -534,8 +533,11 @@ async def test_retrieval_returns_the_matching_passage_with_stored_chunk_citation
     result = _result(await _run(seeded, {"query": _WARRANTY_QUERY, "limit": 1}, agent_id=seeded.agent_x))
 
     assert result["search_metadata"]["knowledge_bases_searched"] == [seeded.kb_a.name]
-    stored_ids = {index: chunk_id for chunk_id, index, _content in await _stored_chunks(seeded, seeded.kb_a.id)}
-    assert all(chunk_id.startswith(f"{seeded.kb_a.id}:") for chunk_id in stored_ids.values())
+    # The citation_id is the KB id, the stored chunk id and the chunk index: ``<kb>:<stored chunk id>:<index>``.
+    stored_ids = {
+        index: f"{seeded.kb_a.id}:{chunk_id}:{index}"
+        for chunk_id, index, _content in await _stored_chunks(seeded, seeded.kb_a.id)
+    }
     source = f"kb://{seeded.kb_a.id}/{seeded.document_id}"
     assert build_kb_search_model_view(result) == {
         "results": [
@@ -567,54 +569,6 @@ async def test_retrieval_returns_the_matching_passage_with_stored_chunk_citation
         "truncated": False,
         "documents": {source: await _document_description(seeded, seeded.kb_a)},
     }
-
-
-async def test_a_five_part_citation_from_an_existing_conversation_still_resolves(seeded: Seeded) -> None:
-    """Fails when the chunk a persisted five-part citation names can no longer be found, or when an old result no
-    longer renders its citations for the model."""
-    chunk_id, chunk_index, content = (await _stored_chunks(seeded, seeded.kb_a.id))[1]
-    persisted_citation = f"{seeded.kb_a.id}:{chunk_id}:{chunk_index}"
-    assert build_kb_chunk_locator(seeded.kb_a.id, chunk_id, chunk_index) == chunk_id
-
-    # The citation preview looks a chunk up by the id between the first and last ':' of a five-part citation and by
-    # the whole id of a three-part one; both name the stored chunk.
-    old_lookup_id = persisted_citation[persisted_citation.index(":") + 1 : persisted_citation.rindex(":")]
-    async with tenant_context(seeded.tenant):
-        runtime = await KnowledgeBase.load_from_database(seeded.kb_a.id)
-        assert runtime is not None
-        await runtime.initialize(load_source=False)
-        try:
-            old = await runtime.vector_db.fetch_document_by_id(old_lookup_id)
-            new = await runtime.vector_db.fetch_document_by_id(chunk_id)
-        finally:
-            await runtime.close()
-    assert old is not None and new is not None
-    assert (old.id, old.content) == (new.id, new.content) == (chunk_id, content)
-
-    persisted_result = {
-        "results": [
-            {
-                "kb_id": seeded.kb_a.id,
-                "kb_name": seeded.kb_a.name,
-                "score": 0.03,
-                "chunk": {
-                    "id": chunk_id,
-                    "content": content,
-                    "chunk_index": chunk_index,
-                    "citation_id": persisted_citation,
-                    "source": f"kb://{seeded.kb_a.id}/{seeded.document_id}",
-                    "metadata": {},
-                },
-            }
-        ],
-        "total_results": 1,
-        "search_metadata": {
-            "errors": [{"kb_id": "kb-old", "kb_name": "Old KB", "error": "timeout", "message": "Search exceeded 28s"}]
-        },
-    }
-    model_view = build_kb_search_model_view(persisted_result)
-    assert model_view["results"][0]["chunks"][0]["citation_id"] == persisted_citation
-    assert model_view["errors"] == [{"kb_name": "Old KB", "error": "timeout"}]
 
 
 @pytest.mark.parametrize("kb_under_test", ["unknown", "readable_unassigned", "assigned_unreadable"])

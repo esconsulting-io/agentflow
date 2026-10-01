@@ -247,9 +247,9 @@ def test_the_result_card_still_lists_only_the_hits() -> None:
     result = _search_result()
 
     assert [item["chunk"]["citation_id"] for item in result["results"]] == [
-        "kb-ops:falcon:0",
-        "kb-ops:falcon:1",
-        "kb-ops:heron:1",
+        "kb-ops:kb-ops:falcon:0:0",
+        "kb-ops:kb-ops:falcon:1:1",
+        "kb-ops:kb-ops:heron:1:1",
     ]
     assert result["total_results"] == 3
     assert [

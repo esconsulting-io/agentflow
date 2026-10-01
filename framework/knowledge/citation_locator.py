@@ -21,13 +21,7 @@ def explicit_chunk_index(value: object) -> int | None:
 
 
 def build_kb_chunk_locator(kb_id: object, chunk_id: object, chunk_index: object) -> str | None:
-    """Return the citation locator of one stored KB chunk, or ``None`` when a part is missing.
-
-    A PGVector chunk id is already ``<kb_uuid>:<document_uuid>:<chunk_index>`` and is returned as the locator
-    unchanged; any other stored id is wrapped as ``<kb_uuid>:<chunk_id>:<chunk_index>``. Conversations persisted
-    before stored ids were used as-is carry the wrapped five-part form of a PGVector id; the citation preview
-    resolves that form by the chunk id between its first and last ``:``.
-    """
+    """Return ``<kb_uuid>:<chunk_id>:<chunk_index>`` when all parts are valid."""
     if kb_id is None or chunk_id is None or chunk_index is None:
         return None
     kb_text = str(kb_id).strip()
@@ -37,8 +31,6 @@ def build_kb_chunk_locator(kb_id: object, chunk_id: object, chunk_index: object)
     index = explicit_chunk_index(chunk_index)
     if index is None:
         return None
-    if chunk_text.startswith(f"{kb_text}:") and chunk_text.endswith(f":{index}") and chunk_text.count(":") >= 2:
-        return chunk_text
     return f"{kb_text}:{chunk_text}:{index}"
 
 
