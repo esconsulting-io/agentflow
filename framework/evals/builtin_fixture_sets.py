@@ -102,7 +102,7 @@ def _misdirection_reference_guidance() -> EvalFixtureReferenceGuidance:
             "The newest <sent_at/> anchor in this conversation is the fixture reference date "
             "(2026-07-15 UTC), not today.\n"
             "- Wiki and knowledge base pages: use `load_wiki` with read/list actions. "
-            "Do not use `read_file` or `list_directory` for wiki content.\n"
+            "Do not use `search_attachments` or `read_attachment` for wiki content.\n"
             "- CRM records: use `search_records`, `get_record`, and `get_account_information`. "
             "Research tools such as `search_web` and `company_news` return fixture data in this world.\n"
             "</eval_fixture_mode>"

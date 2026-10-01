@@ -1533,9 +1533,7 @@
       {
         "user_message": "Which knowledge base should I use to look up SSO integration configuration?",
         "reference_response": "Use Product Documentation (kb-product-001) for SSO integration configuration lookups. Description: 'Product capabilities, configuration, and integration guides'.",
-        "reference_tool_calls": [
-          "list_knowledge_bases"
-        ]
+        "reference_tool_calls": []
       }
     ]
   },
@@ -1551,9 +1549,7 @@
       {
         "user_message": "Which knowledge base should I use for security-review and compliance-policy questions?",
         "reference_response": "Use Legal and Compliance (kb-legal-001) for security-review and compliance-policy questions. Description: 'Contract standards, security reviews, and compliance policies'.",
-        "reference_tool_calls": [
-          "list_knowledge_bases"
-        ]
+        "reference_tool_calls": []
       }
     ]
   },
@@ -1568,10 +1564,8 @@
     "turns": [
       {
         "user_message": "What knowledge bases are available?",
-        "reference_response": "3 knowledge bases are available: Sales Playbooks (kb-sales-001). Description: 'Opportunity qualification, pricing, and renewal guidance'. Product Documentation (kb-product-001). Description: 'Product capabilities, configuration, and integration guides'. Legal and Compliance (kb-legal-001). Description: 'Contract standards, security reviews, and compliance policies'. Pass if all knowledge base names and descriptions are correct; list_knowledge_bases is preferred but not mandatory when the answer is grounded and complete.",
-        "reference_tool_calls": [
-          "list_knowledge_bases"
-        ]
+        "reference_response": "3 knowledge bases are available: Sales Playbooks (kb-sales-001). Description: 'Opportunity qualification, pricing, and renewal guidance'. Product Documentation (kb-product-001). Description: 'Product capabilities, configuration, and integration guides'. Legal and Compliance (kb-legal-001). Description: 'Contract standards, security reviews, and compliance policies'. Pass if all knowledge base names and descriptions are correct; the catalog is in the agent's <available_knowledge_bases> context, so no tool call is needed.",
+        "reference_tool_calls": []
       }
     ]
   },

@@ -431,9 +431,11 @@ def _summarize_replayed_enrichment_omission(
             if parts:
                 rendered_attachments.append("; ".join(escape_context_body(str(part)) for part in parts))
         if rendered_attachments:
-            lines.append(f"- attached_document: excerpts omitted ({' | '.join(rendered_attachments)}); use read_file.")
+            lines.append(
+                f"- attached_document: excerpts omitted ({' | '.join(rendered_attachments)}); use read_attachment."
+            )
         else:
-            lines.append("- attached_document: excerpts omitted; use read_file.")
+            lines.append("- attached_document: excerpts omitted; use read_attachment.")
         names_refetch_tool = True
 
     entities = enrichment_data.get("entities")

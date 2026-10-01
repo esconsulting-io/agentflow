@@ -110,7 +110,8 @@ def _middle_truncate(
 PROCESSING_ATTACHMENT_BODY = "Content not yet extracted; retry shortly or open the file with your file tools."
 DEFERRED_ATTACHMENT_BODY = (
     "Content was omitted from this turn because the remaining model context was insufficient. "
-    "The original attachment is still available; use read_file with this attachment UUID and its continuation cursor."
+    "The original attachment is still available; use read_attachment with this attachment UUID and its "
+    "continuation cursor."
 )
 
 _ATTACHED_DOCUMENT_TAG_RE = re.compile(
@@ -148,7 +149,7 @@ def defer_next_attached_document(content: Any) -> tuple[Any, bool]:
 
     The returned value keeps every attachment tag's ``id`` and ``file``
     attributes, so a context-budget fallback still gives the agent a complete
-    UUID/title manifest for explicit ``read_file`` retrieval. Only ready inline
+    UUID/title manifest for explicit ``read_attachment`` retrieval. Only ready inline
     document bodies are deferred; processing, unavailable, and already-deferred
     markers are left intact.
     """
@@ -235,7 +236,7 @@ def _format_document_tag(
             or (
                 PROCESSING_ATTACHMENT_BODY
                 if status == "processing"
-                else "Content is unavailable; use read_file with this attachment UUID."
+                else "Content is unavailable; use read_attachment with this attachment UUID."
             )
         )
         return named_context_block(
@@ -268,7 +269,7 @@ def _format_document_tag(
             candidate = (
                 f"{candidate}\n\n[Inline attachment content is limited to "
                 f"{MAX_ATTACHMENT_CONTEXT_TOKENS:,} tokens for this turn. "
-                "Use read_file with this UUID and its continuation cursor for the complete original.]"
+                "Use read_attachment with this UUID and its continuation cursor for the complete original.]"
             )
         attrs: dict[str, object | None] = {
             "id": file_id,

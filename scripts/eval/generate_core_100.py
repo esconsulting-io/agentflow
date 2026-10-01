@@ -453,8 +453,7 @@ def _kb_list_reference() -> str:
     label = "knowledge base is" if count == 1 else "knowledge bases are"
     return (
         f"{count} {label} available: {formatted}. Pass if all knowledge base names and descriptions "
-        "are correct; list_knowledge_bases is preferred but not mandatory when the answer is "
-        "grounded and complete."
+        "are correct; the catalog is in the agent's <available_knowledge_bases> context, so no tool call is needed."
     )
 
 
@@ -1301,19 +1300,19 @@ def build_scenarios() -> list[dict]:
             "core_kb_catalog_product_01",
             "Which knowledge base should I use to look up SSO integration configuration?",
             REF_KB_CATALOG_PRODUCT,
-            ["list_knowledge_bases"],
+            [],
         ),
         (
             "core_kb_catalog_legal_01",
             "Which knowledge base should I use for security-review and compliance-policy questions?",
             REF_KB_CATALOG_LEGAL,
-            ["list_knowledge_bases"],
+            [],
         ),
         (
             "core_kb_list_01",
             "What knowledge bases are available?",
             _kb_list_reference(),
-            ["list_knowledge_bases"],
+            [],
         ),
         (
             "core_wiki_read_01",

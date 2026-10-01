@@ -380,14 +380,6 @@ def build_knowledge_interactions(
     memories = knowledge.get("memories", {})
     interactions: list[dict[str, Any]] = []
 
-    interactions.append(
-        read_interaction(
-            "list_knowledge_bases",
-            {"knowledge_bases": knowledge["knowledge_bases"]},
-            is_default=True,
-        )
-    )
-
     default_wiki_path = "security/incident-response.md"
     default_page = wiki_pages[default_wiki_path]
     for path, page in wiki_pages.items():
@@ -745,13 +737,13 @@ def build_slack_interactions(
 def build_misc_tool_interactions(read_interaction: ReadInteraction) -> list[dict[str, Any]]:
     return [
         read_interaction(
-            "read_file",
-            "Knowledge base pages are accessed with load_wiki, not read_file.",
+            "read_attachment",
+            "Knowledge base pages are wiki pages, not attachments; read them with load_wiki.",
             is_default=True,
         ),
         read_interaction(
-            "list_directory",
-            {"entries": [], "message": "Use load_wiki with action=list for knowledge base directories."},
+            "search_attachments",
+            "No attachments match. Knowledge base pages are wiki pages; list them with load_wiki action=list.",
             is_default=True,
         ),
         read_interaction(

@@ -89,8 +89,8 @@ small recommended set preselected by new-agent and new-sub-agent creation UIs. T
 or eligibility rule, and the submitted user selection remains authoritative. Flag-only internal capabilities such as
 reflection are not tool-catalog entries or `agent_tools` assignments; they are resolved internally and gated only by
 their agent capability setting. API `tool_count` fields count active direct assignments only, excluding flag-only
-capabilities and related sub-agents. Resources converge their required tools: KBs require `list_knowledge_bases` and
-`retrieval`, skills require `load_skill` plus declared skill tool requirements, and artifacts require
+capabilities and related sub-agents. Resources converge their required tools: KBs require `retrieval` and
+`read_kb_document`, skills require `load_skill` plus declared skill tool requirements, and artifacts require
 `load_artifact_spec`.
 
 ## Extension Layout (Content Primitives)
