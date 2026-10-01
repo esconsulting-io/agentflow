@@ -1162,6 +1162,35 @@ async def test_runtime_exchange_rejects_invalid_effective_settings(configured_ru
 
 
 @pytest.mark.asyncio
+async def test_runtime_exchange_migrates_legacy_scoped_show_reasoning_override(configured_runtime):
+    effective_service = _FakeEffectiveConfigService(
+        {
+            "features": {"runtimeScoped": True},
+            "general": {"show_reasoning": False},
+            "settings": {"general": {"followUpEnabled": False}},
+        }
+    )
+    app = _test_app(effective_service, configured_runtime.snapshot_service)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/auth/runtime/exchange",
+            json={"token": "external-runtime-token"},
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["scopedContext"]["effectiveConfig"] == {
+        "features": {"runtimeScoped": True},
+        "settings": {
+            "general": {
+                "followUpEnabled": False,
+                "showReasoning": False,
+            },
+        },
+    }
+
+
+@pytest.mark.asyncio
 async def test_runtime_exchange_falls_back_to_tenant_session_when_scope_resolution_fails(
     configured_runtime,
 ):
