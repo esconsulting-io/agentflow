@@ -65,6 +65,11 @@ async def resolve_dynamic_mention_entities(refs: list[dict[str, Any]]) -> list[d
             resolved.append(result)
         elif isinstance(result, Exception):
             # A provider failure is reported as such, never as a missing entity.
-            logger.warning(f"Dynamic mention provider failed for {ref.get('ref_type')}: {redact_text(str(result))}")
+            safe_error = redact_text(str(result))
+            logger.warning(
+                f"Dynamic mention provider failed for {ref['ref_type']}: {safe_error}",
+                event="mention_provider.hydrate_failed",
+                data={"system": "dynamic", "mention_type": ref["ref_type"], "error": safe_error},
+            )
             resolved.append(build_unresolved_ref(ref["ref_id"]))
     return resolved

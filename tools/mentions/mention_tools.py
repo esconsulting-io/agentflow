@@ -17,13 +17,18 @@ from framework import tool
 from framework.context.entity_resolvers import resolve_entities
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
+from framework.logging.enhanced_logger import get_logger
 from framework.mentions.catalog import get_mention_type
 from framework.mentions.models import MentionDefinition
 from framework.prompts.context_aggregation import CONNECTED_SOURCE_PROVENANCE, render_resolved_mention
 from framework.prompts.system_context import data_provenance_disclosure
 from tools.basic.file_operations import ATTACHMENT_READER_TOOL_NAME, KB_DOCUMENT_READER_TOOL_NAME
 
+logger = get_logger()
+
 MAX_MENTION_TYPE_CHARS = 128
+# Exact contract: no leading or trailing whitespace, so an id is never trimmed into a different one.
+_EXACT_TOKEN_PATTERN = r"^\S(?:.*\S)?$"
 MAX_MENTION_ID_CHARS = 256
 
 TOOL_NAME = "get_mention_context"
@@ -33,6 +38,7 @@ MentionTypeKey = Annotated[
     Field(
         min_length=1,
         max_length=MAX_MENTION_TYPE_CHARS,
+        pattern=_EXACT_TOKEN_PATTERN,
         description="Mention type key exactly as it appears in the mention's `type` attribute, e.g. `meeting`.",
     ),
 ]
@@ -41,6 +47,7 @@ MentionId = Annotated[
     Field(
         min_length=1,
         max_length=MAX_MENTION_ID_CHARS,
+        pattern=_EXACT_TOKEN_PATTERN,
         description="The mention's `id` attribute. Must come from a mention tag, tool output, or context ref.",
     ),
 ]
@@ -167,6 +174,11 @@ async def get_mention_context(mention_type: MentionTypeKey, mention_id: MentionI
     [unavailable] = resolution.unavailable
     reason = unavailable["reason"]
     message, error_type, retryable = _UNRESOLVED_REASONS[reason]
+    logger.info(
+        f"get_mention_context could not resolve a {definition.key} mention: {reason}",
+        event="tool.get_mention_context.unresolved",
+        data={"mention_type": definition.key, "reason": reason, "error_type": error_type},
+    )
     raise _mention_error(
         message.format(label=definition.label.lower(), key=definition.key, id=mention_id),
         error_type=error_type,

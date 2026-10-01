@@ -341,3 +341,11 @@ async def test_knowledge_base_store_failure_is_a_retryable_provider_error_not_a_
         "retryable": True,
         "details": {"mention_type": "knowledge_base", "mention_id": seeded.kb_a, "reason": "error"},
     }
+
+
+async def test_mention_id_with_surrounding_whitespace_is_rejected_not_trimmed(seeded: Seeded) -> None:
+    """Fails when a padded id is repaired into the id of a real entity instead of being rejected."""
+    error = _error(await _run(seeded, "file", f" {seeded.file_u1}"))
+
+    assert error["error_type"] == "ToolValidationError"
+    assert error["retryable"] is False

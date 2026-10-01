@@ -105,7 +105,12 @@ async def _resolve_core_mentions(refs: list[dict[str, Any]]) -> list[dict[str, A
         if isinstance(result, dict):
             resolved.append(result)
         elif isinstance(result, Exception):
-            logger.warning(f"{ref['ref_system']} mention provider failed: {redact_text(str(result))}")
+            safe_error = redact_text(str(result))
+            logger.warning(
+                f"{ref['ref_system']} mention provider failed: {safe_error}",
+                event="mention_provider.hydrate_failed",
+                data={"system": ref["ref_system"], "mention_type": ref["ref_type"], "error": safe_error},
+            )
             resolved.append(build_unresolved_ref(ref["ref_id"]))
     return resolved
 
