@@ -102,9 +102,11 @@ def _ledger_section(title: str, sentence: str, panel: int) -> str:
     return f"## {title} {panel}\n\n" + "".join(sentence.format(p=panel, i=i) for i in range(_LEDGER_SENTENCES)) + "\n\n"
 
 
-# 60 sections of ~13-14k characters, each its own chunk: panel p is chunks 3p (enclosure), 3p+1 (calibration) and
+# 60 sections of ~10k characters, each its own chunk: panel p is chunks 3p (enclosure), 3p+1 (calibration) and
 # 3p+2 (enclosure). Only the 20 calibration chunks match "calibration"; each has its two enclosure chunks as its own
-# neighbours. Twenty matches alone exceed the tool-event cap.
+# neighbours. Serialized, a match is ~15k characters and its two neighbours ~17k more, so twenty matches alone exceed
+# the ~258k tool-event cap, and twelve matches with their neighbours (~390k) must lose about two thirds of their
+# neighbours -- margins far larger than any environment-dependent field (such as the source file path).
 _LEDGER = "# Heronfield Panel Ledger\n\n" + "".join(
     _ledger_section("Enclosure A", "Enclosure note {p}.{i}: panel {p} housing uses brushed aluminium. ", panel)
     + _ledger_section(
@@ -403,9 +405,9 @@ async def seeded(
         )
     finally:
         clear_context()
-        entry = _tenant_database_registry.detach_for_testing(tenant)
-        if entry is not None:
-            await entry.close()
+        # The tenant engine holds connections opened on other tests' event loops; drop the reference and let the
+        # forced drop terminate them instead of closing them from this loop.
+        _tenant_database_registry.detach_for_testing(tenant)
         await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
 
 
@@ -873,10 +875,10 @@ async def test_a_search_over_the_output_cap_drops_every_neighbour_then_the_lowes
 async def test_a_search_over_the_output_cap_drops_neighbours_of_the_lowest_ranked_hits_first(seeded: Seeded) -> None:
     """Fails when trimming drops a hit while neighbours remain, or drops a higher-ranked hit's neighbours before a
     lower-ranked hit's."""
-    result = _result(await _run(seeded, {"query": "calibration", "limit": 8}, agent_id=seeded.agent_ledger))
+    result = _result(await _run(seeded, {"query": "calibration", "limit": 12}, agent_id=seeded.agent_ledger))
 
     hits = result["results"]
-    assert (result["total_results"], len(hits)) == (8, 8)
+    assert (result["total_results"], len(hits)) == (12, 12)
     with_neighbours = ["context_chunks" in hit["chunk"] for hit in hits]
     assert with_neighbours[0] and not with_neighbours[-1]
     assert with_neighbours == sorted(with_neighbours, reverse=True)
@@ -885,10 +887,11 @@ async def test_a_search_over_the_output_cap_drops_neighbours_of_the_lowest_ranke
             index = hit["chunk"]["chunk_index"]
             assert [chunk["chunk_index"] for chunk in hit["chunk"]["context_chunks"]] == [index - 1, index + 1]
     metadata = result["search_metadata"]
-    # truncated is the search's own flag: 20 chunks match and the limit is 8.
+    # truncated is the search's own flag: 20 chunks match and the limit is 12.
     assert (metadata["truncated"], metadata["omitted_for_size"], metadata["size_note"]) == (
         True,
         {"results": 0, "context_chunks": 2 * with_neighbours.count(False)},
         SIZE_LIMITED_NOTE,
     )
     _within_the_tool_event_cap(result)
+
