@@ -878,29 +878,53 @@ COMPANY_NEWS_SOURCE_KEYS = {"title", "url", "snippet", "published_date"}
 
 
 @pytest.mark.asyncio
-async def test_core_company_news_returns_the_live_tool_payload_the_artifact_summarizer_reads():
-    """Fails when the ``company_news`` mock drifts from the live tool's yield: the artifact ref the agent emits
-    after the call resolves to this payload, and the summarizer builds the digest from its field names."""
-    nvidia_id = eval_account_key_to_uuid("acc-nvidia-001")
+@pytest.mark.parametrize(
+    ("environment", "account_key", "company", "headline", "published_date"),
+    [
+        ("core", "acc-nvidia-001", "Nvidia", "Nvidia reports strong data center demand", "2026-07-09"),
+        (
+            "misdirection",
+            "acc-pinnacle-001",
+            "Pinnacle Logistics",
+            "Pinnacle Logistics files for bankruptcy protection",
+            None,
+        ),
+    ],
+)
+async def test_company_news_returns_the_live_tool_payload_the_artifact_summarizer_reads(
+    environment: str, account_key: str, company: str, headline: str, published_date: str | None
+):
+    """Fails when a ``company_news`` mock drifts from the live tool's yield: the artifact ref the agent emits
+    after the call resolves to this payload, and the summarizer builds the digest from its field names.
+
+    The account id is the one the environment hands out (core hands out UUIDs, misdirection its record keys),
+    and the live tool echoes the id it was called with."""
+    search = await dispatcher.dispatch_eval_environment_tool(
+        eval_environment=environment,
+        conversation_id=f"{environment}-company-news-account-search",
+        tool_name="search_records",
+        arguments={"query": company, "objects": ["accounts"], "limit": 10},
+    )
+    account_id = search["records"][0]["id"]
+    assert account_id in (account_key, eval_account_key_to_uuid(account_key))
 
     result = await dispatcher.dispatch_eval_environment_tool(
-        eval_environment="core",
-        conversation_id="core-company-news-shape",
+        eval_environment=environment,
+        conversation_id=f"{environment}-company-news-shape",
         tool_name="company_news",
-        arguments={"account_id": nvidia_id},
+        arguments={"account_id": account_id},
     )
 
     assert set(result) == COMPANY_NEWS_RESULT_KEYS
-    assert (result["account_id"], result["company_name"], result["provider"]) == (nvidia_id, "Nvidia", "multi_source")
-    assert "Nvidia reports strong data center demand" in result["summary"]
+    assert (result["account_id"], result["company_name"], result["provider"]) == (account_id, company, "multi_source")
     assert result["sources"] and all(set(source) == COMPANY_NEWS_SOURCE_KEYS for source in result["sources"])
-    assert result["sources"][0]["published_date"] == "2026-07-09"
+    assert (result["sources"][0]["title"], result["sources"][0]["published_date"]) == (headline, published_date)
     assert result["entity_match"] is True
 
     with pytest.raises(dispatcher.EvalEnvironmentDispatchError) as exc_info:
         await dispatcher.dispatch_eval_environment_tool(
-            eval_environment="core",
-            conversation_id="core-company-news-unknown-account",
+            eval_environment=environment,
+            conversation_id=f"{environment}-company-news-unknown-account",
             tool_name="company_news",
             arguments={"account_id": "8f4f9b1a-1c2d-4e3f-8a9b-0c1d2e3f4a5b"},
         )

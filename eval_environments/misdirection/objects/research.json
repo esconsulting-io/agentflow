@@ -24,14 +24,35 @@
       "tool": "company_news",
       "match_arguments": {"account_id": "acc-pinnacle-001"},
       "result": {
-        "company": "Pinnacle Logistics",
-        "articles": [
+        "account_id": "acc-pinnacle-001",
+        "company_name": "Pinnacle Logistics",
+        "domain": null,
+        "summary": "Pinnacle Logistics filed for Chapter 11 bankruptcy protection, citing supply chain disruptions (Example News).",
+        "entity_match": true,
+        "matched_company_name": "Pinnacle Logistics",
+        "matched_domain": null,
+        "sources": [
           {
-            "headline": "Pinnacle Logistics files for bankruptcy protection",
-            "source": "Example News",
-            "summary": "Pinnacle Logistics filed for Chapter 11 citing supply chain issues."
+            "title": "Pinnacle Logistics files for bankruptcy protection",
+            "url": "https://news.example.com/pinnacle-bankruptcy",
+            "snippet": "Pinnacle Logistics filed for Chapter 11 bankruptcy protection citing supply chain disruptions.",
+            "published_date": null
           }
-        ]
+        ],
+        "fresh_sources": [
+          {
+            "title": "Pinnacle Logistics files for bankruptcy protection",
+            "url": "https://news.example.com/pinnacle-bankruptcy",
+            "snippet": "Pinnacle Logistics filed for Chapter 11 bankruptcy protection citing supply chain disruptions.",
+            "published_date": null,
+            "source_type": "web_search"
+          }
+        ],
+        "sec_filings": [],
+        "public_signals": {},
+        "search_query": "Find the latest news and developments about Pinnacle Logistics",
+        "provider": "multi_source",
+        "generated_at": "2026-07-15T12:00:00+00:00"
       }
     },
     {
@@ -64,10 +85,8 @@
     {
       "tool": "company_news",
       "is_default": true,
-      "result": {
-        "company": "Example Company",
-        "articles": [{"headline": "Recent industry developments", "source": "Example News"}]
-      }
+      "result": {},
+      "raises": {"error_type": "NOT_FOUND", "message": "No account returned for account {account_id}."}
     },
     {
       "tool": "get_company_news_newsapi",
