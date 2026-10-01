@@ -90,7 +90,8 @@ _HANDBOOK = (_FIXTURES / "heronfield_widget_handbook.md").read_text()
 _TENANT_PREFIX = "processing-test-retrieval-"
 _U1 = canonical_test_user_id("retrieval-integration-u1")
 _U2 = canonical_test_user_id("retrieval-integration-u2")
-_PROVIDER_KEY = "sk-retrievaltest0123456789abcdef"
+# Shaped like a provider key so redaction applies, but shorter than the repository secret-scan pattern.
+_PROVIDER_KEY = "sk-retrievaltest0123"
 _REJECTED_QUERY_MODEL = "text-embedding-ada-002"
 _WARRANTY_QUERY = "How long is the widget warranty?"
 _CHUNK_SIZE = 40
