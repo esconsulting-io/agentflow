@@ -13,7 +13,9 @@ from sqlalchemy import text
 
 from app.endpoints import evals as evals_endpoint
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
+from framework.services.conversation_service import ConversationService
 from framework.services.evaluation_run_service import EvaluationRunService
+from framework.utils.datetime_utils import utc_now_naive
 from tests.integration.test_evaluation_bulk_actions import evaluation_harness
 from tests.integration.test_evaluation_run_persistence import _eventually, _SlowProviderLLM
 
@@ -296,13 +298,44 @@ async def test_cancelling_a_run_between_turns_sends_no_further_turn(harness, mon
 
 async def test_rejudging_an_attempt_recorded_before_turns_finds_its_answer(harness) -> None:
     """Fails when a re-judge of a candidate attempt whose one user message was sent under the message id of the
-    time before turns cannot find that turn's answer, so every re-judge of an older run fails."""
+    time before turns cannot find that turn's answer, or counts the run's own user-role parts (a parent agent's
+    message inside a sub-agent scope, a hidden follow-up seed) as turns, so every re-judge of an older run fails."""
     api, provider, database = harness
     created = await api.run(["B1: six times seven?"])
     run_id = created["id"]
     finished = await api.process(run_id)
     attempt = _attempt(finished, 0)
     assert _judged(attempt)[0] == "completed"
+    conversation_id = attempt["conversation_id"]
+    async with database.async_session_factory() as session:
+        root_call_id = await session.scalar(
+            text("SELECT root_call_id FROM conversation_runs WHERE conversation_id = :conversation_id"),
+            {"conversation_id": conversation_id},
+        )
+    assert root_call_id
+    # The run's own user-role parts, written the way a parent agent's sub-agent message and a follow-up seed are.
+    await ConversationService.add_parent_agent_message(
+        conversation_id=conversation_id,
+        content="Find the account first.",
+        parent_call_id=f"{root_call_id}_records_agent",
+        root_call_id=root_call_id,
+        source_agent_name="MainAgent",
+        message_mode="instruction",
+        continue_after_reply=False,
+        started_at=utc_now_naive(),
+    )
+    await ConversationService.add_user_message_part(
+        conversation_id=conversation_id,
+        content="The draft email was saved; review it.",
+        seq=await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1),
+        part_id=f"seed_{uuid4().hex[:12]}",
+        root_call_id=f"artifact_follow_up_{uuid4().hex[:12]}",
+        extra_metadata={
+            "ui_hidden": True,
+            "trigger_type": "artifact_action_follow_up",
+            "trigger_display": "Draft email saved",
+        },
+    )
     legacy_message_id = f"message_{attempt['id']}"
     async with database.async_session_factory() as session, session.begin():
         await session.execute(

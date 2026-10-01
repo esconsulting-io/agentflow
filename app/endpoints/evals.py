@@ -63,7 +63,7 @@ from framework.budget.funder_authority import AuthorityUnavailable
 from framework.budget.funder_runtime import runtime_authority
 from framework.budget.run_budget import RunBudget
 from framework.context.tool_context import EVALUATION_SERVICE_IDENTITY, clear_context
-from framework.database.base import EXPERIMENT_ORIGIN_TYPE
+from framework.database.base import EXPERIMENT_ORIGIN_TYPE, is_user_visible_part
 from framework.database.connection import get_async_session
 from framework.database.migration_models import EvaluationQuestionSet, EvaluationRun
 from framework.evals.builtin_environments import register_builtin_eval_environments
@@ -1237,9 +1237,15 @@ def _turn_message_id(attempt_id: str, turn: int) -> str:
 async def _candidate_turn_answers(attempt: Any, *, turn_count: int) -> list[str]:
     """The completed candidate's final answer to every turn of its conversation, in turn order.
 
-    The k-th user message of the conversation opened turn k, whatever id it was sent under.
+    The k-th user message the evaluation sent opened turn k, whatever id it was sent under. The conversation's other
+    user-role parts are the run's own: a parent agent's message inside a sub-agent scope, or a hidden follow-up seed.
+    They are not turns, by the same visibility rule the timeline applies.
     """
-    user_messages = await ConversationService.get_conversation_parts(attempt.conversation_id, part_type="user")
+    user_messages = [
+        part
+        for part in await ConversationService.get_conversation_parts(attempt.conversation_id, part_type="user")
+        if is_user_visible_part(part.part_type, parent_call_id=part.parent_call_id, extra_metadata=part.extra_metadata)
+    ]
     if len(user_messages) != turn_count:
         raise RuntimeError(
             f"Evaluation candidate conversation has {len(user_messages)} user messages for a {turn_count}-turn "

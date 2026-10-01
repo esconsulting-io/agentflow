@@ -226,11 +226,33 @@ def _legacy_user_message(conversation_id: str = "candidate-conversation") -> Con
 
 
 def _conversation_parts(*trace_parts: ConversationPartData):
-    """``ConversationService.get_conversation_parts`` for a conversation of one legacy user message and its trace."""
+    """``ConversationService.get_conversation_parts`` for a conversation of one legacy user message, the run's own
+    user-role parts (a parent agent's message to a sub-agent, a hidden follow-up seed), and its trace."""
 
     async def get_conversation_parts(conversation_id: str, **filters):
         if filters.get("part_type") == "user":
-            return [_legacy_user_message(conversation_id)]
+            return [
+                _legacy_user_message(conversation_id),
+                ConversationPartData(
+                    id="inject_1",
+                    conversation_id=conversation_id,
+                    part_type="user",
+                    seq=3,
+                    content="Find the release notes.",
+                    root_call_id="call-1",
+                    parent_call_id="sub-agent-1",
+                    extra_metadata={"injected": True, "message_kind": "parent_agent_message"},
+                ),
+                ConversationPartData(
+                    id="seed_1",
+                    conversation_id=conversation_id,
+                    part_type="user",
+                    seq=9,
+                    content="An artifact action happened.",
+                    root_call_id="artifact_follow_up_1",
+                    extra_metadata={"ui_hidden": True, "trigger_type": "artifact_action_follow_up"},
+                ),
+            ]
         return list(trace_parts)
 
     return get_conversation_parts
