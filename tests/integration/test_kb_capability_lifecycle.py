@@ -174,7 +174,6 @@ async def test_real_owner_registry_manifest_direct_run_and_last_kb_lifecycle(lif
     assert set(rows) == set(KB_CAPABILITY_TOOL_NAMES)
     assert all(row.is_active for row in rows.values())
     assert rows["retrieval"].config[KB_CAPABILITY_CONFIG_KEY] is True
-    assert rows["list_knowledge_bases"].config[KB_CAPABILITY_CONFIG_KEY] is True
     assert rows["read_kb_document"].config[KB_CAPABILITY_CONFIG_KEY] is True
 
     # Build through the real DB-backed registry, then project the exact
@@ -203,7 +202,6 @@ async def test_real_owner_registry_manifest_direct_run_and_last_kb_lifecycle(lif
     assert rows["retrieval"].is_active is True
     assert rows["retrieval"].assignment_source == "system_default"
     assert rows["retrieval"].config == {"decorator": "default"}
-    assert "list_knowledge_bases" not in rows
     assert "read_kb_document" not in rows
 
     # A later explicit user disable remains authoritative across another KB
@@ -235,7 +233,6 @@ async def test_real_owner_registry_manifest_direct_run_and_last_kb_lifecycle(lif
     rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
     assert rows["retrieval"].assignment_source == "user"
     assert rows["retrieval"].is_active is False
-    assert "list_knowledge_bases" not in rows
     assert "read_kb_document" not in rows
 
 

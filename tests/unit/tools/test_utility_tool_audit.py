@@ -10,7 +10,7 @@ from youtube_transcript_api import TranscriptsDisabled
 
 from framework.exceptions import ToolError
 from framework.tools import result_summarizers
-from tools.basic import calculator, file_operations, location, text_to_structured_data, weather
+from tools.basic import calculator, location, text_to_structured_data, weather
 from tools.youtube import client_singleton, youtube_tools
 
 pytestmark = [pytest.mark.unit]
@@ -50,69 +50,6 @@ async def test_calculator_missing_second_operand_fails_before_division_by_zero()
     error = exc_info.value
     assert error.error_type == "VALIDATION_ERROR"
     assert error.message == "number2 is required for +, -, *, /, and ^ operations"
-
-
-def test_file_tool_schemas_expose_bounds_and_write_requires_approval() -> None:
-    assert file_operations.write_file.get().requires_approval() is True
-    assert file_operations.edit_file.get().requires_approval() is True
-
-    write_schema = file_operations.write_file.get().input_schema_openai
-    assert write_schema["required"] == ["path", "content"]
-    assert "operation" not in write_schema["properties"]
-    assert "old_text" not in write_schema["properties"]
-    assert "new_text" not in write_schema["properties"]
-    assert write_schema["properties"]["content"]["maxLength"] == file_operations.MAX_FILE_WRITE_CHARS
-
-    edit_schema = file_operations.edit_file.get().input_schema_openai
-    assert edit_schema["required"] == ["path", "old_text", "new_text"]
-    assert "operation" not in edit_schema["properties"]
-    assert edit_schema["properties"]["old_text"]["maxLength"] == file_operations.MAX_FILE_WRITE_CHARS
-    assert edit_schema["properties"]["new_text"]["maxLength"] == file_operations.MAX_FILE_WRITE_CHARS
-
-    read_schema = file_operations.read_file.get().input_schema_openai
-    assert read_schema["properties"]["path"]["maxLength"] == file_operations.MAX_FILE_PATH_CHARS
-    assert read_schema["properties"]["max_lines"]["maximum"] == file_operations.MAX_FILE_MAX_LINES
-
-    kb_read_schema = file_operations.read_kb_document.get().input_schema_openai
-    assert kb_read_schema["required"] == ["source"]
-    assert "path" not in kb_read_schema["properties"]
-    assert kb_read_schema["properties"]["source"]["maxLength"] == file_operations.MAX_FILE_PATH_CHARS
-
-    search_schema = file_operations.search_attachments.get().input_schema_openai
-    assert search_schema["properties"]["limit"]["maximum"] == file_operations.MAX_ATTACHMENT_SEARCH_LIMIT
-    assert search_schema["properties"]["query"]["maxLength"] == file_operations.MAX_ATTACHMENT_SEARCH_CHARS
-
-    directory_schema = file_operations.list_directory.get().input_schema_openai
-    assert "*.yaml" in directory_schema["properties"]["pattern"]["enum"]
-
-
-@pytest.mark.asyncio
-async def test_search_attachments_rejects_invalid_limit_before_search(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fail_search_attachment_files(**_kwargs):
-        raise AssertionError("search_attachment_files should not run for invalid limits")
-
-    monkeypatch.setattr(file_operations, "search_attachment_files", fail_search_attachment_files)
-
-    with pytest.raises(ToolError, match="limit must be"):
-        await file_operations.search_attachments(limit=0)
-    with pytest.raises(ToolError, match="limit must be"):
-        await file_operations.search_attachments(limit=file_operations.MAX_ATTACHMENT_SEARCH_LIMIT + 1)
-
-
-@pytest.mark.asyncio
-async def test_file_tools_reject_padded_structured_inputs() -> None:
-    with pytest.raises(ToolError, match="path must not have surrounding whitespace"):
-        await file_operations.read_file(" notes.txt ")
-    with pytest.raises(ToolError, match="directory must not have surrounding whitespace"):
-        await file_operations.list_directory(" . ")
-    with pytest.raises(ToolError, match="path must not have surrounding whitespace"):
-        await file_operations.write_file(" notes.txt ", "hello")
-    with pytest.raises(ToolError, match="path must not have surrounding whitespace"):
-        await file_operations.edit_file(" notes.txt ", "hello", "hi")
-    with pytest.raises(ToolError, match="query must not have surrounding whitespace"):
-        await file_operations.search_attachments(query=" sales ")
-    with pytest.raises(ToolError, match="attachment_conversation_id must not have surrounding whitespace"):
-        await file_operations.search_attachments(attachment_conversation_id=" conv-123 ")
 
 
 def test_location_schema_does_not_offer_ip_mode() -> None:

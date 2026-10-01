@@ -5,9 +5,9 @@ import pytest
 
 from framework.context.tool_context import clear_context, set_knowledge_bases
 from framework.exceptions import ToolError
+from framework.knowledge import kb_document_reader
 from framework.knowledge.kb_source_objects import KBSourceObjectIntegrityError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
-from tools.basic import file_operations
 
 pytestmark = pytest.mark.unit
 
@@ -20,7 +20,7 @@ def reset_tool_context():
 
 
 @pytest.mark.asyncio
-async def test_read_file_empty_run_scope_disables_kb_documents():
+async def test_an_empty_run_scope_disables_kb_documents():
     set_full_context_fixture(
         bearer_token=None,
         tenant_id="syncly",
@@ -30,7 +30,9 @@ async def test_read_file_empty_run_scope_disables_kb_documents():
     set_knowledge_bases([])
 
     with pytest.raises(ToolError) as exc_info:
-        await file_operations._read_kb_document("kb-1", "doc-1")
+        await kb_document_reader.read_kb_document_page(
+            "kb://11111111-1111-4111-8111-111111111111/doc-1", max_lines=0, start_line=1
+        )
 
     assert "KB document not found" in str(exc_info.value)
     assert exc_info.value.error_type == "NOT_FOUND"
@@ -63,10 +65,12 @@ async def test_read_kb_document_denies_empty_signed_projection_before_database_l
         auth_principal=principal,
     )
     database_lookup = AsyncMock(side_effect=AssertionError("must not query outside signed KB scope"))
-    monkeypatch.setattr(file_operations, "get_database", database_lookup)
+    monkeypatch.setattr(kb_document_reader, "get_database", database_lookup)
 
     with pytest.raises(ToolError) as exc_info:
-        await file_operations.read_kb_document("kb://kb-denied/doc-1")
+        await kb_document_reader.read_kb_document_page(
+            "kb://22222222-2222-4222-8222-222222222222/doc-1", max_lines=0, start_line=1
+        )
 
     assert exc_info.value.error_type == "NOT_FOUND"
     database_lookup.assert_not_awaited()
@@ -76,7 +80,7 @@ async def test_read_kb_document_denies_empty_signed_projection_before_database_l
 async def test_read_kb_document_denies_sibling_owner_even_when_signed_binding_contains_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    kb_id = "kb-sibling"
+    kb_id = "33333333-3333-4333-8333-333333333333"
     user_id = canonical_test_user_id("auth0|reader")
     principal = authenticated_principal_fixture(
         user_id=user_id,
@@ -101,11 +105,11 @@ async def test_read_kb_document_denies_sibling_owner_even_when_signed_binding_co
     )
 
     database = SimpleNamespace(get_knowledge_bases=AsyncMock(return_value=[kb_id]))
-    monkeypatch.setattr(file_operations, "get_database", AsyncMock(return_value=database))
-    monkeypatch.setattr(file_operations, "runtime_resource_is_enabled", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(kb_document_reader, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(kb_document_reader, "runtime_resource_is_enabled", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(
-        file_operations,
-        "list_registered_knowledge_bases",
+        kb_document_reader,
+        "list_knowledge_bases",
         AsyncMock(
             return_value=[
                 SimpleNamespace(
@@ -120,10 +124,10 @@ async def test_read_kb_document_denies_sibling_owner_even_when_signed_binding_co
         ),
     )
     document_lookup = AsyncMock(side_effect=AssertionError("must not inspect sibling documents"))
-    monkeypatch.setattr(file_operations, "lookup_kb_document_reference", document_lookup)
+    monkeypatch.setattr(kb_document_reader, "lookup_kb_document_reference", document_lookup)
 
     with pytest.raises(ToolError) as exc_info:
-        await file_operations._read_kb_document(kb_id, "doc-1")
+        await kb_document_reader.read_kb_document_page(f"kb://{kb_id}/doc-1", max_lines=0, start_line=1)
 
     assert exc_info.value.error_type == "NOT_FOUND"
     document_lookup.assert_not_awaited()
@@ -133,7 +137,7 @@ async def test_read_kb_document_denies_sibling_owner_even_when_signed_binding_co
 async def test_read_kb_document_denies_scoped_owner_when_runtime_scope_is_omitted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    kb_id = "kb-scoped"
+    kb_id = "44444444-4444-4444-8444-444444444444"
     set_full_context_fixture(
         bearer_token=None,
         tenant_id="syncly",
@@ -142,11 +146,11 @@ async def test_read_kb_document_denies_scoped_owner_when_runtime_scope_is_omitte
         agent_id="agent-with-kbs",
     )
     database = SimpleNamespace(get_knowledge_bases=AsyncMock(return_value=[kb_id]))
-    monkeypatch.setattr(file_operations, "get_database", AsyncMock(return_value=database))
-    monkeypatch.setattr(file_operations, "runtime_resource_is_enabled", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(kb_document_reader, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(kb_document_reader, "runtime_resource_is_enabled", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(
-        file_operations,
-        "list_registered_knowledge_bases",
+        kb_document_reader,
+        "list_knowledge_bases",
         AsyncMock(
             return_value=[
                 SimpleNamespace(
@@ -161,10 +165,10 @@ async def test_read_kb_document_denies_scoped_owner_when_runtime_scope_is_omitte
         ),
     )
     document_lookup = AsyncMock(side_effect=AssertionError("must not inspect a scoped document without scope"))
-    monkeypatch.setattr(file_operations, "lookup_kb_document_reference", document_lookup)
+    monkeypatch.setattr(kb_document_reader, "lookup_kb_document_reference", document_lookup)
 
     with pytest.raises(ToolError) as exc_info:
-        await file_operations._read_kb_document(kb_id, "doc-1")
+        await kb_document_reader.read_kb_document_page(f"kb://{kb_id}/doc-1", max_lines=0, start_line=1)
 
     assert exc_info.value.error_type == "NOT_FOUND"
     document_lookup.assert_not_awaited()
@@ -173,12 +177,12 @@ async def test_read_kb_document_denies_scoped_owner_when_runtime_scope_is_omitte
 @pytest.mark.asyncio
 async def test_read_kb_document_rejects_workspace_paths_before_lookup():
     with pytest.raises(ToolError, match="kb://<kb_id>/<document_id>"):
-        await file_operations.read_kb_document("notes.txt")
+        await kb_document_reader.read_kb_document_page("notes.txt", max_lines=0, start_line=1)
 
 
 @pytest.mark.asyncio
 async def test_read_kb_document_surfaces_source_integrity_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    kb_id = "kb-source-object"
+    kb_id = "55555555-5555-4555-8555-555555555555"
     document_id = "document-source-object"
     set_full_context_fixture(
         bearer_token=None,
@@ -195,27 +199,27 @@ async def test_read_kb_document_surfaces_source_integrity_failure(monkeypatch: p
         return _Database()
 
     async def _registered_kbs(**_kwargs):
-        return [SimpleNamespace(id=kb_id)]
+        return [SimpleNamespace(id=kb_id, owner_scope=None, source_type="file")]
 
     async def _document_reference(**_kwargs):
-        return {"document_id": document_id, "file_path": "report.md", "s3_key": "missing-key"}
+        return {"document_id": document_id, "source_file": "report.md", "s3_key": "missing-key"}
 
     async def _missing_source(**_kwargs):
         raise KBSourceObjectIntegrityError(kb_id=kb_id, document_id=document_id, reason="missing_object")
 
-    monkeypatch.setattr(file_operations, "get_database", _database)
-    monkeypatch.setattr(file_operations, "list_registered_knowledge_bases", _registered_kbs)
-    monkeypatch.setattr(file_operations, "can_read_knowledge_base", lambda *_args, **_kwargs: True)
-    monkeypatch.setattr(file_operations, "lookup_kb_document_reference", _document_reference)
-    monkeypatch.setattr(file_operations, "read_kb_source_object", _missing_source)
+    monkeypatch.setattr(kb_document_reader, "get_database", _database)
+    monkeypatch.setattr(kb_document_reader, "list_knowledge_bases", _registered_kbs)
+    monkeypatch.setattr(kb_document_reader, "can_read_knowledge_base", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(kb_document_reader, "lookup_kb_document_reference", _document_reference)
+    monkeypatch.setattr(kb_document_reader, "read_kb_source_object", _missing_source)
 
-    with pytest.raises(ToolError, match="Refresh or re-ingest"):
-        await file_operations._read_kb_document(kb_id, document_id)
+    with pytest.raises(ToolError, match="Ask an admin to re-ingest the KB"):
+        await kb_document_reader.read_kb_document_page(f"kb://{kb_id}/{document_id}", max_lines=0, start_line=1)
 
 
 @pytest.mark.asyncio
 async def test_read_kb_document_denies_managed_file_before_storage_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    kb_id = "kb-scoped"
+    kb_id = "44444444-4444-4444-8444-444444444444"
     document_id = "doc-blocked"
     set_full_context_fixture(
         bearer_token=None,
@@ -228,30 +232,30 @@ async def test_read_kb_document_denies_managed_file_before_storage_read(monkeypa
         async def get_knowledge_bases(self, _agent_id: str) -> list[str]:
             return [kb_id]
 
-    monkeypatch.setattr(file_operations, "get_database", AsyncMock(return_value=_Database()))
+    monkeypatch.setattr(kb_document_reader, "get_database", AsyncMock(return_value=_Database()))
     monkeypatch.setattr(
-        file_operations,
-        "list_registered_knowledge_bases",
-        AsyncMock(return_value=[SimpleNamespace(id=kb_id)]),
+        kb_document_reader,
+        "list_knowledge_bases",
+        AsyncMock(return_value=[SimpleNamespace(id=kb_id, owner_scope=None, source_type="file")]),
     )
-    monkeypatch.setattr(file_operations, "can_read_knowledge_base", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(kb_document_reader, "can_read_knowledge_base", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(
-        file_operations,
+        kb_document_reader,
         "lookup_kb_document_reference",
         AsyncMock(
             return_value={
                 "document_id": document_id,
-                "file_path": "blocked.md",
+                "source_file": "blocked.md",
                 "s3_key": "kb/blocked.md",
             }
         ),
     )
-    monkeypatch.setattr(file_operations, "runtime_managed_file_is_enabled", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(kb_document_reader, "runtime_managed_file_is_enabled", lambda *_args, **_kwargs: False)
     storage_read = AsyncMock(side_effect=AssertionError("must not read scoped-off file"))
-    monkeypatch.setattr(file_operations, "read_kb_source_object", storage_read)
+    monkeypatch.setattr(kb_document_reader, "read_kb_source_object", storage_read)
 
     with pytest.raises(ToolError) as exc_info:
-        await file_operations._read_kb_document(kb_id, document_id)
+        await kb_document_reader.read_kb_document_page(f"kb://{kb_id}/{document_id}", max_lines=0, start_line=1)
 
     assert exc_info.value.error_type == "NOT_FOUND"
     storage_read.assert_not_awaited()

@@ -77,7 +77,6 @@ from tools.internal.retrieval import (
     _TOOL_EVENT_HEADROOM_CHARS,
     KNOWLEDGE_BASE_NOT_AVAILABLE_MESSAGE,
     SIZE_LIMITED_NOTE,
-    list_knowledge_bases,
     retrieval,
 )
 
@@ -746,32 +745,6 @@ async def test_neighbour_chunks_of_every_kb_are_fetched_in_one_statement(
         assert {hit["kb_id"] for hit in result["results"]} == set(kb_ids[:count])
         assert all(hit["chunk"]["context_chunks"] for hit in result["results"])
         assert len(neighbour_statements) == 1
-
-
-async def test_list_knowledge_bases_lists_only_readable_assigned_kbs_with_their_counts(seeded: Seeded) -> None:
-    """Fails when the KB list includes a KB the agent may not search or reports counts it did not read."""
-    async with tenant_context(seeded.tenant):
-        set_full_context_fixture(bearer_token=None, tenant_id=seeded.tenant, user_id=_U1, agent_id=seeded.agent_x)
-        try:
-            runtime = build_tool_runtime_context(
-                call_id=RealTestDataFactory.create_unique_id("list-kbs-call"), agent_id=seeded.agent_x
-            )
-            events = [event async for event in list_knowledge_bases.get().run({}, runtime=runtime)]
-        finally:
-            clear_context()
-    chunks = await _stored_chunks(seeded, seeded.kb_a.id)
-
-    [entry] = _result(events)["knowledge_bases"]
-    assert {key: value for key, value in entry.items() if key != "updated_at"} == {
-        "id": seeded.kb_a.id,
-        "name": seeded.kb_a.name,
-        "description": seeded.kb_a.description,
-        "file_count": 1,
-        "chunk_count": len(chunks),
-        "group": "Knowledge Bases",
-        "tags": [],
-    }
-    assert datetime.fromisoformat(entry["updated_at"])
 
 
 @pytest.mark.parametrize(

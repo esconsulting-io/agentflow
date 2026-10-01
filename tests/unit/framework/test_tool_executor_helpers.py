@@ -2634,16 +2634,15 @@ async def test_read_kb_document_history_preserves_more_than_the_legacy_character
 
 
 @pytest.mark.asyncio
-async def test_read_file_kb_locator_uses_context_bounded_serialization(monkeypatch):
+async def test_a_narrowed_kb_document_page_publishes_its_next_start_line(monkeypatch):
     source_lines = [f"SOURCE-LINE-{index:06d} " + ("alpha beta gamma " * 8) for index in range(1, 20_001)]
     source_text = _kb_document_page(source_lines)
 
     ctx, _batch, _cache_calls = await _execute_terminal_result_tool(
         monkeypatch=monkeypatch,
-        tool_name="read_file",
+        tool_name="read_kb_document",
         result=source_text,
         active_model="openai/gpt-5.4-mini",
-        tool_arguments='{"path":"kb://kb-1/doc-1"}',
     )
 
     tool_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
@@ -2651,28 +2650,14 @@ async def test_read_file_kb_locator_uses_context_bounded_serialization(monkeypat
     assert isinstance(decoded, str)
     assert len(decoded) < len(source_text)
     assert decoded.startswith(source_text[:100])
-    next_start_line = int(decoded.rsplit("start_line=", 1)[1].split("]", 1)[0])
-    assert f"**Lines:** 1-{next_start_line - 1} of {len(source_lines)}" in decoded
+    next_start_line = int(decoded.rsplit("\n\n**Next:** start_line=", 1)[1])
+    assert (
+        f"**Next:** start_line={next_start_line}\n**Lines:** 1-{next_start_line - 1} of {len(source_lines)}\n\n"
+        in decoded
+    )
     assert source_lines[next_start_line - 2] in decoded
     assert source_lines[next_start_line - 1] not in decoded
     assert source_lines[-1] not in decoded
-
-
-@pytest.mark.asyncio
-async def test_read_file_workspace_path_keeps_the_generic_history_bound(monkeypatch):
-    source_text = "workspace result " * 100_000
-
-    ctx, _batch, _cache_calls = await _execute_terminal_result_tool(
-        monkeypatch=monkeypatch,
-        tool_name="read_file",
-        result=source_text,
-        active_model="openai/gpt-5.4",
-        tool_arguments='{"path":"notes.txt"}',
-    )
-
-    tool_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
-    decoded = json.loads(tool_message["content"])
-    assert decoded["tool_result_type"] == "tool_result_truncated_preview"
 
 
 @pytest.mark.asyncio
@@ -2769,7 +2754,7 @@ async def test_read_kb_document_result_fits_the_real_recent_history_budget(monke
         pass
 
     tool_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
-    assert "context limit reached" in json.loads(tool_message["content"])
+    assert "\n\n**Next:** start_line=" in json.loads(tool_message["content"])
     context_window = result_serialization.get_model_context_window(ctx.active_model)
     assert context_window is not None
     complete_request = [

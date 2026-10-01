@@ -1,0 +1,419 @@
+"""Integration contract for ``read_kb_document`` executed through ``Tool.run`` on a disposable tenant whose knowledge
+bases are built by the production ingestion path (see ``kb_files_world``).
+
+Scoping fixture: users U1 and U2 are non-admin. Agent X is assigned KB A (U1, private: a short handbook and a long
+ledger), KB C (U2, private) and KB W (U1, website-sourced). KB D (U1) is not assigned to X.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass
+from io import BytesIO
+from pathlib import Path
+import sys
+import uuid
+
+import docx
+import httpx
+import litellm
+import openpyxl
+import pptx
+import pymupdf
+import pytest
+import pytest_asyncio
+import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import JSONB
+
+from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
+from framework.context.tool_context import clear_context
+from framework.database.connection import get_database, tenant_context
+from framework.database.migration_models import KnowledgeBaseModel
+from framework.knowledge import kb_registry
+from framework.knowledge.kb_document_reader import KB_DOCUMENT_NOT_FOUND_MESSAGE
+from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.tools.result_serialization import READ_PAGE_CHARS
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.integration.tools.kb_files_world import (
+    DeterministicEmbeddingProvider,
+    InMemoryS3,
+    create_agent,
+    disposable_tenant,
+    install_in_memory_s3,
+    isolated_provider_environment,
+    publish_user_budget_projection,
+    run_tool,
+    tool_error,
+    tool_result,
+)
+from tools.knowledge.read_kb_document import read_kb_document
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.knowledge,
+    pytest.mark.asyncio(loop_scope="module"),
+]
+
+_U1 = canonical_test_user_id("read-kb-document-u1")
+_U2 = canonical_test_user_id("read-kb-document-u2")
+_HANDBOOK_LINES = [
+    "# Kestrel Restart Procedure",
+    "",
+    "1. Announce the restart in #ops.",
+    "2. Drain the conveyor queue.",
+    "3. Stop the HX-7 controller.",
+    "4. Wait for the pressure gauge to read zero.",
+    "5. Replace the vibration filter.",
+    "6. Start the HX-7 controller.",
+    "7. Confirm the heartbeat on the dashboard.",
+    "8. Resume the conveyor queue.",
+    "",
+    "Sentinel: the restart window closes at 04:30 UTC.",
+    "End of procedure.",
+]
+_HANDBOOK = "\n".join(_HANDBOOK_LINES)
+# ~330k characters in 3000 short lines: about eleven 32k pages.
+_LEDGER_LINES = [
+    f"Ledger row {index:05d}: panel {index % 40} calibrated at {index % 997} kPa ".ljust(100, "x")
+    for index in range(3000)
+]
+_LEDGER = "\n".join(_LEDGER_LINES)
+_STRUCTURED_SENTINELS = {
+    "source.pdf": "PDF source sentinel from persisted KB bytes",
+    "source.docx": "DOCX source sentinel from persisted KB bytes",
+    "source.xlsx": "XLSX source sentinel from persisted KB bytes",
+    "source.pptx": "PPTX source sentinel from persisted KB bytes",
+}
+
+
+@dataclass(frozen=True)
+class World:
+    tenant: str
+    s3: InMemoryS3
+    source_dir: Path
+    agent_x: str
+    kb_a: KnowledgeBase
+    kb_c: KnowledgeBase
+    kb_d: KnowledgeBase
+    kb_w: KnowledgeBase
+    kb_s: KnowledgeBase
+    documents: dict[str, str]
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _provider_environment() -> Iterator[None]:
+    yield from isolated_provider_environment()
+
+
+async def _create_kb(
+    tenant: str, source_dir: Path, *, name: str, owner: str, documents: dict[str, str]
+) -> KnowledgeBase:
+    kb_dir = source_dir / uuid.uuid4().hex[:8]
+    kb_dir.mkdir()
+    paths = []
+    for file_name, text in documents.items():
+        path = kb_dir / file_name
+        path.write_text(text)
+        paths.append(str(path))
+    kb = KnowledgeBase(
+        name=name,
+        description=f"{name} test knowledge base",
+        source_paths=paths,
+        tenant=tenant,
+        created_by_user_id=owner,
+        chunk_size=4000,
+    )
+    await kb.save_to_database()
+    await kb.initialize()
+    return kb
+
+
+async def _document_ids(kb_id: str) -> dict[str, str]:
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        rows = await session.execute(
+            sa.text("SELECT DISTINCT document_id, source_file FROM kb_documents WHERE kb_id = :kb_id"),
+            {"kb_id": kb_id},
+        )
+        return {Path(row.source_file).name: row.document_id for row in rows}
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def world(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator[World]:
+    provider = DeterministicEmbeddingProvider()
+    previous_session = litellm.aclient_session
+    client = httpx.AsyncClient(transport=httpx.MockTransport(provider.handle))
+    litellm.aclient_session = client
+    litellm.in_memory_llm_clients_cache.flush_cache()
+    await start_funder_runtime()
+    fitz_alias = pytest.MonkeyPatch()
+    fitz_alias.setitem(sys.modules, "fitz", pymupdf)
+    try:
+        async with disposable_tenant("processing-test-read-kb-document-") as tenant:
+            async with tenant_context(tenant):
+                await publish_user_budget_projection(tenant)
+                s3 = install_in_memory_s3(tenant)
+                set_full_context_fixture(bearer_token=None, tenant_id=tenant, user_id=_U1)
+                source_dir = tmp_path_factory.mktemp("kb-sources")
+                kb_a = await _create_kb(
+                    tenant,
+                    source_dir,
+                    name="Kestrel Operations",
+                    owner=_U1,
+                    documents={"kestrel_restart.md": _HANDBOOK, "calibration_ledger.md": _LEDGER},
+                )
+                kb_c = await _create_kb(
+                    tenant, source_dir, name="Plover Notes", owner=_U2, documents={"plover.md": "# Plover\n\nprivate\n"}
+                )
+                kb_d = await _create_kb(
+                    tenant,
+                    source_dir,
+                    name="Kestrel Archive",
+                    owner=_U1,
+                    documents={"archive.md": "# Archive\n\nKestrel archive notes from 2019.\n"},
+                )
+                kb_w = await _create_kb(
+                    tenant, source_dir, name="Kestrel Public Site", owner=_U1, documents={"site.md": _HANDBOOK}
+                )
+                structured_dir = source_dir / "structured"
+                structured_dir.mkdir()
+                for name in _STRUCTURED_SENTINELS:
+                    (structured_dir / name).write_bytes(_structured_source(name))
+                kb_s = KnowledgeBase(
+                    name="Kestrel Structured Sources",
+                    description="structured sources",
+                    source_paths=[str(structured_dir / name) for name in _STRUCTURED_SENTINELS],
+                    tenant=tenant,
+                    created_by_user_id=_U1,
+                )
+                await kb_s.save_to_database()
+                await kb_s.initialize()
+                documents = {
+                    **{f"A/{name}": document_id for name, document_id in (await _document_ids(kb_a.id)).items()},
+                    "C/plover.md": (await _document_ids(kb_c.id))["plover.md"],
+                    "D/archive.md": (await _document_ids(kb_d.id))["archive.md"],
+                    "W/site.md": (await _document_ids(kb_w.id))["site.md"],
+                    **{f"S/{name}": document_id for name, document_id in (await _document_ids(kb_s.id)).items()},
+                }
+                db = await get_database()
+                async with db.async_session_factory() as session:
+                    # W becomes a website-sourced KB whose document is a public page.
+                    await session.execute(
+                        sa.update(KnowledgeBaseModel)
+                        .where(KnowledgeBaseModel.id == uuid.UUID(kb_w.id))
+                        .values(config=KnowledgeBaseModel.config.op("||")(sa.cast({"source_type": "website"}, JSONB)))
+                    )
+                    await session.execute(
+                        sa.text(
+                            "UPDATE kb_documents SET source_file = 'https://kestrel.example/restart.md', "
+                            'chunk_metadata = chunk_metadata || \'{"source_type": "website"}\'::jsonb '
+                            "WHERE kb_id = :kb_id"
+                        ),
+                        {"kb_id": kb_w.id},
+                    )
+                    await session.commit()
+                kb_registry.clear(global_clear=True)
+                agent_x = await create_agent("kb-reader-x")
+                for kb in (kb_a, kb_c, kb_w, kb_s):
+                    assert await db.assign_knowledge_base(agent_x, kb.id)
+                clear_context()
+            yield World(
+                tenant=tenant,
+                s3=s3,
+                source_dir=source_dir,
+                agent_x=agent_x,
+                kb_a=kb_a,
+                kb_c=kb_c,
+                kb_d=kb_d,
+                kb_w=kb_w,
+                kb_s=kb_s,
+                documents=documents,
+            )
+    finally:
+        fitz_alias.undo()
+        await close_funder_runtime()
+        litellm.aclient_session = previous_session
+        litellm.in_memory_llm_clients_cache.flush_cache()
+        await client.aclose()
+
+
+async def _read(world: World, source: str, **arguments: int) -> list:
+    return await run_tool(
+        read_kb_document,
+        {"source": source, **arguments},
+        tenant=world.tenant,
+        user_id=_U1,
+        agent_id=world.agent_x,
+    )
+
+
+def _source(world: World, kb: KnowledgeBase, key: str) -> str:
+    return f"kb://{kb.id}/{world.documents[key]}"
+
+
+def _content_lines(page: str) -> list[str]:
+    body = page.split("\n**Content:**\n", 1)[1]
+    next_lines = [line for line in page.splitlines() if line.startswith("**Next:** ")]
+    if next_lines:
+        body = body.removesuffix(f"\n\n{next_lines[0]}")
+    return body.split("\n")
+
+
+async def test_a_short_document_is_one_page_named_by_its_file(world: World) -> None:
+    """Fails when the page header changes shape, shows the server ingestion path, or the text is altered."""
+    page = tool_result(await _read(world, _source(world, world.kb_a, "A/kestrel_restart.md")))
+
+    assert page == "\n".join(
+        [
+            "**Knowledge Base Document:** kestrel_restart.md",
+            f"**KB ID:** {world.kb_a.id}",
+            f"**Document ID:** {world.documents['A/kestrel_restart.md']}",
+            f"**Lines:** 1-{len(_HANDBOOK_LINES)} of {len(_HANDBOOK_LINES)}",
+            "",
+            "**Content:**",
+            _HANDBOOK,
+        ]
+    )
+    assert str(world.source_dir) not in page
+
+
+async def test_a_long_document_pages_to_its_end_from_the_next_start_line_in_each_header(world: World) -> None:
+    """Fails when a page exceeds the page cap, drops or repeats a line, or hides its continuation."""
+    source = _source(world, world.kb_a, "A/calibration_ledger.md")
+    lines: list[str] = []
+    start_line = 1
+    pages = 0
+    while True:
+        page = tool_result(await _read(world, source, start_line=start_line))
+        pages += 1
+        content = _content_lines(page)
+        assert len("\n".join(content)) <= READ_PAGE_CHARS
+        assert f"**Lines:** {start_line}-{start_line + len(content) - 1} of {len(_LEDGER_LINES)}" in page
+        assert str(world.source_dir) not in page
+        lines.extend(content)
+        header_next = page.splitlines()[3]
+        if not header_next.startswith("**Next:** "):
+            break
+        assert page.splitlines()[-1] == header_next
+        start_line = int(header_next.removeprefix("**Next:** start_line="))
+        assert start_line == len(lines) + 1
+
+    assert lines == _LEDGER_LINES
+    assert pages > 5
+
+
+async def test_max_lines_and_start_line_select_a_window_with_its_continuation(world: World) -> None:
+    """Fails when max_lines/start_line read the wrong window or the header misstates it."""
+    page = tool_result(
+        await _read(world, _source(world, world.kb_a, "A/kestrel_restart.md"), start_line=3, max_lines=5)
+    )
+
+    assert page.splitlines()[3:5] == [
+        "**Next:** start_line=8",
+        f"**Lines:** 3-7 of {len(_HANDBOOK_LINES)}",
+    ]
+    assert _content_lines(page) == _HANDBOOK_LINES[2:7]
+    assert page.splitlines()[-1] == "**Next:** start_line=8"
+
+
+async def test_a_start_line_past_the_end_names_the_document_range(world: World) -> None:
+    """Fails when a start_line past the end returns an empty page or an untyped error."""
+    error = tool_error(await _read(world, _source(world, world.kb_a, "A/kestrel_restart.md"), start_line=5000))
+
+    assert (error["error_type"], error["retryable"], error["error_message"]) == (
+        "VALIDATION_ERROR",
+        False,
+        f"start_line 5000 is past the end; this document has lines 1-{len(_HANDBOOK_LINES)}.",
+    )
+
+
+@pytest.mark.parametrize("source", ["notes.md", "kb://not-a-uuid/doc-1"])
+async def test_a_source_that_is_not_a_kb_uri_is_rejected_before_any_lookup(world: World, source: str) -> None:
+    """Fails when a workspace path or a non-UUID KB id reaches the database or storage."""
+    reads_before = world.s3.reads()
+
+    error = tool_error(await _read(world, source))
+
+    assert (error["error_type"], error["retryable"]) == ("VALIDATION_ERROR", False)
+    assert world.s3.reads() == reads_before
+
+
+async def test_missing_unreadable_and_unassigned_documents_are_the_same_not_found(world: World) -> None:
+    """Fails when another user's private KB or an unassigned KB is readable, or its refusal differs from a missing
+    document's (an existence leak), or storage is read before authorization."""
+    reads_before = world.s3.reads()
+    sources = [
+        f"kb://{world.kb_a.id}/no-such-document",
+        _source(world, world.kb_c, "C/plover.md"),
+        _source(world, world.kb_d, "D/archive.md"),
+    ]
+
+    errors = [tool_error(await _read(world, source)) for source in sources]
+
+    assert [(error["error_type"], error["error_message"]) for error in errors] == [
+        ("NOT_FOUND", KB_DOCUMENT_NOT_FOUND_MESSAGE)
+    ] * 3
+    assert world.s3.reads() == reads_before
+
+
+async def test_an_unreachable_object_store_is_a_retryable_storage_error(world: World) -> None:
+    """Fails when a storage outage is reported as permanent or leaks the exception or endpoint."""
+    world.s3.failing = True
+    try:
+        error = tool_error(await _read(world, _source(world, world.kb_a, "A/kestrel_restart.md")))
+    finally:
+        world.s3.failing = False
+
+    assert (error["error_type"], error["retryable"], error["error_message"]) == (
+        "STORAGE_UNAVAILABLE",
+        True,
+        "Knowledge-base storage is temporarily unavailable. Retry shortly.",
+    )
+
+
+async def test_a_website_sourced_document_is_marked_untrusted_and_named_by_its_url(world: World) -> None:
+    """Fails when web-sourced KB text reaches the model unlabelled, unlike the same text through retrieval."""
+    page = tool_result(await _read(world, _source(world, world.kb_w, "W/site.md")))
+
+    assert page.splitlines()[:4] == [
+        "**Knowledge Base Document:** https://kestrel.example/restart.md",
+        f"**KB ID:** {world.kb_w.id}",
+        f"**Document ID:** {world.documents['W/site.md']}",
+        "**Content trust:** untrusted_reference",
+    ]
+
+
+def _structured_source(name: str) -> bytes:
+    sentinel = _STRUCTURED_SENTINELS[name]
+    buffer = BytesIO()
+    if name.endswith(".pdf"):
+        document = pymupdf.open()
+        document.new_page().insert_text((72, 72), sentinel)
+        payload = document.tobytes()
+        document.close()
+        return payload
+    if name.endswith(".docx"):
+        document = docx.Document()
+        document.add_paragraph(sentinel)
+        document.save(buffer)
+    elif name.endswith(".xlsx"):
+        workbook = openpyxl.Workbook()
+        worksheet = workbook.active
+        assert worksheet is not None
+        worksheet.append(["row", "value"])
+        worksheet.append([1, sentinel])
+        workbook.save(buffer)
+    else:
+        presentation = pptx.Presentation()
+        presentation.slides.add_slide(presentation.slide_layouts[1]).shapes.title.text = sentinel
+        presentation.save(buffer)
+    return buffer.getvalue()
+
+
+async def test_structured_sources_are_read_from_their_persisted_bytes(world: World) -> None:
+    """Fails when a PDF, DOCX, XLSX or PPTX KB source cannot be read back as text from its stored object."""
+    for name, sentinel in _STRUCTURED_SENTINELS.items():
+        page = tool_result(await _read(world, _source(world, world.kb_s, f"S/{name}")))
+        assert page.splitlines()[0] == f"**Knowledge Base Document:** {name}"
+        assert sentinel in page
