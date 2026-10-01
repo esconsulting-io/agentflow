@@ -359,7 +359,7 @@ async def retrieval(
     try:
         # One budget covers KB resolution (including a cold KB load) and the search. It is sized for the
         # requested KBs up front and re-sized for the KBs actually searched once they are known.
-        async with asyncio.timeout(budget_start + budget_seconds) as deadline:
+        async with asyncio.timeout_at(budget_start + budget_seconds) as deadline:
             phase_started = time.monotonic()
             resolution = await _resolve_searchable_knowledge_bases(requested_ids)
             log_retrieval_phase("kb_resolution", phase_started, kb_count=len(resolution.knowledge_bases))

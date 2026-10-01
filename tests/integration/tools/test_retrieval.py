@@ -17,6 +17,7 @@ E (U1, embedded with a different model whose query embeddings the provider rejec
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -27,6 +28,7 @@ import math
 import os
 from pathlib import Path
 import re
+import time
 from typing import Any
 import uuid
 
@@ -47,6 +49,7 @@ from framework.budget.identity import TenantShardIdentity
 from framework.budget.user_reconciliation import reconcile_users
 from framework.context.tool_context import clear_context
 from framework.database.connection import (
+    _build_tenant_database_url,
     _tenant_database_registry,
     get_async_session,
     get_database,
@@ -57,6 +60,7 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge import kb_registry
 from framework.knowledge.citation_locator import build_kb_chunk_locator
+from framework.knowledge.internals.timeout_utils import TimeoutConfig
 from framework.knowledge.kb_search_model_view import build_kb_search_model_view
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.models.executable import Event, EventType
@@ -895,3 +899,36 @@ async def test_a_search_over_the_output_cap_drops_neighbours_of_the_lowest_ranke
     )
     _within_the_tool_event_cap(result)
 
+
+async def test_kb_resolution_that_outlasts_the_budget_is_a_retrieval_timeout(seeded: Seeded) -> None:
+    """Fails when resolving KBs (here blocked on a real table lock held by another session) is not bounded by the
+    retrieval budget, or when running out of budget is not reported as a retryable RETRIEVAL_TIMEOUT."""
+    budget = TimeoutConfig().get_timeout(1)
+    blocker = await asyncpg.connect(_build_tenant_database_url(seeded.tenant).replace("+asyncpg", "", 1))
+    transaction = blocker.transaction()
+    await transaction.start()
+    await blocker.execute("LOCK TABLE knowledge_bases IN ACCESS EXCLUSIVE MODE")
+
+    async def release_after_the_budget() -> None:
+        await asyncio.sleep(budget + 10)
+        await transaction.rollback()
+
+    release = asyncio.create_task(release_after_the_budget())
+    try:
+        started = time.monotonic()
+        error = _error(
+            await _run(seeded, {"query": _WARRANTY_QUERY, "knowledge_bases": [seeded.kb_a.id]}, agent_id=seeded.agent_x)
+        )
+        elapsed = time.monotonic() - started
+    finally:
+        if not release.done():
+            release.cancel()
+            await transaction.rollback()
+        await blocker.close()
+
+    assert (error["error_type"], error["retryable"], error["error_message"]) == (
+        "RETRIEVAL_TIMEOUT",
+        True,
+        f"Retrieval timed out after {budget} seconds",
+    )
+    assert budget <= elapsed < budget + 5
