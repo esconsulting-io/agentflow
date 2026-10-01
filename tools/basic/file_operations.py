@@ -85,6 +85,10 @@ DirectoryPattern = Literal[
 UUID_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 # `kb://<kb_id>/<percent-encoded-document_id>` URI for KB source-document reads.
 QUERY_RESULTS_DIR = Path("query_results")
+# Tools that read an uploaded attachment's content and a knowledge-base source document. Other tools name these
+# readers in model-facing guidance through these constants, so a reader rename changes every reference at once.
+ATTACHMENT_READER_TOOL_NAME = "read_file"
+KB_DOCUMENT_READER_TOOL_NAME = "read_kb_document"
 TOOL_WORKSPACE_BASE = Path(
     os.getenv("AGENTFLOW_TOOL_WORKSPACE_ROOT", str(Path(tempfile.gettempdir()) / "agentflow-tool-workspaces"))
 ).resolve()
@@ -538,7 +542,7 @@ def _resolve_workspace_path(path: str, *, allow_missing: bool = False, expect_fi
 
 
 @tool(
-    name="read_kb_document",
+    name=KB_DOCUMENT_READER_TOOL_NAME,
     label="Read Knowledge Base Document",
     description=(
         "Read source text from an assigned knowledge base using only a "
@@ -598,7 +602,7 @@ async def read_kb_document(
 
 
 @tool(
-    name="read_file",
+    name=ATTACHMENT_READER_TOOL_NAME,
     label="Read File",
     description=(
         "Read file contents using a `kb://<kb_id>/<document_id>` URI, an attachment UUID, "

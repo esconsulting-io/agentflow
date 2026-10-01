@@ -12,6 +12,7 @@ import pytest
 from framework.context import entity_resolvers
 from framework.exceptions import ToolError
 from framework.mentions.models import MentionDefinition
+from framework.prompts.context_aggregation import render_resolved_mention
 from tools.mentions import mention_tools
 
 KB_CONTEXT = '<knowledge_base_context id="kb-1" name="Sales Playbook">\n- Documents: 12\n</knowledge_base_context>'
@@ -84,7 +85,7 @@ async def test_pull_returns_the_same_context_as_an_inbound_mention(db):
     )
     pulled = await mention_tools.get_mention_context.func(mention_type="knowledge_base", mention_id="kb-1")
 
-    assert pulled == pushed.entities[0]["content"]
+    assert render_resolved_mention(pushed.entities[0]) in pulled
 
 
 @pytest.mark.asyncio
@@ -127,7 +128,7 @@ async def test_tenant_mention_type_resolves_with_no_per_type_code(db):
         mention_id="SUP-42",
     )
 
-    assert result == "<ticket/>"
+    assert "<ticket/>" in result
     assert seen == [
         {
             "ref_system": "dynamic",

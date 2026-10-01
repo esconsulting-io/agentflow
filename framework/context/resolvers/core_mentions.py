@@ -46,18 +46,33 @@ def _summary_lines(fields: dict[str, Any]) -> str:
 
 
 async def _knowledge_base_entity(ref: dict[str, Any], hydrated: MentionHydrationResult) -> dict[str, Any]:
+    from tools.basic.file_operations import KB_DOCUMENT_READER_TOOL_NAME
+
     searchable = await _knowledge_base_is_searchable_by_agent(hydrated.id)
-    content = _summary_lines(
-        {
-            "description": hydrated.fields["description"],
-            "searchable_by_you": "true" if searchable else "false",
+    if searchable:
+        follow_up = {
+            "searchable_by_you": "true",
+            "search_with": f'retrieval(knowledge_bases=["{hydrated.id}"])',
+            "read_with": f"{KB_DOCUMENT_READER_TOOL_NAME}, passing the kb:// source of a retrieval result",
         }
-    )
+    else:
+        follow_up = {
+            "searchable_by_you": "false",
+            "note": (
+                "retrieval will not search this knowledge base for you and "
+                f"{KB_DOCUMENT_READER_TOOL_NAME} cannot open its documents, because it is not assigned to you. "
+                "Tell the user you can see it but cannot search it; do not answer as if you had read it."
+            ),
+        }
+    content = _summary_lines({"description": hydrated.fields["description"], **follow_up})
     return {**_entity_identity(ref, hydrated), "searchable_by_you": searchable, "content": content}
 
 
 def _file_entity(ref: dict[str, Any], hydrated: MentionHydrationResult) -> dict[str, Any]:
-    content = _summary_lines({key: hydrated.fields.get(key) for key in _FILE_FIELDS})
+    from tools.basic.file_operations import ATTACHMENT_READER_TOOL_NAME
+
+    fields = {key: hydrated.fields.get(key) for key in _FILE_FIELDS}
+    content = _summary_lines({**fields, "read_with": f"{ATTACHMENT_READER_TOOL_NAME}, passing this file's id"})
     return {**_entity_identity(ref, hydrated), "content": content}
 
 
