@@ -535,12 +535,14 @@ async def test_get_sub_agent_config_preserves_404_for_missing_relationship(
 ) -> None:
     include_disabled_values: list[bool] = []
 
-    async def fake_require_related_sub_agent(_parent_id: str, _child_id: str, *, include_disabled: bool = False):
+    async def fake_require_related_sub_agent(
+        _parent_id: str, _child_id: str, *, include_disabled: bool = False, allow_unassigned: bool = False
+    ):
         include_disabled_values.append(include_disabled)
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="not assigned")
 
     async def fake_require_admin(_current_user):
-        raise AssertionError("admin fallback should not run for missing relationships")
+        return None
 
     async def fake_get_database():
         return _FakeDB()
@@ -557,18 +559,22 @@ async def test_get_sub_agent_config_preserves_404_for_missing_relationship(
         )
 
     assert exc_info.value.status_code == status.HTTP_404_NOT_FOUND
-    assert include_disabled_values == [False, True]
+    assert include_disabled_values == [False, True, False]
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("parentless", [False, True])
 async def test_get_sub_agent_config_allows_admin_to_read_disabled_relationship(
     monkeypatch: pytest.MonkeyPatch,
+    parentless: bool,
 ) -> None:
     include_disabled_values: list[bool] = []
 
-    async def fake_require_related_sub_agent(_parent_id: str, _child_id: str, *, include_disabled: bool = False):
+    async def fake_require_related_sub_agent(
+        _parent_id: str, _child_id: str, *, include_disabled: bool = False, allow_unassigned: bool = False
+    ):
         include_disabled_values.append(include_disabled)
-        if include_disabled:
+        if allow_unassigned or (include_disabled and not parentless):
             return _agent()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="not assigned")
 
@@ -582,7 +588,7 @@ async def test_get_sub_agent_config_allows_admin_to_read_disabled_relationship(
         return []
 
     async def fake_list_parent_agent_ids(_child_id: str):
-        return ["parent", "secondary-parent"]
+        return [] if parentless else ["parent", "secondary-parent"]
 
     monkeypatch.setattr(subagents, "_require_related_sub_agent", fake_require_related_sub_agent)
     monkeypatch.setattr(subagents, "_require_sub_agent_control_plane_admin", fake_require_admin)
@@ -596,9 +602,9 @@ async def test_get_sub_agent_config_allows_admin_to_read_disabled_relationship(
         current_user=SimpleNamespace(principal_type="user"),
     )
 
-    assert include_disabled_values == [False, True]
+    assert include_disabled_values == ([False, True, False] if parentless else [False, True])
     assert result.name == "Child"
-    assert result.parent_ids == ["parent", "secondary-parent"]
+    assert result.parent_ids == ([] if parentless else ["parent", "secondary-parent"])
 
 
 @pytest.mark.asyncio
@@ -607,12 +613,14 @@ async def test_get_sub_agent_config_denies_unrelated_admin_path(
 ) -> None:
     include_disabled_values: list[bool] = []
 
-    async def fake_require_related_sub_agent(_parent_id: str, _child_id: str, *, include_disabled: bool = False):
+    async def fake_require_related_sub_agent(
+        _parent_id: str, _child_id: str, *, include_disabled: bool = False, allow_unassigned: bool = False
+    ):
         include_disabled_values.append(include_disabled)
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="not assigned")
 
     async def fake_require_admin(_current_user):
-        raise AssertionError("unrelated paths must not reach the admin fallback")
+        return None
 
     monkeypatch.setattr(subagents, "_require_related_sub_agent", fake_require_related_sub_agent)
     monkeypatch.setattr(subagents, "_require_sub_agent_control_plane_admin", fake_require_admin)
@@ -625,7 +633,7 @@ async def test_get_sub_agent_config_denies_unrelated_admin_path(
         )
 
     assert exc_info.value.status_code == status.HTTP_404_NOT_FOUND
-    assert include_disabled_values == [False, True]
+    assert include_disabled_values == [False, True, False]
 
 
 @pytest.mark.asyncio

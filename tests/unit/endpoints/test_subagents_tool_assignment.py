@@ -301,13 +301,20 @@ def test_sub_agent_update_openapi_advertises_null_only_for_reset_fields() -> Non
 
 
 @pytest.mark.parametrize("request_model", [subagents.SubAgentCreateRequest, subagents.SubAgentUpdateRequest])
-def test_sub_agent_mutation_requests_require_at_least_one_parent(request_model) -> None:
+def test_sub_agent_mutation_requests_accept_empty_parent_set(request_model) -> None:
     kwargs = {"parent_ids": []}
     if request_model is subagents.SubAgentCreateRequest:
-        kwargs.update(name="Research helper", description="Researches an account")
+        kwargs.update(
+            name="Research helper",
+            description="Researches an account",
+            tool_ids=[],
+            kb_ids=[],
+            skill_ids=[],
+            artifact_ids=[],
+            guardrail_ids=[],
+        )
 
-    with pytest.raises(ValidationError, match="at least one parent"):
-        request_model(**kwargs)
+    assert request_model(**kwargs).parent_ids == []
 
 
 @pytest.mark.parametrize("request_model", [subagents.SubAgentCreateRequest, subagents.SubAgentUpdateRequest])

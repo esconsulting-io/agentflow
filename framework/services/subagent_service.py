@@ -459,7 +459,7 @@ class SubAgentService:
         )
         validated_tool_approval_overrides = validate_tool_approval_overrides(tool_approval_overrides)
         desired_parent_ids = parent_ids if parent_ids is not None else [parent_agent_id]
-        if parent_agent_id not in desired_parent_ids:
+        if desired_parent_ids and parent_agent_id not in desired_parent_ids:
             raise ValueError("parent_ids must include the parent agent from the request path")
 
         metadata = {
@@ -575,6 +575,7 @@ class SubAgentService:
         agent_id: str,
         updates: dict[str, Any],
         parent_agent_id: str | None = None,
+        allow_unassigned: bool = False,
     ) -> AgentConfig | None:
         """Update a sub-agent (database isolation ensures tenant ownership)."""
         db = await get_database()
@@ -596,7 +597,12 @@ class SubAgentService:
             )
             requested_parent_ids = updates.get("parent_ids")
             attaching_route_parent = isinstance(requested_parent_ids, list) and parent_agent_id in requested_parent_ids
-            if not relationship_exists and not attaching_route_parent:
+            unassigned = (
+                allow_unassigned
+                and not is_main_agent(agent)
+                and not await SubAgentService.list_parent_agent_ids(agent_id)
+            )
+            if not relationship_exists and not attaching_route_parent and not unassigned:
                 raise LookupError(f"Sub-agent '{agent_id}' is not assigned to parent agent '{parent_agent_id}'")
 
         parent_update_requested = "parent_ids" in updates
@@ -750,11 +756,15 @@ class SubAgentService:
         return updated
 
     @staticmethod
-    async def delete_sub_agent(agent_id: str, parent_agent_id: str | None = None) -> bool:
+    async def delete_sub_agent(
+        agent_id: str, parent_agent_id: str | None = None, *, allow_unassigned: bool = False
+    ) -> bool:
         """Delete a sub-agent (database isolation ensures tenant ownership)."""
         db = await get_database()
         if parent_agent_id is not None:
-            await SubAgentService.require_sub_agent(parent_agent_id, agent_id, include_disabled=True)
+            await SubAgentService.require_sub_agent(
+                parent_agent_id, agent_id, include_disabled=True, allow_unassigned=allow_unassigned
+            )
 
         agent = await db.get_agent(agent_id)
         if not agent:
@@ -809,6 +819,25 @@ class SubAgentService:
             return [(agent_model_to_config(agent), bool(enabled)) for agent, enabled in result.fetchall()]
 
     @staticmethod
+    async def list_unassigned_agents() -> list[AgentConfig]:
+        """Tenant-local parentless agents for the authorized admin settings catalog."""
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            active_parent = (
+                select(AgentSubagents.child_id)
+                .where(
+                    AgentSubagents.child_id == AgentModel.id,
+                    AgentSubagents.is_active.is_(True),
+                )
+                .exists()
+            )
+            result = await session.execute(
+                select(AgentModel).where(AgentModel.is_active.is_(True), ~active_parent).order_by(AgentModel.id)
+            )
+            agents = [agent_model_to_config(row) for row in result.scalars().all()]
+            return [agent for agent in agents if not is_main_agent(agent)]
+
+    @staticmethod
     async def list_sub_agents(
         parent_agent_id: str,
         include_system_agents: bool = True,
@@ -829,6 +858,7 @@ class SubAgentService:
         child_agent_id: str,
         *,
         include_disabled: bool = False,
+        allow_unassigned: bool = False,
     ) -> AgentConfig:
         """Return a child sub-agent only when it belongs to the given parent."""
         db = await get_database()
@@ -842,6 +872,10 @@ class SubAgentService:
 
         if not await SubAgentService.relationship_exists(
             parent_agent_id, child_agent_id, include_disabled=include_disabled
+        ) and not (
+            allow_unassigned
+            and not is_main_agent(child_agent)
+            and not await SubAgentService.list_parent_agent_ids(child_agent_id)
         ):
             raise LookupError(f"Sub-agent '{child_agent_id}' is not assigned to parent agent '{parent_agent_id}'")
 
@@ -1023,8 +1057,6 @@ class SubAgentService:
         child_id: str,
         parent_ids: list[str],
     ) -> list[str]:
-        if not parent_ids:
-            raise ValueError("A sub-agent must have at least one parent agent")
         if len(parent_ids) != len(set(parent_ids)):
             raise ValueError("Parent agent assignments cannot contain duplicate values")
         if child_id in parent_ids:

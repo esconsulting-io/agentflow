@@ -196,8 +196,6 @@ class _SubAgentAssignments(BaseModel):
     @classmethod
     def validate_parent_ids(cls, value: list[str] | None, info: ValidationInfo) -> list[str] | None:
         validated = _validate_assignment_list(value, info.field_name)
-        if not validated:
-            raise ValueError("'parent_ids' must contain at least one parent agent ID")
         return validated
 
 
@@ -635,6 +633,7 @@ async def _require_related_sub_agent(
     subagent_id: str,
     *,
     include_disabled: bool = False,
+    allow_unassigned: bool = False,
 ) -> AgentConfig:
     """Require that a sub-agent belongs to the parent route scope."""
     try:
@@ -642,6 +641,7 @@ async def _require_related_sub_agent(
             parent_agent_id,
             subagent_id,
             include_disabled=include_disabled,
+            **({"allow_unassigned": True} if allow_unassigned else {}),
         )
     except LookupError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
@@ -680,6 +680,11 @@ async def list_sub_agents(
         include_system_agents=True,
         include_disabled=include_disabled,
     )
+    if include_disabled:
+        listed_ids = {agent.id for agent, _enabled in relationships}
+        relationships.extend(
+            (agent, False) for agent in await SubAgentService.list_unassigned_agents() if agent.id not in listed_ids
+        )
     sub_agents = [agent for agent, _enabled in relationships]
     resource_assignments = await _load_list_sub_agent_assignments(db, [agent.id for agent in sub_agents])
 
@@ -722,7 +727,7 @@ async def create_sub_agent(
     """
     try:
         await _require_sub_agent_control_plane_admin(current_user)
-        if request.parent_ids is not None and id not in request.parent_ids:
+        if request.parent_ids and id not in request.parent_ids:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="parent_ids must include the parent agent from the request path",
@@ -868,9 +873,10 @@ async def get_sub_agent_config(
         try:
             agent = await _require_related_sub_agent(id, subagent_id, include_disabled=True)
         except HTTPException as disabled_exc:
-            if disabled_exc.status_code == status.HTTP_404_NOT_FOUND:
-                raise exc from disabled_exc
-            raise
+            if disabled_exc.status_code != status.HTTP_404_NOT_FOUND:
+                raise
+            await _require_sub_agent_control_plane_admin(current_user)
+            agent = await _require_related_sub_agent(id, subagent_id, allow_unassigned=True)
         await _require_sub_agent_control_plane_admin(current_user)
 
     db = await get_database()
@@ -944,6 +950,7 @@ async def update_sub_agent(
             agent_id=subagent_id,
             updates=updates,
             parent_agent_id=id,
+            allow_unassigned=True,
         )
     except PermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e)) from e
@@ -1000,6 +1007,9 @@ async def delete_sub_agent(
         success = await SubAgentService.delete_sub_agent(
             agent_id=subagent_id,
             parent_agent_id=id,
+            allow_unassigned=await is_tenant_admin_principal(
+                current_user, detail="Tenant admin permission required to manage parentless agents."
+            ),
         )
     except PermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e)) from e
