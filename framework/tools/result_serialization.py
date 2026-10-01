@@ -8,6 +8,7 @@ and for tool messages persisted into conversation history (via JSON strings).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import json
 import os
@@ -43,9 +44,13 @@ VALID_RETRIEVAL_SOURCES = frozenset({"tool_response", "sub_agent_response"})
 KB_DOCUMENT_CONTEXT_WINDOW_FRACTION = 0.25
 KB_DOCUMENT_RESPONSE_RESERVE_FRACTION = 0.10
 KB_DOCUMENT_MESSAGE_OVERHEAD_TOKENS = 256
+# Readers page their source in windows of at most this many characters (about 8k tokens of prose).
+READ_PAGE_CHARS = 32_000
 _KB_DOCUMENT_PAGE_HEADER = re.compile(
+    r"(?:\*\*Next:\*\* start_line=\d+\n)?"
     r"\*\*Lines:\*\* (?P<start>\d+)-(?P<end>\d+) of (?P<total>\d+)\n\n\*\*Content:\*\*\n"
 )
+_KB_DOCUMENT_PAGE_TRAILER = re.compile(r"\n\n\*\*Next:\*\* start_line=\d+\Z")
 _RETRIEVAL_SOURCE_WITHOUT_HINT_ERROR = (
     "retrieval_source requires include_retrieval_hint=True; "
     "only pass retrieval_source when a retrieval hint should be emitted."
@@ -314,6 +319,44 @@ def tool_result_fits_history(result: Any) -> bool:
     return not truncated
 
 
+def largest_fitting_window(
+    text: str,
+    offset: int,
+    render: Callable[[int], str],
+    *,
+    fits: Callable[[str], bool] = tool_result_fits_history,
+    cap: int = READ_PAGE_CHARS,
+) -> int:
+    """Return the end of the largest page ``text[offset:end]`` (at most ``cap`` characters) whose rendering fits.
+
+    ``render(end)`` renders the page ending at ``end``; ``fits`` is the history predicate the rendered page must
+    satisfy, by default the one history serialization applies, so a page always enters history whole. Unless the
+    page reaches the end of ``text``, it ends after the last newline in its second half (otherwise it is cut raw), so
+    every page advances and continuation offsets stay line-aligned.
+    """
+    limit = min(len(text), offset + cap)
+    if limit <= offset:
+        return offset
+    if fits(render(limit)):
+        end = limit
+    else:
+        if not fits(render(offset + 1)):
+            raise ValueError("No page of the source fits in history alongside its header")
+        low, high = offset + 1, limit - 1
+        while low < high:
+            middle = (low + high + 1) // 2
+            if fits(render(middle)):
+                low = middle
+            else:
+                high = middle - 1
+        end = low
+    if end < len(text):
+        newline = text.rfind("\n", offset + (end - offset) // 2, end)
+        if newline >= 0:
+            end = newline + 1
+    return end
+
+
 @dataclass(frozen=True)
 class _ContextBoundToolResult:
     """A string already token-bounded for the next model request."""
@@ -377,22 +420,26 @@ def fit_kb_document_result_to_context_window(
         )
 
     # Estimate a prefix, align it to a complete extracted line, and publish the
-    # exact next cursor. Head/tail previews would make the omitted middle
-    # unrecoverable because the source tool's original cursor advances past it.
+    # exact next start_line in the header and as the last line. Head/tail previews
+    # would make the omitted middle unrecoverable because the source tool's
+    # original continuation advances past it.
+    trailer = _KB_DOCUMENT_PAGE_TRAILER.search(result)
+    content_end = trailer.start() if trailer is not None else len(result)
     keep_chars = max(1, int(len(result) * token_budget / result_tokens * 0.95))
     while keep_chars > 0:
-        cut = result.rfind("\n", page_header.end(), keep_chars)
+        cut = result.rfind("\n", page_header.end(), min(keep_chars, content_end))
         if cut <= page_header.end():
             keep_chars //= 2
             continue
         retained_line_count = result[page_header.end() : cut].count("\n") + 1
         next_start_line = int(page_header.group("start")) + retained_line_count
         adjusted_header = (
+            f"**Next:** start_line={next_start_line}\n"
             f"**Lines:** {page_header.group('start')}-{next_start_line - 1} of {page_header.group('total')}\n\n"
             "**Content:**\n"
         )
-        marker = f"\n\n... [context limit reached: continue this source with start_line={next_start_line}] ..."
-        candidate = result[: page_header.start()] + adjusted_header + result[page_header.end() : cut] + marker
+        next_line = f"\n\n**Next:** start_line={next_start_line}"
+        candidate = result[: page_header.start()] + adjusted_header + result[page_header.end() : cut] + next_line
         try:
             if _tokens(candidate) <= token_budget:
                 return _ContextBoundToolResult(candidate)
