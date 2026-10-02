@@ -130,6 +130,7 @@ from framework.models.executable import (
     Executable,
     ExecutionContext,
     ExecutionMetrics,
+    adopt_owned_seq_block,
     is_reasoning_content_type,
 )
 from framework.observability.llmobs import (
@@ -4481,7 +4482,6 @@ class Agent(PromptMixin, Executable):
             )
             yield pending_injection_phase.start_event(), None
             injected_parts = []
-            continuation_seq_start = None
             pending_injection_error: BaseException | None = None
             try:
                 injected_parts = await ConversationService.get_pending_injections(
@@ -4489,10 +4489,6 @@ class Agent(PromptMixin, Executable):
                     parent_call_id=context.call_id,
                     exclude_part_ids=conversation_part_ids_appended_as_continuations,
                 )
-                if injected_parts:
-                    continuation_seq_start = await ConversationService.reserve_conversation_part_seq_block(
-                        context.conversation_id
-                    )
                 for part in injected_parts:
                     # Stamp as a parent-agent continuation so the hydration
                     # sweep does not treat it as a fresh user turn (which would
@@ -4520,9 +4516,9 @@ class Agent(PromptMixin, Executable):
                 logger.warning(
                     f"Injection check failed (conversation={context.conversation_id}, call={context.call_id}): {exc}"
                 )
-            # The phase must close before adopting a reserved continuation
-            # block: TracePhase.end_event consumes a sequence, while the child
-            # reply must retain the block's first sequence for its own part.
+            # The phase must close before adopting a fresh owned block:
+            # TracePhase.end_event consumes a sequence, while the child reply
+            # must retain the block's first sequence for its own part.
             yield (
                 await _complete_trace_phase(
                     context,
@@ -4535,12 +4531,11 @@ class Agent(PromptMixin, Executable):
             )
             if isinstance(pending_injection_error, asyncio.CancelledError):
                 raise pending_injection_error
-            if continuation_seq_start is not None:
-                # Injected parent messages reserve only their own row. The
-                # sub-agent needs a fresh owned block before writing the
-                # reply/continuation; using part.seq + 1 would step into a
-                # range the database can hand to another writer.
-                context.seq_counter = max(context.seq_counter, continuation_seq_start)
+            if injected_parts:
+                # Injected parent messages reserve only their own row, past this
+                # context's block. The reply must order after them, from a block
+                # this context owns.
+                await adopt_owned_seq_block(context)
 
         # Root scope: deliver user-authored artifact actions that landed mid-turn.
         # The root history is rebuilt once at setup, so without this rail a

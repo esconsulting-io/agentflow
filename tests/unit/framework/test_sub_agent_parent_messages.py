@@ -476,8 +476,9 @@ async def test_parent_message_reply_reserves_fresh_continuation_seq_block(monkey
     events, outcomes = await _collect_events_and_outcomes(sub_agent, context, run_state, appended_part_ids=set())
 
     assert outcomes == [TurnOutcome.CONTINUE]
-    assert reserved_seq_blocks == [("conv_1", None, 1000)]
+    assert reserved_seq_blocks == [("conv_1", 65536, 1000)]
     assert assistant_start_seqs == [1000]
+    assert context.seq_block_end == 1000 + 65536
     # The reserved assistant range must be followed by the continuation phase
     # events; the exact tail is intentionally not part of this contract.
     assert context.seq_counter > assistant_start_seqs[0]
