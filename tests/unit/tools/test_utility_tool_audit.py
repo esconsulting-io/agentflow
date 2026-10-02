@@ -3,12 +3,9 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from requests import Session
-from youtube_transcript_api import TranscriptsDisabled
 
 from framework.exceptions import ToolError
 from tools.basic import calculator, file_operations, location, text_to_structured_data, weather
-from tools.youtube import youtube_tools
 
 pytestmark = [pytest.mark.unit]
 
@@ -185,124 +182,6 @@ class _WeatherClient:
 
     async def get(self, *_args, **_kwargs) -> _WeatherResponse:
         return self._response
-
-
-@pytest.mark.parametrize(
-    ("tool_func", "response_payload"),
-    [
-        (
-            weather.get_current_weather,
-            {
-                "name": "Boston",
-                "sys": {"country": "US"},
-                "main": {
-                    "temp": 70,
-                    "feels_like": 70,
-                    "temp_min": 68,
-                    "temp_max": 72,
-                    "humidity": 55,
-                    "pressure": 1010,
-                },
-                "weather": [{"main": "Clouds", "description": "cloudy"}],
-                "wind": None,
-            },
-        ),
-        (
-            weather.get_weather_forecast,
-            {
-                "city": {"name": "Boston", "country": "US"},
-                "list": [
-                    {
-                        "dt": 1_700_000_000,
-                        "weather": [{"main": "Clouds", "description": "cloudy"}],
-                        "wind": {},
-                    }
-                ],
-            },
-        ),
-    ],
-)
-@pytest.mark.asyncio
-async def test_weather_missing_provider_field_raises_tool_error(
-    monkeypatch: pytest.MonkeyPatch,
-    tool_func,
-    response_payload: dict,
-) -> None:
-    async def fake_resolve_external_api_key(_provider: str) -> str:
-        return "openweather-key"
-
-    def fake_async_client(**_kwargs) -> _WeatherClient:
-        return _WeatherClient(_WeatherResponse(response_payload))
-
-    monkeypatch.setattr(weather, "resolve_external_api_key", fake_resolve_external_api_key)
-    monkeypatch.setattr(weather.httpx, "AsyncClient", fake_async_client)
-
-    with pytest.raises(ToolError) as exc_info:
-        await tool_func("Boston, Massachusetts")
-
-    error = exc_info.value
-    assert error.error_type == "PROVIDER_ERROR"
-    assert error.is_retryable is True
-    assert "incomplete response" in error.message
-    assert "'main'" not in error.message
-
-
-def test_youtube_tool_schemas_expose_bounds() -> None:
-    search_schema = youtube_tools.search_youtube_videos.get().input_schema_openai
-    assert search_schema["properties"]["query"]["maxLength"] == youtube_tools.MAX_YOUTUBE_QUERY_CHARS
-    assert search_schema["properties"]["limit"]["maximum"] == youtube_tools.MAX_YOUTUBE_SEARCH_RESULTS
-
-    list_schema = youtube_tools.list_youtube_videos.get().input_schema_openai
-    assert _schema_branch(list_schema, "video_ids", "array")["maxItems"] == youtube_tools.MAX_YOUTUBE_VIDEO_IDS
-
-    transcript_schema = youtube_tools.get_youtube_transcript.get().input_schema_openai
-    assert transcript_schema["properties"]["video_url_or_id"]["maxLength"] == youtube_tools.MAX_YOUTUBE_VIDEO_REF_CHARS
-    assert transcript_schema["properties"]["max_chars"]["maximum"] == youtube_tools.MAX_YOUTUBE_TRANSCRIPT_CHARS
-    assert (
-        _schema_branch(transcript_schema, "languages", "array")["maxItems"] == youtube_tools.MAX_YOUTUBE_LANGUAGE_CODES
-    )
-
-
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        ("dQw4w9WgXcQ", "dQw4w9WgXcQ"),
-        ("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s", "dQw4w9WgXcQ"),
-        ("https://youtu.be/dQw4w9WgXcQ?si=abc", "dQw4w9WgXcQ"),
-        ("https://www.youtube.com/shorts/dQw4w9WgXcQ", "dQw4w9WgXcQ"),
-        ("https://music.youtube.com/watch?v=dQw4w9WgXcQ", "dQw4w9WgXcQ"),
-    ],
-)
-def test_youtube_transcript_extracts_video_id(value: str, expected: str) -> None:
-    assert youtube_tools._extract_video_id(value) == expected
-
-
-@pytest.mark.asyncio
-async def test_youtube_transcript_unavailable_error_is_clean(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_fetch(_video_id: str, _languages: list[str]):
-        raise TranscriptsDisabled("dQw4w9WgXcQ")
-
-    monkeypatch.setattr(youtube_tools, "_fetch_transcript_sync", fake_fetch)
-
-    with pytest.raises(ToolError) as exc_info:
-        await youtube_tools.get_youtube_transcript("dQw4w9WgXcQ")
-
-    assert exc_info.value.error_type == "YOUTUBE_TRANSCRIPT_UNAVAILABLE"
-    assert exc_info.value.is_retryable is False
-
-
-def test_youtube_transcript_session_sets_http_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured: dict[str, object] = {}
-
-    def fake_request(self, method: str, url: str, **kwargs) -> object:
-        captured["timeout"] = kwargs.get("timeout")
-        return object()
-
-    monkeypatch.setattr(Session, "request", fake_request)
-
-    youtube_tools._TranscriptTimeoutSession().request("GET", "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
-
-    assert captured["timeout"] == youtube_tools.YOUTUBE_TRANSCRIPT_HTTP_TIMEOUT_SECONDS
 
 
 @pytest.mark.asyncio

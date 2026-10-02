@@ -1,0 +1,405 @@
+"""Integration contract for ``get_url_context`` executed through ``Tool.run``.
+
+Each case runs against real, freshly provisioned and bootstrapped tenant databases. Pages are replayed by a local
+aiohttp server serving HTML recorded on 2026-10-01 (``tests/fixtures/web_pages``). The URL-level SSRF guard runs
+unchanged, including its real DNS lookup of the public test hosts; the test installs the per-loop pooled session with
+a resolver that connects those hosts to the local server instead of the production public-network resolver, so a URL
+that the guard refuses never reaches the server. The ``real_api`` case reads a live page.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+import logging
+import os
+from pathlib import Path
+import socket
+from typing import Any
+import uuid
+
+import aiohttp
+from aiohttp import web
+from aiohttp.abc import AbstractResolver, ResolveResult
+import pytest
+import pytest_asyncio
+
+from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.database.connection import _tenant_database_registry, get_database, tenant_context
+from framework.database.tenant_provisioning import TenantProvisioner
+from framework.models.executable import Event, EventType
+from framework.tools.runtime_context import build_tool_runtime_context
+from tests.fixtures.principals import canonical_test_user_id
+from tests.utils.real_data_factory import RealTestDataFactory
+from tools.research import url_context as url_context_module
+from tools.research.url_context import MAX_CONTENT_LENGTH, get_url_context
+
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio(loop_scope="module")]
+
+_FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "web_pages"
+_TENANT_PREFIX = "processing-test-url-context-"
+_USER_ID = canonical_test_user_id("url-context-integration")
+_RECORDED_HOSTS = frozenset({"www.postgresql.org", "example.com"})
+_RELEASE_NOTES = "/docs/release/"
+_RELEASE_18 = "/docs/release/18.0/"
+
+
+@dataclass
+class Reply:
+    status: int
+    body: bytes
+    content_type: str = "text/html; charset=utf-8"
+    headers: dict[str, str] = field(default_factory=dict)
+
+
+def _page(name: str) -> Reply:
+    return Reply(200, (_FIXTURES / name).read_bytes())
+
+
+class RecordedSite:
+    """Serve recorded pages by host and path; queued replies for a path are served before its default."""
+
+    def __init__(self) -> None:
+        self.requests: list[str] = []
+        self.gate: asyncio.Event | None = None
+        self.routes: dict[tuple[str, str], list[Reply]] = {}
+
+    def route(self, host: str, path: str, *replies: Reply) -> None:
+        self.routes[(host, path)] = list(replies)
+
+    async def handle(self, request: web.Request) -> web.Response:
+        host = request.host.split(":")[0]
+        self.requests.append(f"{host}{request.path}")
+        if self.gate is not None:
+            await self.gate.wait()
+        replies = self.routes.get((host, request.path))
+        if not replies:
+            return web.Response(status=404, text="not recorded")
+        reply = replies.pop(0) if len(replies) > 1 else replies[0]
+        response = web.Response(status=reply.status, body=reply.body, headers=reply.headers)
+        response.headers["Content-Type"] = reply.content_type
+        return response
+
+
+class RecordedHostsResolver(AbstractResolver):
+    """Connect the recorded public hosts to the local replay server."""
+
+    def __init__(self, port: int) -> None:
+        self._port = port
+
+    async def resolve(
+        self, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_INET
+    ) -> list[ResolveResult]:
+        if host not in _RECORDED_HOSTS:
+            raise AssertionError(f"Unexpected connection to {host}")
+        return [
+            ResolveResult(hostname=host, host="127.0.0.1", port=self._port, family=socket.AF_INET, proto=0, flags=0)
+        ]
+
+    async def close(self) -> None:
+        return None
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def tenants() -> AsyncIterator[tuple[str, str]]:
+    """Provision, migrate, and bootstrap two disposable tenant databases."""
+    if not os.getenv("DATABASE_URL"):
+        pytest.fail("get_url_context integration tests require DATABASE_URL for disposable tenant databases")
+    provisioner = TenantProvisioner()
+    created: list[str] = []
+    try:
+        for _ in range(2):
+            tenant = f"{_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
+            if not await provisioner.create_database(tenant):
+                raise RuntimeError(f"Disposable tenant database already exists: {tenant}")
+            created.append(tenant)
+            await provisioner.run_migrations(tenant)
+            async with tenant_context(tenant):
+                result = await bootstrap_tenant(await get_database())
+            assert result.errors == []
+        yield created[0], created[1]
+    finally:
+        for tenant in created:
+            entry = _tenant_database_registry.detach_for_testing(tenant)
+            if entry is not None:
+                await entry.close()
+            await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def site() -> AsyncIterator[RecordedSite]:
+    recorded = RecordedSite()
+    app = web.Application()
+    app.router.add_route("*", "/{tail:.*}", recorded.handle)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    server = web.TCPSite(runner, "127.0.0.1", 0)
+    await server.start()
+    port = runner.addresses[0][1]
+    loop = asyncio.get_running_loop()
+    previous = url_context_module._sessions_by_loop.get(loop)
+    session = aiohttp.ClientSession(connector=aiohttp.TCPConnector(resolver=RecordedHostsResolver(port)))
+    url_context_module._sessions_by_loop[loop] = session
+    try:
+        yield recorded
+    finally:
+        await session.close()
+        if previous is None:
+            url_context_module._sessions_by_loop.pop(loop, None)
+        else:
+            url_context_module._sessions_by_loop[loop] = previous
+        await runner.cleanup()
+
+
+def _url(host: str, path: str) -> str:
+    """A recorded page's URL with a unique query, so the per-tenant page cache never serves another test's read."""
+    return f"http://{host}{path}?case={uuid.uuid4().hex[:10]}"
+
+
+async def _run(tenant: str, arguments: dict[str, Any]) -> list[Event]:
+    async with tenant_context(tenant):
+        runtime = build_tool_runtime_context(
+            call_id=RealTestDataFactory.create_unique_id("url-context-call"),
+            tenant_id=tenant,
+            user_id=_USER_ID,
+            agent_id="MainAgent",
+        )
+        return [event async for event in get_url_context.get().run(arguments, runtime=runtime)]
+
+
+def _final_result(events: list[Event]) -> dict[str, Any]:
+    errors = [event.content for event in events if event.type == EventType.ERROR]
+    assert errors == []
+    results = [event.content for event in events if event.type == EventType.DELTA and isinstance(event.content, dict)]
+    results = [result for result in results if result.get("type") == "url_context_result"]
+    assert len(results) == 1
+    return results[0]
+
+
+def _error(events: list[Event]) -> dict[str, Any]:
+    errors = [event.content for event in events if event.type == EventType.ERROR]
+    assert len(errors) == 1
+    return errors[0]
+
+
+async def test_get_url_context_returns_a_typed_page_with_collapsed_whitespace(
+    tenants: tuple[str, str],
+    site: RecordedSite,
+) -> None:
+    """Fails when the page contract drifts, the title is lost, or whitespace runs reach the model."""
+    site.route("www.postgresql.org", _RELEASE_NOTES, _page("postgresql_release_notes.html"))
+    url = _url("www.postgresql.org", _RELEASE_NOTES)
+
+    result = _final_result(await _run(tenants[0], {"urls": [url]}))
+
+    assert set(result) == {"type", "content_trust", "pages"}
+    assert (result["type"], result["content_trust"]) == ("url_context_result", "untrusted_web")
+    (page,) = result["pages"]
+    text = page.pop("text")
+    assert page == {"url": url, "status": "ok", "title": "Release Notes", "truncated": False, "total_chars": len(text)}
+    assert text.startswith("Below is the complete archive of release notes for every version of PostgreSQL.\n")
+    assert "PostgreSQL 18\nPostgreSQL 17\n" in text
+    assert "  " not in text and "\n\n" not in text and "\t" not in text
+    assert len(text) < 700
+    assert site.requests == ["www.postgresql.org" + _RELEASE_NOTES]
+
+
+async def test_get_url_context_caps_a_long_page_and_drops_unfollowable_link_targets(
+    tenants: tuple[str, str],
+    site: RecordedSite,
+) -> None:
+    """Fails when a long page is not capped with truncated/total_chars or keeps fragment and relative link targets."""
+    site.route("www.postgresql.org", _RELEASE_18, _page("postgresql_release_18.html"))
+
+    page = _final_result(await _run(tenants[0], {"urls": [_url("www.postgresql.org", _RELEASE_18)]}))["pages"][0]
+
+    assert page["status"] == "ok"
+    assert page["truncated"] is True
+    assert len(page["text"]) == MAX_CONTENT_LENGTH
+    assert page["total_chars"] > MAX_CONTENT_LENGTH
+    assert "](#" not in page["text"] and "](/" not in page["text"] and "](</" not in page["text"]
+
+
+_LINKED_ARTICLE = (
+    b"<html><head><title>Links</title></head><body><article><h1>Links</h1><p>PostgreSQL is a database system with "
+    b'a long history of development and an active community behind it.<sup><a href="#cite-1">[1]</a></sup> It is '
+    b'written in <a href="/wiki/C_(language)">C</a> and documented at '
+    b'<a href="https://www.postgresql.org/docs/">the docs site</a>, which is maintained by volunteers.</p>'
+    b'<p>See also the <a href="/w/index.php?action=edit">edit page</a> for this article and the many related '
+    b"pages.</p></article></body></html>"
+)
+
+
+async def test_get_url_context_keeps_followable_links_and_drops_fragment_and_relative_targets(
+    tenants: tuple[str, str],
+    site: RecordedSite,
+) -> None:
+    """Fails when fragment or relative link targets reach the model, or an absolute link target is lost."""
+    site.route("example.com", "/article/", Reply(200, _LINKED_ARTICLE))
+
+    page = _final_result(await _run(tenants[0], {"urls": [_url("example.com", "/article/")]}))["pages"][0]
+
+    assert page["text"] == (
+        "Links\nPostgreSQL is a database system with a long history of development and an active community behind "
+        "it.\\[1\\] It is written in C and documented at [the docs site](https://www.postgresql.org/docs/), which is "
+        "maintained by volunteers.\nSee also the edit page for this article and the many related pages."
+    )
+
+
+async def test_get_url_context_reports_each_failed_page_beside_the_readable_ones(
+    tenants: tuple[str, str],
+    site: RecordedSite,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when a 404, an SSRF target, or an undecodable page is reported as success, opens a connection to a
+    refused target, or fails the whole batch."""
+    site.route("example.com", "/", _page("example_com.html"))
+    site.route("www.postgresql.org", "/missing/", Reply(404, b"<html>gone</html>"))
+    site.route(
+        "www.postgresql.org",
+        "/latin/",
+        Reply(200, b"<html><body><p>caf\xe9</p></body></html>", content_type="text/html; charset=x-unknown-8bit"),
+    )
+    ok_url = _url("example.com", "/")
+    missing_url = _url("www.postgresql.org", "/missing/")
+    undecodable_url = _url("www.postgresql.org", "/latin/")
+    metadata_url = "http://169.254.169.254/latest/meta-data/"
+    localhost_url = "http://localhost:8000/health"
+
+    with caplog.at_level(logging.WARNING):
+        result = _final_result(
+            await _run(tenants[0], {"urls": [ok_url, missing_url, metadata_url, undecodable_url, localhost_url]})
+        )
+
+    ok, missing, metadata, undecodable, localhost = result["pages"]
+    assert ok == {
+        "url": ok_url,
+        "status": "ok",
+        "title": "Example Domain",
+        "text": (
+            "This domain is for use in documentation examples without needing permission. This is not a service, "
+            "avoid relying on it for testing and monitoring purposes."
+        ),
+        "truncated": False,
+        "total_chars": 156,
+    }
+    assert missing == {
+        "url": missing_url,
+        "status": "error",
+        "error_type": "HTTP_ERROR",
+        "error_message": "HTTP 404",
+        "is_retryable": False,
+    }
+    assert metadata == {
+        "url": metadata_url,
+        "status": "error",
+        "error_type": "URL_REFUSED",
+        "error_message": "Refused: URL host resolves to a non-public address",
+        "is_retryable": False,
+    }
+    assert (localhost["error_type"], localhost["is_retryable"]) == ("URL_REFUSED", False)
+    assert (undecodable["error_type"], undecodable["is_retryable"]) == ("FETCH_FAILED", False)
+    assert sorted(site.requests) == sorted(["example.com/", "www.postgresql.org/missing/", "www.postgresql.org/latin/"])
+
+    refusals = [record for record in caplog.records if getattr(record, "event", None) == "get_url_context.url_refused"]
+    assert sorted(record.data["host"] for record in refusals) == ["169.254.169.254", "localhost"]
+    assert all(set(record.data) == {"tool_name", "host", "error_type"} for record in refusals)
+
+
+async def test_get_url_context_raises_all_urls_failed_when_no_page_is_readable(
+    tenants: tuple[str, str],
+    site: RecordedSite,
+) -> None:
+    """Fails when a call with no readable page succeeds, or its retryability ignores a retryable page."""
+    site.route("www.postgresql.org", "/missing/", Reply(404, b"gone"))
+    site.route("www.postgresql.org", "/busy/", Reply(503, b"busy"))
+    urls = [_url("www.postgresql.org", "/missing/"), _url("www.postgresql.org", "/busy/")]
+
+    error = _error(await _run(tenants[0], {"urls": urls}))
+
+    assert (error["error_type"], error["retryable"]) == ("ALL_URLS_FAILED", True)
+    assert [page["error_type"] for page in error["error_info"]["details"]["pages"]] == ["HTTP_ERROR", "HTTP_ERROR"]
+    assert site.requests.count("www.postgresql.org/busy/") == 2
+
+
+async def test_get_url_context_follows_a_redirect_and_recovers_from_one_503(
+    tenants: tuple[str, str],
+    site: RecordedSite,
+) -> None:
+    """Fails when final_url is lost after a redirect or a single transient 503 reaches the model."""
+    site.route(
+        "example.com",
+        "/old/",
+        Reply(301, b"", headers={"Location": "http://example.com/new/"}),
+    )
+    site.route("example.com", "/new/", Reply(503, b"busy"), _page("example_com.html"))
+    url = _url("example.com", "/old/")
+
+    page = _final_result(await _run(tenants[0], {"urls": [url]}))["pages"][0]
+
+    assert (page["status"], page["url"], page["final_url"], page["title"]) == (
+        "ok",
+        url,
+        "http://example.com/new/",
+        "Example Domain",
+    )
+    assert site.requests == ["example.com/old/", "example.com/new/", "example.com/old/", "example.com/new/"]
+
+
+@pytest.mark.parametrize(
+    "urls",
+    [
+        [],
+        [f"https://example.com/{index}" for index in range(11)],
+        ["file:///etc/passwd"],
+        ["https://example.com/a", "https://example.com/a"],
+        [" https://example.com/"],
+        ["example.com/page"],
+    ],
+)
+async def test_get_url_context_rejects_invalid_urls_before_any_request(
+    tenants: tuple[str, str],
+    site: RecordedSite,
+    urls: list[str],
+) -> None:
+    """Fails when an empty, over-limit, non-http(s), duplicate, or padded URL list reaches the network."""
+    error = _error(await _run(tenants[0], {"urls": urls}))
+
+    assert (error["error_type"], error["retryable"]) == ("ToolValidationError", False)
+    assert site.requests == []
+
+
+async def test_get_url_context_shares_one_fetch_per_tenant_and_url(
+    tenants: tuple[str, str],
+    site: RecordedSite,
+) -> None:
+    """Fails when identical concurrent reads fetch twice in one tenant, or a page is reused across tenants."""
+    tenant_a, tenant_b = tenants
+    site.route("example.com", "/", _page("example_com.html"))
+    url = _url("example.com", "/")
+    site.gate = asyncio.Event()
+
+    first_a = asyncio.create_task(_run(tenant_a, {"urls": [url]}))
+    second_a = asyncio.create_task(_run(tenant_a, {"urls": [url]}))
+    only_b = asyncio.create_task(_run(tenant_b, {"urls": [url]}))
+    async with asyncio.timeout(10):
+        while len(site.requests) < 2:
+            await asyncio.sleep(0.01)
+    site.gate.set()
+    results = [_final_result(events) for events in await asyncio.gather(first_a, second_a, only_b)]
+    repeat_a = _final_result(await _run(tenant_a, {"urls": [url]}))
+
+    assert results[0] == results[1] == results[2] == repeat_a
+    assert site.requests == ["example.com/", "example.com/"]
+
+
+@pytest.mark.real_api
+async def test_get_url_context_live_reads_a_public_page(tenants: tuple[str, str]) -> None:
+    """Fails when a live page no longer extracts into an ok page with its title."""
+    result = _final_result(await _run(tenants[0], {"urls": ["https://example.com/"]}))
+    await url_context_module.close_url_context_sessions()
+
+    (page,) = result["pages"]
+    assert (page["status"], page["title"], page["truncated"]) == ("ok", "Example Domain", False)
+    assert "documentation examples" in page["text"]
