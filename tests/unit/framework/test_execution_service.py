@@ -441,32 +441,6 @@ async def test_complete_execution_part_omits_extra_metadata_when_unset(mock_db):
 
 
 @pytest.mark.asyncio
-async def test_complete_execution_part_recovers_supplied_seq_collision(mock_db):
-    mock_db.complete_execution_part_atomic = AsyncMock(side_effect=[_seq_collision_error(), "persisted"])
-
-    result = await ExecutionService.complete_execution_part(
-        "call_1",
-        output_data={"answer": 42},
-        status="completed",
-        seq=10,
-        extra_metadata={"cached": True},
-    )
-
-    assert result == "persisted"
-    assert mock_db.complete_execution_part_atomic.await_count == 2
-    first_call, second_call = mock_db.complete_execution_part_atomic.await_args_list
-    assert first_call.kwargs["response_updates"]["seq"] == 10
-    assert "seq" not in second_call.kwargs["response_updates"]
-    assert second_call.kwargs["response_updates"]["output_data"] == {"answer": 42}
-    assert second_call.kwargs["response_updates"]["extra_metadata"] == {"cached": True}
-
-
-# ---------------------------------------------------------------------------
-# record_agent_text_segment
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
 async def test_record_agent_text_segment_generates_part_id_when_missing(mock_db):
     async def _echo(part):
         return part
@@ -516,36 +490,6 @@ async def test_record_agent_text_segment_uses_supplied_part_id(mock_db):
         "trace_transcript": True,
         "trace_phase_name": "text_output",
     }
-
-
-@pytest.mark.asyncio
-async def test_record_agent_text_segment_recovers_stale_seq_by_reserving_db_seq(mock_db):
-    created_parts: list[ConversationPartData] = []
-
-    async def _create(part: ConversationPartData):
-        created_parts.append(part)
-        if len(created_parts) == 1:
-            raise _seq_collision_error()
-        return part
-
-    mock_db.create_conversation_part.side_effect = _create
-    mock_db.get_conversation_part.return_value = None
-    mock_db.reserve_conversation_part_seq_block.return_value = 42
-
-    result = await ExecutionService.record_agent_text_segment(
-        conversation_id="conv_1",
-        call_id="call_1",
-        parent_call_id=None,
-        root_call_id="root_1",
-        content="hello world",
-        seq=3,
-        part_id="seg_fixed",
-    )
-
-    assert [part.seq for part in created_parts] == [3, 42]
-    assert result.seq == 42
-    mock_db.get_conversation_part.assert_awaited_once_with("seg_fixed")
-    mock_db.reserve_conversation_part_seq_block.assert_awaited_once_with("conv_1", block_size=1)
 
 
 @pytest.mark.asyncio
@@ -796,46 +740,6 @@ async def test_record_trace_phase_persists_strict_request_and_response_rows(mock
     assert session.rolled_back is False
     mock_db.notify_conversation_stream_changed.assert_awaited_once_with("conv_1")
     assert result == response_part
-
-
-@pytest.mark.asyncio
-async def test_record_trace_phase_recovers_seq_collision(mock_db):
-    async def _create(part, **_kwargs):
-        create_calls.append(part)
-        if len(create_calls) == 1:
-            raise _seq_collision_error()
-        return part
-
-    create_calls: list[ConversationPartData] = []
-    mock_db.update_conversation_part.side_effect = [None, None]
-    mock_db.create_conversation_part.side_effect = _create
-    mock_db.get_conversation_part.return_value = None
-    mock_db.reserve_conversation_part_seq_block.return_value = 50
-    started_at = datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc)
-    completed_at = datetime(2026, 4, 26, 12, 0, 1, tzinfo=timezone.utc)
-
-    result = await ExecutionService.record_trace_phase(
-        conversation_id="conv_1",
-        call_id="call_1:phase:10:build_prompt",
-        parent_call_id="call_1",
-        root_call_id="call_1",
-        phase_name="build_prompt",
-        label="Build prompt",
-        seq=10,
-        response_seq=11,
-        started_at=started_at,
-        completed_at=completed_at,
-    )
-
-    assert [part.seq for part in create_calls] == [10, 50, 51]
-    assert create_calls[1].part_type == "phase_request"
-    assert create_calls[2].part_type == "phase_response"
-    assert result == create_calls[2]
-    session = mock_db.async_session_factory.session
-    mock_db.upsert_trace_phase_payloads.assert_awaited_once()
-    assert mock_db.upsert_trace_phase_payloads.await_args.kwargs["session"] is session
-    mock_db.repair_conversation_part_seq_counter.assert_awaited_once_with("conv_1", session=session)
-    mock_db.reserve_conversation_part_seq_block.assert_awaited_once_with("conv_1", block_size=1, session=session)
 
 
 @pytest.mark.asyncio

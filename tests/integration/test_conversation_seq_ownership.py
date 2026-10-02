@@ -13,7 +13,8 @@ The contracts pinned here:
 - ``message_sub_agent(send_and_wait)`` receives the reply a child writes after
   consuming the parent's message inline in ``message_parent(send_and_wait)``;
 - a child's reply orders after the parent message it answers, whether the
-  message was consumed inline or injected at a turn boundary.
+  message was consumed inline or injected at a turn boundary;
+- a duplicate part seq fails loudly instead of being silently re-sequenced.
 """
 
 from __future__ import annotations
@@ -30,12 +31,14 @@ import uuid
 from aiohttp import web
 import pytest
 import pytest_asyncio
+from sqlalchemy.exc import IntegrityError
 
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.services.conversation_service import ConversationService
+from framework.services.execution_service import ExecutionService
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.utils.async_tasks import drain_background_tasks
@@ -615,3 +618,34 @@ async def test_turn_boundary_reply_orders_after_the_injected_parent_message(seq_
     assert scope.index(injected) < scope.index(answer)
     _assert_children_own_their_blocks(parts, [child_call_id])
     harness.assert_clean(framework_logs)
+
+
+@pytest.mark.asyncio
+async def test_a_duplicate_part_seq_fails_loudly(seq_harness, framework_logs):
+    """A writer that reuses a taken seq gets the integrity error and a collision event, never a new seq."""
+    harness = await seq_harness(lambda _call: ["unused"])
+    seq = await ConversationService.reserve_conversation_part_seq_block(harness.conversation_id, block_size=1)
+    await ExecutionService.record_agent_text_segment(
+        conversation_id=harness.conversation_id,
+        call_id="root_call",
+        parent_call_id=None,
+        root_call_id="root_call",
+        content="first writer",
+        seq=seq,
+    )
+
+    with pytest.raises(IntegrityError):
+        await ExecutionService.record_agent_text_segment(
+            conversation_id=harness.conversation_id,
+            call_id="root_call",
+            parent_call_id=None,
+            root_call_id="root_call",
+            content="second writer",
+            seq=seq,
+        )
+
+    parts = await harness.parts()
+    assert [part.content for part in parts] == ["first writer"]
+    assert [getattr(record, "event", None) for record in framework_logs.records].count(
+        "conversation.seq_collision"
+    ) == 1
