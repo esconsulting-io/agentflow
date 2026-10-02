@@ -124,8 +124,15 @@ async def _load_runtime_brand_content(
     group="Agent Capabilities",
     icon="book",
     description=(
-        "Load content or support files for a skill in the current catalog. "
-        "Pass skill_name as the exact <name> from <available_skills>."
+        "Load a skill listed in <available_skills>: its playbook instructions or its support files. Pass "
+        "skill_name exactly as the <name> shown there; any other name fails with SKILL_NOT_FOUND listing "
+        "valid names. action='read' (default) returns the skill body as markdown, followed by an 'Available "
+        "files' list of support-file paths; pass file_path to read one file (SKILL_FILE_NOT_FOUND lists the "
+        "valid paths). action='list' returns support-file paths (file_path narrows to a directory). "
+        "action='search' (requires query) returns up to 20 case-insensitive 'path:line: text' matches from "
+        "support files (not the body). SKILL_REQUIREMENTS_UNAVAILABLE means the skill needs tools this run "
+        "lacks: continue without it. Use load_artifact_spec for an artifact type's tag contract and load_wiki "
+        "(when you have it) for the user's wiki notes. Read-only."
     ),
     timeline_source="skill",
     show_in_timeline=False,
@@ -141,14 +148,12 @@ async def load_skill(
     Load skill content by catalog name with filesystem-like access.
 
     Args:
-        skill_name: Exact <name> from the current <available_skills> catalog.
-        file_path: File path relative to the skill root. If omitted with
-            action="read", loads the main body.
-        action: One of "read" (default), "list", or "search".
-            - read: Load a file's content (body if file_path omitted).
-            - list: List all files in the skill (or a subdirectory if file_path given).
-            - search: Search file contents for a query string.
-        query: Search term for action="search". Required when action is "search".
+        skill_name: Exact <name> from <available_skills>, e.g. "brand"; no aliases or titles.
+        file_path: Support-file path relative to the skill root, as listed under 'Available files', e.g.
+            "references/checklist.md". For action="read" omit it to load the skill body; for action="list" it
+            narrows to a directory.
+        action: "read" (default) a body or file, "list" support-file paths, or "search" support files for query.
+        query: Text to find (case-insensitive); required for action="search" and rejected otherwise.
     """
     inputs: dict[str, object] = {"skill_name": skill_name, "file_path": file_path, "action": action, "query": query}
 

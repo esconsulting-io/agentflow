@@ -53,9 +53,14 @@ def _raise_loader_error(error_type: str, message: str, artifact_type: str) -> No
     group="Agent Capabilities",
     icon="book",
     description=(
-        "Load an artifact type's full tag contract (required fields, attributes, examples). "
-        "Call this before emitting an artifact type listed in the available artifacts catalog "
-        "for the first time in a conversation."
+        "Return the full tag contract (required fields, attributes, examples) of an authored artifact type "
+        "listed in <available_artifacts>, as markdown. Call it before you first emit that type's tag in a "
+        "conversation, passing artifact_type exactly as the <name> shown there; ARTIFACT_TYPE_NOT_FOUND lists "
+        "the valid names. Not needed for a type already loaded in this conversation, for a self-closing ref "
+        "tag over a cached tool result, or for tool-produced types (ARTIFACT_TYPE_NOT_AUTHORED): for an HTML "
+        "canvas call create_html_canvas or create_motion_html_canvas when you have them. "
+        "ARTIFACT_SPEC_INVALID means the type cannot be emitted. Use load_skill for playbooks and reference "
+        "files. Read-only."
     ),
     show_in_timeline=False,
     evictable=True,
