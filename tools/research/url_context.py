@@ -22,6 +22,7 @@ connect could slip through.
 """
 
 import asyncio
+import random
 from typing import Annotated, Any
 from urllib.parse import urlparse
 
@@ -30,10 +31,13 @@ from pydantic import Field
 import trafilatura
 
 from framework.artifacts import ProgressPhrase
+from framework.context.tool_context import get_tenant_id
+from framework.database.connection import get_current_tenant
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.knowledge.sources.url_safety import (
     PublicNetworkResolver,
+    SafeUrlFetchResult,
     UnsafeUrlError,
     UrlHostResolutionError,
     UrlHostResolutionTimeoutError,
@@ -43,17 +47,25 @@ from framework.knowledge.sources.url_safety import (
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.tools.content_trust import UNTRUSTED_WEB
+from framework.tools.result_summarizers import TTL_REALTIME
+from framework.utils.single_flight_cache import SingleFlightTtlCache
 
 logger = get_logger()
 
 TOOL_NAME = "get_url_context"
 URL_CONTEXT_RESULT_TYPE = "url_context_result"
 DEFAULT_TIMEOUT = 10
+URL_READ_DEADLINE_SECONDS = 15
 MAX_CONTENT_LENGTH = 15000
 MAX_URLS = 10
 MAX_CONCURRENT_FETCHES = 4
+MAX_POOLED_CONNECTIONS = 32
 MAX_PAGE_ERROR_CHARS = 300
 RETRYABLE_HTTP_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
+FETCH_RETRY_STATUSES = frozenset({502, 503, 504})
+FETCH_RETRY_BACKOFF_SECONDS = (0.5, 1.0)
+PAGE_CACHE_TTL_SECONDS = TTL_REALTIME
+PAGE_CACHE_MAX_ENTRIES = 256
 GET_URL_CONTEXT_DESCRIPTION = (
     f"Read the main text of 1-{MAX_URLS} public web pages whose URLs you already have (http/https; usually under "
     '1 s). Returns `pages` in input order: status "ok" with `text` (up to '
@@ -89,6 +101,17 @@ _DEFAULT_HEADERS: dict[str, str] = {
 }
 
 
+PageCacheKey = tuple[str, str]
+# Readable pages are reused for TTL_REALTIME per tenant; failures are never cached, so a retry fetches again.
+_pages: SingleFlightTtlCache[PageCacheKey, dict[str, Any]] = SingleFlightTtlCache(
+    name="get_url_context",
+    max_entries=PAGE_CACHE_MAX_ENTRIES,
+    ttl_seconds=PAGE_CACHE_TTL_SECONDS,
+    should_cache=lambda page: page["status"] == "ok",
+)
+_sessions_by_loop: dict[asyncio.AbstractEventLoop, aiohttp.ClientSession] = {}
+
+
 def _make_safe_session(*, limit: int | None = None) -> aiohttp.ClientSession:
     """ClientSession with a connector that refuses non-public IPs at resolve time.
 
@@ -101,6 +124,24 @@ def _make_safe_session(*, limit: int | None = None) -> aiohttp.ClientSession:
     if limit is not None:
         connector_kwargs["limit"] = limit
     return aiohttp.ClientSession(connector=aiohttp.TCPConnector(**connector_kwargs))
+
+
+def _get_pooled_session() -> aiohttp.ClientSession:
+    """The SSRF-safe session shared by every get_url_context call on this event loop."""
+    loop = asyncio.get_running_loop()
+    session = _sessions_by_loop.get(loop)
+    if session is None or session.closed:
+        session = _make_safe_session(limit=MAX_POOLED_CONNECTIONS)
+        _sessions_by_loop[loop] = session
+    return session
+
+
+async def close_url_context_sessions() -> None:
+    sessions = list(_sessions_by_loop.values())
+    _sessions_by_loop.clear()
+    for session in sessions:
+        if not session.closed:
+            await session.close()
 
 
 def _validation_error(message: str) -> ToolError:
@@ -157,10 +198,40 @@ def _error_page(url: str, *, error_type: str, error_message: str, is_retryable: 
     }
 
 
+async def _fetch_with_one_retry(url: str, *, session: aiohttp.ClientSession) -> SafeUrlFetchResult:
+    """Fetch once, retrying a single time after a connection failure or HTTP 502/503/504."""
+    try:
+        response = await fetch_text_with_safe_redirects(session, url, timeout=DEFAULT_TIMEOUT, headers=_DEFAULT_HEADERS)
+    except aiohttp.ClientConnectionError as exc:
+        retry_reason = type(exc).__name__
+    else:
+        if response.status not in FETCH_RETRY_STATUSES:
+            return response
+        retry_reason = f"HTTP {response.status}"
+    backoff_seconds = random.uniform(*FETCH_RETRY_BACKOFF_SECONDS)
+    logger.info(
+        f"Retrying a page fetch after a transient failure: {retry_reason}",
+        event="get_url_context.fetch_retry",
+        data={"tool_name": TOOL_NAME, "host": urlparse(url).hostname, "reason": retry_reason},
+    )
+    await asyncio.sleep(backoff_seconds)
+    return await fetch_text_with_safe_redirects(session, url, timeout=DEFAULT_TIMEOUT, headers=_DEFAULT_HEADERS)
+
+
+async def _read_page_once(url: str, *, tenant_id: str | None, semaphore: asyncio.Semaphore) -> dict[str, Any]:
+    """Read one URL for this call, sharing a tenant's recent or in-flight read of the same URL."""
+    async with semaphore:
+        if tenant_id is None:
+            return await _read_page(url, session=_get_pooled_session())
+        page = await _pages.get_or_load((tenant_id, url), lambda: _read_page(url, session=_get_pooled_session()))
+        return dict(page)
+
+
 async def _read_page(url: str, *, session: aiohttp.ClientSession) -> dict[str, Any]:
     """SSRF-safe fetch + Trafilatura extract of one URL into an ``ok`` or ``error`` page."""
     try:
-        response = await fetch_text_with_safe_redirects(session, url, timeout=DEFAULT_TIMEOUT, headers=_DEFAULT_HEADERS)
+        async with asyncio.timeout(URL_READ_DEADLINE_SECONDS):
+            response = await _fetch_with_one_retry(url, session=session)
     except UrlHostResolutionTimeoutError:
         return _error_page(
             url, error_type="FETCH_FAILED", error_message="Resolving the host timed out.", is_retryable=True
@@ -180,7 +251,14 @@ async def _read_page(url: str, *, session: aiohttp.ClientSession) -> dict[str, A
             error_message=f"Refused: {redact_text(str(exc), max_chars=MAX_PAGE_ERROR_CHARS)}",
             is_retryable=False,
         )
-    except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+    except TimeoutError:
+        return _error_page(
+            url,
+            error_type="FETCH_FAILED",
+            error_message=f"The page did not load within {URL_READ_DEADLINE_SECONDS} s.",
+            is_retryable=True,
+        )
+    except aiohttp.ClientError as exc:
         return _error_page(
             url, error_type="FETCH_FAILED", error_message=f"Fetch failed ({type(exc).__name__}).", is_retryable=True
         )
@@ -261,8 +339,11 @@ async def get_url_context(urls: UrlList) -> dict[str, Any]:
     """Read each URL into a typed page; ``GET_URL_CONTEXT_DESCRIPTION`` is the model-facing contract."""
     validated_urls = _validate_urls(urls)
 
-    async with _make_safe_session(limit=MAX_CONCURRENT_FETCHES) as session:
-        pages = await asyncio.gather(*(_read_page(url, session=session) for url in validated_urls))
+    tenant_id = get_tenant_id() or get_current_tenant()
+    semaphore = asyncio.Semaphore(MAX_CONCURRENT_FETCHES)
+    pages = await asyncio.gather(
+        *(_read_page_once(url, tenant_id=tenant_id, semaphore=semaphore) for url in validated_urls)
+    )
 
     if not any(page["status"] == "ok" for page in pages):
         raise ToolError(

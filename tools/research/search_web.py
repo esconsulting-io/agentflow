@@ -1,10 +1,8 @@
 import asyncio
-from collections import OrderedDict
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 import random
 import re
-import time
 from typing import Annotated, Any, NoReturn
 from urllib.parse import urlparse
 
@@ -29,6 +27,7 @@ from framework.security.redaction import redact_text
 from framework.tools.content_trust import UNTRUSTED_WEB
 from framework.tools.progress import ToolProgress
 from framework.tools.result_summarizers import TTL_REALTIME
+from framework.utils.single_flight_cache import SingleFlightTtlCache
 from tools.research.validation import require_int_range
 
 logger = get_logger()
@@ -117,8 +116,11 @@ class PerplexitySearchResponse:
 
 
 SearchCacheKey = tuple[str, str, int]
-_search_response_cache: OrderedDict[SearchCacheKey, tuple[float, PerplexitySearchResponse]] = OrderedDict()
-_inflight_searches: dict[SearchCacheKey, asyncio.Task[PerplexitySearchResponse]] = {}
+_search_responses: SingleFlightTtlCache[SearchCacheKey, PerplexitySearchResponse] = SingleFlightTtlCache(
+    name="search_web",
+    max_entries=SEARCH_RESPONSE_CACHE_MAX_ENTRIES,
+    ttl_seconds=SEARCH_RESPONSE_CACHE_TTL_SECONDS,
+)
 
 
 def _get_perplexity_http_client() -> httpx.AsyncClient:
@@ -428,53 +430,7 @@ async def _search_perplexity(query: str, *, requested_count: int) -> PerplexityS
         return await _request_perplexity_search(query, api_key)
 
     cache_key: SearchCacheKey = (tenant_id, " ".join(query.split()).casefold(), requested_count)
-    cached = _get_cached_search_response(cache_key)
-    if cached is not None:
-        logger.debug("Perplexity search served from cache", event="search_web.cache_hit")
-        return cached
-
-    task = _inflight_searches.get(cache_key)
-    if task is None:
-        task = asyncio.create_task(_request_and_cache_perplexity_search(cache_key, query, api_key))
-        _inflight_searches[cache_key] = task
-        task.add_done_callback(lambda done, key=cache_key: _finish_inflight_search(key, done))
-    else:
-        logger.debug("Perplexity search joined an in-flight request", event="search_web.inflight_join")
-    return await asyncio.shield(task)
-
-
-def _finish_inflight_search(cache_key: SearchCacheKey, task: asyncio.Task[PerplexitySearchResponse]) -> None:
-    if _inflight_searches.get(cache_key) is task:
-        del _inflight_searches[cache_key]
-    if not task.cancelled():
-        # Every waiter re-raises the shared outcome itself; retrieving it here keeps an outcome whose waiters were
-        # all cancelled from being reported as an unretrieved task exception.
-        task.exception()
-
-
-def _get_cached_search_response(cache_key: SearchCacheKey) -> PerplexitySearchResponse | None:
-    entry = _search_response_cache.get(cache_key)
-    if entry is None:
-        return None
-    expires_at, response = entry
-    if expires_at <= time.monotonic():
-        del _search_response_cache[cache_key]
-        return None
-    _search_response_cache.move_to_end(cache_key)
-    return response
-
-
-async def _request_and_cache_perplexity_search(
-    cache_key: SearchCacheKey,
-    query: str,
-    api_key: str,
-) -> PerplexitySearchResponse:
-    response = await _request_perplexity_search(query, api_key)
-    _search_response_cache[cache_key] = (time.monotonic() + SEARCH_RESPONSE_CACHE_TTL_SECONDS, response)
-    _search_response_cache.move_to_end(cache_key)
-    while len(_search_response_cache) > SEARCH_RESPONSE_CACHE_MAX_ENTRIES:
-        _search_response_cache.popitem(last=False)
-    return response
+    return await _search_responses.get_or_load(cache_key, lambda: _request_perplexity_search(query, api_key))
 
 
 async def _request_perplexity_search(query: str, api_key: str) -> PerplexitySearchResponse:

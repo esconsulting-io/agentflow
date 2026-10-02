@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import math
 import re
+import threading
 from typing import Annotated, Any, Literal
 from urllib.parse import parse_qs, urlparse
 
@@ -533,15 +534,26 @@ class _NoCaptionsInRequestedLanguages(Exception):
         self.available_languages = available_languages
 
 
+_transcript_sessions = threading.local()
+
+
+def _transcript_session() -> _TranscriptTimeoutSession:
+    """One requests session per worker thread, so repeated transcript reads reuse connections and cookies."""
+    session = getattr(_transcript_sessions, "session", None)
+    if session is None:
+        session = _TranscriptTimeoutSession()
+        _transcript_sessions.session = session
+    return session
+
+
 def _fetch_transcript_sync(video_id: str, languages: list[str]) -> FetchedTranscript:
-    with _TranscriptTimeoutSession() as session:
-        transcript_list = YouTubeTranscriptApi(http_client=session).list(video_id)
-        try:
-            transcript = transcript_list.find_transcript(languages)
-        except NoTranscriptFound as exc:
-            available = [transcript.language_code for transcript in transcript_list]
-            raise _NoCaptionsInRequestedLanguages(available) from exc
-        return transcript.fetch()
+    transcript_list = YouTubeTranscriptApi(http_client=_transcript_session()).list(video_id)
+    try:
+        transcript = transcript_list.find_transcript(languages)
+    except NoTranscriptFound as exc:
+        available = [transcript.language_code for transcript in transcript_list]
+        raise _NoCaptionsInRequestedLanguages(available) from exc
+    return transcript.fetch()
 
 
 def _transcript_lines(raw_segments: list[dict[str, Any]]) -> list[tuple[float, str]]:

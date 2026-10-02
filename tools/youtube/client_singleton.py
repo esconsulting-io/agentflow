@@ -13,6 +13,8 @@ from framework.exceptions import ToolError
 from framework.integrations.availability import resolve_required_integration_api_key
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+from framework.tools.result_summarizers import TTL_REALTIME
+from framework.utils.single_flight_cache import SingleFlightTtlCache
 
 logger = get_logger()
 
@@ -27,6 +29,7 @@ YOUTUBE_STATISTICS_KEYS = ("viewCount", "likeCount", "commentCount")
 YOUTUBE_HTTP_TIMEOUT = httpx.Timeout(10.0, connect=3.0)
 YOUTUBE_RETRY_STATUS_CODES = frozenset({502, 503, 504})
 YOUTUBE_RETRY_BACKOFF_SECONDS = (0.5, 1.0)
+SEARCH_CACHE_MAX_ENTRIES = 256
 # Google reports why a request failed in ``error.errors[].reason`` and ``error.details[].reason``.
 _QUOTA_REASONS = frozenset({"quotaexceeded", "dailylimitexceeded"})
 _RATE_LIMIT_REASONS = frozenset({"ratelimitexceeded", "userratelimitexceeded"})
@@ -41,6 +44,14 @@ _REJECTED_KEY_REASONS = frozenset(
         "service_disabled",
         "iprefererblocked",
     }
+)
+
+
+SearchCacheKey = tuple[str, str, int, str]
+_search_results: SingleFlightTtlCache[SearchCacheKey, list[dict[str, Any]]] = SingleFlightTtlCache(
+    name="search_youtube_videos",
+    max_entries=SEARCH_CACHE_MAX_ENTRIES,
+    ttl_seconds=TTL_REALTIME,
 )
 
 
@@ -60,6 +71,17 @@ class YouTubeClient:
         await self._client.aclose()
 
     async def search_videos(self, *, tool_name: str, query: str, limit: int, order: str) -> list[dict[str, Any]]:
+        """Serve a tenant's repeated or concurrent identical search once per TTL_REALTIME (each costs 101 units)."""
+        tenant_id = get_tenant_id() or get_current_tenant()
+        if tenant_id is None:
+            return await self._search_videos(tool_name=tool_name, query=query, limit=limit, order=order)
+        cache_key: SearchCacheKey = (tenant_id, " ".join(query.split()).casefold(), limit, order)
+        rows = await _search_results.get_or_load(
+            cache_key, lambda: self._search_videos(tool_name=tool_name, query=query, limit=limit, order=order)
+        )
+        return [dict(row) for row in rows]
+
+    async def _search_videos(self, *, tool_name: str, query: str, limit: int, order: str) -> list[dict[str, Any]]:
         api_key = await _resolve_api_key(tool_name)
         params = {
             "part": "snippet",
