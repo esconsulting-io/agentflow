@@ -513,12 +513,12 @@ def executable_is_enabled_by_runtime_decisions(
     """Check the executable plus its MCP server and integration dependencies."""
     role = getattr(executable, "role", None)
     role_value = getattr(role, "value", role)
-    resource_type = "tool" if role_value == "tool" else "sub_agent" if role_value == "sub_agent" else None
+    resource_type = role_value if role_value in {"agent", "sub_agent", "tool"} else None
     if resource_type is not None and not resource_is_enabled_by_runtime_decisions(
         decisions,
         resource_type=resource_type,
         resource_name=resource_name,
-        resource_id=getattr(executable, "id", None),
+        resource_id=getattr(executable, "_db_agent_id", None) or getattr(executable, "id", None),
     ):
         return False
 
