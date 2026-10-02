@@ -71,6 +71,7 @@ from framework.models.executable import (
     EventMetadata,
     EventType,
     ExecutionContext,
+    adopt_owned_seq_block,
     is_reasoning_content_type,
     progress_delta_event,
 )
@@ -2513,47 +2514,31 @@ class ToolExecutor:
         _record_background_task(context, result, tool_name, display_metadata=display_metadata)
         return result
 
-    async def _reserve_child_seq_block(self, context: ExecutionContext) -> tuple[int, int]:
+    async def _reserve_child_seq_block(self, context: ExecutionContext) -> tuple[int, int, int | None]:
         """Reserve a disjoint seq block for one child sub-agent dispatch.
 
-        Returns ``(delegated_query_seq, child_initial_seq)``. Both come from the
-        same reserved block, so the whole dispatch — the parent-written delegated
-        query plus every part the child generates from ``child_initial_seq`` — is
-        confined to one contiguous range that no sibling can enter:
+        Returns ``(delegated_query_seq, child_initial_seq, child_seq_block_end)``.
+        One round trip reserves two blocks: the child owns the first and the
+        dispatching parent adopts the second, so neither ever writes a seq the
+        database can hand to a sibling reservation.
 
-        - ``delegated_query_seq`` is the block start, so it sorts strictly before
-          the child's first part in a seq-ordered history rebuild.
-        - ``child_initial_seq`` is ``block_start + 1``, so the child's first part
-          (its initial ``next_seq()``) lands just after the delegated query and
-          still inside the block.
+        - ``delegated_query_seq`` is the child block's start, so it sorts
+          strictly before the child's first part in a seq-ordered rebuild.
+        - ``child_initial_seq`` is ``block_start + 1``; the child writes from it
+          up to ``child_seq_block_end`` and fails loudly past it.
 
-        Drawing both seqs from the reservation — rather than from the shared
-        parent ``context.seq_counter`` — is what makes sibling dispatches
-        collision-free. The DB seq column and ``context.seq_counter`` share one
-        numbering space, so a ``next_seq()`` taken after a sibling snapped the
-        counter to a block boundary could otherwise equal that sibling's
-        ``block_start`` and collide on the ``(conversation_id, seq)`` unique
-        index. Here the parent counter is only advanced past the whole block; it
-        is never the source of a persisted seq for this dispatch.
-
-        The default block size (65536) is far larger than any real sub-agent
-        transcript plus the one reserved delegated-query slot, so a child
-        overrunning into the next sibling's range cannot occur in practice. The
-        child's END ``final_seq_counter`` stays inside the block, so the existing
-        reconciliation in ``_run_single_tool`` remains correct. Without a
-        conversation nothing is persisted and no unique index applies, so the
-        delegated query takes the next live counter value and the child simply
-        continues from the live counter.
+        Without a conversation nothing is persisted and no unique index applies,
+        so the delegated query takes the next live counter value and the child
+        simply continues from the live counter.
         """
         if not context.conversation_id:
             delegated_query_seq = context.next_seq()
-            return delegated_query_seq, context.seq_counter
+            return delegated_query_seq, context.seq_counter, None
         from framework.services.conversation_service import ConversationService
 
-        block_start = await ConversationService.reserve_conversation_part_seq_block(context.conversation_id)
         block_size = ConversationService.DEFAULT_SEQ_BLOCK_SIZE
-        context.seq_counter = max(context.seq_counter, block_start + block_size)
-        return block_start, block_start + 1
+        block_start = await adopt_owned_seq_block(context, child_block_size=block_size)
+        return block_start, block_start + 1, block_start + block_size
 
     async def _persist_sub_agent_setup(
         self,
@@ -2867,7 +2852,7 @@ class ToolExecutor:
                 history_before_seq=history_before_seq,
             ),
         )
-        delegated_query_seq, child_initial_seq = seq_block
+        delegated_query_seq, child_initial_seq, child_seq_block_end = seq_block
         child_context = (batch.request_context or RuntimeContext()).for_child_agent()
         await _apply_delegated_agent_memory(
             child_context,
@@ -2931,6 +2916,7 @@ class ToolExecutor:
             "message_id": context.message_id,
             "conversation_history": scoped_history,
             "initial_seq": child_initial_seq,
+            "seq_block_end": child_seq_block_end,
             "model": sa_model_override,
             "temperature": sa_temperature_override,
             "max_tokens": batch.params.max_tokens,
@@ -2958,6 +2944,7 @@ class ToolExecutor:
             "request_context": _background_child_context(child_context).to_payload(),
             "scoped_history": scoped_history,
             "initial_seq": child_initial_seq,
+            "seq_block_end": child_seq_block_end,
             "model": sa_model_override,
             "temperature": sa_temperature_override,
             "max_tokens": batch.params.max_tokens,
