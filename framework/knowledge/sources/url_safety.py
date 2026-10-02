@@ -17,6 +17,18 @@ class UnsafeUrlError(ValueError):
     """Raised when a URL points at a disallowed network target."""
 
 
+class UrlHostResolutionError(UnsafeUrlError):
+    """Raised when a URL host does not resolve, so its network target cannot be vetted."""
+
+
+class UrlHostResolutionTimeoutError(UrlHostResolutionError):
+    """Raised when resolving a URL host takes longer than the vetting deadline."""
+
+
+class UrlResponseTooLargeError(UnsafeUrlError):
+    """Raised when a fetched body exceeds the configured byte limit."""
+
+
 _LOCAL_HOSTNAMES = {
     "localhost",
     "localhost.localdomain",
@@ -187,13 +199,13 @@ async def assert_url_fetch_allowed(raw_url: str) -> str:
             timeout=URL_DNS_RESOLUTION_TIMEOUT_SECONDS,
         )
     except asyncio.TimeoutError as exc:
-        raise UnsafeUrlError("URL host resolution timed out") from exc
+        raise UrlHostResolutionTimeoutError("URL host resolution timed out") from exc
     except socket.gaierror as exc:
-        raise UnsafeUrlError("URL host could not be resolved") from exc
+        raise UrlHostResolutionError("URL host could not be resolved") from exc
 
     addresses = {str(info[4][0]) for info in addrinfos if info and info[4]}
     if not addresses:
-        raise UnsafeUrlError("URL host could not be resolved")
+        raise UrlHostResolutionError("URL host could not be resolved")
     if any(not is_public_ip(address) for address in addresses):
         raise UnsafeUrlError("URL host resolves to a non-public address")
 
@@ -257,13 +269,13 @@ async def _bounded_response_text(response: aiohttp.ClientResponse, max_response_
         except ValueError:
             declared_length = 0
         if declared_length > max_response_bytes:
-            raise UnsafeUrlError("URL response is too large")
+            raise UrlResponseTooLargeError("URL response is too large")
 
     body = bytearray()
     async for chunk in response.content.iter_chunked(64 * 1024):
         body.extend(chunk)
         if len(body) > max_response_bytes:
-            raise UnsafeUrlError("URL response is too large")
+            raise UrlResponseTooLargeError("URL response is too large")
     return bytes(body).decode(response.charset or "utf-8", errors="replace")
 
 
@@ -284,7 +296,7 @@ class PublicNetworkResolver(AbstractResolver):
 
         records = await self._resolver.resolve(host, port, family)
         if not records:
-            raise UnsafeUrlError("URL host could not be resolved")
+            raise UrlHostResolutionError("URL host could not be resolved")
 
         addresses = {str(record["host"]) for record in records}
         if any(not is_public_ip(address) for address in addresses):

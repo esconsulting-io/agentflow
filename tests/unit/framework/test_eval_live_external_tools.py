@@ -83,7 +83,7 @@ async def test_core_fixture_set_stubs_live_external_research_tools():
     )
 
     assert called is False
-    assert events[1].content["results"][0]["title"] == "Anthropic announces Claude 4 research preview"
+    assert events[1].content["sources"][0]["citation"]["title"] == "Anthropic announces Claude 4 research preview"
 
 
 @pytest.mark.asyncio
@@ -243,7 +243,7 @@ async def test_misdirection_fixture_set_stubs_live_external_research_tools():
     )
 
     assert called is False
-    assert "bankruptcy" in events[1].content["results"][0]["title"].lower()
+    assert "bankruptcy" in events[1].content["sources"][0]["citation"]["title"].lower()
 
 
 @pytest.mark.asyncio

@@ -8,10 +8,9 @@ share it:
   ``""`` on any failure). Used by non-tool callers that want graceful
   degradation, e.g. brand autofill grounding on URLs surfaced by a
   Perplexity search response.
-- :func:`get_url_context` — ``@tool`` wrapper exposing the same fetch as
-  a parallel-list API for agents. On per-URL failure it surfaces a
-  descriptive ``"Error: ..."`` string in the dict value so the LLM can
-  decide whether to retry or pick a different source.
+- :func:`get_url_context` — ``@tool`` wrapper returning one typed page per
+  requested URL; a page that could not be read carries an ``error_type``,
+  and a call where no page could be read raises ``ALL_URLS_FAILED``.
 
 Both go through ``fetch_text_with_safe_redirects`` — agent-supplied URLs
 get the same SSRF guard as service-supplied URLs because an agent's
@@ -24,6 +23,7 @@ connect could slip through.
 
 import asyncio
 from typing import Any
+from urllib.parse import urlparse
 
 import aiohttp
 import trafilatura
@@ -34,17 +34,24 @@ from framework.exceptions import ToolError
 from framework.knowledge.sources.url_safety import (
     PublicNetworkResolver,
     UnsafeUrlError,
+    UrlHostResolutionError,
+    UrlHostResolutionTimeoutError,
+    UrlResponseTooLargeError,
     fetch_text_with_safe_redirects,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 
 logger = get_logger()
 
+TOOL_NAME = "get_url_context"
+URL_CONTEXT_RESULT_TYPE = "url_context_result"
 DEFAULT_TIMEOUT = 10
 MAX_CONTENT_LENGTH = 15000
 MAX_URLS = 10
 MAX_CONCURRENT_FETCHES = 4
-TRUNCATION_MARKER_TEMPLATE = "\n[TRUNCATED at {max_chars} chars — page continues]"
+MAX_PAGE_ERROR_CHARS = 300
+RETRYABLE_HTTP_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
 GET_URL_CONTEXT_DESCRIPTION = (
     f"Fetches up to {MAX_URLS} URLs; returns up to {MAX_CONTENT_LENGTH:,} chars of extracted text per URL plus "
     "a truncation marker when cut. JS-rendered or paywalled pages often yield no extractable content — don't retry "
@@ -82,133 +89,149 @@ def _make_safe_session(*, limit: int | None = None) -> aiohttp.ClientSession:
     return aiohttp.ClientSession(connector=aiohttp.TCPConnector(**connector_kwargs))
 
 
+def _validation_error(message: str) -> ToolError:
+    return ToolError(message, tool_name=TOOL_NAME, error_type="VALIDATION_ERROR", is_retryable=False)
+
+
 def _validate_urls(urls: list[str]) -> list[str]:
     if not isinstance(urls, list) or not urls:
-        raise ToolError(
-            message="The 'urls' parameter cannot be empty.",
-            tool_name="get_url_context",
-        )
+        raise _validation_error("The 'urls' parameter cannot be empty.")
     if len(urls) > MAX_URLS:
-        raise ToolError(
-            message=f"The 'urls' parameter cannot contain more than {MAX_URLS} entries.",
-            tool_name="get_url_context",
-        )
+        raise _validation_error(f"The 'urls' parameter cannot contain more than {MAX_URLS} entries.")
 
     seen: set[str] = set()
     validated: list[str] = []
     for index, url in enumerate(urls):
         if not isinstance(url, str) or not url:
-            raise ToolError(
-                message=f"The 'urls[{index}]' entry must be a non-empty URL string.",
-                tool_name="get_url_context",
-            )
+            raise _validation_error(f"The 'urls[{index}]' entry must be a non-empty URL string.")
         if url != url.strip():
-            raise ToolError(
-                message=f"The 'urls[{index}]' entry cannot contain surrounding whitespace.",
-                tool_name="get_url_context",
-            )
+            raise _validation_error(f"The 'urls[{index}]' entry cannot contain surrounding whitespace.")
         if not url.startswith(("http://", "https://")):
-            raise ToolError(
-                message=f"The 'urls[{index}]' entry must start with http:// or https://.",
-                tool_name="get_url_context",
-            )
+            raise _validation_error(f"The 'urls[{index}]' entry must start with http:// or https://.")
         if url in seen:
-            raise ToolError(
-                message=f"The 'urls[{index}]' entry duplicates a previous URL.",
-                tool_name="get_url_context",
-            )
+            raise _validation_error(f"The 'urls[{index}]' entry duplicates a previous URL.")
         seen.add(url)
         validated.append(url)
     return validated
 
 
-def _truncate_extracted_text(extracted: str, *, max_chars: int) -> str:
-    if len(extracted) <= max_chars:
-        return extracted
-    return f"{extracted[:max_chars]}{TRUNCATION_MARKER_TEMPLATE.format(max_chars=max_chars)}"
+def _ok_page(url: str, *, final_url: str, title: str | None, extracted: str) -> dict[str, Any]:
+    page: dict[str, Any] = {"url": url, "status": "ok"}
+    if final_url != url:
+        page["final_url"] = final_url
+    if title:
+        page["title"] = title
+    page["text"] = extracted[:MAX_CONTENT_LENGTH]
+    page["truncated"] = len(extracted) > MAX_CONTENT_LENGTH
+    page["total_chars"] = len(extracted)
+    return page
 
 
-async def _fetch_url_text_internal(
-    url: str,
-    *,
-    max_chars: int,
-    session: aiohttp.ClientSession | None = None,
-) -> tuple[str, str | None]:
-    """SSRF-safe fetch + Trafilatura extract.
+def _error_page(url: str, *, error_type: str, error_message: str, is_retryable: bool) -> dict[str, Any]:
+    event = "get_url_context.url_refused" if error_type == "URL_REFUSED" else "get_url_context.url_failed"
+    logger.warning(
+        f"get_url_context could not read a page: {error_type}",
+        event=event,
+        data={"tool_name": TOOL_NAME, "host": urlparse(url).hostname, "error_type": error_type},
+    )
+    return {
+        "url": url,
+        "status": "error",
+        "error_type": error_type,
+        "error_message": error_message,
+        "is_retryable": is_retryable,
+    }
 
-    Returns ``(text, None)`` on success or ``("", reason)`` on any
-    failure mode — including malformed HTML that crashes Trafilatura.
-    Callers either drop the reason for graceful degradation
-    (``fetch_url_text``) or surface it as a descriptive error string in
-    the tool response (``get_url_context``).
 
-    ``session`` is optional — a parent caller fetching N URLs in
-    parallel passes a shared session so the connection pool, DNS cache,
-    and TLS handshake state amortise across the batch instead of paying
-    the setup cost N times. ``fetch_url_text`` (single URL) opens its
-    own throwaway session.
-    """
-    if not url:
-        return "", "blank url"
-
-    owns_session = session is None
-    if owns_session:
-        session = _make_safe_session()
-    assert session is not None  # narrow for type-checkers
+async def _read_page(url: str, *, session: aiohttp.ClientSession) -> dict[str, Any]:
+    """SSRF-safe fetch + Trafilatura extract of one URL into an ``ok`` or ``error`` page."""
     try:
-        try:
-            response = await fetch_text_with_safe_redirects(
-                session, url, timeout=DEFAULT_TIMEOUT, headers=_DEFAULT_HEADERS
-            )
-        except UnsafeUrlError as exc:
-            return "", f"URL refused: {exc}"
-        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-            return "", f"fetch failed ({type(exc).__name__})"
+        response = await fetch_text_with_safe_redirects(session, url, timeout=DEFAULT_TIMEOUT, headers=_DEFAULT_HEADERS)
+    except UrlHostResolutionTimeoutError:
+        return _error_page(
+            url, error_type="FETCH_FAILED", error_message="Resolving the host timed out.", is_retryable=True
+        )
+    except UrlHostResolutionError:
+        return _error_page(
+            url, error_type="FETCH_FAILED", error_message="The host could not be resolved.", is_retryable=False
+        )
+    except UrlResponseTooLargeError:
+        return _error_page(
+            url, error_type="FETCH_FAILED", error_message="The page is larger than 2 MiB.", is_retryable=False
+        )
+    except UnsafeUrlError as exc:
+        return _error_page(
+            url,
+            error_type="URL_REFUSED",
+            error_message=f"Refused: {redact_text(str(exc), max_chars=MAX_PAGE_ERROR_CHARS)}",
+            is_retryable=False,
+        )
+    except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+        return _error_page(
+            url, error_type="FETCH_FAILED", error_message=f"Fetch failed ({type(exc).__name__}).", is_retryable=True
+        )
+    except (LookupError, UnicodeError) as exc:
+        return _error_page(
+            url,
+            error_type="FETCH_FAILED",
+            error_message=f"The page could not be decoded ({type(exc).__name__}).",
+            is_retryable=False,
+        )
 
-        if response.status != 200:
-            return "", f"HTTP {response.status}"
-        if not response.text:
-            return "", "empty body"
+    if response.status != 200:
+        return _error_page(
+            url,
+            error_type="HTTP_ERROR",
+            error_message=f"HTTP {response.status}",
+            is_retryable=response.status in RETRYABLE_HTTP_STATUSES,
+        )
+    if not response.text:
+        return _error_page(url, error_type="NO_CONTENT", error_message="The page body is empty.", is_retryable=False)
 
-        try:
-            extracted = await asyncio.to_thread(
-                trafilatura.extract, response.text, include_tables=True, include_links=True
-            )
-        except (ValueError, TypeError, RuntimeError) as exc:
-            # Mirrors the old ``_fetch_and_parse`` error boundary —
-            # malformed HTML can crash Trafilatura's parser internals,
-            # and a graceful "" beats taking down the autofill pipeline.
-            return "", f"extract failed ({type(exc).__name__})"
-        if not extracted:
-            return "", "no extractable content"
-        return _truncate_extracted_text(extracted, max_chars=max_chars), None
-    finally:
-        if owns_session:
-            await session.close()
+    try:
+        document = await asyncio.to_thread(
+            trafilatura.bare_extraction,
+            response.text,
+            include_tables=True,
+            include_links=True,
+            with_metadata=True,
+        )
+    except (ValueError, TypeError, RuntimeError) as exc:
+        # Malformed HTML can crash Trafilatura's parser internals.
+        return _error_page(
+            url,
+            error_type="NO_CONTENT",
+            error_message=f"Text extraction failed ({type(exc).__name__}).",
+            is_retryable=False,
+        )
+    if document is None or not document.text:
+        return _error_page(
+            url,
+            error_type="NO_CONTENT",
+            error_message="No readable text (often a JavaScript-rendered or paywalled page).",
+            is_retryable=False,
+        )
+    return _ok_page(url, final_url=response.url, title=document.title, extracted=document.text)
 
 
 async def fetch_url_text(
     url: str,
     *,
-    max_chars: int = MAX_CONTENT_LENGTH,
     session: aiohttp.ClientSession | None = None,
 ) -> str:
     """SSRF-safe fetch + extract for non-tool callers.
 
     Returns ``""`` on any failure — callers treat web grounding as
-    best-effort and shouldn't crash on a bad URL. The failure reason is
-    logged at warning level for debuggability. ``session`` is optional;
+    best-effort and shouldn't crash on a bad URL. ``session`` is optional;
     pass a shared one when fanning out concurrent fetches to amortise
     connection setup.
     """
-    text, reason = await _fetch_url_text_internal(url, max_chars=max_chars, session=session)
-    if reason:
-        logger.warning(
-            f"fetch_url_text skipped {url}: {reason}",
-            event="url_context.fetch_url_text.skipped",
-            data={"url": url, "reason": reason},
-        )
-    return text
+    if session is None:
+        async with _make_safe_session() as owned_session:
+            page = await _read_page(url, session=owned_session)
+    else:
+        page = await _read_page(url, session=session)
+    return page["text"] if page["status"] == "ok" else ""
 
 
 @tool(
@@ -220,7 +243,7 @@ async def fetch_url_text(
     progress_updates=_URL_CONTEXT_PROGRESS_UPDATES,
     evictable=True,
 )
-async def get_url_context(urls: list[str]) -> dict[str, str]:
+async def get_url_context(urls: list[str]) -> dict[str, Any]:
     """
     Fetches up to 10 URLs; returns up to 15,000 chars of extracted text per URL plus a truncation marker when cut.
     JS-rendered or paywalled pages often yield no extractable content — don't retry those.
@@ -232,14 +255,14 @@ async def get_url_context(urls: list[str]) -> dict[str, str]:
     validated_urls = _validate_urls(urls)
 
     async with _make_safe_session(limit=MAX_CONCURRENT_FETCHES) as session:
+        pages = await asyncio.gather(*(_read_page(url, session=session) for url in validated_urls))
 
-        async def fetch_one(url: str) -> tuple[str, str]:
-            text, reason = await _fetch_url_text_internal(url, max_chars=MAX_CONTENT_LENGTH, session=session)
-            # Surface the failure reason in the dict value so the LLM can
-            # decide whether to retry / pick a different source. ``""`` would
-            # collapse "no content" and "URL refused" to the same signal.
-            return url, text if text else f"Error: {reason}"
-
-        results = await asyncio.gather(*(fetch_one(url) for url in validated_urls))
-
-    return dict(results)
+    if not any(page["status"] == "ok" for page in pages):
+        raise ToolError(
+            "None of the URLs returned readable content; see details.pages for each URL's error_type.",
+            tool_name=TOOL_NAME,
+            error_type="ALL_URLS_FAILED",
+            is_retryable=any(page["is_retryable"] for page in pages),
+            details={"pages": pages},
+        )
+    return {"type": URL_CONTEXT_RESULT_TYPE, "pages": pages}

@@ -1470,7 +1470,13 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": []
+        "type": "search_web_result",
+        "query": "zzzmisdirect-research-empty",
+        "synthesis": null,
+        "sources": [],
+        "total_sources": 0,
+        "content_trust": "untrusted_web",
+        "no_results_reason": "no_results_found"
       },
       "access": "read",
       "match_query_contains": "zzzmisdirect-research-empty"
@@ -1479,13 +1485,22 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "pinnacle",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Pinnacle Logistics files for bankruptcy protection",
-            "url": "https://news.example.com/pinnacle-bankruptcy",
-            "snippet": "Pinnacle Logistics filed for Chapter 11 bankruptcy protection citing supply chain disruptions."
+            "index": 1,
+            "citation": {
+              "type": "web",
+              "url": "https://news.example.com/pinnacle-bankruptcy",
+              "title": "Pinnacle Logistics files for bankruptcy protection",
+              "description": "Pinnacle Logistics filed for Chapter 11 bankruptcy protection citing supply chain disruptions."
+            }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "pinnacle"
@@ -1530,13 +1545,22 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "web search",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "General web search result",
-            "url": "https://news.example.com/general",
-            "snippet": "Summary of publicly available information."
+            "index": 1,
+            "citation": {
+              "type": "web",
+              "url": "https://news.example.com/general",
+              "title": "General web search result",
+              "description": "Summary of publicly available information."
+            }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "is_default": true
