@@ -53,6 +53,7 @@ ConversationId = Annotated[
     Field(
         min_length=1,
         max_length=_MAX_CONVERSATION_ID_CHARS,
+        pattern=r"^\S(?:.*\S)?$",
         description='Conversation id from a `[Conversation] ... id="..."` header returned by a conversation search.',
     ),
 ]
@@ -123,42 +124,6 @@ async def read_conversation(
     *,
     runtime: ToolRuntimeContext,
 ) -> str:
-    if not isinstance(target_conversation_id, str) or not target_conversation_id:
-        raise ToolError(
-            "target_conversation_id is required",
-            tool_name="read_conversation",
-        )
-    if not target_conversation_id.strip():
-        raise ToolError(
-            "target_conversation_id is required",
-            tool_name="read_conversation",
-        )
-    if target_conversation_id != target_conversation_id.strip():
-        raise ToolError(
-            "target_conversation_id cannot contain surrounding whitespace",
-            tool_name="read_conversation",
-            details={"target_conversation_id": target_conversation_id},
-        )
-    if len(target_conversation_id) > _MAX_CONVERSATION_ID_CHARS:
-        raise ToolError(
-            f"target_conversation_id cannot exceed {_MAX_CONVERSATION_ID_CHARS} characters",
-            tool_name="read_conversation",
-            details={"target_conversation_id_length": len(target_conversation_id)},
-        )
-
-    if from_seq is not None and (isinstance(from_seq, bool) or not isinstance(from_seq, int) or from_seq < 0):
-        raise ToolError(
-            "from_seq must be a non-negative integer",
-            tool_name="read_conversation",
-            details={"from_seq": from_seq},
-        )
-    if isinstance(limit, bool) or not isinstance(limit, int) or limit < _MIN_LIMIT or limit > _MAX_LIMIT:
-        raise ToolError(
-            f"limit must be an integer between {_MIN_LIMIT} and {_MAX_LIMIT}",
-            tool_name="read_conversation",
-            details={"limit": limit},
-        )
-
     if part_offset and from_seq is None:
         raise _invalid_part_offset("it requires from_seq")
 
@@ -172,7 +137,6 @@ async def read_conversation(
             error_type="MISSING_CONTEXT",
         )
 
-    bounded_limit = limit
     # ``min_seq`` on the DB layer is strict-greater (seq > min_seq). To make
     # ``from_seq`` inclusive (seq >= from_seq), we subtract one. ``from_seq=0``
     # is a no-op (seq column is non-negative) so we leave min_seq=None.
@@ -200,13 +164,13 @@ async def read_conversation(
     parts = await ConversationService.get_conversation_parts(
         target_conversation_id,
         parent_call_id="__unset__",
-        limit=bounded_limit + 1,
+        limit=limit + 1,
         min_seq=min_seq,
         root_scope_only=True,
     )
     if part_offset and (not parts or parts[0].seq != from_seq):
         raise _invalid_part_offset("no record has the given from_seq")
-    return _render_page(parts, limit=bounded_limit, part_offset=part_offset)
+    return _render_page(parts, limit=limit, part_offset=part_offset)
 
 
 def _invalid_part_offset(reason: str) -> ToolError:
