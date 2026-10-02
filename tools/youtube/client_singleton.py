@@ -1,38 +1,64 @@
 from __future__ import annotations
 
-import contextlib
-from typing import Any
+import asyncio
+import random
+from typing import Any, NoReturn
 
 import httpx
 
 from framework.base_client import BaseClientSingleton, client
+from framework.context.tool_context import get_tenant_id
+from framework.database.connection import get_current_tenant
 from framework.exceptions import ToolError
+from framework.integrations.availability import resolve_required_integration_api_key
+from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.services.tenant_external_api_key_service import resolve_external_api_key
+
+logger = get_logger()
 
 MAX_YOUTUBE_RESULTS = 50
 MAX_YOUTUBE_VIDEO_IDS = 50
 MAX_YOUTUBE_DESCRIPTION_CHARS = 500
+MAX_YOUTUBE_ERROR_CHARS = 300
+YOUTUBE_INTEGRATION_ID = "youtube"
+YOUTUBE_DISPLAY_NAME = "YouTube Data API"
+YOUTUBE_HTTP_TIMEOUT = httpx.Timeout(10.0, connect=3.0)
+YOUTUBE_RETRY_STATUS_CODES = frozenset({502, 503, 504})
+YOUTUBE_RETRY_BACKOFF_SECONDS = (0.5, 1.0)
+# Google reports why a request failed in ``error.errors[].reason`` and ``error.details[].reason``.
+_QUOTA_REASONS = frozenset({"quotaexceeded", "dailylimitexceeded"})
+_RATE_LIMIT_REASONS = frozenset({"ratelimitexceeded", "userratelimitexceeded"})
+_REJECTED_KEY_REASONS = frozenset(
+    {
+        "keyinvalid",
+        "keyexpired",
+        "api_key_invalid",
+        "api_key_service_blocked",
+        "api_key_http_referrer_blocked",
+        "accessnotconfigured",
+        "service_disabled",
+        "iprefererblocked",
+    }
+)
 
 
 class YouTubeClient:
-    """Minimal YouTube Data API v3 wrapper using API key authentication.
+    """YouTube Data API v3 wrapper using API key authentication.
 
-    Provides thin async helpers for search and video details.
+    Every failure raises a ``ToolError`` named for the calling tool; a response that breaks the documented
+    contract is a ``PROVIDER_ERROR``, never an empty success.
     """
 
     BASE_URL = "https://www.googleapis.com/youtube/v3"
 
     def __init__(self) -> None:
-        # Single shared AsyncClient; no retries or backoff to keep minimal.
-        self._client = httpx.AsyncClient(base_url=self.BASE_URL, timeout=30.0)
+        self._client = httpx.AsyncClient(base_url=self.BASE_URL, timeout=YOUTUBE_HTTP_TIMEOUT)
 
     async def close(self) -> None:
-        with contextlib.suppress(Exception):
-            await self._client.aclose()
+        await self._client.aclose()
 
-    async def search_videos(self, query: str, max_results: int = 10, order: str = "relevance") -> dict[str, Any]:
-        api_key = await self._resolve_api_key()
+    async def search_videos(self, *, tool_name: str, query: str, max_results: int, order: str) -> dict[str, Any]:
+        api_key = await _resolve_api_key(tool_name)
         params = {
             "part": "snippet",
             "q": query,
@@ -41,99 +67,240 @@ class YouTubeClient:
             "order": order,
             "key": api_key,
         }
-        r = await self._get("/search", params=params)
-        data = r.json()
-
-        # Map the provider response into the compact shape returned by the tool.
-        items = data.get("items", [])
+        items = await self._get_items("/search", params=params, tool_name=tool_name)
         results: list[dict[str, Any]] = []
-        for it in items:
-            vid = ((it or {}).get("id") or {}).get("videoId")
-            snip = (it or {}).get("snippet") or {}
-            if vid:
-                results.append(
-                    {
-                        "videoId": vid,
-                        "title": snip.get("title"),
-                        "description": _description_preview(snip.get("description")),
-                        "publishedAt": snip.get("publishedAt"),
-                        "channelId": snip.get("channelId"),
-                        "channelTitle": snip.get("channelTitle"),
-                        "thumbnail": _thumbnail_url(snip.get("thumbnails")),
-                    }
-                )
+        for index, item in enumerate(items):
+            item_id = item.get("id")
+            if not isinstance(item_id, dict) or not isinstance(item_id.get("videoId"), str):
+                _raise_unexpected_shape(tool_name, f"items[{index}].id.videoId is not a string")
+            snippet = _required_dict(item, "snippet", tool_name=tool_name, index=index)
+            results.append(
+                {
+                    "videoId": item_id["videoId"],
+                    "title": snippet.get("title"),
+                    "description": _description_preview(snippet.get("description")),
+                    "publishedAt": snippet.get("publishedAt"),
+                    "channelId": snippet.get("channelId"),
+                    "channelTitle": snippet.get("channelTitle"),
+                    "thumbnail": _thumbnail_url(snippet.get("thumbnails")),
+                }
+            )
         return {"results": results}
 
-    async def list_videos(self, video_ids: list[str]) -> dict[str, Any]:
-        if not video_ids:
-            return {"videos": []}
-        api_key = await self._resolve_api_key()
-        ids_csv = ",".join(video_ids)
+    async def list_videos(self, *, tool_name: str, video_ids: list[str]) -> dict[str, Any]:
+        api_key = await _resolve_api_key(tool_name)
         params = {
             "part": "snippet,contentDetails,statistics",
-            "id": ids_csv,
+            "id": ",".join(video_ids),
             "key": api_key,
         }
-        r = await self._get("/videos", params=params)
-        data = r.json()
-
-        items = data.get("items", [])
+        items = await self._get_items("/videos", params=params, tool_name=tool_name)
         videos: list[dict[str, Any]] = []
-        for it in items:
-            vid = it.get("id")
-            snip = it.get("snippet", {})
-            stats = it.get("statistics", {})
-            details = it.get("contentDetails", {})
-            if vid:
-                videos.append(
-                    {
-                        "videoId": vid,
-                        "title": snip.get("title"),
-                        "description": _description_preview(snip.get("description")),
-                        "publishedAt": snip.get("publishedAt"),
-                        "channelId": snip.get("channelId"),
-                        "channelTitle": snip.get("channelTitle"),
-                        "thumbnail": _thumbnail_url(snip.get("thumbnails")),
-                        "duration": details.get("duration"),
-                        "statistics": stats,
-                    }
-                )
+        for index, item in enumerate(items):
+            if not isinstance(item.get("id"), str):
+                _raise_unexpected_shape(tool_name, f"items[{index}].id is not a string")
+            snippet = _required_dict(item, "snippet", tool_name=tool_name, index=index)
+            details = _required_dict(item, "contentDetails", tool_name=tool_name, index=index)
+            statistics = _required_dict(item, "statistics", tool_name=tool_name, index=index)
+            videos.append(
+                {
+                    "videoId": item["id"],
+                    "title": snippet.get("title"),
+                    "description": _description_preview(snippet.get("description")),
+                    "publishedAt": snippet.get("publishedAt"),
+                    "channelId": snippet.get("channelId"),
+                    "channelTitle": snippet.get("channelTitle"),
+                    "thumbnail": _thumbnail_url(snippet.get("thumbnails")),
+                    "duration": details.get("duration"),
+                    "statistics": statistics,
+                }
+            )
         return {"videos": videos}
 
-    async def _get(self, path: str, *, params: dict[str, Any]) -> httpx.Response:
+    async def _get_items(self, path: str, *, params: dict[str, Any], tool_name: str) -> list[dict[str, Any]]:
+        response = await self._get(path, params=params, tool_name=tool_name)
+        try:
+            body = response.json()
+        except ValueError:
+            _raise_unexpected_shape(tool_name, "body is not JSON")
+        if not isinstance(body, dict) or not isinstance(body.get("items"), list):
+            _raise_unexpected_shape(tool_name, "items is not a list")
+        items = body["items"]
+        for index, item in enumerate(items):
+            if not isinstance(item, dict):
+                _raise_unexpected_shape(tool_name, f"items[{index}] is not an object")
+        return items
+
+    async def _get(self, path: str, *, params: dict[str, Any], tool_name: str) -> httpx.Response:
+        """GET once, retrying a single time after a connect/protocol failure or HTTP 502/503/504."""
+        try:
+            response = await self._get_once(path, params=params, tool_name=tool_name, retry_on_transient=True)
+        except _TransientYouTubeFailure as failure:
+            backoff_seconds = random.uniform(*YOUTUBE_RETRY_BACKOFF_SECONDS)
+            logger.warning(
+                f"Retrying YouTube request after transient failure: {failure.reason}",
+                event="youtube.provider_retry",
+                data={"tool_name": tool_name, "reason": failure.reason, "backoff_s": round(backoff_seconds, 3)},
+            )
+            await asyncio.sleep(backoff_seconds)
+            response = await self._get_once(path, params=params, tool_name=tool_name, retry_on_transient=False)
+        if response.status_code != 200:
+            _raise_status_error(response, tool_name=tool_name)
+        return response
+
+    async def _get_once(
+        self,
+        path: str,
+        *,
+        params: dict[str, Any],
+        tool_name: str,
+        retry_on_transient: bool,
+    ) -> httpx.Response:
         try:
             response = await self._client.get(path, params=params)
-            response.raise_for_status()
-            return response
-        except httpx.HTTPStatusError as exc:
-            status_code = exc.response.status_code
-            body = redact_text(exc.response.text, max_chars=500)
-            raise ToolError(
-                f"YouTube API request failed with status {status_code}",
-                tool_name="youtube",
-                details={"status": status_code, "response": body},
-                is_retryable=500 <= status_code < 600,
-                error_type="YOUTUBE_API_ERROR",
-            ) from exc
+        except (httpx.ConnectError, httpx.RemoteProtocolError) as exc:
+            if retry_on_transient:
+                raise _TransientYouTubeFailure(type(exc).__name__) from exc
+            _raise_transport_error(exc, tool_name=tool_name)
         except httpx.HTTPError as exc:
-            raise ToolError(
-                "YouTube API request failed",
-                tool_name="youtube",
-                details={"error": redact_text(str(exc), max_chars=500)},
-                is_retryable=True,
-                error_type="YOUTUBE_API_ERROR",
-            ) from exc
+            _raise_transport_error(exc, tool_name=tool_name)
+        if retry_on_transient and response.status_code in YOUTUBE_RETRY_STATUS_CODES:
+            raise _TransientYouTubeFailure(f"HTTP {response.status_code}")
+        return response
 
-    async def _resolve_api_key(self) -> str:
-        api_key = await resolve_external_api_key("youtube")
-        if not api_key:
+
+class _TransientYouTubeFailure(Exception):
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+async def _resolve_api_key(tool_name: str) -> str:
+    try:
+        return await resolve_required_integration_api_key(
+            "youtube",
+            integration_id=YOUTUBE_INTEGRATION_ID,
+            tool_name=tool_name,
+            display_name=YOUTUBE_DISPLAY_NAME,
+            tenant_id=get_tenant_id() or get_current_tenant(),
+        )
+    except ToolError as exc:
+        if exc.error_type == "INTEGRATION_NOT_CONFIGURED":
             raise ToolError(
-                "Missing YouTube API key",
-                tool_name="youtube",
+                "No YouTube API key is configured for this workspace; tell the user an admin must add one. "
+                "Do not retry.",
+                tool_name=tool_name,
+                error_type="CONFIGURATION_ERROR",
                 is_retryable=False,
-                error_type="YOUTUBE_API_KEY_MISSING",
-            )
-        return api_key
+            ) from exc
+        raise
+
+
+def _google_error(response: httpx.Response) -> dict[str, Any] | None:
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    error = body.get("error") if isinstance(body, dict) else None
+    return error if isinstance(error, dict) else None
+
+
+def _error_reasons(error: dict[str, Any] | None) -> set[str]:
+    """Lowercased ``errors[].reason`` and ``details[].reason`` values of a Google error object."""
+    if error is None:
+        return set()
+    reasons: set[str] = set()
+    for key in ("errors", "details"):
+        entries = error.get(key)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if isinstance(entry, dict) and isinstance(entry.get("reason"), str):
+                reasons.add(entry["reason"].lower())
+    return reasons
+
+
+def _raise_status_error(response: httpx.Response, *, tool_name: str) -> NoReturn:
+    status = response.status_code
+    error = _google_error(response)
+    reasons = _error_reasons(error)
+    logger.warning(
+        f"YouTube returned HTTP {status}",
+        event="youtube.provider_error",
+        data={"tool_name": tool_name, "status": status, "reasons": sorted(reasons)},
+    )
+    if reasons & _QUOTA_REASONS:
+        raise ToolError(
+            "The YouTube Data API daily quota is used up. Tell the user it resets at midnight Pacific time or that "
+            "an admin can add a workspace YouTube key. Do not retry.",
+            tool_name=tool_name,
+            error_type="QUOTA_EXCEEDED",
+            is_retryable=False,
+        )
+    if status == 429 or reasons & _RATE_LIMIT_REASONS:
+        raise ToolError(
+            "YouTube is rate limiting requests; retry once shortly.",
+            tool_name=tool_name,
+            error_type="RATE_LIMITED",
+            is_retryable=True,
+        )
+    if status in {401, 403} or reasons & _REJECTED_KEY_REASONS:
+        raise ToolError(
+            "YouTube rejected the configured API key; tell the user an admin must fix the YouTube key. Do not retry.",
+            tool_name=tool_name,
+            error_type="CONFIGURATION_ERROR",
+            is_retryable=False,
+        )
+    if status == 400:
+        message = error.get("message") if error is not None else None
+        detail = message if isinstance(message, str) else response.text
+        raise ToolError(
+            f"YouTube rejected the request: {redact_text(detail, max_chars=MAX_YOUTUBE_ERROR_CHARS)}",
+            tool_name=tool_name,
+            error_type="VALIDATION_ERROR",
+            is_retryable=False,
+        )
+    raise ToolError(
+        f"YouTube API error: HTTP {status}",
+        tool_name=tool_name,
+        error_type="PROVIDER_ERROR",
+        is_retryable=status >= 500,
+    )
+
+
+def _raise_transport_error(exc: httpx.HTTPError, *, tool_name: str) -> NoReturn:
+    logger.warning(
+        f"YouTube transport error: {type(exc).__name__}",
+        event="youtube.provider_transport_error",
+        data={"tool_name": tool_name, "error_class": type(exc).__name__},
+    )
+    raise ToolError(
+        f"YouTube request failed ({type(exc).__name__}).",
+        tool_name=tool_name,
+        error_type="PROVIDER_ERROR",
+        is_retryable=True,
+    ) from exc
+
+
+def _raise_unexpected_shape(tool_name: str, detail: str) -> NoReturn:
+    logger.warning(
+        "YouTube returned an unexpected response shape",
+        event="youtube.provider_shape_error",
+        data={"tool_name": tool_name, "detail": detail},
+    )
+    raise ToolError(
+        "YouTube returned an unexpected response shape.",
+        tool_name=tool_name,
+        error_type="PROVIDER_ERROR",
+        is_retryable=True,
+    )
+
+
+def _required_dict(item: dict[str, Any], key: str, *, tool_name: str, index: int) -> dict[str, Any]:
+    value = item.get(key)
+    if not isinstance(value, dict):
+        _raise_unexpected_shape(tool_name, f"items[{index}].{key} is not an object")
+    return value
 
 
 @client(name="youtube")

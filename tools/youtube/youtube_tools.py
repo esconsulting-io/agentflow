@@ -87,7 +87,9 @@ async def search_youtube_videos(
     max_results = _validate_max_results(max_results)
     order = _validate_order(order)
     client = await get_youtube_client()
-    return await client.search_videos(query=query, max_results=max_results, order=order)
+    return await client.search_videos(
+        tool_name="search_youtube_videos", query=query, max_results=max_results, order=order
+    )
 
 
 @tool(
@@ -112,7 +114,7 @@ async def list_youtube_videos(video_ids: YouTubeVideoIds) -> dict[str, Any]:
     """
     video_ids = _validate_video_ids(video_ids)
     client = await get_youtube_client()
-    return await client.list_videos(video_ids=video_ids)
+    return await client.list_videos(tool_name="list_youtube_videos", video_ids=video_ids)
 
 
 @tool(

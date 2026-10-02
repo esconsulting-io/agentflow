@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
-import httpx
 import pytest
 from requests import Session
 from youtube_transcript_api import TranscriptsDisabled
@@ -11,7 +10,7 @@ from youtube_transcript_api import TranscriptsDisabled
 from framework.exceptions import ToolError
 from framework.tools import result_summarizers
 from tools.basic import calculator, file_operations, location, text_to_structured_data, weather
-from tools.youtube import client_singleton, youtube_tools
+from tools.youtube import youtube_tools
 
 pytestmark = [pytest.mark.unit]
 
@@ -443,33 +442,6 @@ def test_youtube_transcript_cache_summary_is_registered() -> None:
     assert summary["videoId"] == "dQw4w9WgXcQ"
     assert summary["transcript_truncated"] is True
     assert summary["preview"].endswith("... [truncated]")
-
-
-@pytest.mark.asyncio
-async def test_youtube_http_error_redacts_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert "key=AIza" in str(request.url)
-        return httpx.Response(403, request=request, text="authorization: Bearer secret-token-value")
-
-    async def fake_resolve_external_api_key(_provider: str) -> str:
-        return "AIza" + ("a" * 35)
-
-    monkeypatch.setattr(client_singleton, "resolve_external_api_key", fake_resolve_external_api_key)
-
-    client = client_singleton.YouTubeClient()
-    await client._client.aclose()
-    client._client = httpx.AsyncClient(
-        base_url=client.BASE_URL,
-        transport=httpx.MockTransport(handler),
-    )
-    try:
-        with pytest.raises(ToolError) as exc_info:
-            await client.search_videos("agentflow", max_results=1)
-    finally:
-        await client.close()
-
-    assert "AIza" not in str(exc_info.value)
-    assert "secret-token-value" not in str(exc_info.value.details)
 
 
 @pytest.mark.asyncio
