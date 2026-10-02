@@ -77,7 +77,50 @@ class YouTubeClient:
                 _raise_unexpected_shape(tool_name, f"items[{index}].id.videoId is not a string")
             snippet = _required_dict(item, "snippet", tool_name=tool_name, index=index)
             rows.append(_video_row(item_id["videoId"], snippet, tool_name=tool_name, index=index))
-        return rows
+        if not rows:
+            return rows
+        return await self._with_duration_and_views(rows, api_key=api_key, tool_name=tool_name)
+
+    async def _with_duration_and_views(
+        self,
+        rows: list[dict[str, Any]],
+        *,
+        api_key: str,
+        tool_name: str,
+    ) -> list[dict[str, Any]]:
+        """Add duration and viewCount to search rows with one batched videos.list call (1 quota unit).
+
+        A search hit that videos.list no longer returns (made private or deleted since indexing) cannot be shown,
+        so it is left out and logged.
+        """
+        params = {"part": "contentDetails,statistics", "id": ",".join(row["videoId"] for row in rows), "key": api_key}
+        items = await self._get_items("/videos", params=params, tool_name=tool_name)
+        details_by_id: dict[str, tuple[str, dict[str, int]]] = {}
+        for index, item in enumerate(items):
+            video_id = item.get("id")
+            if not isinstance(video_id, str):
+                _raise_unexpected_shape(tool_name, f"items[{index}].id is not a string")
+            details = _required_dict(item, "contentDetails", tool_name=tool_name, index=index)
+            statistics = _required_dict(item, "statistics", tool_name=tool_name, index=index)
+            details_by_id[video_id] = (
+                _required_str(details, "duration", tool_name=tool_name, index=index),
+                _int_statistics(statistics, tool_name=tool_name, index=index),
+            )
+        enriched: list[dict[str, Any]] = []
+        for row in rows:
+            if row["videoId"] not in details_by_id:
+                logger.info(
+                    "Dropped a YouTube search hit that has no video details",
+                    event="youtube.search_hit_without_details",
+                    data={"tool_name": tool_name, "video_id": row["videoId"]},
+                )
+                continue
+            duration, statistics = details_by_id[row["videoId"]]
+            row["duration"] = duration
+            if "viewCount" in statistics:
+                row["viewCount"] = statistics["viewCount"]
+            enriched.append(row)
+        return enriched
 
     async def list_videos(self, *, tool_name: str, video_ids: list[str]) -> dict[str, Any]:
         api_key = await _resolve_api_key(tool_name)
