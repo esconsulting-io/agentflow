@@ -8,11 +8,12 @@ at TCP-connect time gets the same public-IP filter; without it a DNS rebinding r
 
 import asyncio
 import random
+import re
 from typing import Annotated, Any
 from urllib.parse import urlparse
 
 import aiohttp
-from pydantic import Field
+from pydantic import AfterValidator, Field
 import trafilatura
 
 from framework.artifacts import ProgressPhrase
@@ -62,10 +63,23 @@ GET_URL_CONTEXT_DESCRIPTION = (
     "search_web. Prefer get_youtube_transcript for YouTube links and retrieval for the tenant's own knowledge "
     "bases when you have them."
 )
+
+
+def _reject_duplicate_urls(urls: list[str]) -> list[str]:
+    duplicates = sorted({url for url in urls if urls.count(url) > 1})
+    if duplicates:
+        raise ValueError(f"must not repeat URLs: {', '.join(duplicates)}")
+    return urls
+
+
+UrlItem = Annotated[str, Field(min_length=8, max_length=2048, pattern=r"^https?://\S+$")]
 UrlList = Annotated[
-    list[str],
+    list[UrlItem],
+    AfterValidator(_reject_duplicate_urls),
     Field(
-        description=f"One to {MAX_URLS} distinct absolute http(s) URLs, e.g. https://www.postgresql.org/docs/release/."
+        min_length=1,
+        max_length=MAX_URLS,
+        description=f"One to {MAX_URLS} distinct absolute http(s) URLs, e.g. https://www.postgresql.org/docs/release/.",
     ),
 ]
 # The framework Tool wrapper consumes the full sequence through
@@ -113,30 +127,22 @@ async def close_url_context_sessions() -> None:
             await session.close()
 
 
-def _validation_error(message: str) -> ToolError:
-    return ToolError(message, tool_name=TOOL_NAME, error_type="VALIDATION_ERROR", is_retryable=False)
+# A Markdown link whose target is a fragment or a relative path cannot be followed by the model; keep its label.
+_LINK_RE = re.compile(r"\[((?:\\.|[^\]\\])*)\]\((<[^>]*>|[^)\s]*)\)")
+_BLANK_RUN_WITH_NEWLINE_RE = re.compile(r"[^\S\n]*\n\s*")
+_BLANK_RUN_RE = re.compile(r"[^\S\n]{2,}")
 
 
-def _validate_urls(urls: list[str]) -> list[str]:
-    if not isinstance(urls, list) or not urls:
-        raise _validation_error("The 'urls' parameter cannot be empty.")
-    if len(urls) > MAX_URLS:
-        raise _validation_error(f"The 'urls' parameter cannot contain more than {MAX_URLS} entries.")
+def _clean_extracted_text(text: str) -> str:
+    """Drop unfollowable link targets and collapse whitespace runs, keeping absolute http(s) links."""
 
-    seen: set[str] = set()
-    validated: list[str] = []
-    for index, url in enumerate(urls):
-        if not isinstance(url, str) or not url:
-            raise _validation_error(f"The 'urls[{index}]' entry must be a non-empty URL string.")
-        if url != url.strip():
-            raise _validation_error(f"The 'urls[{index}]' entry cannot contain surrounding whitespace.")
-        if not url.startswith(("http://", "https://")):
-            raise _validation_error(f"The 'urls[{index}]' entry must start with http:// or https://.")
-        if url in seen:
-            raise _validation_error(f"The 'urls[{index}]' entry duplicates a previous URL.")
-        seen.add(url)
-        validated.append(url)
-    return validated
+    def keep_followable(match: re.Match[str]) -> str:
+        target = match.group(2).removeprefix("<").removesuffix(">")
+        return match.group(0) if target.startswith(("http://", "https://")) else match.group(1)
+
+    text = _LINK_RE.sub(keep_followable, text)
+    text = _BLANK_RUN_WITH_NEWLINE_RE.sub("\n", text)
+    return _BLANK_RUN_RE.sub(" ", text).strip()
 
 
 def _ok_page(url: str, *, final_url: str, title: str | None, extracted: str) -> dict[str, Any]:
@@ -272,7 +278,15 @@ async def _read_page(url: str, *, session: aiohttp.ClientSession) -> dict[str, A
             error_message="No readable text (often a JavaScript-rendered or paywalled page).",
             is_retryable=False,
         )
-    return _ok_page(url, final_url=response.url, title=document.title, extracted=document.text)
+    extracted = _clean_extracted_text(document.text)
+    if not extracted:
+        return _error_page(
+            url,
+            error_type="NO_CONTENT",
+            error_message="No readable text (often a JavaScript-rendered or paywalled page).",
+            is_retryable=False,
+        )
+    return _ok_page(url, final_url=response.url, title=document.title, extracted=extracted)
 
 
 @tool(
@@ -286,13 +300,10 @@ async def _read_page(url: str, *, session: aiohttp.ClientSession) -> dict[str, A
 )
 async def get_url_context(urls: UrlList) -> dict[str, Any]:
     """Read each URL into a typed page; ``GET_URL_CONTEXT_DESCRIPTION`` is the model-facing contract."""
-    validated_urls = _validate_urls(urls)
 
     tenant_id = get_tenant_id() or get_current_tenant()
     semaphore = asyncio.Semaphore(MAX_CONCURRENT_FETCHES)
-    pages = await asyncio.gather(
-        *(_read_page_once(url, tenant_id=tenant_id, semaphore=semaphore) for url in validated_urls)
-    )
+    pages = await asyncio.gather(*(_read_page_once(url, tenant_id=tenant_id, semaphore=semaphore) for url in urls))
 
     if not any(page["status"] == "ok" for page in pages):
         raise ToolError(
