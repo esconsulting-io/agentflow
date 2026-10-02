@@ -140,25 +140,21 @@ def _summarize_deep_research(result: Any) -> dict[str, Any]:
 
 
 def _summarize_youtube_transcript(result: dict) -> dict:
-    transcript = result.get("transcript")
-    transcript_text = transcript if isinstance(transcript, str) else ""
-    preview = transcript_text[:1200]
-    if len(transcript_text) > len(preview):
+    transcript = result["transcript"]
+    preview = transcript[:1200]
+    if len(transcript) > len(preview):
         preview += "... [truncated]"
-    character_count = result.get("character_count")
-    segment_count = result.get("segment_count")
-    subtitle = f"{character_count} returned chars" if isinstance(character_count, int) else ""
     return {
         "title": "YouTube transcript",
-        "subtitle": subtitle,
-        "videoId": result.get("videoId"),
-        "language": result.get("language"),
-        "language_code": result.get("language_code"),
-        "is_generated": result.get("is_generated"),
-        "requested_languages": result.get("requested_languages"),
-        "segment_count": segment_count,
-        "character_count": character_count,
-        "transcript_truncated": result.get("truncated"),
+        "subtitle": f"{len(transcript)} of {result['total_chars']} chars",
+        "videoId": result["videoId"],
+        "url": result["url"],
+        "language_code": result["language_code"],
+        "is_generated": result["is_generated"],
+        "truncated": result["truncated"],
+        "total_chars": result["total_chars"],
+        "next_start_seconds": result["next_start_seconds"],
+        "duration_seconds": result["duration_seconds"],
         "preview": preview,
     }
 

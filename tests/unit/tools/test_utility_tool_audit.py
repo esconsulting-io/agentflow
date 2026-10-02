@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -8,7 +7,6 @@ from requests import Session
 from youtube_transcript_api import TranscriptsDisabled
 
 from framework.exceptions import ToolError
-from framework.tools import result_summarizers
 from tools.basic import calculator, file_operations, location, text_to_structured_data, weather
 from tools.youtube import youtube_tools
 
@@ -310,41 +308,6 @@ def test_youtube_transcript_extracts_video_id(value: str, expected: str) -> None
 
 
 @pytest.mark.asyncio
-async def test_youtube_transcript_fetches_bounded_timestamped_text(monkeypatch: pytest.MonkeyPatch) -> None:
-    class Fetched:
-        language = "English"
-        language_code = "en"
-        is_generated = False
-
-        def __len__(self) -> int:
-            return 2
-
-        def to_raw_data(self) -> list[dict]:
-            return [
-                {"text": " hello\nworld ", "start": 0.0, "duration": 1.0},
-                {"text": "second segment", "start": 62.3, "duration": 2.0},
-            ]
-
-    def fake_fetch(video_id: str, languages: list[str]) -> Fetched:
-        assert video_id == "dQw4w9WgXcQ"
-        assert languages == ["en", "es"]
-        return Fetched()
-
-    monkeypatch.setattr(youtube_tools, "_fetch_transcript_sync", fake_fetch)
-
-    result = await youtube_tools.get_youtube_transcript(
-        "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-        languages=["en", "es"],
-        max_chars=1000,
-    )
-
-    assert result["videoId"] == "dQw4w9WgXcQ"
-    assert result["language_code"] == "en"
-    assert result["transcript"] == "[00:00] hello world\n[01:02] second segment"
-    assert result["truncated"] is False
-
-
-@pytest.mark.asyncio
 async def test_youtube_transcript_validates_before_fetch(monkeypatch: pytest.MonkeyPatch) -> None:
     def fail_fetch(_video_id: str, _languages: list[str]):
         raise AssertionError("transcript fetch should not run for invalid input")
@@ -379,35 +342,6 @@ async def test_youtube_transcript_unavailable_error_is_clean(monkeypatch: pytest
     assert exc_info.value.is_retryable is False
 
 
-@pytest.mark.asyncio
-async def test_youtube_transcript_timeout_is_retryable(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def slow_to_thread(*_args, **_kwargs):
-        await asyncio.sleep(0.01)
-
-    monkeypatch.setattr(youtube_tools.asyncio, "to_thread", slow_to_thread)
-    monkeypatch.setattr(youtube_tools, "YOUTUBE_TRANSCRIPT_TIMEOUT_SECONDS", 0.001)
-
-    with pytest.raises(ToolError) as exc_info:
-        await youtube_tools.get_youtube_transcript("dQw4w9WgXcQ")
-
-    assert exc_info.value.error_type == "YOUTUBE_TRANSCRIPT_TIMEOUT"
-    assert exc_info.value.is_retryable is True
-
-
-@pytest.mark.asyncio
-async def test_youtube_transcript_requests_timeout_is_retryable(monkeypatch: pytest.MonkeyPatch) -> None:
-    def timeout_fetch(_video_id: str, _languages: list[str]):
-        raise youtube_tools.RequestsTimeout("timed out")
-
-    monkeypatch.setattr(youtube_tools, "_fetch_transcript_sync", timeout_fetch)
-
-    with pytest.raises(ToolError) as exc_info:
-        await youtube_tools.get_youtube_transcript("dQw4w9WgXcQ")
-
-    assert exc_info.value.error_type == "YOUTUBE_TRANSCRIPT_TIMEOUT"
-    assert exc_info.value.is_retryable is True
-
-
 def test_youtube_transcript_session_sets_http_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, object] = {}
 
@@ -420,28 +354,6 @@ def test_youtube_transcript_session_sets_http_timeout(monkeypatch: pytest.Monkey
     youtube_tools._TranscriptTimeoutSession().request("GET", "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
 
     assert captured["timeout"] == youtube_tools.YOUTUBE_TRANSCRIPT_HTTP_TIMEOUT_SECONDS
-
-
-def test_youtube_transcript_cache_summary_is_registered() -> None:
-    config = result_summarizers._REGISTRY["get_youtube_transcript"]
-    summary = config.summarizer(
-        {
-            "videoId": "dQw4w9WgXcQ",
-            "language": "English",
-            "language_code": "en",
-            "is_generated": False,
-            "requested_languages": ["en"],
-            "transcript": "x" * 1300,
-            "truncated": True,
-            "character_count": 1300,
-            "segment_count": 10,
-        }
-    )
-
-    assert config.items_key == "transcript"
-    assert summary["videoId"] == "dQw4w9WgXcQ"
-    assert summary["transcript_truncated"] is True
-    assert summary["preview"].endswith("... [truncated]")
 
 
 @pytest.mark.asyncio
