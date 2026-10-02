@@ -1,3 +1,4 @@
+import asyncio
 import json
 from typing import Annotated, Literal, NoReturn
 from uuid import UUID
@@ -14,9 +15,10 @@ from framework.memory.memory_service import (
     MAX_MEMORY_QUERY_CHARS,
     create_memory,
     delete_memory,
-    list_core_memories,
     recall_archival_matches,
+    recall_core_matches,
 )
+from framework.memory.recall import ArchivalRecallMatch
 from framework.memory.sleep_time import suppress_memory_creation
 from framework.security.redaction import redact_text
 from framework.services.settings_service import SettingsService
@@ -26,6 +28,8 @@ logger = get_logger()
 
 # The replaced text is shown so the agent can tell the user what changed; long rows are cut to this length.
 MAX_PREVIOUS_CONTENT_CHARS = 300
+# Total memory content one recall returns; at least one memory is always returned.
+MAX_RECALL_CONTENT_CHARS = 8_000
 
 MemoryErrorType = Literal[
     "MEMORY_NOT_FOUND",
@@ -77,38 +81,18 @@ MemoryId = Annotated[
 ]
 
 
-def _recall_match_item(index: int, match: object) -> dict[str, object]:
-    missing = object()
-    memory_id = getattr(match, "id", missing)
-    content = getattr(match, "content", missing)
-    kind = getattr(match, "kind", missing)
-    scope = getattr(match, "scope", missing)
-    agent_id = getattr(match, "agent_id", missing)
-    if any(value is missing for value in (memory_id, content, kind, scope, agent_id)):
-        raise ValueError("missing memory match attribute")
-    if memory_id is None or content is None or kind is None or scope is None:
-        raise ValueError("memory match has empty required attribute")
-    if not isinstance(content, str):
-        raise ValueError("memory match has non-string content")
-    if kind not in {"core", "archival"}:
-        raise ValueError("memory match has invalid kind")
-    if scope not in {"user", "agent"}:
-        raise ValueError("memory match has invalid scope")
-    # User-scope rows deliberately carry no agent_id; agent-scope rows require
-    # the non-empty id validated by the memory service.
-    if scope == "agent" and (not isinstance(agent_id, str) or not agent_id):
-        raise ValueError("agent-scope memory match requires agent_id")
-    if scope == "user" and agent_id is not None:
-        raise ValueError("user-scope memory match must not include agent_id")
+def _recall_item(match: ArchivalRecallMatch) -> dict[str, object]:
     item: dict[str, object] = {
-        "number": index,
-        "id": memory_id,
-        "content": content,
-        "kind": kind,
-        "scope": scope,
+        "id": match.id,
+        "content": match.content,
+        "kind": match.kind,
+        "scope": match.scope,
     }
-    if scope == "agent":
-        item["agent_id"] = agent_id
+    if match.agent_id is not None:
+        item["agent_id"] = match.agent_id
+    item["updated_at"] = match.updated_at.isoformat()
+    if match.valid_until is not None:
+        item["valid_until"] = match.valid_until.isoformat()
     return item
 
 
@@ -278,28 +262,49 @@ async def recall_memory(query: MemoryQuery = "", *, runtime: ToolRuntimeContext)
     user_id = require_runtime_user_id(runtime, "recall_memory")
     await _require_memory_enabled(user_id, tool_name="recall_memory")
     agent_id = runtime.identity.agent_id
+    policy = runtime.memory_policy
     try:
-        matches = await recall_archival_matches(user_id, query, agent_id=agent_id)
-        core_memories = await list_core_memories(user_id)
-        if agent_id:
-            core_memories.extend(await list_core_memories(user_id, scope="agent", agent_id=agent_id))
+        # One extra archival row tells whether more matches exist than the policy's limit.
+        archival, core = await asyncio.gather(
+            recall_archival_matches(
+                user_id, query, agent_id=agent_id, limit=policy.archival_limit + 1, min_score=policy.min_score
+            ),
+            recall_core_matches(user_id, query, agent_id=agent_id),
+        )
     except SQLAlchemyError:
         _raise_memory_error(
             "recall_memory",
             "STORAGE_UNAVAILABLE",
             "Memory could not be searched because of a database error; do not retry in this turn.",
         )
-    if matches is None and not core_memories:
-        return "No memories stored."
-    if not matches and not core_memories:
-        return "No matching memories found."
-    # Preserve archival service-owned ranking; core expansion is appended in its
-    # database order because it is a bounded recovery path, not a search result.
-    try:
-        items = [
-            _recall_match_item(index, match) for index, match in enumerate([*(matches or []), *core_memories], start=1)
-        ]
-        serialized_items = json.dumps(items, indent=2)
-    except ValueError as exc:
-        raise ToolError("recall_memory received a malformed memory match", tool_name="recall_memory") from exc
-    return serialized_items
+    archival_matches = archival.matches if archival is not None else []
+    truncated = len(archival_matches) > policy.archival_limit
+    if query.strip():
+        search = archival.search if archival is not None else "hybrid"
+        ranked = [*archival_matches[: policy.archival_limit], *core.matches]
+    else:
+        search = "list"
+        ranked = sorted(
+            [*archival_matches[: policy.archival_limit], *core.matches],
+            key=lambda match: match.updated_at,
+            reverse=True,
+        )
+    memories: list[dict[str, object]] = []
+    content_chars = 0
+    for match in ranked:
+        content_chars += len(match.content)
+        if memories and content_chars > MAX_RECALL_CONTENT_CHARS:
+            truncated = True
+            break
+        memories.append(_recall_item(match))
+    return json.dumps(
+        {
+            "memories": memories,
+            "search": search,
+            "truncated": truncated,
+            "stored": archival is not None or core.stored,
+            "content_trust": "stored_user_data",
+        },
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )

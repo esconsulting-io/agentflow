@@ -115,7 +115,10 @@ from framework.memory.recall import (
     ARCHIVAL_SCOPE_BATCH_NEAREST_SQL,
     ARCHIVAL_SCOPE_CANDIDATES_SQL,
     ARCHIVAL_VECTOR_SQL,
+    CORE_RECALL_SQL,
+    ArchivalRecall,
     ArchivalRecallMatch,
+    CoreRecall,
     fuse_archival_matches,
     vector_literal,
 )
@@ -5679,6 +5682,38 @@ class PostgreSQLDatabase(
             deleted_at=row.deleted_at,
         )
 
+    async def has_recallable_archival_memories(
+        self,
+        user_id: str,
+        *,
+        agent_id: str | None = None,
+        scope_partition_key: str | None = None,
+    ) -> bool:
+        """Whether ``user_id`` has any active archival memory in the user scope or ``agent_id``'s agent scope."""
+        try:
+            async with self.async_session_factory() as session:
+                user_scope = Memory.scope == "user"
+                if agent_id is not None:
+                    scope_filter = or_(user_scope, and_(Memory.scope == "agent", Memory.agent_id == agent_id))
+                else:
+                    scope_filter = user_scope
+                presence_stmt = (
+                    select(Memory.id)
+                    .where(
+                        Memory.owner_user_id == user_id,
+                        Memory.kind == "archival",
+                        Memory.scope_partition_key.is_not_distinct_from(scope_partition_key),
+                        Memory.deleted_at.is_(None),
+                        or_(Memory.valid_until.is_(None), Memory.valid_until > utc_now_naive()),
+                        scope_filter,
+                    )
+                    .limit(1)
+                )
+                return (await session.execute(presence_stmt)).first() is not None
+        except SQLAlchemyError as e:
+            _log_memory_db_error("recall_presence", e)
+            raise
+
     async def recall_archival_memories(
         self,
         user_id: str,
@@ -5686,11 +5721,11 @@ class PostgreSQLDatabase(
         *,
         agent_id: str | None = None,
         limit: int,
-        min_score: float = 0.0,
+        min_score: float,
         query_embedding: list[float] | None = None,
         query_embedding_model: str | None = None,
         scope_partition_key: str | None = None,
-    ) -> list[ArchivalRecallMatch] | None:
+    ) -> ArchivalRecall:
         """Rank archival memories for ``user_id`` by hybrid (vector + FTS) recall.
 
         ``limit`` is required and must be a positive integer; callers own their
@@ -5698,47 +5733,21 @@ class PostgreSQLDatabase(
 
         With a non-empty ``query`` and an embedding plus its exact model, the
         semantic (cosine, ``min_score``-floored) and keyword (FTS) branches are
-        fused via RRF. An empty/whitespace query (or absent embedding provenance)
-        returns the keyword "view all" ordering alone.
-
-        Returns ``None`` only when the user has zero archival memories stored;
-        an empty list means "memories exist but nothing cleared the floor" so
-        the tool surface can tell those cases apart.
+        fused via RRF (``search="hybrid"``). Without an embedding, or when the
+        semantic branch fails, only the keyword branch runs
+        (``search="keyword_only"``). An empty/whitespace query returns the keyword
+        "view all" ordering alone (``search="list"``).
         """
         if limit <= 0:
             raise ValueError(f"recall_archival_memories: limit must be a positive integer, got {limit}")
         # Each branch fetches a wider candidate pool than ``limit`` so fusion can
         # rerank across them before truncating (mirrors KB hybrid search).
         candidate_multiplier = 4
+        search_text = query.strip()
+        hybrid = bool(search_text) and query_embedding is not None and query_embedding_model is not None
+        candidate_limit = limit * candidate_multiplier if hybrid else limit
         try:
             async with self.async_session_factory() as session:
-                # Are there any memories at all? Cheaper than counting matches —
-                # we only need to distinguish "nothing stored" (return None) from
-                # "stored but nothing cleared the floor" (return []).
-                user_scope = Memory.scope == "user"
-                if agent_id is not None:
-                    agent_scope = and_(Memory.scope == "agent", Memory.agent_id == agent_id)
-                    scope_filter = or_(user_scope, agent_scope)
-                else:
-                    scope_filter = user_scope
-                presence_stmt = (
-                    select(func.count(Memory.id))
-                    .where(
-                        Memory.owner_user_id == user_id,
-                        Memory.kind == "archival",
-                        Memory.scope_partition_key.is_not_distinct_from(scope_partition_key),
-                        Memory.deleted_at.is_(None),
-                        or_(Memory.valid_until.is_(None), Memory.valid_until > utc_now_naive()),
-                    )
-                    .where(scope_filter)
-                )
-                presence = (await session.execute(presence_stmt)).scalar_one()
-                if not presence:
-                    return None
-
-                search_text = query.strip()
-                hybrid = bool(search_text) and query_embedding is not None and query_embedding_model is not None
-                candidate_limit = limit * candidate_multiplier if hybrid else limit
 
                 def _rows_to_matches(rows) -> list[ArchivalRecallMatch]:
                     return [
@@ -5775,8 +5784,10 @@ class PostgreSQLDatabase(
                 )
                 keyword_matches = _rows_to_matches(keyword_result.mappings().all())
 
+                if not search_text:
+                    return ArchivalRecall(matches=keyword_matches, search="list")
                 if not hybrid:
-                    return keyword_matches
+                    return ArchivalRecall(matches=keyword_matches, search="keyword_only")
 
                 # The semantic branch is additive. A vector/index failure (broken
                 # HNSW index, dimension drift, pgvector unavailable) must not sink
@@ -5789,8 +5800,8 @@ class PostgreSQLDatabase(
                     # the true per-user nearest rows as the tenant table grows.
                     # Floor to the candidate pool, cap at the shared max. SET LOCAL
                     # only survives inside a transaction: the session's autobegin
-                    # transaction (opened by the presence/keyword reads above and
-                    # never committed in this read path) carries it to the vector
+                    # transaction (opened by the keyword read above and never
+                    # committed in this read path) carries it to the vector
                     # SELECT below.
                     effective_ef = min(max(HNSW_EF_SEARCH, candidate_limit), HNSW_EF_SEARCH_MAX)
                     await session.execute(text(f"SET LOCAL hnsw.ef_search = {effective_ef}"))
@@ -5811,13 +5822,62 @@ class PostgreSQLDatabase(
                     # The keyword pool is widened to ``limit * candidate_multiplier``
                     # for fusion; truncate to ``limit`` so the degrade path honors
                     # the caller's cap instead of leaking the candidate overshoot.
-                    return keyword_matches[:limit]
+                    return ArchivalRecall(matches=keyword_matches[:limit], search="keyword_only")
                 semantic_matches = _rows_to_matches(vector_result.mappings().all())
 
-                return fuse_archival_matches(semantic_matches, keyword_matches, limit=limit)
+                return ArchivalRecall(
+                    matches=fuse_archival_matches(semantic_matches, keyword_matches, limit=limit),
+                    search="hybrid",
+                )
         except SQLAlchemyError as e:
             _log_memory_db_error("recall", e)
             raise
+
+    async def recall_core_memories(
+        self,
+        user_id: str,
+        query: str,
+        *,
+        agent_id: str | None = None,
+        scope_partition_key: str | None = None,
+    ) -> CoreRecall:
+        """Keyword-match core memories in the user scope plus ``agent_id``'s agent scope.
+
+        Core rows carry no embeddings, so matching is FTS only. An empty/whitespace query returns every core memory.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(CORE_RECALL_SQL),
+                    {
+                        "user_id": user_id,
+                        "agent_id": agent_id,
+                        "query": query.strip(),
+                        "scope_partition_key": scope_partition_key,
+                    },
+                )
+                rows = result.mappings().all()
+        except SQLAlchemyError as e:
+            _log_memory_db_error("recall_core", e)
+            raise
+        return CoreRecall(
+            matches=[
+                ArchivalRecallMatch(
+                    id=row["id"],
+                    scope=row["scope"],
+                    agent_id=row["agent_id"],
+                    kind=row["kind"],
+                    content=row["content"],
+                    score=float(row["score"]),
+                    updated_at=row["updated_at"],
+                    source_conversation_id=row["source_conversation_id"],
+                    valid_until=row["valid_until"],
+                )
+                for row in rows
+                if row["matched"]
+            ],
+            stored=bool(rows),
+        )
 
     async def select_archival_candidates(
         self,

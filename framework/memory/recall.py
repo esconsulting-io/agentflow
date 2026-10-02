@@ -47,6 +47,29 @@ class ArchivalRecallMatch:
     valid_until: datetime | None = None
 
 
+RecallSearchMode = Literal["hybrid", "keyword_only", "list"]
+
+
+@dataclass(frozen=True, kw_only=True)
+class ArchivalRecall:
+    """Ranked archival matches plus the search that produced them.
+
+    ``search`` is ``hybrid`` when the semantic and keyword branches were fused, ``keyword_only`` when the query
+    embedding or the semantic branch was unavailable, and ``list`` for the empty-query view-all ordering.
+    """
+
+    matches: list[ArchivalRecallMatch]
+    search: RecallSearchMode
+
+
+@dataclass(frozen=True, kw_only=True)
+class CoreRecall:
+    """Core memories matching a query (every core memory for an empty query), and whether any core memory exists."""
+
+    matches: list[ArchivalRecallMatch]
+    stored: bool
+
+
 def build_archival_recall_items(matches: list[ArchivalRecallMatch]) -> list[dict[str, Any]]:
     """Project ranked matches into the runtime archival-recall contract."""
     return [
@@ -125,15 +148,15 @@ def vector_literal(vector: list[float]) -> str:
 FTS_QUERY_TSQUERY_SQL = "NULLIF(replace(plainto_tsquery('english', :query)::text, '&', '|'), '')::tsquery"
 
 
-# Shared WHERE predicate for both recall branches: the active-archival base
-# filter plus the user-or-matching-agent scope union. The agent-scope arm is
-# guarded by ``CAST(:agent_id AS TEXT) IS NOT NULL`` so callers without an agent
-# bind ``None`` and the OR collapses to the user-scope arm only. Both branches
-# f-string-embed this so their scope semantics stay character-identical.
-_ARCHIVAL_SCOPE_FILTER = """\
+# Shared WHERE predicate for the recall queries: the active base filter for one memory kind plus the
+# user-or-matching-agent scope union. The agent-scope arm is guarded by ``CAST(:agent_id AS TEXT) IS NOT NULL`` so
+# callers without an agent bind ``None`` and the OR collapses to the user-scope arm only. Every recall query
+# f-string-embeds this so their scope semantics stay character-identical.
+def _recall_scope_filter(kind: Literal["core", "archival"]) -> str:
+    return f"""\
 owner_user_id = :user_id
   AND scope_partition_key IS NOT DISTINCT FROM CAST(:scope_partition_key AS TEXT)
-  AND kind = 'archival'
+  AND kind = '{kind}'
   AND deleted_at IS NULL
   AND (valid_until IS NULL OR valid_until > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'))
   AND (
@@ -144,6 +167,9 @@ owner_user_id = :user_id
           AND agent_id = :agent_id
       )
   )"""
+
+
+_ARCHIVAL_SCOPE_FILTER = _recall_scope_filter("archival")
 
 
 # Keyword (FTS) branch. Empty query returns memories in stable scope-priority +
@@ -184,6 +210,34 @@ ORDER BY
     updated_at DESC,
     id
 LIMIT :limit
+"""
+
+
+# Core memories have no embeddings, so they are matched by keyword only. Every active core row in the scope union
+# is returned with a ``matched`` flag (always true for an empty query): the caller keeps the matching rows and still
+# learns whether any core memory exists. The row count is bounded by the per-scope core character budget.
+CORE_RECALL_SQL = f"""
+SELECT
+    id::text AS id,
+    scope,
+    agent_id,
+    kind,
+    content,
+    source_conversation_id,
+    valid_until,
+    updated_at,
+    CASE
+        WHEN :query = '' THEN 1.0
+        ELSE COALESCE(ts_rank(content_tsvector, {FTS_QUERY_TSQUERY_SQL}), 0.0)
+    END AS score,
+    (:query = '' OR COALESCE(content_tsvector @@ {FTS_QUERY_TSQUERY_SQL}, false)) AS matched
+FROM memories
+WHERE {_recall_scope_filter("core")}
+ORDER BY
+    score DESC,
+    CASE WHEN scope = 'user' THEN 0 ELSE 1 END,
+    updated_at DESC,
+    id
 """
 
 

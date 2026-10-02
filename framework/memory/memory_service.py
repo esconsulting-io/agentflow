@@ -16,7 +16,7 @@ from framework.database.connection import get_database
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.embedding import MEMORY_EMBEDDING_MODEL, embed_memory_contents, embed_memory_query
-from framework.memory.recall import ArchivalRecallMatch
+from framework.memory.recall import ArchivalRecall, CoreRecall
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import as_utc_naive
@@ -544,43 +544,19 @@ async def apply_memory_operations(
     return operation_results
 
 
-async def recall_archival(
-    user_id: str,
-    query: str,
-    *,
-    agent_id: str | None = None,
-    limit: int = 10,
-    min_score: float = 0.0,
-    partition: MemoryScopePartition | None = None,
-) -> list[str] | None:
-    """Return matching archival memories ranked by hybrid (vector + FTS) recall.
-
-    ``min_score`` floors ONLY the semantic (cosine, 0..1) branch pre-fusion; the
-    keyword branch is never floored. See :func:`recall_archival_matches`.
-    """
-    matches = await recall_archival_matches(
-        user_id,
-        query,
-        agent_id=agent_id,
-        limit=limit,
-        min_score=min_score,
-        partition=partition,
-    )
-    if matches is None:
-        return None
-    return [match.content for match in matches]
-
-
 async def recall_archival_matches(
     user_id: str,
     query: str,
     *,
     agent_id: str | None = None,
-    limit: int = 10,
-    min_score: float = 0.0,
+    limit: int,
+    min_score: float,
     partition: MemoryScopePartition | None = None,
-) -> list[ArchivalRecallMatch] | None:
+) -> ArchivalRecall | None:
     """Structured hybrid archival recall across user scope plus optional agent scope.
+
+    Returns ``None`` when the user has no active archival memory in that scope union; that check runs before the
+    query is embedded, so an empty store costs no provider call.
 
     ``min_score`` is the pre-fusion relevance floor on the semantic (cosine,
     0..1) branch ONLY; the keyword (FTS) branch is returned unfiltered, so a high
@@ -588,12 +564,14 @@ async def recall_archival_matches(
     fused/branch score for whichever path produced a match and is NOT comparable
     across the hybrid, keyword-degraded, and empty-query ("view all") paths.
     """
+    db = await get_database()
+    partition_kwargs = _resolved_partition_kwargs(partition)
+    if not await db.has_recallable_archival_memories(user_id, agent_id=agent_id, **partition_kwargs):
+        return None
     # Embed the query for the semantic branch; empty/whitespace queries are the
-    # "view all" path and skip the vector branch (the DB layer orders by
-    # scope-then-recency in that case). A read-path embedding failure degrades
-    # to keyword-only recall (the DB layer skips the vector branch when
-    # query_embedding is None) so an embedder outage can't crash a caller that
-    # bypasses the shared auto-recall boundary (e.g. the recall_memory tool).
+    # "view all" path and skip the vector branch. A read-path embedding failure
+    # degrades to keyword-only recall, which the result reports as
+    # search="keyword_only" so callers can tell a miss from an outage.
     # Writes still fail loudly — they must never persist a NULL archival vector.
     search_text = query.strip()
     query_embedding: list[float] | None = None
@@ -606,9 +584,6 @@ async def recall_archival_matches(
                 event="memory_recall_embedding_failed",
                 data={"error_type": type(exc).__name__, "message": redact_text(str(exc))},
             )
-    db = await get_database()
-    # The DB recall SQL hard-filters ``kind='archival'`` and the union scope, so
-    # the returned matches already carry a trusted shape — return them directly.
     return await db.recall_archival_memories(
         user_id,
         search_text,
@@ -617,5 +592,17 @@ async def recall_archival_matches(
         min_score=min_score,
         query_embedding=query_embedding,
         query_embedding_model=MEMORY_EMBEDDING_MODEL if query_embedding is not None else None,
-        **_resolved_partition_kwargs(partition),
+        **partition_kwargs,
     )
+
+
+async def recall_core_matches(
+    user_id: str,
+    query: str,
+    *,
+    agent_id: str | None = None,
+    partition: MemoryScopePartition | None = None,
+) -> CoreRecall:
+    """Core memories (user scope plus optional agent scope) that keyword-match ``query``; all of them when empty."""
+    db = await get_database()
+    return await db.recall_core_memories(user_id, query, agent_id=agent_id, **_resolved_partition_kwargs(partition))

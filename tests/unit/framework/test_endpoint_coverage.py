@@ -46,6 +46,7 @@ from framework.memory.auto_recall import (
     auto_recall_archival_memory,
     auto_recall_conversations,
 )
+from framework.memory.recall import ArchivalRecall
 from framework.models.enums import ExecutionType
 from framework.models.memory_policy import MemoryPolicy, resolve_memory_policy
 from framework.services.settings_service import DEFAULT_SETTINGS, SettingsService
@@ -530,7 +531,7 @@ class TestRemovedFieldsRejected:
     @pytest.mark.asyncio
     async def test_auto_recall_archival_memory_uses_auto_policy(self, monkeypatch):
         match = _archival_match("Acme deadline is May 12.")
-        recall_archival_mock = AsyncMock(return_value=[match])
+        recall_archival_mock = AsyncMock(return_value=ArchivalRecall(matches=[match], search="hybrid"))
         monkeypatch.setattr("framework.memory.memory_service.recall_archival_matches", recall_archival_mock)
 
         result = await auto_recall_archival_memory(

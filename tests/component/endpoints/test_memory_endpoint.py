@@ -16,6 +16,7 @@ from app.endpoints.personal_scope import PersonalResourceContext
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.base import MemoryCreateResult, MemoryData
 from framework.memory.memory_service import MemoryScopePartition
+from framework.models.memory_policy import MemoryPolicy
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.core, pytest.mark.unit]
@@ -385,19 +386,22 @@ def test_recall_memory_returns_lightweight_metadata():
         memory,
         "recall_archival_matches",
         new=AsyncMock(
-            return_value=[
-                SimpleNamespace(
-                    id=TEST_MEMORY_ID,
-                    content="launch date is May 1",
-                    score=1.25,
-                    kind="archival",
-                    scope="user",
-                    agent_id=None,
-                    source_conversation_id="conv-source",
-                    valid_until=None,
-                    updated_at=updated_at,
-                )
-            ]
+            return_value=SimpleNamespace(
+                matches=[
+                    SimpleNamespace(
+                        id=TEST_MEMORY_ID,
+                        content="launch date is May 1",
+                        score=1.25,
+                        kind="archival",
+                        scope="user",
+                        agent_id=None,
+                        source_conversation_id="conv-source",
+                        valid_until=None,
+                        updated_at=updated_at,
+                    )
+                ],
+                search="hybrid",
+            )
         ),
     ) as mock_recall:
         response = client.post("/memories/recall", json={"query": "launch", "limit": 5})
@@ -421,6 +425,7 @@ def test_recall_memory_returns_lightweight_metadata():
         "launch",
         agent_id=None,
         limit=5,
+        min_score=MemoryPolicy().min_score,
         partition=TEST_PARTITION,
     )
 
