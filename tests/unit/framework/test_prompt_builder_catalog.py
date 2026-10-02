@@ -388,6 +388,7 @@ def test_prospective_agent_defaults_are_the_exact_neutral_composition(role: Exec
         "available_artifacts",
         "available_skills",
         "available_wiki",
+        "current_conversation",
     ]
     assert {"role", "instructions", "sub_agent_context", "error_handling"}.isdisjoint(default_prompt_block_ids(catalog))
 
