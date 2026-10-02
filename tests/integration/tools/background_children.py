@@ -1,0 +1,538 @@
+"""Real background sub-agent children for integration tests.
+
+A disposable, migrated and bootstrapped tenant; the root agent and its
+sub-agents run their production turn loops; background children run on an
+in-process ``BatchJobWorker``; child-to-parent wakes and completion follow-ups
+run through the outbox. The only stand-in is the model provider, served over
+HTTP by a scripted Anthropic Messages endpoint (``ScriptedAnthropic``), so
+every request the agents make is recorded and every reply is replayed at the
+transport layer.
+
+Tools are exercised through the production ``Tool.run`` with a real
+``ToolRuntimeContext`` (``BackgroundChildren.run_tool``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+import json
+import logging
+import re
+from typing import Any
+import uuid
+
+from aiohttp import web
+import pytest
+import sqlalchemy as sa
+
+from framework.batch.job_store import JobMetadata, create_job, get_status
+from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.database.base import ConversationPartData
+from framework.database.connection import _tenant_database_registry, get_database, tenant_context
+from framework.database.tenant_provisioning import TenantProvisioner
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.models.executable import EventType
+from framework.registry import tool_registry
+from framework.services.conversation_service import ConversationService
+from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
+from framework.services.tenant_llm_service import get_tenant_llm_service
+from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
+from framework.utils.async_tasks import drain_background_tasks
+from framework.workers.batch_worker import BatchJobWorker
+from tests.fixtures.principals import set_full_context_fixture
+
+MODEL = "anthropic/claude-haiku-4-5-20251001"
+SCRIPTED_AGENTS = ("MainAgent", "ResearchAgent", "DefaultSubAgent")
+SETTLE_TIMEOUT_SECONDS = 120.0
+TASK_ID_RE = re.compile(r'task_id="([^"]+)"')
+USER_SUBJECT = "orchestration-owner"
+
+
+@dataclass(frozen=True)
+class ToolUse:
+    name: str
+    input: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class ProviderError:
+    """A non-retryable provider failure the scripted endpoint returns instead of a reply."""
+
+    message: str
+    status: int = 400
+
+
+@dataclass(frozen=True)
+class ProviderCall:
+    """One Messages API request, reduced to what a script decides on."""
+
+    tool_names: frozenset[str]
+    messages: list[dict[str, Any]]
+    system: str
+
+    @property
+    def agent(self) -> str:
+        """Which bootstrapped agent made the request, from its role prompt block."""
+        if "<research_role>" in self.system:
+            return "ResearchAgent"
+        if "<default_sub_agent_role>" in self.system:
+            return "DefaultSubAgent"
+        return "MainAgent"
+
+    def _tool_names_by_id(self) -> dict[str, str]:
+        names: dict[str, str] = {}
+        for message in self.messages:
+            content = message.get("content")
+            if message.get("role") != "assistant" or not isinstance(content, list):
+                continue
+            for block in content:
+                if block.get("type") == "tool_use":
+                    names[block["id"]] = block["name"]
+        return names
+
+    @property
+    def follows_own_reply(self) -> bool:
+        """The agent continued after its own text reply (no new user input)."""
+        return self.messages[-1]["role"] == "assistant"
+
+    def last_user_text(self) -> str:
+        last = self.messages[-1]
+        return block_text(last["content"]) if last["role"] == "user" else ""
+
+    def all_text(self) -> str:
+        return "\n".join(block_text(message["content"]) for message in self.messages)
+
+    def last_tool_results(self) -> dict[str, str]:
+        """Tool name -> result text for the tool results in the final user message."""
+        last = self.messages[-1]
+        content = last.get("content")
+        if last["role"] != "user" or not isinstance(content, list):
+            return {}
+        names = self._tool_names_by_id()
+        return {
+            names[block["tool_use_id"]]: block_text(block.get("content"))
+            for block in content
+            if block.get("type") == "tool_result"
+        }
+
+
+def block_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    parts: list[str] = []
+    for block in content:
+        if block.get("type") == "text":
+            parts.append(block["text"])
+        elif block.get("type") == "tool_result":
+            parts.append(block_text(block.get("content")))
+    return "\n".join(parts)
+
+
+def _system_text(body: dict[str, Any]) -> str:
+    system = body.get("system")
+    if isinstance(system, str):
+        return system
+    if isinstance(system, list):
+        return "\n".join(block.get("text", "") for block in system if isinstance(block, dict))
+    return ""
+
+
+Script = Callable[[ProviderCall], Any]
+
+
+@dataclass
+class ScriptedAnthropic:
+    """A local Anthropic Messages endpoint whose replies come from a test script."""
+
+    script: Script
+    calls: list[ProviderCall] = field(default_factory=list)
+    script_errors: list[str] = field(default_factory=list)
+    before_reply: Callable[[ProviderCall], Any] | None = None
+
+    async def handle(self, request: web.Request) -> web.StreamResponse:
+        body = await request.json()
+        call = ProviderCall(
+            tool_names=frozenset(tool["name"] for tool in body.get("tools", [])),
+            messages=body["messages"],
+            system=_system_text(body),
+        )
+        self.calls.append(call)
+        try:
+            if self.before_reply is not None:
+                hook = self.before_reply(call)
+                if asyncio.iscoroutine(hook):
+                    await hook
+            reply = self.script(call)
+            blocks = await reply if asyncio.iscoroutine(reply) else reply
+        except Exception as exc:  # noqa: BLE001 - surfaced by BackgroundChildren.assert_clean, not as an opaque 500
+            self.script_errors.append(f"{type(exc).__name__}: {exc}")
+            raise
+        if isinstance(blocks, ProviderError):
+            return web.json_response(
+                {"type": "error", "error": {"type": "invalid_request_error", "message": blocks.message}},
+                status=blocks.status,
+            )
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+
+        async def send(event: str, data: dict[str, Any]) -> None:
+            await response.write(f"event: {event}\ndata: {json.dumps(data)}\n\n".encode())
+
+        await send(
+            "message_start",
+            {
+                "type": "message_start",
+                "message": {
+                    "id": f"msg_{uuid.uuid4().hex[:12]}",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": body["model"],
+                    "content": [],
+                    "stop_reason": None,
+                    "stop_sequence": None,
+                    "usage": {"input_tokens": 20, "output_tokens": 1},
+                },
+            },
+        )
+        for index, block in enumerate(blocks):
+            if isinstance(block, str):
+                await send(
+                    "content_block_start",
+                    {"type": "content_block_start", "index": index, "content_block": {"type": "text", "text": ""}},
+                )
+                await send(
+                    "content_block_delta",
+                    {"type": "content_block_delta", "index": index, "delta": {"type": "text_delta", "text": block}},
+                )
+            else:
+                await send(
+                    "content_block_start",
+                    {
+                        "type": "content_block_start",
+                        "index": index,
+                        "content_block": {
+                            "type": "tool_use",
+                            "id": f"toolu_{uuid.uuid4().hex[:16]}",
+                            "name": block.name,
+                            "input": {},
+                        },
+                    },
+                )
+                await send(
+                    "content_block_delta",
+                    {
+                        "type": "content_block_delta",
+                        "index": index,
+                        "delta": {"type": "input_json_delta", "partial_json": json.dumps(block.input)},
+                    },
+                )
+            await send("content_block_stop", {"type": "content_block_stop", "index": index})
+        stop_reason = "tool_use" if any(isinstance(block, ToolUse) for block in blocks) else "end_turn"
+        await send(
+            "message_delta",
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+                "usage": {"output_tokens": 8},
+            },
+        )
+        await send("message_stop", {"type": "message_stop"})
+        await response.write_eof()
+        return response
+
+
+@dataclass(frozen=True)
+class ToolOutcome:
+    """What ``Tool.run`` produced: exactly one of a result or a structured error."""
+
+    result: Any
+    error: dict[str, Any] | None
+
+    def ok(self) -> Any:
+        assert self.error is None, self.error
+        return self.result
+
+    def failed(self, error_type: str) -> dict[str, Any]:
+        assert self.error is not None, f"expected {error_type}, got result {self.result!r}"
+        assert self.error["error_type"] == error_type, self.error
+        assert self.error["retryable"] is False, self.error
+        return self.error
+
+
+@dataclass
+class BackgroundChildren:
+    tenant: str
+    provider: ScriptedAnthropic
+    conversation_id: str
+    agent_ids: dict[str, str]
+    user_id: str
+
+    async def root_turn(self, prompt: str) -> None:
+        result = await trigger_agent_follow_up(
+            conversation_id=self.conversation_id,
+            prompt=prompt,
+            seed_part_id=f"orch_test_{uuid.uuid4().hex[:12]}",
+            trigger_type="orchestration_test",
+            trigger_display="Orchestration test",
+            call_id_prefix="orch_test",
+            run_kwargs={"enable_reflection": False},
+        )
+        assert not result.failed, result.error
+
+    async def new_conversation(self) -> str:
+        """Another conversation of the same user and root agent."""
+        conversation = await ConversationService.create_conversation(
+            owner_user_id=self.user_id, title="Other", agent_id=self.agent_ids["MainAgent"]
+        )
+        return conversation.id
+
+    async def parts(self) -> list[ConversationPartData]:
+        return sorted(await ConversationService.get_conversation_parts(self.conversation_id), key=lambda p: p.seq)
+
+    async def child_call_ids(self) -> list[str]:
+        return [
+            part.call_id
+            for part in await self.parts()
+            if part.part_type == "sub_agent_request" and part.call_id is not None
+        ]
+
+    async def background_task_ids(self, tool_name: str) -> list[str]:
+        """Task ids of the background (non-blocking) dispatches of ``tool_name``, in dispatch order."""
+        task_ids: list[str] = []
+        for part in await self.parts():
+            if part.part_type != "sub_agent_request" or part.tool_name != tool_name or part.call_id is None:
+                continue
+            task_id = f"sub_agent_{part.call_id}"
+            if await get_status(task_id) is not None:
+                task_ids.append(task_id)
+        return task_ids
+
+    async def job(self, task_id: str) -> dict[str, Any]:
+        job = await get_status(task_id)
+        assert job is not None, task_id
+        return job
+
+    async def wait_for(self, predicate: Callable[[list[ConversationPartData]], bool], what: str) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + SETTLE_TIMEOUT_SECONDS
+        while not predicate(await self.parts()):
+            assert self.provider.script_errors == []
+            assert loop.time() < deadline, f"timed out waiting for {what}"
+            await asyncio.sleep(0.25)
+
+    async def wait_for_status(self, task_id: str, statuses: set[str]) -> dict[str, Any]:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + SETTLE_TIMEOUT_SECONDS
+        while (job := await self.job(task_id))["status"] not in statuses:
+            assert self.provider.script_errors == []
+            assert loop.time() < deadline, f"timed out waiting for {task_id} to reach {statuses}"
+            await asyncio.sleep(0.25)
+        return job
+
+    def runtime(
+        self,
+        *,
+        agent: str = "MainAgent",
+        user_id: str | None | type[Ellipsis] = ...,
+        conversation_id: str | None | type[Ellipsis] = ...,
+        parent_call_id: str | None = None,
+        background_task_id: str | None = None,
+        skills: list[str] | None = None,
+        artifacts: list[str] | None = None,
+    ) -> ToolRuntimeContext:
+        """A real tool runtime for ``agent`` in this conversation (or as overridden).
+
+        ``skills`` / ``artifacts`` narrow the run's resource scope, as a request's selection does.
+        """
+        request_context = RuntimeContext(
+            agent_invocation_mode=AgentInvocationMode.DELEGATED if parent_call_id else AgentInvocationMode.DIRECT,
+            interactive_client=background_task_id is None,
+            background_task_id=background_task_id,
+            skills=skills,
+            artifacts=artifacts,
+        )
+        return build_tool_runtime_context(
+            call_id=f"call_test_{uuid.uuid4().hex[:12]}",
+            parent_call_id=parent_call_id,
+            root_call_id=parent_call_id,
+            conversation_id=self.conversation_id if conversation_id is ... else conversation_id,  # type: ignore[arg-type]
+            agent_id=self.agent_ids[agent],
+            tenant_id=self.tenant,
+            user_id=self.user_id if user_id is ... else user_id,  # type: ignore[arg-type]
+            request_context=request_context,
+        )
+
+    def child_runtime(self, child_call_id: str, *, agent: str = "ResearchAgent") -> ToolRuntimeContext:
+        """The runtime a background child's own tool call gets (``message_parent``)."""
+        return self.runtime(
+            agent=agent,
+            parent_call_id=child_call_id,
+            background_task_id=f"sub_agent_{child_call_id}",
+        )
+
+    async def run_tool(self, tool_name: str, arguments: dict[str, Any], runtime: ToolRuntimeContext) -> ToolOutcome:
+        """Run ``tool_name`` through the production ``Tool.run`` and return its result or error."""
+        tool = tool_registry.get_tool(tool_name)
+        assert tool is not None, tool_name
+        async with tenant_context(self.tenant):
+            events = [event async for event in tool.run(arguments, runtime=runtime)]
+        errors = [event.content for event in events if event.type == EventType.ERROR]
+        if errors:
+            assert len(errors) == 1, errors
+            return ToolOutcome(result=None, error=errors[0])
+        ends = [event for event in events if event.type == EventType.END]
+        assert len(ends) == 1, [event.type for event in events]
+        content = ends[0].content
+        return ToolOutcome(result=content["result"] if isinstance(content, dict) else content, error=None)
+
+    def assert_clean(self) -> None:
+        assert self.provider.script_errors == []
+
+    async def queue_deferred_child(self, tool_name: str = "ResearchAgent") -> str:
+        """A sub-agent job the root agent dispatched in this conversation that the worker will not claim yet.
+
+        It is written through the production job store exactly as a background
+        dispatch writes it, with ``run_after`` an hour out, so it stays queued.
+        """
+        tool_call_id = f"toolu_deferred_{uuid.uuid4().hex[:12]}"
+        task_id = f"sub_agent_{tool_call_id}"
+        existing = await create_job(
+            job_id=task_id,
+            user_id=self.user_id,
+            items=[{"tool_call_id": tool_call_id, "tool_name": tool_name, "input": {"message": "deferred"}}],
+            metadata=JobMetadata(
+                operation="sub_agent_async",
+                config={
+                    "operation": "sub_agent_async",
+                    "mode": "non_blocking",
+                    "agent_id": self.agent_ids["MainAgent"],
+                    "conversation_id": self.conversation_id,
+                    "tool_call_id": tool_call_id,
+                    "tool_name": tool_name,
+                    "parent_call_id": "orch_test_root",
+                    "root_call_id": "orch_test_root",
+                },
+                tenant_id=self.tenant,
+            ),
+            run_after=datetime.now(timezone.utc) + timedelta(hours=1),
+        )
+        assert existing is None
+        return task_id
+
+    @asynccontextmanager
+    async def count_statements(self) -> AsyncIterator[list[str]]:
+        """Collect every SQL statement the tenant database executes inside the block."""
+        statements: list[str] = []
+        db = await get_database()
+        engine = db.engine
+        assert engine is not None
+
+        def record(_conn: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+            statements.append(statement)
+
+        sa.event.listen(engine.sync_engine, "before_cursor_execute", record)
+        try:
+            yield statements
+        finally:
+            sa.event.remove(engine.sync_engine, "before_cursor_execute", record)
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        """Run one statement against the disposable tenant database."""
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            result = await session.execute(sa.text(sql), params or {})
+            await session.commit()
+            return result
+
+
+@asynccontextmanager
+async def background_children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[..., Any]]:
+    """Yield ``start(script)``, which starts the scripted provider, the worker and a conversation.
+
+    Everything is torn down and the tenant database is dropped on exit.
+    """
+    tenant = f"processing-test-orch-{uuid.uuid4().hex[:12]}"
+    provisioner = TenantProvisioner()
+    if not await provisioner.create_database(tenant):
+        raise RuntimeError(f"Disposable tenant database already exists: {tenant}")
+    runners: list[web.AppRunner] = []
+    worker_tasks: list[asyncio.Task[None]] = []
+    try:
+        await provisioner.run_migrations(tenant)
+        monkeypatch.setenv("TENANT", tenant)
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-orch-review")
+        monkeypatch.setenv("BATCH_WORKER_POLL_INTERVAL_SECONDS", "0.2")
+        monkeypatch.setenv("INTERNAL_API_TOKEN", "orch-review-internal")
+        async with tenant_context(tenant):
+            db = await get_database()
+            bootstrap = await bootstrap_tenant(db)
+            assert bootstrap.errors == []
+            agents = {agent.name: agent for agent in await db.list_agents(limit=None)}
+            for name in SCRIPTED_AGENTS:
+                await db.update_agent(agents[name].id, {"llm_config": {"model": MODEL, "temperature": 0.0}})
+            llm_service = get_tenant_llm_service()
+            policy = await llm_service.get_model_policy(tenant)
+            await llm_service.set_model_availability(
+                tenant,
+                disabled_providers=[],
+                enabled_models=sorted(policy.enabled_models | {MODEL}),
+                updated_by="orchestration-test",
+            )
+            principal = set_full_context_fixture(
+                None, tenant, USER_SUBJECT, agent_id=agents["MainAgent"].id, is_tenant_admin=True
+            )
+
+            async def start(script: Script) -> BackgroundChildren:
+                provider = ScriptedAnthropic(script)
+                app = web.Application()
+                app.router.add_post("/v1/messages", provider.handle)
+                runner = web.AppRunner(app)
+                await runner.setup()
+                runners.append(runner)
+                site = web.TCPSite(runner, "127.0.0.1", 0)
+                await site.start()
+                port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+                monkeypatch.setenv("ANTHROPIC_API_BASE", f"http://127.0.0.1:{port}")
+                worker = BatchJobWorker(tenant=tenant)
+                worker_tasks.append(asyncio.create_task(worker.run()))
+                conversation = await ConversationService.create_conversation(
+                    owner_user_id=principal.user_id,
+                    title="Orchestration",
+                    agent_id=agents["MainAgent"].id,
+                )
+                return BackgroundChildren(
+                    tenant=tenant,
+                    provider=provider,
+                    conversation_id=conversation.id,
+                    agent_ids={name: agent.id for name, agent in agents.items()},
+                    user_id=principal.user_id,
+                )
+
+            yield start
+            for task in worker_tasks:
+                task.cancel()
+            await asyncio.gather(*worker_tasks, return_exceptions=True)
+            await drain_background_tasks()
+    finally:
+        for runner in runners:
+            await runner.cleanup()
+        entry = _tenant_database_registry.detach_for_testing(tenant)
+        if entry is not None:
+            await entry.close()
+        result = await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
+        if not result.database_dropped:
+            raise RuntimeError(f"Disposable tenant database was not dropped: {tenant}")
+
+
+def framework_log_capture(caplog: pytest.LogCaptureFixture) -> logging.Logger:
+    """Route ``agent_framework`` records into ``caplog``; that logger does not propagate to the root handler."""
+    framework_logger = logging.getLogger("agent_framework")
+    framework_logger.addHandler(caplog.handler)
+    caplog.handler.setLevel(logging.INFO)
+    return framework_logger

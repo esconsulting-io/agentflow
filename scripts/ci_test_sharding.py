@@ -15,7 +15,7 @@ SERIAL_MARKERS = frozenset({"api", "database", "e2e", "integration", "security",
 SERIAL_MODULES = frozenset(
     {
         PurePath("tests/unit/endpoints/test_llm_endpoint_agent_attribution.py"),
-        PurePath("tests/unit/tools/test_background_sub_agents.py"),
+        PurePath("tests/unit/framework/test_child_message_wakes.py"),
     }
 )
 VALID_SHARD_MODES = frozenset({"all", "serial", "unit"})
