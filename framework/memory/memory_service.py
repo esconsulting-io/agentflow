@@ -18,6 +18,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.memory.embedding import MEMORY_EMBEDDING_MODEL, embed_memory_contents, embed_memory_query
 from framework.memory.recall import ArchivalRecallMatch
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
+from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import as_utc_naive
 
 logger = get_logger()
@@ -603,7 +604,7 @@ async def recall_archival_matches(
             logger.warning(
                 "archival recall query embedding failed; falling back to keyword-only",
                 event="memory_recall_embedding_failed",
-                data={"error": str(exc)},
+                data={"error_type": type(exc).__name__, "message": redact_text(str(exc))},
             )
     db = await get_database()
     # The DB recall SQL hard-filters ``kind='archival'`` and the union scope, so

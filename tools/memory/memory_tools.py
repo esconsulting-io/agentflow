@@ -135,14 +135,6 @@ def _validate_memory_id(raw_memory_id: object, *, tool_name: str, source: str) -
     return memory_id
 
 
-def _log_memory_database_failure(tool_name: str, error: SQLAlchemyError) -> None:
-    logger.error(
-        f"{tool_name} database failure",
-        event=f"{tool_name}_database_failure",
-        data={"error_type": type(error).__name__, "message": redact_text(str(error))},
-    )
-
-
 async def _require_memory_enabled(user_id: str, *, tool_name: str) -> None:
     settings = await SettingsService().get_settings(user_id)
     if not settings["capabilities"]["memoryEnabled"]:
@@ -194,8 +186,7 @@ async def save_memory(
         )
     except ValueError as e:
         _raise_memory_error("save_memory", "VALIDATION_ERROR", f"Memory rejected: {e}.")
-    except SQLAlchemyError as e:
-        _log_memory_database_failure("save_memory", e)
+    except SQLAlchemyError:
         _raise_memory_error(
             "save_memory",
             "STORAGE_UNAVAILABLE",
@@ -243,8 +234,7 @@ async def forget_memory(memory_id: MemoryId, *, runtime: ToolRuntimeContext) -> 
             requesting_agent_id=runtime.identity.agent_id,
             enforce_agent_scope=True,
         )
-    except SQLAlchemyError as e:
-        _log_memory_database_failure("forget_memory", e)
+    except SQLAlchemyError:
         _raise_memory_error(
             "forget_memory",
             "STORAGE_UNAVAILABLE",
@@ -293,8 +283,7 @@ async def recall_memory(query: MemoryQuery = "", *, runtime: ToolRuntimeContext)
         core_memories = await list_core_memories(user_id)
         if agent_id:
             core_memories.extend(await list_core_memories(user_id, scope="agent", agent_id=agent_id))
-    except SQLAlchemyError as e:
-        _log_memory_database_failure("recall_memory", e)
+    except SQLAlchemyError:
         _raise_memory_error(
             "recall_memory",
             "STORAGE_UNAVAILABLE",

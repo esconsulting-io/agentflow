@@ -21,6 +21,7 @@ from framework.database.base import (
 )
 from framework.database.migration_models import WikiPage
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
@@ -55,6 +56,14 @@ def _next_wiki_updated_at(previous_updated_at: datetime) -> datetime:
         raise ValueError("updated_at must be earlier than the maximum supported datetime") from exc
 
 
+def _log_wiki_db_error(operation: str, error: SQLAlchemyError) -> None:
+    logger.error(
+        f"Wiki {operation} failed",
+        event="wiki_db_error",
+        data={"operation": operation, "error_type": type(error).__name__, "message": redact_text(str(error))},
+    )
+
+
 class _WikiMixin:
     async def get_wiki_page(
         self,
@@ -76,7 +85,7 @@ class _WikiMixin:
                 row = result.scalar_one_or_none()
                 return self._wiki_page_to_data(row) if row else None
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get wiki page {path} for {owner_user_id}: {e}")
+            _log_wiki_db_error("get_page", e)
             raise
 
     async def count_wiki_pages(self, owner_user_id: str, *, scope_partition_key: str | None = None) -> int:
@@ -94,7 +103,7 @@ class _WikiMixin:
                 )
                 return int(count or 0)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to count wiki pages for {owner_user_id}: {e}")
+            _log_wiki_db_error("count_pages", e)
             raise
 
     async def list_wiki_page_summaries(
@@ -158,7 +167,7 @@ class _WikiMixin:
                     ) in result.all()
                 ]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to list wiki page summaries for {owner_user_id}: {e}")
+            _log_wiki_db_error("list_page_summaries", e)
             raise
 
     async def list_relevant_wiki_page_summaries(
@@ -225,7 +234,7 @@ class _WikiMixin:
                     ) in result.all()
                 ]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to rank relevant wiki page summaries for {owner_user_id}: {e}")
+            _log_wiki_db_error("rank_page_summaries", e)
             raise
 
     async def list_wiki_directory_summaries(
@@ -257,7 +266,7 @@ class _WikiMixin:
                     for name, page_count in result.all()
                 ]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to list wiki directory summaries for {owner_user_id}: {e}")
+            _log_wiki_db_error("list_directory_summaries", e)
             raise
 
     async def list_wiki_tree_entries(
@@ -342,7 +351,7 @@ class _WikiMixin:
                 entries.sort(key=lambda entry: (entry.kind != "directory", entry.path))
                 return entries[:limit]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to list wiki tree entries for {owner_user_id}: {e}")
+            _log_wiki_db_error("list_tree_entries", e)
             raise
 
     async def search_wiki_page_candidates(
@@ -391,7 +400,7 @@ class _WikiMixin:
                 result = await session.execute(stmt)
                 return [self._wiki_page_to_data(row) for row in result.scalars().all()]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to search wiki page candidates for {owner_user_id}: {e}")
+            _log_wiki_db_error("search_pages", e)
             raise
 
     async def upsert_wiki_page(
@@ -456,7 +465,7 @@ class _WikiMixin:
                 return "exists", None
             raise
         except SQLAlchemyError as e:
-            logger.error(f"Failed to upsert wiki page {path} for {owner_user_id}: {e}")
+            _log_wiki_db_error("upsert_page", e)
             raise
 
     async def delete_wiki_page(
@@ -491,7 +500,7 @@ class _WikiMixin:
                 await session.commit()
                 return "deleted"
         except SQLAlchemyError as e:
-            logger.error(f"Failed to delete wiki page {path} for {owner_user_id}: {e}")
+            _log_wiki_db_error("delete_page", e)
             raise
 
     async def move_wiki_page(
@@ -580,7 +589,7 @@ class _WikiMixin:
         except IntegrityError:
             return "collision", None
         except SQLAlchemyError as e:
-            logger.error(f"Failed to move wiki page {source_path} to {destination_path} for {owner_user_id}: {e}")
+            _log_wiki_db_error("move_page", e)
             raise
 
         status = row.status

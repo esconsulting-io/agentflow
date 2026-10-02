@@ -122,6 +122,7 @@ from framework.memory.recall import (
 from framework.models.agent_models import AgentConfig
 from framework.models.approval_models import ApprovalStatus
 from framework.models.enums import ExecutionType
+from framework.security.redaction import redact_text
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
@@ -130,6 +131,14 @@ if TYPE_CHECKING:
 
 logger = get_logger()
 _SETTINGS_MISSING: object = object()
+
+
+def _log_memory_db_error(operation: str, error: SQLAlchemyError) -> None:
+    logger.error(
+        f"Memory {operation} failed",
+        event="memory_db_error",
+        data={"operation": operation, "error_type": type(error).__name__, "message": redact_text(str(error))},
+    )
 
 
 def _deep_merge_settings(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
@@ -4733,7 +4742,7 @@ class PostgreSQLDatabase(
                 row = result.scalar_one_or_none()
                 return self._memory_to_data(row) if row else None
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get memory {memory_id} for {owner_user_id}: {e}")
+            _log_memory_db_error("get", e)
             raise
 
     async def get_memories(
@@ -4762,7 +4771,7 @@ class PostgreSQLDatabase(
                 result = await session.execute(stmt)
                 return [self._memory_to_data(row) for row in result.scalars().all()]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to bulk-load memories for {owner_user_id}: {e}")
+            _log_memory_db_error("get_many", e)
             raise
 
     @staticmethod
@@ -5091,7 +5100,7 @@ class PostgreSQLDatabase(
                 await session.commit()
                 return MemoryCreateResult(memory=self._memory_to_data(row), outcome="created")
         except SQLAlchemyError as e:
-            logger.error(f"Failed to create memory for {owner_user_id}/{scope}/{kind}: {e}")
+            _log_memory_db_error("create", e)
             raise
 
     async def update_memory(
@@ -5205,7 +5214,7 @@ class PostgreSQLDatabase(
                 await session.commit()
                 return self._memory_to_data(row)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to update memory {memory_id} for {owner_user_id}: {e}")
+            _log_memory_db_error("update", e)
             raise
 
     async def list_memories(
@@ -5247,7 +5256,7 @@ class PostgreSQLDatabase(
                 result = await session.execute(stmt)
                 return [self._memory_to_data(row) for row in result.scalars().all()]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to list memories for {owner_user_id}: {e}")
+            _log_memory_db_error("list", e)
             raise
 
     async def count_memories(
@@ -5281,7 +5290,7 @@ class PostgreSQLDatabase(
                 result = await session.execute(stmt)
                 return int(result.scalar() or 0)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to count memories for {owner_user_id}: {e}")
+            _log_memory_db_error("count", e)
             raise
 
     async def delete_memory(
@@ -5327,7 +5336,7 @@ class PostgreSQLDatabase(
                 await session.commit()
                 return True
         except SQLAlchemyError as e:
-            logger.error(f"Failed to delete memory {memory_id} for {owner_user_id}: {e}")
+            _log_memory_db_error("delete", e)
             raise
 
     async def apply_memory_operations(
@@ -5650,7 +5659,7 @@ class PostgreSQLDatabase(
         except ValueError:
             raise
         except SQLAlchemyError as e:
-            logger.error(f"Failed to apply memory operations for {owner_user_id}: {e}")
+            _log_memory_db_error("apply_operations", e)
             raise
 
     def _memory_to_data(self, row: Memory) -> MemoryData:
@@ -5798,7 +5807,7 @@ class PostgreSQLDatabase(
                         },
                     )
                 except SQLAlchemyError as e:
-                    logger.error(f"Archival semantic branch failed for {user_id}; returning keyword-only matches: {e}")
+                    _log_memory_db_error("recall_semantic_branch", e)
                     # The keyword pool is widened to ``limit * candidate_multiplier``
                     # for fusion; truncate to ``limit`` so the degrade path honors
                     # the caller's cap instead of leaking the candidate overshoot.
@@ -5807,7 +5816,7 @@ class PostgreSQLDatabase(
 
                 return fuse_archival_matches(semantic_matches, keyword_matches, limit=limit)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to recall archival memories for {user_id}: {e}")
+            _log_memory_db_error("recall", e)
             raise
 
     async def select_archival_candidates(

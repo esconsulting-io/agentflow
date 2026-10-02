@@ -13,6 +13,7 @@ from framework.evals.dispatcher import get_fixture_initial_state_value
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache, prompt_block
 from framework.prompts.catalog_block import make_tool_scope_key, tools_enabled
+from framework.security.redaction import redact_text
 from framework.wiki import WikiScopePartition, list_wiki_directory_summaries, list_wiki_page_summaries, wiki_service
 
 MAX_ROOT_PAGES = 12
@@ -128,8 +129,14 @@ async def render() -> str:
         )
         if not summaries and not directories:
             raise PromptBlockEmpty()
+    except PromptBlockEmpty:
+        raise
     except Exception as e:  # noqa: BLE001 — prompt rendering should degrade if wiki storage is unavailable
-        logger.debug(f"Wiki prompt map skipped for user_id={user_id}: {e}")
+        logger.warning(
+            "Wiki prompt map unavailable",
+            event="prompt.available_wiki_failed",
+            data={"error_type": type(e).__name__, "message": redact_text(str(e))},
+        )
         raise PromptBlockEmpty() from e
 
     return _render_xml(summaries, directories)
