@@ -43,7 +43,6 @@ def test_new_agent_defaults_are_recommendations_not_a_source() -> None:
         "edit_wiki",
         "forget_memory",
         "get_cached_result",
-        "get_current_conversation_link",
         "get_sub_agent_progress",
         *GOAL_STATE_TOOL_NAMES,
         "list_knowledge_bases",

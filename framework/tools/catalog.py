@@ -34,7 +34,6 @@ NEW_AGENT_DEFAULT_TOOL_NAMES = frozenset(
         "edit_wiki",
         "forget_memory",
         "get_cached_result",
-        "get_current_conversation_link",
         "get_sub_agent_progress",
         *GOAL_STATE_TOOL_NAMES,
         "list_knowledge_bases",
