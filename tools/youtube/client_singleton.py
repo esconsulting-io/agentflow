@@ -16,12 +16,14 @@ from framework.security.redaction import redact_text
 
 logger = get_logger()
 
-MAX_YOUTUBE_RESULTS = 50
-MAX_YOUTUBE_VIDEO_IDS = 50
+MAX_YOUTUBE_SEARCH_RESULTS = 20
+MAX_YOUTUBE_VIDEO_IDS = 10
 MAX_YOUTUBE_DESCRIPTION_CHARS = 500
 MAX_YOUTUBE_ERROR_CHARS = 300
 YOUTUBE_INTEGRATION_ID = "youtube"
 YOUTUBE_DISPLAY_NAME = "YouTube Data API"
+YOUTUBE_WATCH_URL = "https://www.youtube.com/watch?v="
+YOUTUBE_STATISTICS_KEYS = ("viewCount", "likeCount", "commentCount")
 YOUTUBE_HTTP_TIMEOUT = httpx.Timeout(10.0, connect=3.0)
 YOUTUBE_RETRY_STATUS_CODES = frozenset({502, 503, 504})
 YOUTUBE_RETRY_BACKOFF_SECONDS = (0.5, 1.0)
@@ -57,35 +59,25 @@ class YouTubeClient:
     async def close(self) -> None:
         await self._client.aclose()
 
-    async def search_videos(self, *, tool_name: str, query: str, max_results: int, order: str) -> dict[str, Any]:
+    async def search_videos(self, *, tool_name: str, query: str, limit: int, order: str) -> list[dict[str, Any]]:
         api_key = await _resolve_api_key(tool_name)
         params = {
             "part": "snippet",
             "q": query,
             "type": "video",
-            "maxResults": max_results,
+            "maxResults": limit,
             "order": order,
             "key": api_key,
         }
         items = await self._get_items("/search", params=params, tool_name=tool_name)
-        results: list[dict[str, Any]] = []
+        rows: list[dict[str, Any]] = []
         for index, item in enumerate(items):
             item_id = item.get("id")
             if not isinstance(item_id, dict) or not isinstance(item_id.get("videoId"), str):
                 _raise_unexpected_shape(tool_name, f"items[{index}].id.videoId is not a string")
             snippet = _required_dict(item, "snippet", tool_name=tool_name, index=index)
-            results.append(
-                {
-                    "videoId": item_id["videoId"],
-                    "title": snippet.get("title"),
-                    "description": _description_preview(snippet.get("description")),
-                    "publishedAt": snippet.get("publishedAt"),
-                    "channelId": snippet.get("channelId"),
-                    "channelTitle": snippet.get("channelTitle"),
-                    "thumbnail": _thumbnail_url(snippet.get("thumbnails")),
-                }
-            )
-        return {"results": results}
+            rows.append(_video_row(item_id["videoId"], snippet, tool_name=tool_name, index=index))
+        return rows
 
     async def list_videos(self, *, tool_name: str, video_ids: list[str]) -> dict[str, Any]:
         api_key = await _resolve_api_key(tool_name)
@@ -97,25 +89,18 @@ class YouTubeClient:
         items = await self._get_items("/videos", params=params, tool_name=tool_name)
         videos: list[dict[str, Any]] = []
         for index, item in enumerate(items):
-            if not isinstance(item.get("id"), str):
+            video_id = item.get("id")
+            if not isinstance(video_id, str):
                 _raise_unexpected_shape(tool_name, f"items[{index}].id is not a string")
             snippet = _required_dict(item, "snippet", tool_name=tool_name, index=index)
             details = _required_dict(item, "contentDetails", tool_name=tool_name, index=index)
             statistics = _required_dict(item, "statistics", tool_name=tool_name, index=index)
-            videos.append(
-                {
-                    "videoId": item["id"],
-                    "title": snippet.get("title"),
-                    "description": _description_preview(snippet.get("description")),
-                    "publishedAt": snippet.get("publishedAt"),
-                    "channelId": snippet.get("channelId"),
-                    "channelTitle": snippet.get("channelTitle"),
-                    "thumbnail": _thumbnail_url(snippet.get("thumbnails")),
-                    "duration": details.get("duration"),
-                    "statistics": statistics,
-                }
-            )
-        return {"videos": videos}
+            row = _video_row(video_id, snippet, tool_name=tool_name, index=index)
+            row["duration"] = _required_str(details, "duration", tool_name=tool_name, index=index)
+            row["statistics"] = _int_statistics(statistics, tool_name=tool_name, index=index)
+            videos.append(row)
+        found = {video["videoId"] for video in videos}
+        return {"videos": videos, "missing_video_ids": [video_id for video_id in video_ids if video_id not in found]}
 
     async def _get_items(self, path: str, *, params: dict[str, Any], tool_name: str) -> list[dict[str, Any]]:
         response = await self._get(path, params=params, tool_name=tool_name)
@@ -303,6 +288,38 @@ def _required_dict(item: dict[str, Any], key: str, *, tool_name: str, index: int
     return value
 
 
+def _required_str(part: dict[str, Any], key: str, *, tool_name: str, index: int) -> str:
+    value = part.get(key)
+    if not isinstance(value, str):
+        _raise_unexpected_shape(tool_name, f"items[{index}] {key} is not a string")
+    return value
+
+
+def _video_row(video_id: str, snippet: dict[str, Any], *, tool_name: str, index: int) -> dict[str, Any]:
+    return {
+        "videoId": video_id,
+        "url": f"{YOUTUBE_WATCH_URL}{video_id}",
+        "title": _required_str(snippet, "title", tool_name=tool_name, index=index),
+        "description": _description_preview(_required_str(snippet, "description", tool_name=tool_name, index=index)),
+        "publishedAt": _required_str(snippet, "publishedAt", tool_name=tool_name, index=index),
+        "channelTitle": _required_str(snippet, "channelTitle", tool_name=tool_name, index=index),
+        "thumbnail": _thumbnail_url(snippet.get("thumbnails")),
+    }
+
+
+def _int_statistics(statistics: dict[str, Any], *, tool_name: str, index: int) -> dict[str, int]:
+    """View, like, and comment counts as integers; owners can hide likes and comments, so those may be absent."""
+    counts: dict[str, int] = {}
+    for key in YOUTUBE_STATISTICS_KEYS:
+        if key not in statistics:
+            continue
+        value = statistics[key]
+        if not isinstance(value, str) or not value.isdigit():
+            _raise_unexpected_shape(tool_name, f"items[{index}].statistics.{key} is not a count")
+        counts[key] = int(value)
+    return counts
+
+
 @client(name="youtube")
 class YouTubeClientSingleton(BaseClientSingleton[YouTubeClient]):
     def __init__(self):
@@ -325,9 +342,7 @@ async def get_youtube_client() -> YouTubeClient:
 __all__ = ["get_youtube_client", "YouTubeClient"]
 
 
-def _description_preview(value: Any) -> str | None:
-    if not isinstance(value, str):
-        return None
+def _description_preview(value: str) -> str:
     if len(value) <= MAX_YOUTUBE_DESCRIPTION_CHARS:
         return value
     return value[:MAX_YOUTUBE_DESCRIPTION_CHARS] + "... [truncated]"

@@ -252,7 +252,7 @@ async def test_weather_missing_provider_field_raises_tool_error(
 def test_youtube_tool_schemas_expose_bounds() -> None:
     search_schema = youtube_tools.search_youtube_videos.get().input_schema_openai
     assert search_schema["properties"]["query"]["maxLength"] == youtube_tools.MAX_YOUTUBE_QUERY_CHARS
-    assert search_schema["properties"]["max_results"]["maximum"] == youtube_tools.MAX_YOUTUBE_RESULTS
+    assert search_schema["properties"]["limit"]["maximum"] == youtube_tools.MAX_YOUTUBE_SEARCH_RESULTS
 
     list_schema = youtube_tools.list_youtube_videos.get().input_schema_openai
     assert _schema_branch(list_schema, "video_ids", "array")["maxItems"] == youtube_tools.MAX_YOUTUBE_VIDEO_IDS

@@ -26,7 +26,7 @@ from framework.security.redaction import redact_text
 from framework.tools.content_trust import UNTRUSTED_WEB
 from framework.utils.validation import validate_integer_range
 from tools.youtube.client_singleton import (
-    MAX_YOUTUBE_RESULTS,
+    MAX_YOUTUBE_SEARCH_RESULTS,
     MAX_YOUTUBE_VIDEO_IDS,
     get_youtube_client,
 )
@@ -49,7 +49,7 @@ ALLOWED_YOUTUBE_ORDERS: tuple[Literal["relevance", "date", "viewCount", "rating"
 )
 
 YouTubeQuery = Annotated[str, Field(min_length=1, max_length=MAX_YOUTUBE_QUERY_CHARS)]
-YouTubeMaxResults = Annotated[int, Field(ge=1, le=MAX_YOUTUBE_RESULTS)]
+YouTubeSearchLimit = Annotated[int, Field(ge=1, le=MAX_YOUTUBE_SEARCH_RESULTS)]
 YouTubeVideoId = Annotated[str, Field(pattern=YOUTUBE_VIDEO_ID_RE.pattern)]
 YouTubeVideoIds = Annotated[list[YouTubeVideoId], Field(min_length=1, max_length=MAX_YOUTUBE_VIDEO_IDS)]
 YouTubeVideoRef = Annotated[str, Field(min_length=1, max_length=MAX_YOUTUBE_VIDEO_REF_CHARS)]
@@ -71,27 +71,25 @@ YouTubeLanguages = Annotated[list[YouTubeLanguage], Field(min_length=1, max_leng
 @depends_on_client("youtube")
 async def search_youtube_videos(
     query: YouTubeQuery,
-    max_results: YouTubeMaxResults = 10,
+    limit: YouTubeSearchLimit = 10,
     order: Literal["relevance", "date", "viewCount", "rating", "title"] = "relevance",
 ) -> dict[str, Any]:
     """Search YouTube for videos.
 
     Args:
         query: Search query string.
-        max_results: Max number of results (1-50).
+        limit: Max number of results (1-20).
         order: Result ordering. Valid values: relevance, date, viewCount, rating, title.
 
     Returns:
         JSON with a "results" array of compact video items.
     """
     query = _validate_query(query)
-    max_results = _validate_max_results(max_results)
+    limit = _validate_limit(limit)
     order = _validate_order(order)
     client = await get_youtube_client()
-    result = await client.search_videos(
-        tool_name="search_youtube_videos", query=query, max_results=max_results, order=order
-    )
-    return {**result, "content_trust": UNTRUSTED_WEB}
+    results = await client.search_videos(tool_name="search_youtube_videos", query=query, limit=limit, order=order)
+    return {"results": results, "content_trust": UNTRUSTED_WEB}
 
 
 @tool(
@@ -273,13 +271,13 @@ def _extract_video_id(value: Any) -> str:
     return candidate
 
 
-def _validate_max_results(value: Any) -> int:
+def _validate_limit(value: Any) -> int:
     return validate_integer_range(
         value,
-        field_name="max_results",
+        field_name="limit",
         tool_name="search_youtube_videos",
         minimum=1,
-        maximum=MAX_YOUTUBE_RESULTS,
+        maximum=MAX_YOUTUBE_SEARCH_RESULTS,
     )
 
 
