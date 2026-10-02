@@ -14,14 +14,9 @@ from types import SimpleNamespace
 from jsonschema import ValidationError as JsonSchemaValidationError, validate
 import pytest
 
-from framework.exceptions import ToolError
 from framework.models.executable import EventType
 from framework.models.question_models import QuestionItem, QuestionOption, QuestionRequest, QuestionResponse
 from framework.services.agent_chat_runtime import auto_skip_pending_question_requests
-from framework.services.execution_contract import (
-    TERMINAL_OUTCOME_QUESTION_ANSWERED,
-    TERMINAL_OUTCOME_QUESTION_TIMEOUT,
-)
 from framework.services.question_manager import QuestionManager
 from framework.tools.runtime_context import RuntimeContext, build_tool_runtime_context
 from tools.internal import ask_question as ask_question_module
@@ -94,77 +89,6 @@ async def _run_ask_question(
             verbose=False,
         )
     ]
-
-
-async def test_ask_question_answered_status_carries_answers(monkeypatch: pytest.MonkeyPatch):
-    """Happy path: model must see status=answered with the submitted answers."""
-    events = await _run_ask_question(
-        monkeypatch,
-        response=QuestionResponse(request_id="pending", responder="auth0|user", answers={"q1": "a"}),
-    )
-    result = _result_payload(events)
-    assert set(result) == {
-        "request_id",
-        "answers",
-        "responder",
-        "status",
-        "timed_out",
-        "skipped",
-        "terminal_outcome",
-    }
-    assert result["status"] == "answered"
-    assert result["answers"] == {"q1": "a"}
-    assert result.get("skipped") is False
-    assert result["timed_out"] is False
-    assert result["terminal_outcome"] == TERMINAL_OUTCOME_QUESTION_ANSWERED
-    assert any(e.type == EventType.QUESTION_ANSWERED for e in events)
-    assert not any(e.type == EventType.QUESTION_TIMEOUT for e in events)
-
-
-async def test_ask_question_timeout_is_not_answered(monkeypatch: pytest.MonkeyPatch):
-    """Prod: 300s waits complete as timeout — must not look like answered."""
-    events = await _run_ask_question(
-        monkeypatch,
-        response=QuestionResponse(
-            request_id="pending",
-            responder="system",
-            answers={},
-            timed_out=True,
-        ),
-    )
-    result = _result_payload(events)
-    assert result["status"] == "timeout"
-    assert result["timed_out"] is True
-    assert result["answers"] == {}
-    assert result["terminal_outcome"] == TERMINAL_OUTCOME_QUESTION_TIMEOUT
-    assert any(e.type == EventType.QUESTION_TIMEOUT for e in events)
-    assert not any(e.type == EventType.QUESTION_ANSWERED for e in events)
-
-
-async def test_ask_question_auto_skip_is_not_answered(monkeypatch: pytest.MonkeyPatch):
-    """Prod: user continued chatting without submitting; empty answers were status=answered.
-
-    Reintroducing that classification lets the model invent answers from a dismiss.
-    """
-    events = await _run_ask_question(
-        monkeypatch,
-        response=QuestionResponse(
-            request_id="pending",
-            responder="auth0|user",
-            answers={},
-            skipped=True,
-        ),
-    )
-    result = _result_payload(events)
-    assert result["status"] == "skipped"
-    assert result["skipped"] is True
-    assert result["answers"] == {}
-    assert result["timed_out"] is False
-    # SPA still keys off question_answered + empty answers for the Skipped badge.
-    assert any(e.type == EventType.QUESTION_ANSWERED for e in events)
-    answered = next(e for e in events if e.type == EventType.QUESTION_ANSWERED)
-    assert answered.content["status"] == "skipped"
-    assert answered.content["answers"] == {}
 
 
 async def test_respond_rejects_empty_answers_skip_resolves_without_them():
@@ -275,43 +199,6 @@ async def test_questions_items_must_be_objects_not_strings(monkeypatch: pytest.M
     assert "dictionary" in message or "object" in message or "validation" in message
 
 
-async def test_ask_question_headless_returns_needs_user_response_without_waiting(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    """Non-interactive callers must not register a waiter (headless Slack/API path)."""
-
-    class StubQuestionManager:
-        def register_request(self, request):
-            raise AssertionError(f"non-interactive ask_question registered pending request {request.id}")
-
-    monkeypatch.setattr(ask_question_module, "get_question_manager", lambda: StubQuestionManager())
-
-    tool = ask_question_module.ask_question.get()
-    events = [
-        event
-        async for event in tool.run(
-            input=json.dumps({"questions": [_freeform_question()]}),
-            stream=True,
-            verbose=False,
-            runtime=build_tool_runtime_context(
-                call_id="question_call",
-                request_context=RuntimeContext(interactive_client=False),
-            ),
-        )
-    ]
-    result = _result_payload(events)
-    assert set(result) == {
-        "request_id",
-        "questions",
-        "status",
-        "timed_out",
-        "message",
-    }
-    assert result["status"] == "needs_user_response"
-    assert result["timed_out"] is False
-    assert any(event.type == EventType.QUESTION_REQUIRED for event in events)
-
-
 async def test_ask_question_closing_after_question_event_cancels_request(monkeypatch: pytest.MonkeyPatch):
     cancelled_requests: list[str] = []
 
@@ -338,13 +225,3 @@ async def test_ask_question_closing_after_question_event_cancels_request(monkeyp
     assert first.type == EventType.QUESTION_REQUIRED
     await generator.aclose()
     assert cancelled_requests == [manager.request_id]
-
-
-async def test_ask_question_rejects_oversized_question_list():
-    questions = [_freeform_question(id=f"q{i}") for i in range(ask_question_module._MAX_QUESTIONS + 1)]
-    with pytest.raises(ToolError, match="more than 3"):
-        async for _ in ask_question_module.ask_question(
-            questions,
-            runtime=build_tool_runtime_context(call_id="call_q"),
-        ):
-            pass

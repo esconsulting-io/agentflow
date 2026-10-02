@@ -206,7 +206,11 @@ class QuestionManager:
                             f"by {redis_response.responder}",
                         )
                     else:
-                        logger.warning(f"Question {request_id} timed out after {timeout_seconds}s")
+                        logger.warning(
+                            f"Question {request_id} timed out after {timeout_seconds}s",
+                            event="question.timeout",
+                            data={"request_id": request_id, "timeout_seconds": timeout_seconds},
+                        )
                 else:
                     logger.info(f"Question {request_id} future already resolved (concurrent response race)")
             elif state is not None:
