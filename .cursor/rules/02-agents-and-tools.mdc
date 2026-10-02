@@ -452,7 +452,7 @@ Tools live in `tools/` organized by domain:
 tools/attachments/   # Save generated artifacts/cached results as attachment file_ids
 tools/basic/         # Common utilities
 tools/calls/         # Call management
-tools/conversations/ # Conversation recall: search_past_conversations + read_conversation (cross-agent registration, per-(agent, user) scoped at runtime)
+tools/conversations/ # Conversation recall: search_current_conversation + search_past_conversations + read_conversation (shared renderer in _render.py)
 tools/data/          # Data analysis
 tools/graphql/       # GraphQL tools
 tools/internal/      # Reasoning, planning, retrieval

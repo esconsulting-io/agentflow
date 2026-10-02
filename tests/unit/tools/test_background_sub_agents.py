@@ -786,7 +786,9 @@ class _InMemoryPartStore:
         root_call_id=None,
         extra_metadata_contains=None,
         include_replaced=False,
+        root_scope_only=False,
     ):
+        assert root_scope_only is False
         rows = [p for p in self._parts if p.conversation_id == conversation_id]
         if parent_call_id != "__unset__":
             rows = [p for p in rows if p.parent_call_id == parent_call_id]
