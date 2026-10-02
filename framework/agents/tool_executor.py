@@ -74,6 +74,7 @@ from framework.models.executable import (
     adopt_owned_seq_block,
     is_reasoning_content_type,
     progress_delta_event,
+    reserve_owned_seq_block,
 )
 from framework.observability.llmobs import (
     annotate_llmobs_span,
@@ -975,25 +976,22 @@ async def _consume_runner_events(
 
             # Only the runner's own terminal event defines this tool's result; nested
             # child terminals flow through but must not overwrite it.
-            if event_with_seq.type == EventType.END and isinstance(event_with_seq.content, dict):
-                is_runner_terminal = False
-                if event_with_seq.call_id == tool_call_id:
-                    result.final_result = event_with_seq.content.get("result")
-                    result.terminal_part_seq = event_with_seq.seq
-                    result.terminal_event_seen = True
-                    result.terminal_end_seen = True
-                    is_runner_terminal = True
-                    # Only the outcome is recorded; downstream derives the status
-                    # from it. The helper still rejects a mismatched
-                    # outcome/status pair before the terminal is trusted.
-                    result.terminal_outcome, _ = terminal_outcome_from_metadata(
-                        event_with_seq.metadata.additional_data if event_with_seq.metadata is not None else None
-                    )
-                child_final_counter = event_with_seq.content.get("final_seq_counter")
-                if type(child_final_counter) is int and child_final_counter > context.seq_counter:
-                    context.seq_counter = child_final_counter
-                if is_runner_terminal:
-                    break
+            if (
+                event_with_seq.type == EventType.END
+                and isinstance(event_with_seq.content, dict)
+                and event_with_seq.call_id == tool_call_id
+            ):
+                result.final_result = event_with_seq.content.get("result")
+                result.terminal_part_seq = event_with_seq.seq
+                result.terminal_event_seen = True
+                result.terminal_end_seen = True
+                # Only the outcome is recorded; downstream derives the status
+                # from it. The helper still rejects a mismatched
+                # outcome/status pair before the terminal is trusted.
+                result.terminal_outcome, _ = terminal_outcome_from_metadata(
+                    event_with_seq.metadata.additional_data if event_with_seq.metadata is not None else None
+                )
+                break
             elif event_with_seq.type == EventType.ERROR and event_with_seq.call_id == tool_call_id:
                 result.final_result = _terminal_error_result(event_with_seq.content, tool_name)
                 result.terminal_part_seq = event_with_seq.seq
@@ -2971,7 +2969,7 @@ class ToolExecutor:
 
         return make_runner, dispatch_extra_config, sub_agent_setup_task
 
-    def _build_tool_runner(
+    async def _build_tool_runner(
         self,
         batch: _ToolCallBatch,
         *,
@@ -3017,6 +3015,12 @@ class ToolExecutor:
             "persist_trace_phases": context.persist_trace_phases,
             "execution_started_at": execution_started_at,
         }
+        if context.conversation_id and context.persist_trace_phases:
+            # The tool's own context persists its trace phases with its own
+            # seqs, so it writes from a block it owns, never from 0.
+            run_kwargs["initial_seq"], run_kwargs["seq_block_end"] = await reserve_owned_seq_block(
+                context.conversation_id
+            )
         if self.tool_manager.has_approval_override(tool_name):
             run_kwargs["approval_config_override"] = self.tool_manager.get_approval_override(tool_name)
         if self.tool_manager.has_execution_timeout_override(tool_name):
@@ -3430,7 +3434,7 @@ class ToolExecutor:
                 if effective_approval and effective_approval.enabled:
                     dispatch_extra_config["approval_config"] = effective_approval.model_dump(mode="json")
             elif not is_sub_agent and tool_obj is not None:
-                make_runner, dispatch_extra_config = self._build_tool_runner(
+                make_runner, dispatch_extra_config = await self._build_tool_runner(
                     batch,
                     tool_obj=tool_obj,
                     tool_name=tool_name,

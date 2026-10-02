@@ -531,9 +531,15 @@ async def test_slot_wait_is_recorded_only_when_the_batch_is_actually_throttled(m
     assert waits[0].content["input"]["batch_size"] == 2
 
 
+async def _reserve_tool_seq_block(_conversation_id: str) -> tuple[int, int]:
+    return 1_000_000, 1_000_000 + 65536
+
+
 @pytest.mark.asyncio
 async def test_cancelled_tool_wait_closes_its_slot_phase(monkeypatch):
     """Cancellation while queued must not erase the time spent waiting."""
+    # A persisting tool context reserves its own seq block before it runs.
+    monkeypatch.setattr(tool_executor_module, "reserve_owned_seq_block", _reserve_tool_seq_block)
     monkeypatch.setattr(tool_executor_module, "MAX_CONCURRENT_TOOLS", 1)
     monkeypatch.setattr(tool_executor_module, "queue_trace_phase_persistence", lambda *_args: None)
 
@@ -604,6 +610,8 @@ async def test_cooperatively_cancelled_slot_wait_reports_its_own_error_type(monk
     mean different things to whoever reads the trace, so the span must not
     report one as the other.
     """
+    # A persisting tool context reserves its own seq block before it runs.
+    monkeypatch.setattr(tool_executor_module, "reserve_owned_seq_block", _reserve_tool_seq_block)
     monkeypatch.setattr(tool_executor_module, "MAX_CONCURRENT_TOOLS", 1)
     monkeypatch.setattr(tool_executor_module, "queue_trace_phase_persistence", lambda *_args: None)
 

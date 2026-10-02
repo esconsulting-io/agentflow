@@ -365,6 +365,19 @@ class ExecutionContext:
         return self.custom_metrics
 
 
+async def reserve_owned_seq_block(conversation_id: str) -> tuple[int, int]:
+    """Reserve a fresh seq block for a run that will build its own context.
+
+    Returns ``(start, end)``; the run passes ``initial_seq`` inside the block
+    and ``seq_block_end=end`` so every seq it emits is one it owns.
+    """
+    from framework.services.conversation_service import ConversationService
+
+    block_size = ConversationService.DEFAULT_SEQ_BLOCK_SIZE
+    start = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=block_size)
+    return start, start + block_size
+
+
 async def adopt_owned_seq_block(context: ExecutionContext, *, child_block_size: int = 0) -> int:
     """Reserve a fresh conversation seq block and make the context write from it.
 
@@ -1667,8 +1680,6 @@ class Executable(ABC):
             )
             if final_reasoning_result is not None and isinstance(end_event.content, dict):
                 end_event.content["reasoning_summary"] = final_reasoning_result
-            if isinstance(end_event.content, dict):
-                end_event.content["final_seq_counter"] = context.seq_counter
             yield end_event
 
     def get_performance_stats(self) -> dict[str, Any]:

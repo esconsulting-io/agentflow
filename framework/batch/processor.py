@@ -128,6 +128,7 @@ from framework.models.executable import (
     Event,
     EventType,
     ExecutionContext,
+    reserve_owned_seq_block,
 )
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text, redact_value
@@ -4036,6 +4037,10 @@ async def process_tool_job(
             "cancellation_token": cancellation_token,
             "persist_trace_phases": persist_trace_phases,
         }
+        if conversation_id and persist_trace_phases:
+            # The tool's context persists its trace phases with its own seqs,
+            # so it writes from a block it owns, never from 0.
+            run_kwargs["initial_seq"], run_kwargs["seq_block_end"] = await reserve_owned_seq_block(conversation_id)
         if has_approval_config_override:
             run_kwargs["approval_config_override"] = approval_config_override
         if tool_assignment_agent_id is not None:

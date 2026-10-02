@@ -3072,6 +3072,12 @@ async def test_cached_summary_trace_labels_completeness(monkeypatch):
         result={"records": [{"id": "record-1"}]},
     )
     tool.cache = "always"
+
+    async def _reserve_tool_seq_block(_conversation_id: str) -> tuple[int, int]:
+        return 1_000_000, 1_000_000 + 65536
+
+    # A persisting tool context reserves its own seq block before it runs.
+    monkeypatch.setattr("framework.agents.tool_executor.reserve_owned_seq_block", _reserve_tool_seq_block)
     monkeypatch.setattr(
         "framework.agents.tool_executor.cache_large_result",
         AsyncMock(
@@ -3465,7 +3471,7 @@ async def test_end_capture_filters_by_call_id_with_nested_dict_end():
     """A nested END (different call_id) carrying a dict result must not become the result.
 
     Item 6: only the runner's OWN END (call_id == tool_call_id) defines the
-    result; the nested END's ``final_seq_counter`` still advances the parent.
+    result.
     """
 
     class _NestedEndTool:

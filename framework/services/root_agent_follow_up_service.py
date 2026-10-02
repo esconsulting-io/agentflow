@@ -10,6 +10,7 @@ from framework.agents.message_seq import message_seq
 from framework.context.tool_context import get_tenant_context
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.logging.enhanced_logger import get_logger
+from framework.models.executable import reserve_owned_seq_block
 from framework.services.agent_chat_runtime import (
     error_info_from_event,
     is_root_error_event,
@@ -157,7 +158,10 @@ async def trigger_agent_follow_up(
             conversation_id,
             parent_call_id=None,
         )
-        initial_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=2)
+        # The seed row takes the block's first seq and the run owns the rest,
+        # so the follow-up run and the tool or sub-agent work it starts never
+        # write a seq the database hands to a concurrent writer.
+        seed_seq, seq_block_end = await reserve_owned_seq_block(conversation_id)
         # The live run must stamp its ``<sent_at/>`` anchor from the very row a
         # later rebuild will stamp from, or turn N's prompt-cache prefix cannot
         # be read back on turn N+1. Both branches below have that row.
@@ -182,7 +186,7 @@ async def trigger_agent_follow_up(
                 seed_part = await ConversationService.add_user_message_part(
                     conversation_id=conversation_id,
                     content=prompt,
-                    seq=initial_seq,
+                    seq=seed_seq,
                     part_id=seed_part_id,
                     root_call_id=run_call_id,
                     extra_metadata=metadata,
@@ -230,7 +234,8 @@ async def trigger_agent_follow_up(
             conversation_id=conversation_id,
             message_id=seed_part_id,
             conversation_history=history,
-            initial_seq=initial_seq + 1,
+            initial_seq=seed_seq + 1,
+            seq_block_end=seq_block_end,
             **run_options,
         )
         # ``agent.run`` reports failures as an in-stream root ``Event.error``
