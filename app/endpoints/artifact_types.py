@@ -49,6 +49,7 @@ from framework.artifacts.legacy_custom_renderer import (
     build_legacy_custom_artifact_teaching_prompt,
 )
 from framework.artifacts.manifest import artifact_manifests
+from framework.artifacts.specs import MAX_ARTIFACT_SPEC_BODY_CHARS, artifact_spec_body_problem
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.base import ArtifactReviewMarkerProjection
 from framework.database.connection import get_database
@@ -124,12 +125,19 @@ def _require_catalog_exposed_artifact(spec: Artifact, identifier: str) -> None:
         raise HTTPException(status_code=404, detail=f"Artifact type '{identifier}' not found")
 
 
+def _require_loadable_spec_body(body: str) -> None:
+    problem = artifact_spec_body_problem(body)
+    if problem is not None:
+        raise HTTPException(status_code=422, detail=f"Artifact type teaching body {problem}.")
+
+
 class ArtifactTypeCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=64, pattern=_ARTIFACT_NAME_PATTERN)
     description: str = Field(min_length=1, max_length=1024, pattern=r"\S")
-    body: str = ""  # teaching prompt
+    # The tag contract load_artifact_spec serves whole; required unless an MDX definition generates it.
+    body: str | None = Field(default=None, min_length=1, max_length=MAX_ARTIFACT_SPEC_BODY_CHARS, pattern=r"\S")
     label: str = Field(min_length=1, max_length=255, pattern=r"\S")
     icon: str = Field(default="sparkles", min_length=1, max_length=100)
     default_status: str = Field(default="Draft", min_length=1, max_length=64)
@@ -148,7 +156,7 @@ class ArtifactTypeUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     description: str | None = Field(default=None, min_length=1, max_length=1024, pattern=r"\S")
-    body: str | None = None
+    body: str | None = Field(default=None, min_length=1, max_length=MAX_ARTIFACT_SPEC_BODY_CHARS, pattern=r"\S")
     label: str | None = Field(default=None, min_length=1, max_length=255, pattern=r"\S")
     icon: str | None = Field(default=None, min_length=1, max_length=100)
     default_status: str | None = Field(default=None, min_length=1, max_length=64)
@@ -425,7 +433,6 @@ async def create_artifact_type(
             mdx_source=request.mdx_source,
             example_data=request.example_data,
         )
-    body = request.body
     if definition is not None:
         body = build_custom_artifact_mdx_teaching_prompt(
             name=request.name,
@@ -433,6 +440,14 @@ async def create_artifact_type(
             description=request.description,
             example_data=dict(definition.example_data),
         )
+    elif request.body is None:
+        raise HTTPException(
+            status_code=422,
+            detail="body is required: it is the tag contract load_artifact_spec serves before the type is emitted.",
+        )
+    else:
+        body = request.body
+    _require_loadable_spec_body(body)
     try:
         row = await db.create_db_artifact(
             name=request.name,
@@ -581,6 +596,8 @@ async def update_artifact_type(
             example_data=example_data_update,
         )
 
+    if body_update is not None:
+        _require_loadable_spec_body(body_update)
     artifact_updates = {
         "description": request.description,
         "body": body_update,

@@ -16,6 +16,7 @@ from pydantic import Field
 
 from framework import tool
 from framework.artifacts import is_llm_authored_artifact_type, list_artifacts
+from framework.artifacts.specs import artifact_spec_body_problem
 from framework.context.tool_context import get_agent_id, get_artifacts, get_auth_principal
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
@@ -111,7 +112,8 @@ async def load_artifact_spec(artifact_type: ArtifactType) -> str:
             artifact_type,
         )
 
-    if not spec.body.strip():
+    # Producers cap the body; a legacy row that predates the cap is refused, never truncated.
+    if artifact_spec_body_problem(spec.body) is not None:
         _raise_loader_error(
             "ARTIFACT_SPEC_INVALID",
             f"Artifact type '{artifact_type}' has no loadable spec; do not emit it.",

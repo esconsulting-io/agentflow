@@ -71,6 +71,10 @@ ARTIFACT_TYPE_PATTERN = re.compile(r"^[a-z_][a-z0-9_]*$")
 _ACTION_NAME_PATTERN = re.compile(r"^[a-z0-9_]+$")
 _POLICY_KEY_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 ARTIFACT_TYPE_MAX_LENGTH = 64
+# An authored type's teaching body is its tag contract, read whole before the
+# first tag (``load_artifact_spec``), so it is capped where it is produced
+# rather than paged where it is read. The largest bundled spec is ~4k chars.
+MAX_ARTIFACT_SPEC_BODY_CHARS = 32_000
 _AUTO_OPEN_VALUES = {"never", "on_start", "on_progress", "on_output", "on_complete"}
 _DISPLAY_MODE_VALUES = {"panel", "inline"}
 
@@ -586,6 +590,13 @@ def artifact(
                 "is already registered. Rename the type or remove the conflicting registration."
             )
         teaching = _resolve_teaching_body(fn)
+        body_problem = artifact_spec_body_problem(teaching) if llm_authored else None
+        if body_problem is not None:
+            raise ValueError(
+                f"@artifact(artifact_type={type_name!r}) teaching body {body_problem}. An authored type needs its "
+                "tag contract in a sibling PROMPT.md or the summarizer's docstring; load_artifact_spec serves it "
+                "whole."
+            )
         _SUMMARIZERS[type_name] = fn
         _STRICT_TYPES.add(type_name)
         if event_action_names:
@@ -754,6 +765,15 @@ def _validate_default_agents(type_name: str, agent: str | list[str] | None) -> l
     return default_agents
 
 
+def artifact_spec_body_problem(body: str) -> str | None:
+    """Why an authored artifact type's teaching body cannot be served whole, or ``None`` when it can."""
+    if not body.strip():
+        return "is empty"
+    if len(body) > MAX_ARTIFACT_SPEC_BODY_CHARS:
+        return f"is {len(body):,} characters; the limit is {MAX_ARTIFACT_SPEC_BODY_CHARS:,}"
+    return None
+
+
 def _resolve_teaching_body(fn: Summarizer) -> str:
     """Return the teaching body for an ``@artifact`` function.
 
@@ -763,9 +783,8 @@ def _resolve_teaching_body(fn: Summarizer) -> str:
     the decorated function's docstring (``inspect.cleandoc`` strips the
     common indent left by the source layout).
 
-    Returns an empty string when neither is available — registration still
-    succeeds so an artifact authored without any teaching text loads; the
-    ``available_artifacts`` block simply has no body to surface.
+    Returns an empty string when neither is available, which registration
+    rejects for an authored (``llm_authored``) type.
     """
     prompt_path = _sibling_prompt_md(fn)
     if prompt_path is not None:
@@ -789,9 +808,11 @@ def _sibling_prompt_md(fn: Summarizer) -> Path | None:
 
 
 __all__ = [
+    "MAX_ARTIFACT_SPEC_BODY_CHARS",
     "ArtifactContentValidationError",
     "ArtifactStateValidationError",
     "artifact",
+    "artifact_spec_body_problem",
     "artifact_tool_action_config_for_completed_state",
     "artifact_tool_action_configs_for_type",
     "artifact_tool_action_managed_state_keys",
