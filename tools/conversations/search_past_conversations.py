@@ -25,7 +25,10 @@ from tools.conversations._render import (
 _SEARCH_LIMIT = 6
 _MAX_MATCHES = 3
 _MAX_QUERY_CHARS = 500
-_EMPTY_CONTEXT = "No relevant prior conversation context found."
+_EMPTY_CONTEXT = (
+    "No matching past conversations. The current conversation is not searched here; "
+    "use search_current_conversation for it."
+)
 _TOOL_NAME = "search_past_conversations"
 
 
@@ -45,22 +48,43 @@ def _recall_failed(cause: BaseException | None) -> ToolError:
     )
 
 
-ConversationSearchQuery = Annotated[str, Field(min_length=1, max_length=_MAX_QUERY_CHARS)]
+ConversationSearchQuery = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=_MAX_QUERY_CHARS,
+        pattern=r"\S",
+        description=(
+            "Distinctive keywords expected in the past messages. Any word can match; conversations with all words "
+            "rank first. 1-500 characters. Example: 'Acme renewal discount'."
+        ),
+    ),
+]
+ConversationBound = Annotated[
+    str | None,
+    Field(
+        max_length=40,
+        description=(
+            "ISO 8601 datetime with UTC offset, e.g. '2026-09-01T00:00:00Z'. Only conversations started at/after "
+            "(start) or before (end) this moment are searched."
+        ),
+    ),
+]
 
 
 @tool(
     label="Search Past Conversations",
     description=(
-        "Search this agent's past conversations with the current user and return "
-        "one reconstructed context block with user messages, assistant responses, "
-        "and tool usage. Matching is keyword-based via Postgres full-text search "
-        "(not semantic), so pass the concrete terms you expect to appear in those "
-        "past turns. Use start_datetime/end_datetime for time-scoped requests; resolve "
-        "relative dates against the current datetime and pass ISO 8601 values with timezone. "
-        "An empty/whitespace query is rejected with a ToolError — call "
-        "`recall_memory` with an empty query if you want the default view-all memory result. "
-        "Each message line is prefixed with [seq:N | Role] so you can pass the "
-        "[next_seq: N] marker from `read_conversation` to drill in further."
+        "Keyword-search this agent's PAST conversations with the current user; the current conversation is "
+        "excluded (use search_current_conversation for it). Matching is Postgres full-text on word stems, not "
+        "semantic: any term can match and conversations containing all terms rank first, so pass 2-5 distinctive "
+        "terms (names, codenames, numbers), not common words. Returns up to 3 sections, each headed "
+        '`[Conversation] title="..." id="..."` with about 5 records either side of the best match as '
+        "`[seq:N | Role]` lines (the match line tagged `| match`, showing the record or, for a long record, an "
+        "excerpt around the hit), plus `[more_matches_omitted]` when more conversations matched; otherwise "
+        "'No matching past conversations.'. For time-scoped requests pass start_datetime/end_datetime as ISO 8601 "
+        "with a UTC offset. To read more of a match call read_conversation(target_conversation_id=<id>, "
+        "from_seq=<seq>). For durable user facts or preferences use recall_memory."
     ),
     tags=["memory", "search", "conversations"],
     group="Agent Capabilities",
@@ -69,36 +93,11 @@ ConversationSearchQuery = Annotated[str, Field(min_length=1, max_length=_MAX_QUE
 )
 async def search_past_conversations(
     query: ConversationSearchQuery,
-    start_datetime: str | None = None,
-    end_datetime: str | None = None,
+    start_datetime: ConversationBound = None,
+    end_datetime: ConversationBound = None,
     *,
     runtime: ToolRuntimeContext,
 ) -> str:
-    """
-    Search conversation history and return one context string for prompt injection.
-
-    Args:
-        query: Keyword search text describing prior topics or decisions to recall.
-            Must be non-empty after whitespace stripping — an empty query raises
-            a ToolError. Matching uses Postgres FTS, not semantic similarity.
-
-    Returns:
-        Reconstructed conversation context string, or the empty-context
-        sentinel when nothing matches.
-    """
-    if not isinstance(query, str) or not query.strip():
-        raise ToolError(
-            "query is required",
-            tool_name="search_past_conversations",
-            details={"query": query},
-        )
-    if len(query) > _MAX_QUERY_CHARS:
-        raise ToolError(
-            f"query cannot exceed {_MAX_QUERY_CHARS} characters",
-            tool_name="search_past_conversations",
-            details={"query_length": len(query)},
-        )
-
     user_id = runtime.identity.user_id
     agent_id = runtime.identity.agent_id
     if not user_id or not agent_id:

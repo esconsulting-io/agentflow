@@ -16,7 +16,10 @@ from tools.conversations._render import MAX_CURRENT_RECALL_CHARS, log_recall_fai
 
 _MAX_QUERY_CHARS = 500
 _MAX_MATCHES = 5
-_EMPTY_CONTEXT = "No relevant context found in the current conversation."
+_EMPTY_CONTEXT = (
+    "No matching records in the current conversation. Earlier conversations are not searched here; "
+    "use search_past_conversations for them."
+)
 _TOOL_NAME = "search_current_conversation"
 
 
@@ -36,15 +39,32 @@ def _recall_failed(cause: BaseException | None) -> ToolError:
     )
 
 
-CurrentConversationSearchQuery = Annotated[str, Field(min_length=1, max_length=_MAX_QUERY_CHARS)]
+CurrentConversationSearchQuery = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=_MAX_QUERY_CHARS,
+        pattern=r"\S",
+        description=(
+            "2-4 distinctive words expected in the original turn (names, numbers, IDs). Any word can match; "
+            "records with all words rank first. 1-500 characters. Example: 'Kestrel spare parts'."
+        ),
+    ),
+]
 
 
 @tool(
     label="Search Current Conversation",
     description=(
-        "Keyword-search the full persisted current conversation, including original turns that context "
-        "compaction has replaced with a summary in the active model window. Returns the matching turn and "
-        "nearby user, assistant, and tool activity. Use concrete terms expected in the original messages."
+        "Keyword-search the persisted record of THIS conversation, including turns that context compaction "
+        "summarized out of your window (a sub-agent searches only its own delegated thread). Matching is Postgres "
+        "full-text on word stems: any term can match and records containing all terms rank first, so pass 2-4 "
+        "distinctive words (names, numbers, IDs), not a sentence. Returns up to 5 matches under a "
+        '`[Conversation] id="..."` header; each match line is tagged `| match` and shows the record, or an excerpt '
+        "around the hit for a long record, followed by up to 2 neighbouring records on each side in seq order. "
+        "Returns 'No matching records in the current conversation.' when nothing matches. To read a match in full "
+        "or see more around it, call read_conversation with the header id and from_seq. For earlier conversations "
+        "use search_past_conversations; for stored facts about the user use recall_memory."
     ),
     tags=["memory", "search", "conversations"],
     group="Agent Capabilities",
@@ -56,19 +76,6 @@ async def search_current_conversation(
     *,
     runtime: ToolRuntimeContext,
 ) -> str:
-    if not isinstance(query, str) or not query.strip():
-        raise ToolError(
-            "query is required",
-            tool_name="search_current_conversation",
-            details={"query": query},
-        )
-    if len(query) > _MAX_QUERY_CHARS:
-        raise ToolError(
-            f"query cannot exceed {_MAX_QUERY_CHARS} characters",
-            tool_name="search_current_conversation",
-            details={"query_length": len(query)},
-        )
-
     user_id = runtime.identity.user_id
     conversation_id = runtime.conversation.conversation_id
     if not user_id or not conversation_id:
