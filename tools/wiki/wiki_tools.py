@@ -314,7 +314,9 @@ async def write_wiki(
     user_id = require_runtime_user_id(runtime, "write_wiki")
     try:
         expected = validate_wiki_expected_updated_at(expected_updated_at)
-        page = await upsert_wiki_page(user_id, path, content, expected_updated_at=expected)
+        page = await upsert_wiki_page(
+            user_id, path, content, expected_updated_at=expected, agent_id=runtime.identity.agent_id
+        )
     except WikiPageExists:
         _raise_wiki_error(
             "write_wiki",
@@ -387,6 +389,7 @@ async def edit_wiki(
             old_text,
             new_text,
             expected_updated_at=expected,
+            agent_id=runtime.identity.agent_id,
         )
     except WikiPageConflict as e:
         _raise_conflict("edit_wiki", e, "nothing was changed", inputs)
@@ -502,7 +505,7 @@ async def delete_wiki(
     user_id = require_runtime_user_id(runtime, "delete_wiki")
     try:
         expected = validate_wiki_expected_updated_at(expected_updated_at)
-        await delete_wiki_page(user_id, path, expected_updated_at=expected)
+        await delete_wiki_page(user_id, path, expected_updated_at=expected, agent_id=runtime.identity.agent_id)
     except WikiPageConflict as e:
         _raise_conflict("delete_wiki", e, "nothing was deleted", inputs)
     except WikiPageNotFound as e:
