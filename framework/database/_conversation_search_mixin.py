@@ -287,9 +287,12 @@ class _ConversationSearchMixin:
         ``0.0`` so ``ts_rank`` always clears it.
 
         For past search, ``DISTINCT ON`` requires the leading ORDER BY column
-        to match the distinct key, so the rank-ordered LIMIT (all-terms matches first, then
-        ``ts_rank``) is applied via a
-        wrapping SELECT.
+        to match the distinct key, so the rank-ordered LIMIT (all-terms matches
+        first, then ``ts_rank``) is applied via a wrapping SELECT.
+
+        Unpublished reflection candidates (``pending_reflection``) never anchor
+        a match: every reader filters them out, so an anchor on one could not
+        be rendered.
         """
         excluded_origin_types = [part.strip() for part in (exclude_origin_type or "").split(",") if part.strip()]
         current_part_types = sorted(
@@ -303,6 +306,7 @@ class _ConversationSearchMixin:
         if conversation_id is None:
             part_scope_sql = visible_root_message_sql("cp")
             search_vector_sql = "cp.content_tsvector"
+            document_join_sql = ""
             distinct_sql = "DISTINCT ON (cp.conversation_id)"
             inner_order_sql = "cp.conversation_id, all_terms DESC, score DESC, cp.seq ASC"
         else:
@@ -312,8 +316,11 @@ class _ConversationSearchMixin:
                 f"{visible_message_flag_sql('cp')}\n"
                 "AND (CAST(:parent_call_id AS TEXT) IS NULL OR cp.parent_call_id = :parent_call_id)"
             )
-            search_vector_sql = (
-                "to_tsvector('english', concat_ws(' ', cp.content, cp.input_data::text, cp.output_data::text))"
+            # Tool args/results have no stored vector; compute it once per row.
+            search_vector_sql = "doc.vector"
+            document_join_sql = (
+                "CROSS JOIN LATERAL (SELECT to_tsvector('english', "
+                "concat_ws(' ', cp.content, cp.input_data::text, cp.output_data::text)) AS vector) doc"
             )
             distinct_sql = ""
             inner_order_sql = "all_terms DESC, score DESC, cp.seq ASC"
@@ -341,7 +348,9 @@ class _ConversationSearchMixin:
                         ({search_vector_sql} @@ plainto_tsquery('english', :query)) AS all_terms
                     FROM conversation_parts cp
                     JOIN conversations c ON c.id = cp.conversation_id
+                    {document_join_sql}
                     WHERE {part_scope_sql}
+                      AND (cp.status IS NULL OR cp.status != 'pending_reflection')
                       AND {search_vector_sql} @@ {FTS_QUERY_TSQUERY_SQL}
                       AND ts_rank({search_vector_sql}, {FTS_QUERY_TSQUERY_SQL}) >= CAST(:min_score AS double precision)
                       AND c.is_active = TRUE

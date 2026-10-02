@@ -431,24 +431,28 @@ async def render_conversation_recall(
             )
             return None
 
-    histories = await asyncio.gather(*(rebuild_history(match) for match in matches))
     sections: list[str] = []
     used = len(RECALL_RECORDS_PREFACE) + 2
-    more_matches = False
-    for index, (match, history) in enumerate(zip(matches, histories, strict=True)):
-        if history is None:
-            continue
-        separator_size = len(SECTION_SEPARATOR) if sections else 0
-        remaining = budget - used - separator_size
-        section = _render_match_section(match, history, max_chars=remaining) if remaining > 0 else ""
-        if not section:
-            more_matches = more_matches or bool(sections)
-            continue
-        sections.append(section)
-        used += separator_size + len(section)
-        if len(sections) >= max_matches:
-            more_matches = index + 1 < len(matches)
-            break
+    unfit = False
+    cursor = 0
+    # Rebuild in rank order, only as many candidates as sections still needed;
+    # the next candidates are rebuilt only when earlier ones failed to render.
+    while cursor < len(matches) and len(sections) < max_matches and used < budget:
+        batch = matches[cursor : cursor + max_matches - len(sections)]
+        cursor += len(batch)
+        histories = await asyncio.gather(*(rebuild_history(match) for match in batch))
+        for match, history in zip(batch, histories, strict=True):
+            if not history:
+                continue
+            separator_size = len(SECTION_SEPARATOR) if sections else 0
+            remaining = budget - used - separator_size
+            section = _render_match_section(match, history, max_chars=remaining) if remaining > 0 else ""
+            if not section:
+                unfit = True
+                continue
+            sections.append(section)
+            used += separator_size + len(section)
+    more_matches = unfit or cursor < len(matches)
 
     if not sections:
         return ""
@@ -563,23 +567,15 @@ async def render_current_conversation_recall(
     if not matches:
         return ""
 
-    windows = await asyncio.gather(
-        *(
-            ConversationService.get_conversation_parts_around_seq(
-                match.conversation.id,
-                match.anchor_seq,
-                radius=CURRENT_PART_RADIUS + CURRENT_PAIR_MARGIN,
-                parent_call_id=parent_call_id,
-            )
-            for match in matches
-        )
+    conversation = matches[0].conversation
+    parts = await ConversationService.get_conversation_parts_around_seqs(
+        conversation.id,
+        [match.anchor_seq for match in matches],
+        radius=CURRENT_PART_RADIUS + CURRENT_PAIR_MARGIN,
+        parent_call_id=parent_call_id,
     )
-    parts_by_id = {part.id: part for window in windows for part in window}
-    parts = sorted(parts_by_id.values(), key=lambda part: (part.seq, part.started_at is None, part.started_at, part.id))
     groups = _current_window_groups(parts, matches)
     snippets = {match.anchor_seq: match.snippet for match in matches}
-
-    conversation = matches[0].conversation
     header = _conversation_header(conversation)
     used = len(RECALL_RECORDS_PREFACE) + 2 + len(header) + 1
     rendered: list[str] = []

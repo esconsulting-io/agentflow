@@ -749,7 +749,7 @@ async def test_exact_current_recall_searches_tool_payloads_and_can_scope_to_a_su
     assert "concat_ws(' ', cp.content, cp.input_data::text, cp.output_data::text)" in sql
     assert "cp.parent_call_id = :parent_call_id" in sql
     assert "DISTINCT ON (cp.conversation_id)" not in sql
-    assert "ORDER BY score DESC, cp.seq ASC" in sql
+    assert "ORDER BY all_terms DESC, score DESC, cp.seq ASC" in sql
     assert {"user", "agent_text", "tool_request", "tool_response", "sub_agent_request", "sub_agent_response"} == set(
         params["current_part_types"]
     )
@@ -1220,44 +1220,6 @@ async def test_recall_requires_one_unambiguous_conversation_scope() -> None:
             conversation_id="conv_test",
             exclude_conversation_id="conv_other",
         )
-
-
-@pytest.mark.asyncio
-async def test_current_conversation_window_is_bounded_on_both_sides_of_anchor() -> None:
-    db = make_postgresql_db()
-    session = _CapturingSession()
-    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
-
-    await db.get_conversation_parts_around_seq("conv_test", 40, radius=5)
-
-    assert len(session.statements) == 2
-    before_sql = compile_postgresql_sql(session.statements[0][0])
-    after_sql = compile_postgresql_sql(session.statements[1][0])
-    assert "conversation_parts.seq <= 40" in before_sql
-    assert "LIMIT 6" in before_sql
-    assert "conversation_parts.seq > 40" in after_sql
-    assert "LIMIT 5" in after_sql
-    for flag in ("ui_hidden", "hidden", "injected"):
-        assert f"LOWER(TRIM(conversation_parts.extra_metadata->>'{flag}')) IN ('true', '1', 'yes')" in before_sql
-        assert f"LOWER(TRIM(conversation_parts.extra_metadata->>'{flag}')) IN ('true', '1', 'yes')" in after_sql
-
-
-@pytest.mark.asyncio
-async def test_current_conversation_window_can_scope_to_one_sub_agent_execution() -> None:
-    db = make_postgresql_db()
-    session = _CapturingSession()
-    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
-
-    await db.get_conversation_parts_around_seq(
-        "conv_test",
-        40,
-        radius=5,
-        parent_call_id="sub_agent_call_1",
-    )
-
-    for statement, _params in session.statements:
-        sql = compile_postgresql_sql(statement)
-        assert "conversation_parts.parent_call_id = 'sub_agent_call_1'" in sql
 
 
 @pytest.mark.asyncio

@@ -1754,18 +1754,18 @@ class ConversationService:
         )
 
     @staticmethod
-    async def get_conversation_parts_around_seq(
+    async def get_conversation_parts_around_seqs(
         conversation_id: str,
-        anchor_seq: int,
+        anchor_seqs: Collection[int],
         *,
         radius: int,
         parent_call_id: str | None = None,
     ) -> list[ConversationPartData]:
-        """Load a bounded all-scope or exact-execution window for current recall."""
+        """Load bounded all-scope or exact-execution windows around current-recall anchors in one query."""
         db = await get_database()
-        return await db.get_conversation_parts_around_seq(
+        return await db.get_conversation_parts_around_seqs(
             conversation_id,
-            anchor_seq,
+            anchor_seqs,
             radius=radius,
             parent_call_id=parent_call_id,
         )
