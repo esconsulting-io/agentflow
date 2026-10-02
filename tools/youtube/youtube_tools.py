@@ -23,6 +23,7 @@ from framework.base_client import depends_on_client
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.security.redaction import redact_text
+from framework.tools.content_trust import UNTRUSTED_WEB
 from framework.utils.validation import validate_integer_range
 from tools.youtube.client_singleton import (
     MAX_YOUTUBE_RESULTS,
@@ -87,9 +88,10 @@ async def search_youtube_videos(
     max_results = _validate_max_results(max_results)
     order = _validate_order(order)
     client = await get_youtube_client()
-    return await client.search_videos(
+    result = await client.search_videos(
         tool_name="search_youtube_videos", query=query, max_results=max_results, order=order
     )
+    return {**result, "content_trust": UNTRUSTED_WEB}
 
 
 @tool(
@@ -114,7 +116,8 @@ async def list_youtube_videos(video_ids: YouTubeVideoIds) -> dict[str, Any]:
     """
     video_ids = _validate_video_ids(video_ids)
     client = await get_youtube_client()
-    return await client.list_videos(tool_name="list_youtube_videos", video_ids=video_ids)
+    result = await client.list_videos(tool_name="list_youtube_videos", video_ids=video_ids)
+    return {**result, "content_trust": UNTRUSTED_WEB}
 
 
 @tool(
@@ -196,6 +199,7 @@ async def get_youtube_transcript(
         "truncated": truncated,
         "character_count": len(transcript_text),
         "segment_count": len(fetched),
+        "content_trust": UNTRUSTED_WEB,
     }
 
 

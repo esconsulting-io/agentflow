@@ -9196,6 +9196,7 @@
       "arguments": {},
       "result": {
         "type": "url_context_result",
+        "content_trust": "untrusted_web",
         "pages": [
           {
             "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
@@ -9214,6 +9215,7 @@
       "arguments": {},
       "result": {
         "type": "url_context_result",
+        "content_trust": "untrusted_web",
         "pages": [
           {
             "url": "https://www.nvidia.com/en-us/about-nvidia/",
@@ -9232,6 +9234,7 @@
       "arguments": {},
       "result": {
         "type": "url_context_result",
+        "content_trust": "untrusted_web",
         "pages": [
           {
             "url": "https://example.com/product-launch",

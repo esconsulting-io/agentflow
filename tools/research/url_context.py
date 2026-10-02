@@ -41,6 +41,7 @@ from framework.knowledge.sources.url_safety import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+from framework.tools.content_trust import UNTRUSTED_WEB
 
 logger = get_logger()
 
@@ -265,4 +266,4 @@ async def get_url_context(urls: list[str]) -> dict[str, Any]:
             is_retryable=any(page["is_retryable"] for page in pages),
             details={"pages": pages},
         )
-    return {"type": URL_CONTEXT_RESULT_TYPE, "pages": pages}
+    return {"type": URL_CONTEXT_RESULT_TYPE, "content_trust": UNTRUSTED_WEB, "pages": pages}

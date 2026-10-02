@@ -657,6 +657,7 @@
       "match_query_contains": "sec.gov",
       "result": {
         "type": "url_context_result",
+        "content_trust": "untrusted_web",
         "pages": [
           {
             "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
@@ -673,6 +674,7 @@
       "match_query_contains": "nvidia.com/en-us/about-nvidia",
       "result": {
         "type": "url_context_result",
+        "content_trust": "untrusted_web",
         "pages": [
           {
             "url": "https://www.nvidia.com/en-us/about-nvidia/",
@@ -689,6 +691,7 @@
       "is_default": true,
       "result": {
         "type": "url_context_result",
+        "content_trust": "untrusted_web",
         "pages": [
           {
             "url": "https://example.com/product-launch",

@@ -26,6 +26,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import RetryConfig
 from framework.models.enums import RetryStrategy
 from framework.security.redaction import redact_text
+from framework.tools.content_trust import UNTRUSTED_WEB
 from framework.tools.progress import ToolProgress
 from framework.tools.result_summarizers import TTL_REALTIME
 from tools.research.validation import require_int_range
@@ -37,7 +38,6 @@ MAX_SEARCH_WEB_QUERY_CHARS = 1000
 MAX_PERPLEXITY_ERROR_CHARS = 500
 TOOL_NAME = "search_web"
 SEARCH_WEB_RESULT_TYPE = "search_web_result"
-SEARCH_WEB_CONTENT_TRUST = "untrusted_web"
 SEARCH_WEB_TIMEOUT_SECONDS = 100.0
 PERPLEXITY_REQUEST_TIMEOUT_SECONDS = 80.0
 PERPLEXITY_HTTP_TIMEOUT = httpx.Timeout(75.0, connect=10.0, write=10.0, pool=5.0)
@@ -289,7 +289,7 @@ def _build_search_web_result(query: str, response: PerplexitySearchResponse, *, 
         "synthesis": synthesis,
         "sources": sources,
         "total_sources": response.total_sources,
-        "content_trust": SEARCH_WEB_CONTENT_TRUST,
+        "content_trust": UNTRUSTED_WEB,
     }
     if synthesis is None and not sources:
         result["no_results_reason"] = "no_results_found"
