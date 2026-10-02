@@ -298,7 +298,7 @@ async def test_memory_lookup_requires_owner_agent_and_runtime_partition(memory_c
                 owner_row.id,
                 scope_partition_key=partition_b,
             )
-            is False
+            is None
         )
         assert (
             await database.delete_memory(
@@ -308,7 +308,7 @@ async def test_memory_lookup_requires_owner_agent_and_runtime_partition(memory_c
                 enforce_agent_scope=True,
                 scope_partition_key=partition_a,
             )
-            is False
+            is None
         )
         preserved = await database.get_memory(user_id, owner_row.id, scope_partition_key=partition_a)
         assert preserved is not None
@@ -532,7 +532,8 @@ async def test_archival_mutation_waits_for_inflight_dedup_probe(
 
     active = await database.list_memories(user_id)
     if mutation == "delete":
-        assert mutation_result is True
+        assert mutation_result is not None
+        assert mutation_result.id == existing.id
         assert active == []
     else:
         assert mutation_result is not None
@@ -863,7 +864,7 @@ async def test_vanished_dedup_redirect_falls_back_to_insert(
             )
         ],
     )
-    assert await database.delete_memory(user_id, stale.id) is True
+    assert await database.delete_memory(user_id, stale.id) is not None
 
     async def return_vanished_target(_session, _user_id, probes, _scope_partition_key=None):
         assert len(probes) == 1

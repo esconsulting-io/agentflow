@@ -230,7 +230,7 @@ async def delete_memory_endpoint(
         str(memory_id),
         partition=MemoryScopePartition(context.scope_partition_key),
     )
-    if not deleted:
+    if deleted is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found")
     return MemoryDeleteResponse(status="deleted")
 

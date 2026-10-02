@@ -89,7 +89,7 @@ async def test_scoped_runtime_memory_writes_direct_reads_and_agent_deletes_use_c
         return_value=MemoryCreateResult(memory=_make_memory(content="scoped"), outcome="created")
     )
     mock_db.get_memory = AsyncMock(return_value=None)
-    mock_db.delete_memory = AsyncMock(return_value=False)
+    mock_db.delete_memory = AsyncMock(return_value=None)
 
     with (
         patch.object(memory_service, "get_database", return_value=mock_db),
@@ -131,7 +131,7 @@ async def test_scoped_runtime_memory_writes_direct_reads_and_agent_deletes_use_c
         scope_partition_key="external:account:athens",
     )
     assert result is None
-    assert deleted is False
+    assert deleted is None
 
 
 async def test_explicit_unpartitioned_memory_scope_overrides_ambient_partition():
@@ -343,21 +343,22 @@ async def test_update_archival_memory_can_clear_valid_until():
 
 async def test_delete_memory_invalidates_cache_only_when_deleted():
     mock_db = AsyncMock()
-    mock_db.delete_memory = AsyncMock(return_value=False)
+    mock_db.delete_memory = AsyncMock(return_value=None)
 
     with (
         patch.object(memory_service, "get_database", return_value=mock_db),
         patch.object(memory_service, "invalidate_user_prompt_block_cache") as mock_inv,
     ):
-        assert await memory_service.delete_memory("u1", TEST_MEMORY_ID) is False
+        assert await memory_service.delete_memory("u1", TEST_MEMORY_ID) is None
     mock_inv.assert_not_called()
 
-    mock_db.delete_memory = AsyncMock(return_value=True)
+    forgotten = _make_memory(content="forgotten")
+    mock_db.delete_memory = AsyncMock(return_value=forgotten)
     with (
         patch.object(memory_service, "get_database", return_value=mock_db),
         patch.object(memory_service, "invalidate_user_prompt_block_cache") as mock_inv,
     ):
-        assert await memory_service.delete_memory("u1", TEST_MEMORY_ID) is True
+        assert await memory_service.delete_memory("u1", TEST_MEMORY_ID) is forgotten
     mock_inv.assert_called_once_with(user_id="u1")
 
 

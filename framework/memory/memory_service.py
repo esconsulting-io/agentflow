@@ -276,8 +276,8 @@ async def delete_memory(
     requesting_agent_id: str | None = None,
     enforce_agent_scope: bool = False,
     partition: MemoryScopePartition | None = None,
-) -> bool:
-    """Soft-delete one active memory row."""
+) -> MemoryData | None:
+    """Soft-delete one active memory row; return it as forgotten, or None when no active row matched."""
     checked_memory_id = _validate_memory_id(memory_id)
     db = await get_database()
     deleted = await db.delete_memory(
@@ -287,7 +287,7 @@ async def delete_memory(
         enforce_agent_scope=enforce_agent_scope,
         **_resolved_partition_kwargs(partition),
     )
-    if deleted:
+    if deleted is not None:
         _invalidate_memory_prompt_cache(user_id)
     return deleted
 

@@ -5304,8 +5304,8 @@ class PostgreSQLDatabase(
         requesting_agent_id: str | None = None,
         enforce_agent_scope: bool = False,
         scope_partition_key: str | None = None,
-    ) -> bool:
-        """Soft-delete an active memory."""
+    ) -> MemoryData | None:
+        """Soft-delete an active memory and return the row as it was forgotten, or None when none matched."""
         try:
             async with self.async_session_factory() as session:
                 memory_uuid = uuid.UUID(memory_id)
@@ -5326,18 +5326,18 @@ class PostgreSQLDatabase(
                     await session.execute(select(Memory.scope, Memory.agent_id).where(*access_filters))
                 ).one_or_none()
                 if probe is None:
-                    return False
+                    return None
                 await self._lock_archival_scopes(session, owner_user_id, [probe], scope_partition_key)
                 stmt = select(Memory).where(*access_filters).with_for_update()
                 result = await session.execute(stmt)
                 row = result.scalar_one_or_none()
                 if not row:
-                    return False
+                    return None
                 now = utc_now_naive()
                 row.deleted_at = now
                 row.updated_at = now
                 await session.commit()
-                return True
+                return self._memory_to_data(row)
         except SQLAlchemyError as e:
             _log_memory_db_error("delete", e)
             raise
