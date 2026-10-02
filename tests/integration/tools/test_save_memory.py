@@ -57,7 +57,7 @@ pytestmark = [
 ]
 
 _TENANT_PREFIX = "processing-test-save-memory-"
-_PROVIDER_KEY = "sk-savememorytest0123456789abcdef"
+_PROVIDER_KEY = "sk-savememorytest012"
 # The autouse clean_test_environment fixture clears REDIS_URL for each test; restarting the admission pool inside a
 # test restores the URL the module-scoped pool was opened with.
 _REDIS_URL = os.environ.get("REDIS_URL")
