@@ -1,0 +1,177 @@
+"""Integration contract for the ``recall_memory`` tool executed through ``Tool.run`` (see ``memory_wiki_harness``)."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+import json
+from typing import Any
+
+import pytest
+
+from framework.database.connection import tenant_context
+from framework.models.memory_policy import MemoryPolicy
+from framework.services.settings_service import SettingsPatch, SettingsService
+from tests.integration.tools.memory_wiki_harness import Tenant, error_summary, tool_error, tool_result
+from tests.utils.real_data_factory import RealTestDataFactory
+from tools.memory.memory_tools import recall_memory
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.asyncio(loop_scope="module"),
+]
+
+_ENVELOPE_KEYS = {"memories", "search", "truncated", "stored", "content_trust"}
+
+
+async def _recall(tenant: Tenant, query: str, **run_options: Any) -> dict[str, Any]:
+    envelope = json.loads(tool_result(await tenant.run(recall_memory, {"query": query}, **run_options)))
+    assert set(envelope) == _ENVELOPE_KEYS
+    assert envelope["content_trust"] == "stored_user_data"
+    return envelope
+
+
+def _contents(envelope: dict[str, Any]) -> list[str]:
+    return [memory["content"] for memory in envelope["memories"]]
+
+
+async def _seed_world(tenant: Tenant) -> dict[str, str]:
+    return {
+        "blueheron": await tenant.seed_memory("Project BLUEHERON launches in March 2027 in Rotterdam."),
+        "acme": await tenant.seed_memory("Acme renewal closes on September 30 with an 8% discount."),
+        "kestrel": await tenant.seed_memory("Spare parts for the Heronfield rollout come from Kestrel Supply."),
+        "metric": await tenant.seed_memory("User prefers metric units.", kind="core"),
+        "name": await tenant.seed_memory("User's name is Dana Reyes.", kind="core"),
+    }
+
+
+async def test_query_returns_the_ranked_match_and_only_matching_core_rows(tenant: Tenant) -> None:
+    """Fails when the best archival match is not first, a core row that does not match the query is re-served, a
+    matching core row is dropped, or the envelope misreports the search."""
+    ids = await _seed_world(tenant)
+
+    envelope = await _recall(tenant, "BLUEHERON launch")
+
+    assert (envelope["search"], envelope["truncated"], envelope["stored"]) == ("hybrid", False, True)
+    first = envelope["memories"][0]
+    assert {key: first[key] for key in ("id", "content", "kind", "scope")} == {
+        "id": ids["blueheron"],
+        "content": "Project BLUEHERON launches in March 2027 in Rotterdam.",
+        "kind": "archival",
+        "scope": "user",
+    }
+    datetime.fromisoformat(first["updated_at"])
+    assert all(memory["kind"] == "archival" for memory in envelope["memories"])
+
+    core_hit = await _recall(tenant, "metric units")
+    assert [memory["id"] for memory in core_hit["memories"] if memory["kind"] == "core"] == [ids["metric"]]
+
+
+async def test_unrelated_query_returns_nothing_under_the_policy_floor(tenant: Tenant) -> None:
+    """Fails when recall ignores the agent's relevance floor (returning every archival row for an unrelated query), or
+    when the floor is not taken from the runtime memory policy."""
+    await _seed_world(tenant)
+
+    envelope = await _recall(tenant, "photosynthesis chlorophyll")
+    assert envelope == {
+        "memories": [],
+        "search": "hybrid",
+        "truncated": False,
+        "stored": True,
+        "content_trust": "stored_user_data",
+    }
+
+    unfloored = await _recall(tenant, "photosynthesis chlorophyll", memory_policy=MemoryPolicy(min_score=0.0))
+    assert len(unfloored["memories"]) == 3
+
+
+async def test_policy_limit_truncates_and_empty_query_lists_newest_first(tenant: Tenant) -> None:
+    """Fails when more matches than the policy limit are returned without truncated=true, or when an empty query does
+    not list every memory newest first."""
+    now = datetime.now()
+    for index in range(3):
+        await tenant.seed_memory(
+            f"Heronfield milestone {index} is signed off.", updated_at=now - timedelta(hours=index)
+        )
+    await tenant.seed_memory("User prefers metric units.", kind="core", updated_at=now - timedelta(days=1))
+
+    limited = await _recall(tenant, "Heronfield milestone", memory_policy=MemoryPolicy(archival_limit=2))
+    assert (len(limited["memories"]), limited["truncated"]) == (2, True)
+
+    listing = await _recall(tenant, "")
+    assert (listing["search"], listing["truncated"]) == ("list", False)
+    assert _contents(listing) == [
+        "Heronfield milestone 0 is signed off.",
+        "Heronfield milestone 1 is signed off.",
+        "Heronfield milestone 2 is signed off.",
+        "User prefers metric units.",
+    ]
+
+
+async def test_empty_store_reports_nothing_stored_without_embedding(tenant: Tenant) -> None:
+    """Fails when a user with no memories pays for a query embedding, or the envelope does not say nothing is stored."""
+    envelope = await _recall(tenant, "Acme renewal")
+
+    assert envelope == {
+        "memories": [],
+        "search": "hybrid",
+        "truncated": False,
+        "stored": False,
+        "content_trust": "stored_user_data",
+    }
+    assert tenant.provider.requests == []
+
+
+async def test_embedder_outage_reports_keyword_only_search(tenant: Tenant) -> None:
+    """Fails when an embedder outage is reported as an ordinary (hybrid) search, or loses the keyword match."""
+    ids = await _seed_world(tenant)
+    tenant.provider.fail_with = 503
+
+    envelope = await _recall(tenant, "Acme renewal")
+
+    assert envelope["search"] == "keyword_only"
+    assert [memory["id"] for memory in envelope["memories"]] == [ids["acme"]]
+    assert tenant.provider.requests
+
+
+async def test_scopes_and_identity_are_isolated(tenant: Tenant) -> None:
+    """Fails when recall returns another user's, another agent's, or another partition's memories, or acts for the
+    ambient user instead of the runtime user."""
+    agent_id = RealTestDataFactory.create_unique_id("recall-agent")
+    other_agent_id = RealTestDataFactory.create_unique_id("recall-other-agent")
+    own = await tenant.seed_memory("Zephyr budget review is on Friday.")
+    own_agent = await tenant.seed_memory("Zephyr notes for this agent.", scope="agent", agent_id=agent_id)
+    await tenant.seed_memory("Zephyr secret of another user.", owner=tenant.other_user_id)
+    await tenant.seed_memory("Zephyr notes for another agent.", scope="agent", agent_id=other_agent_id)
+    await tenant.seed_memory("Zephyr row in another partition.", partition="external:account:other")
+
+    envelope = await _recall(tenant, "Zephyr", agent_id=agent_id, ambient_user_id=tenant.other_user_id)
+
+    assert sorted(memory["id"] for memory in envelope["memories"]) == sorted([own, own_agent])
+    [agent_row] = [memory for memory in envelope["memories"] if memory["scope"] == "agent"]
+    assert agent_row["agent_id"] == agent_id
+
+
+async def test_rejections_are_typed(tenant: Tenant) -> None:
+    """Fails when an over-long query, disabled memory, or a database failure is not a typed, non-retryable error, or
+    when driver or SQL text reaches the model."""
+    too_long = tool_error(await tenant.run(recall_memory, {"query": "x" * 501}))
+    assert (too_long["error_type"], too_long["retryable"]) == ("ToolValidationError", False)
+
+    await tenant.seed_memory("Acme renewal closes on September 30.")
+    await tenant.sql("ALTER TABLE memories RENAME TO memories_unavailable")
+    storage = tool_error(await tenant.run(recall_memory, {"query": "Acme"}))
+    assert error_summary(storage) == (
+        "STORAGE_UNAVAILABLE",
+        "Memory could not be searched because of a database error; do not retry in this turn.",
+        False,
+    )
+    assert "SELECT" not in json.dumps(storage)
+    await tenant.sql("ALTER TABLE memories_unavailable RENAME TO memories")
+
+    async with tenant_context(tenant.name):
+        await SettingsService().update_user_settings(
+            tenant.user_id, SettingsPatch.model_validate({"capabilities": {"memoryEnabled": False}})
+        )
+    disabled = tool_error(await tenant.run(recall_memory, {"query": "Acme"}))
+    assert error_summary(disabled) == ("MEMORY_DISABLED", "Memory is turned off in the user's settings.", False)

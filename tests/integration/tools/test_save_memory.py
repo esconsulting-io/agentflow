@@ -1,52 +1,33 @@
 """Integration contract for the ``save_memory`` tool executed through ``Tool.run``.
 
-Every case runs on its own freshly provisioned, migrated and bootstrapped tenant database with real
-PostgreSQL/pgvector, the real Redis budget admission pool, and the production settings, memory service, dedup and
-error-classification code. Embeddings are the only external service, replaced at its transport boundary: LiteLLM's
-OpenAI client sends its requests through ``litellm.aclient_session``, an ``httpx.AsyncClient`` backed by
-``DeterministicEmbeddingProvider``, which answers with a deterministic bag-of-words vector so restatements of one
-fact are near-identical and different facts are not.
+Runs on the shared memory and wiki tool harness (``memory_wiki_harness``): a disposable, migrated and bootstrapped
+tenant database per case, real PostgreSQL/pgvector and Redis admission, and a deterministic embeddings provider at the
+LiteLLM transport boundary.
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterator
-from dataclasses import dataclass
-from datetime import datetime, timezone
-import hashlib
 import json
-import math
 import os
 import re
 from typing import Any
-import uuid
 
-import httpx
-import litellm
 import pytest
-import pytest_asyncio
 import sqlalchemy as sa
 
 from config import settings as config
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget.funder_runtime import close_funder_runtime, runtime_authority, start_funder_runtime
-from framework.budget.identity import TenantShardIdentity
-from framework.budget.user_reconciliation import reconcile_users
-from framework.context.tool_context import clear_context
 from framework.database.base import CORE_MEMORY_PROMPT_MAX_CHARS
-from framework.database.connection import (
-    _tenant_database_registry,
-    get_async_session,
-    get_database,
-    tenant_context,
-)
-from framework.database.tenant_provisioning import TenantProvisioner
+from framework.database.connection import get_database, tenant_context
 from framework.memory.embedding import MEMORY_EMBEDDING_DIM, MEMORY_EMBEDDING_MODEL
-from framework.models.executable import Event, EventType
 from framework.services.settings_service import SettingsPatch, SettingsService
-from framework.tools.result_serialization import tool_result_to_jsonable
-from framework.tools.runtime_context import build_tool_runtime_context
-from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.integration.tools.memory_wiki_harness import (
+    UUID_PATTERN,
+    DeterministicEmbeddingProvider,
+    Tenant,
+    tool_error,
+    tool_result,
+)
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.memory.memory_tools import recall_memory, save_memory
 
@@ -56,165 +37,9 @@ pytestmark = [
     pytest.mark.asyncio(loop_scope="module"),
 ]
 
-_TENANT_PREFIX = "processing-test-save-memory-"
-_PROVIDER_KEY = "sk-savememorytest012"
 # The autouse clean_test_environment fixture clears REDIS_URL for each test; restarting the admission pool inside a
 # test restores the URL the module-scoped pool was opened with.
 _REDIS_URL = os.environ.get("REDIS_URL")
-_UUID_PATTERN = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-
-
-class DeterministicEmbeddingProvider:
-    """OpenAI-compatible embeddings endpoint serving deterministic bag-of-words vectors.
-
-    One hashed axis per non-stopword plus a constant axis, so texts with the same content words (in any order, any
-    repetition count) have cosine similarity 1.0, and texts with different content words fall well below the archival
-    dedup threshold.
-    """
-
-    STOPWORDS = frozenset({"a", "an", "the", "on", "our", "is", "of"})
-
-    def __init__(self) -> None:
-        self.requests: list[dict[str, Any]] = []
-
-    @classmethod
-    def vector(cls, text: str, dimensions: int) -> list[float]:
-        values = [0.0] * dimensions
-        values[0] = 0.1
-        for word in re.findall(r"[a-z0-9]+", text.lower()):
-            if word not in cls.STOPWORDS:
-                values[1 + int(hashlib.sha256(word.encode()).hexdigest(), 16) % (dimensions - 1)] += 1.0
-        norm = math.sqrt(sum(value * value for value in values))
-        return [value / norm for value in values]
-
-    async def handle(self, request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        self.requests.append(body)
-        inputs = body["input"] if isinstance(body["input"], list) else [body["input"]]
-        dimensions = body["dimensions"]
-        return httpx.Response(
-            200,
-            json={
-                "object": "list",
-                "model": body["model"],
-                "data": [
-                    {"object": "embedding", "index": index, "embedding": self.vector(text, dimensions)}
-                    for index, text in enumerate(inputs)
-                ],
-                "usage": {"prompt_tokens": 8 * len(inputs), "total_tokens": 8 * len(inputs)},
-            },
-        )
-
-
-@dataclass(frozen=True)
-class Tenant:
-    name: str
-    user_id: str
-    provider: DeterministicEmbeddingProvider
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _provider_environment() -> Iterator[None]:
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("OPENAI_API_KEY", _PROVIDER_KEY)
-        yield
-
-
-@pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def budget_runtime() -> AsyncIterator[None]:
-    """The process-owned Redis admission pool every provider attempt is admitted through."""
-    await start_funder_runtime()
-    try:
-        yield
-    finally:
-        await close_funder_runtime()
-
-
-@pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def provider() -> AsyncIterator[DeterministicEmbeddingProvider]:
-    embedding_provider = DeterministicEmbeddingProvider()
-    previous = litellm.aclient_session
-    client = httpx.AsyncClient(transport=httpx.MockTransport(embedding_provider.handle))
-    litellm.aclient_session = client
-    litellm.in_memory_llm_clients_cache.flush_cache()
-    try:
-        yield embedding_provider
-    finally:
-        litellm.aclient_session = previous
-        litellm.in_memory_llm_clients_cache.flush_cache()
-        await client.aclose()
-
-
-@pytest_asyncio.fixture(loop_scope="module")
-async def tenant(provider: DeterministicEmbeddingProvider, budget_runtime: None) -> AsyncIterator[Tenant]:
-    """A disposable tenant database for one test: provisioned, migrated, bootstrapped, then dropped."""
-    if not os.getenv("DATABASE_URL"):
-        pytest.fail("save_memory integration tests require DATABASE_URL for a disposable tenant database")
-    provisioner = TenantProvisioner()
-    name = f"{_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
-    if not await provisioner.create_database(name):
-        raise RuntimeError(f"Disposable tenant database already exists: {name}")
-    try:
-        await provisioner.run_migrations(name)
-        async with tenant_context(name):
-            result = await bootstrap_tenant(await get_database())
-            assert result.errors == []
-            shard = TenantShardIdentity.from_tenant_database(
-                environment=config.settings.ENVIRONMENT, tenant_database=name
-            )
-            period = datetime.now(timezone.utc).date().replace(day=1)
-            assert await reconcile_users(
-                get_async_session, runtime_authority(), tenant_id=name, shard=shard, period_start=period
-            )
-        provider.requests.clear()
-        yield Tenant(
-            name=name,
-            user_id=canonical_test_user_id(RealTestDataFactory.create_unique_id("save-memory-user")),
-            provider=provider,
-        )
-    finally:
-        clear_context()
-        entry = _tenant_database_registry.detach_for_testing(name)
-        if entry is not None:
-            await entry.close()
-        await provisioner.deprovision_tenant(name, force=True, deprovision_s3_bucket=False)
-
-
-async def _run(
-    tenant: Tenant,
-    tool: Any,
-    arguments: dict[str, Any],
-    *,
-    agent_id: str | None = None,
-    conversation_id: str = "conv-save-memory",
-) -> list[Event]:
-    async with tenant_context(tenant.name):
-        set_full_context_fixture(bearer_token=None, tenant_id=tenant.name, user_id=tenant.user_id, agent_id=agent_id)
-        try:
-            runtime = build_tool_runtime_context(
-                call_id=RealTestDataFactory.create_unique_id("save-memory-call"),
-                tenant_id=tenant.name,
-                user_id=tenant.user_id,
-                agent_id=agent_id,
-                conversation_id=conversation_id,
-            )
-            return [event async for event in tool.get().run(arguments, runtime=runtime)]
-        finally:
-            clear_context()
-
-
-def _result(events: list[Event]) -> Any:
-    errors = [event.content for event in events if event.type == EventType.ERROR]
-    assert errors == []
-    [end] = [event for event in events if event.type == EventType.END]
-    result = tool_result_to_jsonable(end.content)
-    return result["result"] if isinstance(result, dict) and "result" in result else result
-
-
-def _error(events: list[Event]) -> dict[str, Any]:
-    assert [event for event in events if event.type == EventType.END] == []
-    [error] = [event.content for event in events if event.type == EventType.ERROR]
-    return tool_result_to_jsonable(error)
 
 
 async def _rows(tenant: Tenant) -> list[dict[str, Any]]:
@@ -232,14 +57,14 @@ async def _rows(tenant: Tenant) -> list[dict[str, Any]]:
 
 
 def _saved_id(result: str, prefix: str) -> str:
-    match = re.fullmatch(rf"{re.escape(prefix)} id=({_UUID_PATTERN})", result)
+    match = re.fullmatch(rf"{re.escape(prefix)} id=({UUID_PATTERN})", result)
     assert match is not None, result
     return match.group(1)
 
 
 async def test_core_save_persists_one_user_row(tenant: Tenant) -> None:
     """Fails when a core save does not persist exactly the reported row for the runtime user and conversation."""
-    result = _result(await _run(tenant, save_memory, {"content": "User prefers metric units."}))
+    result = tool_result(await tenant.run(save_memory, {"content": "User prefers metric units."}))
 
     memory_id = _saved_id(result, "Memory saved.")
     assert await _rows(tenant) == [
@@ -250,7 +75,7 @@ async def test_core_save_persists_one_user_row(tenant: Tenant) -> None:
             "agent_id": None,
             "kind": "core",
             "content": "User prefers metric units.",
-            "source_conversation_id": "conv-save-memory",
+            "source_conversation_id": "conv-memory-wiki",
             "content_embedding_model": None,
             "embedding_dims": None,
             "embedding": None,
@@ -262,7 +87,7 @@ async def test_core_save_persists_one_user_row(tenant: Tenant) -> None:
 async def test_archival_save_stores_the_pinned_model_embedding(tenant: Tenant) -> None:
     """Fails when an archival save does not store the provider's vector for the pinned memory model and width."""
     content = "Project BLUEHERON launches in March."
-    result = _result(await _run(tenant, save_memory, {"content": content, "kind": "archival"}))
+    result = tool_result(await tenant.run(save_memory, {"content": content, "kind": "archival"}))
 
     memory_id = _saved_id(result, "Memory saved.")
     [row] = await _rows(tenant)
@@ -280,8 +105,8 @@ async def test_archival_save_stores_the_pinned_model_embedding(tenant: Tenant) -
 async def test_identical_core_text_twice_reports_already_saved(tenant: Tenant) -> None:
     """Fails when an identical core save inserts a second row or reports itself as a new memory."""
     arguments = {"content": "User's name is Dana."}
-    first = _saved_id(_result(await _run(tenant, save_memory, arguments)), "Memory saved.")
-    second = _result(await _run(tenant, save_memory, arguments, conversation_id="conv-second"))
+    first = _saved_id(tool_result(await tenant.run(save_memory, arguments)), "Memory saved.")
+    second = tool_result(await tenant.run(save_memory, arguments, conversation_id="conv-second"))
 
     assert second == f"Memory already saved. id={first}"
     [row] = await _rows(tenant)
@@ -293,9 +118,9 @@ async def test_archival_near_duplicate_reports_the_replaced_text(tenant: Tenant)
     original = "Acme renewal closes September 30."
     restated = "The Acme renewal closes on September 30."
     first = _saved_id(
-        _result(await _run(tenant, save_memory, {"content": original, "kind": "archival"})), "Memory saved."
+        tool_result(await tenant.run(save_memory, {"content": original, "kind": "archival"})), "Memory saved."
     )
-    second = _result(await _run(tenant, save_memory, {"content": restated, "kind": "archival"}))
+    second = tool_result(await tenant.run(save_memory, {"content": restated, "kind": "archival"}))
 
     assert second == f"Memory updated. id={first} previous={original}"
     [row] = await _rows(tenant)
@@ -303,10 +128,10 @@ async def test_archival_near_duplicate_reports_the_replaced_text(tenant: Tenant)
 
     long_original = "Globex contract owner Priya signs renewals. " * 10
     long_id = _saved_id(
-        _result(await _run(tenant, save_memory, {"content": long_original, "kind": "archival"})), "Memory saved."
+        tool_result(await tenant.run(save_memory, {"content": long_original, "kind": "archival"})), "Memory saved."
     )
-    replaced = _result(
-        await _run(tenant, save_memory, {"content": "Globex contract owner Priya signs renewals.", "kind": "archival"})
+    replaced = tool_result(
+        await tenant.run(save_memory, {"content": "Globex contract owner Priya signs renewals.", "kind": "archival"})
     )
     assert replaced == f"Memory updated. id={long_id} previous={long_original[:300]}"
 
@@ -314,8 +139,8 @@ async def test_archival_near_duplicate_reports_the_replaced_text(tenant: Tenant)
 async def test_agent_scope_stores_the_runtime_agent(tenant: Tenant) -> None:
     """Fails when scope='agent' is stored without the runtime agent, or as a user-scope row."""
     agent_id = RealTestDataFactory.create_unique_id("save-memory-agent")
-    result = _result(
-        await _run(tenant, save_memory, {"content": "Answer in bullet points.", "scope": "agent"}, agent_id=agent_id)
+    result = tool_result(
+        await tenant.run(save_memory, {"content": "Answer in bullet points.", "scope": "agent"}, agent_id=agent_id)
     )
 
     memory_id = _saved_id(result, "Memory saved.")
@@ -330,7 +155,7 @@ async def test_disabled_memory_rejects_without_writing(tenant: Tenant) -> None:
             tenant.user_id, SettingsPatch.model_validate({"capabilities": {"memoryEnabled": False}})
         )
 
-    error = _error(await _run(tenant, save_memory, {"content": "User prefers tea."}))
+    error = tool_error(await tenant.run(save_memory, {"content": "User prefers tea."}))
 
     assert (error["error_type"], error["error_message"], error["retryable"]) == (
         "MEMORY_DISABLED",
@@ -344,9 +169,9 @@ async def test_full_core_budget_rejects_with_the_budget_error(tenant: Tenant) ->
     """Fails when a core save past the per-scope budget is written, or rejected without the actionable reason."""
     filler = CORE_MEMORY_PROMPT_MAX_CHARS // 5
     for index in range(4):
-        _result(await _run(tenant, save_memory, {"content": f"{index}" + "x" * (filler - 1)}))
+        tool_result(await tenant.run(save_memory, {"content": f"{index}" + "x" * (filler - 1)}))
 
-    error = _error(await _run(tenant, save_memory, {"content": "y" * filler}))
+    error = tool_error(await tenant.run(save_memory, {"content": "y" * filler}))
 
     assert error["error_message"] == (
         f"Memory rejected: user core memory budget of {CORE_MEMORY_PROMPT_MAX_CHARS} characters would be exceeded; "
@@ -363,7 +188,7 @@ async def test_unavailable_budget_authority_surfaces_the_typed_error(
     budget error (for example the TypeError that masked it), or writes a row."""
     await close_funder_runtime()
     try:
-        error = _error(await _run(tenant, save_memory, {"content": "Codename is BLUEHERON.", "kind": "archival"}))
+        error = tool_error(await tenant.run(save_memory, {"content": "Codename is BLUEHERON.", "kind": "archival"}))
     finally:
         monkeypatch.setattr(config, "REDIS_URL", _REDIS_URL)
         await start_funder_runtime()
@@ -385,7 +210,7 @@ async def test_unavailable_budget_authority_surfaces_the_typed_error(
 
 async def test_database_error_is_reported_without_sql(tenant: Tenant) -> None:
     """Fails when a database failure puts driver or SQL text in the model-facing error, or is marked retryable."""
-    error = _error(await _run(tenant, save_memory, {"content": "User likes jazz."}, conversation_id="c" * 300))
+    error = tool_error(await tenant.run(save_memory, {"content": "User likes jazz."}, conversation_id="c" * 300))
 
     assert error["error_message"] == (
         "Memory could not be saved because of a database error; do not retry in this turn."
@@ -413,7 +238,7 @@ async def test_rows_written_before_the_result_change_are_recalled(tenant: Tenant
             ).scalar_one()
             await session.commit()
 
-    recalled = json.loads(_result(await _run(tenant, recall_memory, {"query": ""})))
+    recalled = json.loads(tool_result(await tenant.run(recall_memory, {"query": ""})))
 
     [memory] = recalled.pop("memories")
     assert recalled == {"search": "list", "truncated": False, "stored": True, "content_trust": "stored_user_data"}
