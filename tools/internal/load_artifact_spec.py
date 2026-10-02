@@ -10,7 +10,7 @@ DB catalog, preventing cross-agent probing by guessed names or ids.
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, NoReturn
 
 from pydantic import Field
 
@@ -20,11 +20,31 @@ from framework.context.tool_context import get_agent_id, get_artifacts, get_auth
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
+from framework.logging.enhanced_logger import get_logger
 
+logger = get_logger()
+
+TOOL_NAME = "load_artifact_spec"
 MAX_ARTIFACT_TYPE_CHARS = 64
 ARTIFACT_TYPE_PATTERN = r"^[a-z0-9_]+$"
+MAX_NAMES_IN_ERROR = 40
 
 ArtifactType = Annotated[str, Field(min_length=1, max_length=MAX_ARTIFACT_TYPE_CHARS, pattern=ARTIFACT_TYPE_PATTERN)]
+
+
+def _raise_loader_error(error_type: str, message: str, artifact_type: str) -> NoReturn:
+    logger.info(
+        "load_artifact_spec rejected",
+        event=f"{TOOL_NAME}.rejected",
+        data={"error_type": error_type, "artifact_type": artifact_type},
+    )
+    raise ToolError(
+        message=message,
+        tool_name=TOOL_NAME,
+        error_type=error_type,
+        is_retryable=False,
+        inputs={"artifact_type": artifact_type},
+    )
 
 
 @tool(
@@ -47,57 +67,49 @@ async def load_artifact_spec(artifact_type: ArtifactType) -> str:
         artifact_type: Artifact type name (the XML tag name) from the available
             artifacts catalog, e.g. ``report`` or ``draft_email``.
     """
-    inputs = {"artifact_type": artifact_type}
-
     agent_id = get_agent_id()
     if not agent_id:
-        raise ToolError(
-            message="load_artifact_spec requires an agent execution context.",
-            tool_name="load_artifact_spec",
-            error_type="ARTIFACT_SPEC_LOAD_ERROR",
-            is_retryable=False,
-            inputs=inputs,
+        _raise_loader_error(
+            "MISSING_CONTEXT", "load_artifact_spec requires an authenticated agent execution context.", artifact_type
         )
 
     if not is_llm_authored_artifact_type(artifact_type):
-        raise ToolError(
-            message=f"Artifact type '{artifact_type}' not found in this agent's authored artifact catalog.",
-            tool_name="load_artifact_spec",
-            error_type="ARTIFACT_SPEC_LOAD_ERROR",
-            is_retryable=False,
-            inputs=inputs,
+        _raise_loader_error(
+            "ARTIFACT_TYPE_NOT_AUTHORED",
+            f"'{artifact_type}' is produced by a tool, not authored as a tag; do not load or emit it.",
+            artifact_type,
         )
 
     db = await get_database()
-    spec = next(
-        (
-            artifact
-            for artifact in await list_artifacts(db=db, agent_id=agent_id, scope=get_artifacts())
-            if artifact.name == artifact_type
-            and runtime_resource_is_enabled(
-                get_auth_principal(),
-                resource_type="artifact_type",
-                resource_name=artifact.name,
-                resource_id=str(artifact.id),
-            )
-        ),
-        None,
-    )
+    principal = get_auth_principal()
+    enabled = [
+        artifact
+        for artifact in await list_artifacts(db=db, agent_id=agent_id, scope=get_artifacts())
+        if runtime_resource_is_enabled(
+            principal,
+            resource_type="artifact_type",
+            resource_name=artifact.name,
+            resource_id=str(artifact.id),
+        )
+    ]
+    spec = next((artifact for artifact in enabled if artifact.name == artifact_type), None)
     if spec is None:
-        raise ToolError(
-            message=f"Artifact type '{artifact_type}' not found in this agent's catalog.",
-            tool_name="load_artifact_spec",
-            error_type="ARTIFACT_SPEC_LOAD_ERROR",
-            is_retryable=False,
-            inputs=inputs,
+        names = sorted(artifact.name for artifact in enabled if is_llm_authored_artifact_type(artifact.name))
+        shown = ", ".join(names[:MAX_NAMES_IN_ERROR])
+        if len(names) > MAX_NAMES_IN_ERROR:
+            shown += f" (+{len(names) - MAX_NAMES_IN_ERROR} more)"
+        catalog = f" Available: {shown}." if names else " This agent has no authored artifact types."
+        _raise_loader_error(
+            "ARTIFACT_TYPE_NOT_FOUND",
+            f"Artifact type '{artifact_type}' is not in this agent's catalog.{catalog} "
+            "Use an exact <name> from <available_artifacts>.",
+            artifact_type,
         )
 
     if not spec.body.strip():
-        raise ToolError(
-            message=f"Artifact type '{artifact_type}' has an empty teaching body.",
-            tool_name="load_artifact_spec",
-            error_type="ARTIFACT_SPEC_LOAD_ERROR",
-            is_retryable=False,
-            inputs=inputs,
+        _raise_loader_error(
+            "ARTIFACT_SPEC_INVALID",
+            f"Artifact type '{artifact_type}' has no loadable spec; do not emit it.",
+            artifact_type,
         )
     return spec.body

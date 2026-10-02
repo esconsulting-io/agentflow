@@ -18,6 +18,7 @@ from framework.exceptions import ToolError, ToolExecutionError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventMetadata, EventType
 from framework.models.question_models import QuestionItem, QuestionRequest, QuestionResponse
+from framework.security.redaction import redact_text
 from framework.services.execution_contract import TERMINAL_OUTCOME_QUESTION_ANSWERED, TERMINAL_OUTCOME_QUESTION_TIMEOUT
 from framework.services.question_manager import get_question_manager
 
@@ -99,11 +100,16 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
         try:
             question = QuestionItem.model_validate(raw)
         except ValidationError as e:
+            problems = "; ".join(
+                f"{'.'.join(str(loc) for loc in error['loc']) or 'question'}: {error['msg']}"
+                for error in e.errors(include_url=False, include_input=False)
+            )
             raise ToolError(
                 tool_name="ask_question",
-                message=f"Invalid question at index {i}: {e}",
+                message=redact_text(f"Invalid question at index {i}: {problems}"),
                 error_type="VALIDATION_ERROR",
-                inputs={"question": raw},
+                is_retryable=False,
+                inputs={"question_index": i},
             ) from e
         if len(question.prompt) > _MAX_PROMPT_CHARS:
             raise ToolError(

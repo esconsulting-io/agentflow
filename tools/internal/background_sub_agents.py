@@ -23,22 +23,28 @@ from framework.batch.job_store import (
     get_status,
     increment_child_message_wake_count,
     is_terminal_async_job_status,
-    list_runnable_sub_agent_jobs,
     mark_cancelled,
     public_async_job_status,
-    sub_agent_async_job_id,
-    validate_async_job_access,
 )
 from framework.batch.wake_throttle import (
     conversation_wake_budget,
     increment_conversation_wake_count,
 )
 from framework.cancellation import cancel_call, queue_call_cancellation
-from framework.context.tool_context import get_agent_id, get_tenant_id, get_user_id
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import CONSUMED_REPLY_SEQ_KEY
+from framework.security.redaction import redact_text
+from framework.services.sub_agent_messaging_service import (
+    CANCELLATION_UNAVAILABLE,
+    MISSING_CONTEXT,
+    TASK_NOT_RUNNING,
+    load_own_background_job,
+    load_owned_sub_agent_job,
+    raise_task_error,
+    require_runtime_scope,
+)
 from framework.services.sub_agent_progress_service import build_progress_snapshot
 
 logger = get_logger()
@@ -49,9 +55,6 @@ _MESSAGE_WAIT_DEFAULT_SECONDS = 60.0
 _MESSAGE_WAIT_MAX_SECONDS = 300.0
 _MESSAGE_WAIT_POLL_SECONDS = 0.75
 _MESSAGE_MAX_CHARS = 4000
-# Keep the structured error catalog small enough for the standard error envelope;
-# ``available_tasks_total`` and ``available_tasks_truncated`` expose the omitted tail.
-_MESSAGE_SUB_AGENT_AVAILABLE_TASK_LIMIT = 5
 # Per-delegation cap on how many times a running child may wake its parent.
 # Free-form child↔parent exchange can otherwise ping-pong forever (child wakes
 # parent -> parent messages child -> child wakes parent -> ...). When the cap is
@@ -73,56 +76,6 @@ BackgroundTaskId = Annotated[
 ]
 
 
-def _runtime_conversation_id(runtime: ToolRuntimeContext) -> str | None:
-    value = runtime.conversation.conversation_id
-    if not isinstance(value, str):
-        return None
-    if not value or value != value.strip():
-        raise ValueError("Current conversation context is invalid.")
-    return value
-
-
-def _extract_job_config(
-    job: dict[str, Any],
-    *,
-    required_operation: str | None = None,
-    current_conversation_id: str | None = None,
-    child_access: bool = False,
-) -> dict[str, Any]:
-    """Extract the config dict from a batch job's metadata.
-
-    Parent-side callers (``message_sub_agent``, ``stop_sub_agent``,
-    ``get_sub_agent_progress``) own the job and must match its
-    ``config.agent_id``, so ``get_agent_id()`` is passed as ``expected_agent_id``.
-
-    The child-side caller (``message_parent``) is the running sub-agent itself,
-    whose agent id is *not* the job's ``config.agent_id`` (that is the parent
-    that delegated it). It proves ownership instead by deriving the job id from
-    its own execution call_id (``sub_agent_async_job_id``); with
-    ``child_access=True`` the agent-id equality check is skipped while the
-    conversation + operation checks still apply.
-    """
-    metadata = validate_async_job_access(
-        job,
-        get_user_id(),
-        required_operation=required_operation,
-        expected_agent_id=None if child_access else get_agent_id(),
-        expected_conversation_id=current_conversation_id,
-        required_config_fields=(
-            ("conversation_id", "tool_call_id", "tool_name")
-            if child_access
-            else ("agent_id", "conversation_id", "tool_call_id", "tool_name")
-        )
-        if required_operation == "sub_agent_async"
-        else (),
-    )
-    config = dict(metadata.get("config")) if isinstance(metadata.get("config"), dict) else {}
-    operation = metadata.get("operation")
-    if isinstance(operation, str) and operation:
-        config["operation"] = operation
-    return config
-
-
 def _require_message_mode(mode: str) -> MessageMode:
     if not isinstance(mode, str) or mode not in _MESSAGE_MODES:
         raise ToolError("mode must be 'send' or 'send_and_wait'.")
@@ -133,29 +86,6 @@ def _require_parent_message_mode(mode: str) -> ParentMessageMode:
     if not isinstance(mode, str) or mode not in _PARENT_MESSAGE_MODES:
         raise ToolError("mode must be 'send_and_continue' or 'send_and_wait'.")
     return cast(ParentMessageMode, mode)
-
-
-def _require_child_execution_call_id(runtime: ToolRuntimeContext) -> str:
-    """The running child's own execution call_id (the sub-agent's tool_call_id).
-
-    A tool's runtime ``call_id`` is the tool call's own id and
-    ``parent_call_id`` is the calling agent's execution call id. So when
-    a sub-agent invokes ``message_parent``, the sub-agent's execution call_id —
-    the scope its run loop polls for injections and the id the background job is
-    keyed on (``sub_agent_async_job_id``) — arrives as ``parent_call_id``, not
-    ``call_id``. That is the id this tool must use to resolve its job and scope.
-    """
-    value = runtime.execution.parent_call_id
-    if not isinstance(value, str) or not value or value != value.strip():
-        raise ToolError("This tool can only be called from inside a running sub-agent execution.")
-    return value
-
-
-def _require_runtime_conversation_id(runtime: ToolRuntimeContext) -> str:
-    value = runtime.conversation.conversation_id
-    if not isinstance(value, str) or not value or value != value.strip():
-        raise ToolError("This tool requires an active conversation context.")
-    return value
 
 
 def _validate_timeout_seconds(timeout_seconds: float | int | None) -> float:
@@ -295,25 +225,13 @@ async def get_sub_agent_progress(
     Args:
         task_id: The task_id returned by the delegation tool result.
     """
-    job = await get_status(task_id)
-    if not job:
-        raise ToolError(f"Background task not found: {task_id}")
-
-    try:
-        config = _extract_job_config(
-            job,
-            required_operation="sub_agent_async",
-            current_conversation_id=_runtime_conversation_id(runtime),
-        )
-    except (PermissionError, ValueError) as exc:
-        raise ToolError(str(exc)) from exc
-
+    job = await load_owned_sub_agent_job(task_id, runtime, tool_name="get_sub_agent_progress")
     return await build_progress_snapshot(
         task_id=task_id,
-        job=job,
-        conversation_id=config["conversation_id"],
-        scope_call_id=config["tool_call_id"],
-        tool_name=config["tool_name"],
+        job=job.job,
+        conversation_id=job.conversation_id,
+        scope_call_id=job.tool_call_id,
+        tool_name=job.tool_name,
     )
 
 
@@ -361,112 +279,33 @@ async def message_sub_agent(
     mode = _require_message_mode(mode)
     wait_timeout = _validate_timeout_seconds(timeout_seconds) if mode == "send_and_wait" else None
 
-    job = await get_status(task_id)
-    if not job:
-        # Agents commonly pass a sub-agent display label (e.g. "Research Agent") as the
-        # task_id. The lookup MUST fail exactly — no fuzzy match or alias resolution —
-        # but the error contract needs to give the model the exact ids it can pass so
-        # it can self-correct instead of retrying the same wrong label. Enumerate the
-        # runnable set scoped to this parent+conversation from the authoritative
-        # batch_jobs catalog and surface it as machine-readable details.
-        current_conversation_id = _runtime_conversation_id(runtime)
-        parent_agent_id = runtime.identity.agent_id
-        current_user_id = runtime.identity.user_id
-        current_tenant_id = runtime.identity.tenant_id
-        available: list[dict[str, str]] = []
-        available_total = 0
-        if (
-            isinstance(current_conversation_id, str)
-            and current_conversation_id
-            and isinstance(parent_agent_id, str)
-            and parent_agent_id
-            and isinstance(current_user_id, str)
-            and current_user_id
-            and isinstance(current_tenant_id, str)
-            and current_tenant_id
-        ):
-            available, available_total = await list_runnable_sub_agent_jobs(
-                user_id=current_user_id,
-                tenant_id=current_tenant_id,
-                conversation_id=current_conversation_id,
-                agent_id=parent_agent_id,
-                limit=_MESSAGE_SUB_AGENT_AVAILABLE_TASK_LIMIT,
-            )
-            available.sort(key=lambda entry: entry["task_id"])
-        available_truncated = available_total > len(available)
-        if available:
-            listed = ", ".join(
-                f"{entry['task_id']} ({entry['tool_name']})" if entry.get("tool_name") else entry["task_id"]
-                for entry in available
-            )
-            catalog_scope = f"showing {len(available)} of {available_total}" if available_truncated else "showing all"
-            not_found_message = (
-                f"Background task not found: {task_id!r}. Pass the exact task_id string returned by "
-                f"the delegation tool result, not a display label. Runnable sub-agent tasks in this "
-                f"conversation ({catalog_scope}): {listed}."
-            )
-        else:
-            not_found_message = (
-                f"Background task not found: {task_id!r}. Pass the exact task_id string returned by "
-                f"the delegation tool result, not a display label. No runnable sub-agent tasks exist "
-                f"in this conversation right now."
-            )
-        raise ToolError(
-            not_found_message,
-            tool_name="message_sub_agent",
-            error_type="VALIDATION_ERROR",
-            details={
-                "requested_task_id": task_id,
-                "available_tasks": available,
-                "available_tasks_total": available_total,
-                "available_tasks_truncated": available_truncated,
-            },
+    job = await load_owned_sub_agent_job(task_id, runtime, tool_name="message_sub_agent")
+    if not job.is_running:
+        follow_up = (
+            "It was stopped; do not resend."
+            if job.raw_status == "cancelled"
+            else "Its result arrives in a follow-up turn; do not resend."
         )
-
-    try:
-        config = _extract_job_config(
-            job,
-            required_operation="sub_agent_async",
-            current_conversation_id=_runtime_conversation_id(runtime),
+        raise_task_error(
+            "message_sub_agent",
+            TASK_NOT_RUNNING,
+            f"The task is already {job.status}; nothing was sent. {follow_up}",
+            task_id=task_id,
+            details={"status": job.status},
         )
-    except (PermissionError, ValueError) as exc:
-        raise ToolError(str(exc)) from exc
-
-    raw_status = str(job.get("status") or "unknown")
-    if raw_status not in {"queued", "processing"}:
-        raise ToolError(f"Cannot message sub-agent: task is already {public_async_job_status(raw_status)}.")
-
-    conversation_id = config.get("conversation_id")
-    if not isinstance(conversation_id, str) or not conversation_id or conversation_id != conversation_id.strip():
-        raise ToolError("Cannot message sub-agent: task has no conversation context.")
-
-    tool_call_id = config.get("tool_call_id")
-    if not isinstance(tool_call_id, str) or not tool_call_id or tool_call_id != tool_call_id.strip():
-        raise ToolError("Cannot message sub-agent: task has no execution context.")
-
-    root_call_id = config.get("root_call_id")
-    if root_call_id == "":
-        root_call_id = None
-    elif root_call_id is not None and (not isinstance(root_call_id, str) or root_call_id != root_call_id.strip()):
-        raise ToolError("Cannot message sub-agent: task has invalid root execution context.")
 
     from framework.database.connection import get_database
     from framework.services.conversation_service import ConversationService
 
     db = await get_database()
-
-    source_agent_name: str | None = None
-    parent_agent_id = get_agent_id()
-    if parent_agent_id:
-        parent_agent = await db.get_agent(parent_agent_id)
-        if parent_agent:
-            source_agent_name = parent_agent.name
+    parent_agent = await db.get_agent(runtime.identity.agent_id)
+    source_agent_name = parent_agent.name if parent_agent is not None else None
 
     injected_part = await ConversationService.add_parent_agent_message(
-        conversation_id=conversation_id,
+        conversation_id=job.conversation_id,
         content=message,
-        parent_call_id=tool_call_id,
-        root_call_id=root_call_id,
+        parent_call_id=job.tool_call_id,
+        root_call_id=job.root_call_id,
         source_agent_name=source_agent_name,
         message_mode=mode,
         continue_after_reply=continue_after_reply,
@@ -485,8 +324,8 @@ async def message_sub_agent(
     if mode == "send_and_wait":
         reply = await _wait_for_scoped_reply(
             task_id=task_id,
-            conversation_id=conversation_id,
-            scope_call_id=tool_call_id,
+            conversation_id=job.conversation_id,
+            scope_call_id=job.tool_call_id,
             after_seq=injected_part.seq,
             timeout_seconds=wait_timeout or _MESSAGE_WAIT_DEFAULT_SECONDS,
             part_types=frozenset({AGENT_TEXT_PART_TYPE}),
@@ -579,27 +418,30 @@ async def message_parent(
     mode = _require_parent_message_mode(mode)
     wait_timeout = _validate_timeout_seconds(timeout_seconds) if mode == "send_and_wait" else None
 
-    child_call_id = _require_child_execution_call_id(runtime)
-    conversation_id = _require_runtime_conversation_id(runtime)
-    root_call_id = runtime.execution.root_call_id
-    if root_call_id is not None and (not isinstance(root_call_id, str) or root_call_id != root_call_id.strip()):
-        raise ToolError("This tool requires a valid root execution context.")
-
-    job_id = sub_agent_async_job_id(child_call_id)
-    job = await get_status(job_id)
-    if not job:
-        raise ToolError("Cannot message parent: this sub-agent has no background task context.")
-    try:
-        config = _extract_job_config(
-            job,
-            required_operation="sub_agent_async",
-            current_conversation_id=conversation_id,
-            child_access=True,
+    job = await load_own_background_job(runtime, tool_name="message_parent")
+    if not job.is_running:
+        raise_task_error(
+            "message_parent",
+            TASK_NOT_RUNNING,
+            f"This task is already {job.status}; the parent was not messaged. Put anything the parent needs in "
+            "your final answer.",
+            task_id=job.task_id,
+            details={"status": job.status},
         )
-    except (PermissionError, ValueError) as exc:
-        raise ToolError(str(exc)) from exc
-
-    sub_agent_name = config.get("tool_name") if isinstance(config.get("tool_name"), str) else None
+    job_id = job.task_id
+    child_call_id = job.tool_call_id
+    conversation_id = job.conversation_id
+    root_call_id = job.root_call_id
+    tenant_id = runtime.identity.tenant_id
+    user_id = runtime.identity.user_id
+    if not tenant_id or not user_id:
+        raise_task_error(
+            "message_parent",
+            MISSING_CONTEXT,
+            "message_parent requires an authenticated user, agent and conversation.",
+            task_id=job_id,
+        )
+    sub_agent_name = job.tool_name
 
     # Aggregate per-conversation budget. The per-child budget below bounds one
     # child, but a woken parent can dispatch more children that each wake again,
@@ -609,7 +451,7 @@ async def message_parent(
     # a message it never sent). Over budget, nothing is written and the parent is
     # not woken.
     conversation_wake_count = await increment_conversation_wake_count(
-        tenant_id=get_tenant_id(),
+        tenant_id=tenant_id,
         conversation_id=conversation_id,
     )
     aggregate_budget = conversation_wake_budget()
@@ -666,9 +508,6 @@ async def message_parent(
     from framework.services.outbox_handlers import HANDLER_TRIGGER_CHILD_MESSAGE_WAKE
     from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 
-    user_id = get_user_id()
-    if not isinstance(user_id, str) or not user_id:
-        raise ToolError("Cannot message parent without user context.")
     message_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -686,7 +525,7 @@ async def message_parent(
             "user_id": user_id,
             "job_id": job_id,
             "conversation_id": conversation_id,
-            "sub_agent_name": sub_agent_name or "sub-agent",
+            "sub_agent_name": sub_agent_name,
             "child_call_id": child_call_id,
             "message": message,
             "wants_reply": mode == "send_and_wait",
@@ -721,7 +560,8 @@ async def message_parent(
     except (ValueError, TypeError, RuntimeError) as exc:
         logger.warning(
             "Failed to schedule inline child→parent wake; durable outbox worker will retry",
-            data={"task_id": job_id, "conversation_id": conversation_id, "error": str(exc)},
+            event="message_parent.wake_schedule_failed",
+            data={"task_id": job_id, "conversation_id": conversation_id, "error": redact_text(str(exc))},
         )
     if mode == "send_and_continue":
         response["note"] = "Message sent to the parent agent; continuing your work."
@@ -801,20 +641,9 @@ async def stop_sub_agent(
     Args:
         task_id: The task_id returned by the delegation tool result.
     """
-    job = await get_status(task_id)
-    if not job:
-        raise ToolError(f"Background task not found: {task_id}")
-
-    try:
-        config = _extract_job_config(
-            job,
-            required_operation="sub_agent_async",
-            current_conversation_id=_runtime_conversation_id(runtime),
-        )
-    except (PermissionError, ValueError) as exc:
-        raise ToolError(str(exc)) from exc
-
-    raw_status = str(job.get("status") or "unknown")
+    job = await load_owned_sub_agent_job(task_id, runtime, tool_name="stop_sub_agent")
+    scope = require_runtime_scope(runtime, "stop_sub_agent")
+    raw_status = job.raw_status
     if is_terminal_async_job_status(raw_status):
         return _already_finished_stop_result(task_id, raw_status)
 
@@ -832,15 +661,9 @@ async def stop_sub_agent(
         if is_terminal_async_job_status(raw_status):
             return _already_finished_stop_result(task_id, raw_status)
 
-    tool_call_id = config.get("tool_call_id")
-    if not isinstance(tool_call_id, str) or not tool_call_id.strip():
-        raise ToolError("Cannot stop sub-agent: task has no cancellation handle.")
-    tool_call_id = tool_call_id.strip()
-    tenant_id = runtime.identity.tenant_id
-    user_id = runtime.identity.user_id
-    if not tenant_id or not user_id:
-        raise ToolError("stop_sub_agent requires an authenticated user and tenant.")
-
+    tool_call_id = job.tool_call_id
+    tenant_id = scope.tenant_id
+    user_id = scope.user_id
     if not await cancel_call(tool_call_id, tenant=tenant_id, user_id=user_id):
         # The run's call is not registered here or in Redis (claimed but not yet
         # registered, or a delivery failure). Mirror the UI run-stop path: a
@@ -853,13 +676,12 @@ async def stop_sub_agent(
         queued = await queue_call_cancellation(tool_call_id, tenant=tenant_id, user_id=user_id)
         marked = await mark_cancelled(task_id, _STOP_REASON)
         if not (queued or marked):
-            raise ToolError(
+            raise_task_error(
+                "stop_sub_agent",
+                CANCELLATION_UNAVAILABLE,
                 "The stop could not be delivered; the sub-agent is still running. Tell the user, or call "
                 "stop_sub_agent again later in this conversation.",
-                tool_name="stop_sub_agent",
-                error_type="CANCELLATION_UNAVAILABLE",
-                is_retryable=False,
-                details={"task_id": task_id},
+                task_id=task_id,
             )
 
     # The UI's run-stop confirm loop: the job row is the authority.
@@ -899,5 +721,5 @@ def _already_finished_stop_result(task_id: str, raw_status: str) -> dict[str, An
 async def _current_raw_status(task_id: str) -> str:
     job = await get_status(task_id)
     if job is None:
-        raise ToolError(f"Background task disappeared while stopping it: {task_id}")
+        raise RuntimeError(f"Background task {task_id!r} disappeared while it was being stopped")
     return str(job["status"])
