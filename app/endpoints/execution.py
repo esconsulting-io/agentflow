@@ -679,14 +679,14 @@ def _conversation_allows_root_agent_switch(
     *,
     allow_root_agent_switch: bool,
 ) -> bool:
-    """Allow switching for the public chat surface and legacy user-chat rows.
+    """Allow switching for interactive user/embedded chats and legacy rows.
 
     Older user-chat conversations predate ``origin_type`` and therefore have
     ``None`` here. Explicit non-user origins remain pinned to their stored
     agent through the normal scope check.
     """
     origin_type = getattr(conversation, "origin_type", None)
-    return allow_root_agent_switch and origin_type in (None, "user_chat")
+    return allow_root_agent_switch and origin_type in (None, "user_chat", "embedded_chat")
 
 
 async def _require_existing_origin_conversation_access(
