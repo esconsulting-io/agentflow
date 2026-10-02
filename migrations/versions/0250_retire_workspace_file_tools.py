@@ -63,8 +63,10 @@ def _with_kb_catalog(block_ids: list[str], lane_ranks: dict[str, int]) -> list[s
             return [*block_ids[:insert_at], _KB_CATALOG_BLOCK, *block_ids[insert_at:]]
     insert_at = len(block_ids)
     for index, block_id in enumerate(block_ids):
+        # A block with no active row cannot be ranked. It is skipped rather than failing the
+        # tenant's whole migration over where one prompt block is placed.
         if block_id not in lane_ranks:
-            raise RuntimeError(f"prompt block {block_id!r} has no active row to place available_knowledge_bases by")
+            continue
         if lane_ranks[block_id] > _KB_CATALOG_LANE_RANK:
             insert_at = index
             break
