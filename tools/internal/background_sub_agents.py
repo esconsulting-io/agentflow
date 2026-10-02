@@ -37,7 +37,7 @@ from framework.batch.wake_throttle import (
     conversation_wake_budget,
     increment_conversation_wake_count,
 )
-from framework.cancellation import cancel_call
+from framework.cancellation import cancel_call, queue_call_cancellation
 from framework.context.tool_context import get_agent_id, get_tenant_id, get_user_id
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.exceptions import ToolError
@@ -80,6 +80,10 @@ _TASK_STALE_AFTER_SECONDS = 900
 # hit the message is still persisted in the child's scope, but the parent is not
 # woken again and the truncation is logged (no silent drop).
 _CHILD_MESSAGE_WAKE_BUDGET = 12
+_STOP_REASON = "Stopped by parent agent"
+# The UI run-stop confirm loop: up to 4 reads, 0.25 s apart.
+_STOP_CONFIRM_ATTEMPTS = 4
+_STOP_CONFIRM_POLL_SECONDS = 0.25
 
 MessageMode = Literal["send", "send_and_wait"]
 ParentMessageMode = Literal["send_and_continue", "send_and_wait"]
@@ -1073,38 +1077,88 @@ async def stop_sub_agent(
 
     raw_status = str(job.get("status") or "unknown")
     if is_terminal_async_job_status(raw_status):
-        return {
-            "task_id": task_id,
-            "stopped": False,
-            "status": public_async_job_status(raw_status),
-            "note": f"Sub-agent is already {public_async_job_status(raw_status)}; nothing to stop.",
-        }
+        return _already_finished_stop_result(task_id, raw_status)
 
     if raw_status == "queued":
-        cancelled = await mark_cancelled(task_id, "Stopped by parent agent")
-        return {
-            "task_id": task_id,
-            "stopped": cancelled,
-            "status": "cancelled" if cancelled else public_async_job_status(raw_status),
-            "note": "Queued sub-agent cancelled before it started."
-            if cancelled
-            else "Sub-agent could not be cancelled from its current state.",
-        }
+        if await mark_cancelled(task_id, _STOP_REASON):
+            return {
+                "task_id": task_id,
+                "stopped": True,
+                "status": "cancelled",
+                "confirmed": True,
+                "note": "Queued sub-agent cancelled before it started.",
+            }
+        # It left the queue while we looked: it either finished or started.
+        raw_status = await _current_raw_status(task_id)
+        if is_terminal_async_job_status(raw_status):
+            return _already_finished_stop_result(task_id, raw_status)
 
     tool_call_id = config.get("tool_call_id")
     if not isinstance(tool_call_id, str) or not tool_call_id.strip():
         raise ToolError("Cannot stop sub-agent: task has no cancellation handle.")
+    tool_call_id = tool_call_id.strip()
+    tenant_id = runtime.identity.tenant_id
+    user_id = runtime.identity.user_id
+    if not tenant_id or not user_id:
+        raise ToolError("stop_sub_agent requires an authenticated user and tenant.")
 
-    requested = await cancel_call(
-        tool_call_id.strip(),
-        tenant=get_tenant_id(),
-        user_id=get_user_id(),
-    )
+    if not await cancel_call(tool_call_id, tenant=tenant_id, user_id=user_id):
+        # The run's call is not registered here or in Redis (claimed but not yet
+        # registered, or a delivery failure). Mirror the UI run-stop path: a
+        # task that finished meanwhile is already finished; otherwise leave an
+        # owner-scoped stop marker its registration consumes, and cancel the
+        # job row, which is the authority the completion follow-up reads.
+        raw_status = await _current_raw_status(task_id)
+        if is_terminal_async_job_status(raw_status):
+            return _already_finished_stop_result(task_id, raw_status)
+        queued = await queue_call_cancellation(tool_call_id, tenant=tenant_id, user_id=user_id)
+        marked = await mark_cancelled(task_id, _STOP_REASON)
+        if not (queued or marked):
+            raise ToolError(
+                "The stop could not be delivered; the sub-agent is still running. Tell the user, or call "
+                "stop_sub_agent again later in this conversation.",
+                tool_name="stop_sub_agent",
+                error_type="CANCELLATION_UNAVAILABLE",
+                is_retryable=False,
+                details={"task_id": task_id},
+            )
+
+    # The UI's run-stop confirm loop: the job row is the authority.
+    for _ in range(_STOP_CONFIRM_ATTEMPTS):
+        raw_status = await _current_raw_status(task_id)
+        if raw_status == "cancelled":
+            return {
+                "task_id": task_id,
+                "stopped": True,
+                "status": "cancelled",
+                "confirmed": True,
+                "note": "Sub-agent stopped. No completion follow-up will arrive.",
+            }
+        if is_terminal_async_job_status(raw_status):
+            return _already_finished_stop_result(task_id, raw_status)
+        await asyncio.sleep(_STOP_CONFIRM_POLL_SECONDS)
     return {
         "task_id": task_id,
-        "stopped": requested,
-        "status": "cancellation_requested" if requested else public_async_job_status(raw_status),
-        "note": "Sub-agent cancellation requested; it will stop at its next cooperative checkpoint."
-        if requested
-        else "Sub-agent is running but has no active cancellation handle.",
+        "stopped": True,
+        "status": "cancellation_requested",
+        "confirmed": False,
+        "note": "Stop delivered; the sub-agent halts at its next checkpoint, within seconds. "
+        "No completion follow-up will arrive.",
     }
+
+
+def _already_finished_stop_result(task_id: str, raw_status: str) -> dict[str, Any]:
+    status = public_async_job_status(raw_status)
+    return {
+        "task_id": task_id,
+        "stopped": False,
+        "status": status,
+        "note": f"Sub-agent had already {status}; nothing to stop.",
+    }
+
+
+async def _current_raw_status(task_id: str) -> str:
+    job = await get_status(task_id)
+    if job is None:
+        raise ToolError(f"Background task disappeared while stopping it: {task_id}")
+    return str(job["status"])
