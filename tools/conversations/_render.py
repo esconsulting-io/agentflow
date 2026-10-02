@@ -20,6 +20,7 @@ from framework.database.base import (
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import normalize_role
 from framework.prompts.utils import sanitize_assistant_artifacts
+from framework.security.redaction import redact_text
 from framework.services.execution_contract import EXECUTION_REQUEST_PART_TYPES, EXECUTION_RESPONSE_PART_TYPES
 
 logger = get_logger()
@@ -47,6 +48,19 @@ RECALL_RECORDS_PREFACE = (
 # candidate list overshoots by ``_CONVERSATION_RECALL_OVERFETCH_BUFFER`` and
 # also includes matches whose history rebuild failed.
 CONVERSATION_SECTION_HEADER_PREFIX = "[Conversation] "
+
+
+def log_recall_failure(event: str, message: str, *, error: BaseException, **data: Any) -> None:
+    """Log one conversation-recall failure as a structured, redacted event.
+
+    Exception text can carry SQL, connection strings, or user content, so only
+    the redacted form reaches the log.
+    """
+    logger.warning(
+        message,
+        event=event,
+        data={**data, "error_type": type(error).__name__, "error": redact_text(str(error))},
+    )
 
 
 def count_rendered_conversations(body: str | None) -> int:
@@ -312,10 +326,13 @@ async def render_conversation_recall(
                 conversation_id=match.conversation.id,
                 parent_call_id=None,
             )
-        except Exception as e:  # noqa: BLE001 — best-effort recall: per-turn callers must not raise on DB/LLM errors
-            logger.warning(
-                "render_conversation_recall: failed to rebuild conversation history",
-                data={"conversation_id": match.conversation.id, "error": str(e)},
+        except Exception as e:  # noqa: BLE001 — best-effort per match; the tool fails loudly when nothing renders
+            log_recall_failure(
+                "conversation_recall.rebuild_failed",
+                "Failed to rebuild a recalled conversation",
+                error=e,
+                conversation_id=match.conversation.id,
+                anchor_seq=match.anchor_seq,
             )
             return None
 
@@ -362,19 +379,12 @@ async def render_current_conversation_recall(
         return ""
 
     async def load_window(match: ConversationRecallMatch) -> list[Any]:
-        try:
-            return await ConversationService.get_conversation_parts_around_seq(
-                match.conversation.id,
-                match.anchor_seq,
-                radius=part_radius,
-                parent_call_id=parent_call_id,
-            )
-        except Exception as e:  # noqa: BLE001 - caller turns empty reconstruction into a visible tool error.
-            logger.warning(
-                "render_current_conversation_recall: failed to load bounded conversation window",
-                data={"conversation_id": match.conversation.id, "anchor_seq": match.anchor_seq, "error": str(e)},
-            )
-            return []
+        return await ConversationService.get_conversation_parts_around_seq(
+            match.conversation.id,
+            match.anchor_seq,
+            radius=part_radius,
+            parent_call_id=parent_call_id,
+        )
 
     windows = await asyncio.gather(*(load_window(match) for match in matches))
     # Search matches arrive relevance-ranked. Put every matching anchor first,
@@ -471,13 +481,17 @@ async def format_conversation_recall_best_effort(
         )
     except asyncio.TimeoutError:
         logger.warning(
-            "format_conversation_recall_best_effort: timed out",
+            "Conversation auto-recall rendering timed out",
+            event="conversation_recall.render_timeout",
             data={"label": label, "timeout_sec": timeout_sec, "match_count": len(matches)},
         )
         return None
     except Exception as e:  # noqa: BLE001 — best-effort recall must not crash the turn
-        logger.warning(
-            "format_conversation_recall_best_effort: failed",
-            data={"label": label, "error": str(e), "match_count": len(matches)},
+        log_recall_failure(
+            "conversation_recall.render_failed",
+            "Conversation auto-recall rendering failed",
+            error=e,
+            label=label,
+            match_count=len(matches),
         )
         return None

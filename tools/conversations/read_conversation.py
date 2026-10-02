@@ -14,13 +14,14 @@ or users.
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, NoReturn
 
 from pydantic import Field
 
-from framework.context.tool_context import get_agent_id, get_user_id
+from framework import ToolRuntimeContext
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
+from framework.logging.enhanced_logger import get_logger
 from framework.services.access_control_service import verify_conversation_access
 from framework.services.conversation_service import ConversationService
 from tools.conversations._render import (
@@ -33,11 +34,31 @@ _MIN_LIMIT = 1
 _MAX_LIMIT = 200
 _DEFAULT_LIMIT = 50
 _MAX_CONVERSATION_ID_CHARS = 256
-_NOT_FOUND = "Conversation not found"
+_NOT_FOUND = (
+    "Conversation not found. Use an id from a [Conversation] header returned by "
+    "search_past_conversations or search_current_conversation."
+)
+
+logger = get_logger()
 
 ConversationId = Annotated[str, Field(min_length=1, max_length=_MAX_CONVERSATION_ID_CHARS)]
 ConversationFromSeq = Annotated[int, Field(ge=0)]
 ConversationLimit = Annotated[int, Field(ge=_MIN_LIMIT, le=_MAX_LIMIT)]
+
+
+def _raise_not_found(reason: str) -> NoReturn:
+    """Raise the one opaque not-found error; the cause stays server-side so existence never leaks."""
+    logger.info(
+        "read_conversation denied",
+        event="read_conversation.denied",
+        data={"tool_name": "read_conversation", "reason": reason},
+    )
+    raise ToolError(
+        _NOT_FOUND,
+        tool_name="read_conversation",
+        is_retryable=False,
+        error_type="CONVERSATION_NOT_FOUND",
+    )
 
 
 @tool(
@@ -60,6 +81,8 @@ async def read_conversation(
     target_conversation_id: ConversationId,
     from_seq: ConversationFromSeq | None = None,
     limit: ConversationLimit = _DEFAULT_LIMIT,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> str:
     """
     Read a paginated slice of messages from a past conversation.
@@ -112,18 +135,14 @@ async def read_conversation(
             details={"limit": limit},
         )
 
-    user_id = get_user_id()
-    if not user_id:
+    user_id = runtime.identity.user_id
+    agent_id = runtime.identity.agent_id
+    if not user_id or not agent_id:
         raise ToolError(
-            "read_conversation requires user_id context",
+            "read_conversation requires user and agent context.",
             tool_name="read_conversation",
-        )
-
-    agent_id = get_agent_id()
-    if not agent_id:
-        raise ToolError(
-            "read_conversation requires agent_id context",
-            tool_name="read_conversation",
+            is_retryable=False,
+            error_type="MISSING_CONTEXT",
         )
 
     bounded_limit = limit
@@ -133,10 +152,12 @@ async def read_conversation(
     min_seq = (from_seq - 1) if isinstance(from_seq, int) and from_seq > 0 else None
 
     conversation = await ConversationService.get_conversation(target_conversation_id)
-    if conversation is None or conversation.agent_id != agent_id:
-        raise ToolError(_NOT_FOUND, tool_name="read_conversation")
+    if conversation is None:
+        _raise_not_found("missing")
+    if conversation.agent_id != agent_id:
+        _raise_not_found("agent_mismatch")
     if not await verify_conversation_access(target_conversation_id, user_id, required_access_level="viewer"):
-        raise ToolError(_NOT_FOUND, tool_name="read_conversation")
+        _raise_not_found("no_grant")
 
     # Fetch one extra row to detect "more available" without a second query.
     parts = await ConversationService.get_conversation_parts(

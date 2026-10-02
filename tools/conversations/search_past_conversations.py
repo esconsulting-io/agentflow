@@ -7,27 +7,43 @@ from __future__ import annotations
 from typing import Annotated
 
 from pydantic import Field
+from sqlalchemy.exc import SQLAlchemyError
 
 from framework import ToolRuntimeContext
-from framework.context.tool_context import get_agent_id, get_user_id
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
-from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import SYSTEM_CHAT_ORIGIN_TYPE, ConversationService
 from framework.services.settings_service import SettingsService
 from framework.utils.datetime_utils import as_utc_naive
 from framework.utils.validation import require_iso_datetime_tz
 from tools.conversations._render import (
     MAX_CONTEXT_CHARS,
+    log_recall_failure,
     render_conversation_recall,
 )
-
-logger = get_logger()
 
 _SEARCH_LIMIT = 6
 _MAX_MATCHES = 3
 _MAX_QUERY_CHARS = 500
 _EMPTY_CONTEXT = "No relevant prior conversation context found."
+_TOOL_NAME = "search_past_conversations"
+
+
+def _recall_failed(cause: BaseException | None) -> ToolError:
+    if cause is not None:
+        log_recall_failure(
+            "search_past_conversations.failed",
+            "search_past_conversations could not load matching conversations",
+            error=cause,
+            tool_name=_TOOL_NAME,
+        )
+    return ToolError(
+        "Matching past conversations were found but could not be reconstructed. Retry the search.",
+        tool_name=_TOOL_NAME,
+        is_retryable=True,
+        error_type="CONVERSATION_RECALL_FAILED",
+    )
+
 
 ConversationSearchQuery = Annotated[str, Field(min_length=1, max_length=_MAX_QUERY_CHARS)]
 
@@ -83,17 +99,14 @@ async def search_past_conversations(
             details={"query_length": len(query)},
         )
 
-    user_id = get_user_id()
-    if not user_id:
+    user_id = runtime.identity.user_id
+    agent_id = runtime.identity.agent_id
+    if not user_id or not agent_id:
         raise ToolError(
-            "search_past_conversations requires user_id context",
-            tool_name="search_past_conversations",
-        )
-    agent_id = get_agent_id()
-    if not agent_id:
-        raise ToolError(
-            "search_past_conversations requires agent_id context",
-            tool_name="search_past_conversations",
+            "search_past_conversations requires user and agent context.",
+            tool_name=_TOOL_NAME,
+            is_retryable=False,
+            error_type="MISSING_CONTEXT",
         )
 
     started_after = (
@@ -128,18 +141,27 @@ async def search_past_conversations(
 
     settings = await SettingsService().get_settings(user_id)
     if not settings["capabilities"]["memoryEnabled"]:
-        raise ToolError("Memory is turned off in settings.", tool_name="search_past_conversations")
+        raise ToolError(
+            "Memory is turned off in the user's settings, so past conversations can't be searched. "
+            "Tell the user they can turn Memory on in Settings.",
+            tool_name=_TOOL_NAME,
+            is_retryable=False,
+            error_type="MEMORY_DISABLED",
+        )
 
-    matches = await ConversationService.search_conversations_for_recall(
-        query,
-        user_id=user_id,
-        agent_id=agent_id,
-        limit=_SEARCH_LIMIT,
-        exclude_origin_type=SYSTEM_CHAT_ORIGIN_TYPE,
-        exclude_conversation_id=runtime.conversation.conversation_id,
-        started_after=started_after,
-        started_before=started_before,
-    )
+    try:
+        matches = await ConversationService.search_conversations_for_recall(
+            query,
+            user_id=user_id,
+            agent_id=agent_id,
+            limit=_SEARCH_LIMIT,
+            exclude_origin_type=SYSTEM_CHAT_ORIGIN_TYPE,
+            exclude_conversation_id=runtime.conversation.conversation_id,
+            started_after=started_after,
+            started_before=started_before,
+        )
+    except SQLAlchemyError as e:
+        raise _recall_failed(e) from e
     if not matches:
         return _EMPTY_CONTEXT
 
@@ -148,4 +170,6 @@ async def search_past_conversations(
         max_total_chars=MAX_CONTEXT_CHARS,
         max_matches=_MAX_MATCHES,
     )
-    return body or _EMPTY_CONTEXT
+    if not body:
+        raise _recall_failed(None)
+    return body
