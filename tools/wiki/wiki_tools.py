@@ -363,13 +363,14 @@ async def move_wiki(
     name="delete_wiki",
     label="Delete Wiki",
     description=(
-        "Delete one user wiki page. Use only for obsolete, misleading, duplicate, or user-removed synthesized wiki "
-        "pages. Read the page first with load_wiki(read); requires the returned expected_updated_at and rejects "
-        "stale deletes."
+        "Delete one user wiki page. Requires the user's approval. Deletion cannot be undone. Use only for "
+        "obsolete, misleading, duplicate, or user-removed synthesized wiki pages. Read the page first with "
+        "load_wiki(read); requires the returned expected_updated_at and rejects stale deletes."
     ),
     tags=["memory", "wiki"],
     group="Memory",
     icon="trash",
+    require_approval=True,
 )
 async def delete_wiki(
     path: WikiPath,
