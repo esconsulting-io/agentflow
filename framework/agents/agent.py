@@ -1005,6 +1005,9 @@ class Agent(PromptMixin, Executable):
         self._db_agent_id: str | None = None
         self._tool_assignment_agent_id: str | None = None
         self._tool_assignment_policy_fingerprints: dict[str, str] | None = None
+        # Background-only tools a tool-inheriting worker holds through its own
+        # assignment rows; they are rechecked against ``_db_agent_id``.
+        self._own_assignment_tool_names: frozenset[str] = frozenset()
         # Exact active DB assignment names captured when this runtime was built.
         # Registry cache hits compare this snapshot with the live DB before reuse.
         self._active_tool_assignment_names: frozenset[str] = frozenset()
@@ -1423,6 +1426,7 @@ class Agent(PromptMixin, Executable):
             and not request_context.interactive_client
         )
         has_sub_agents = bool(self.list_sub_agents())
+        background_task_id = request_context.background_task_id if request_context is not None else None
         from framework.execution.scoped_runtime import (
             executable_is_enabled_by_runtime_decisions,
             runtime_resource_decisions,
@@ -1463,6 +1467,10 @@ class Agent(PromptMixin, Executable):
             # Background sub-agent controls only act on tasks this agent's own
             # sub-agents run, so an agent without sub-agents can never use them.
             if getattr(tool, "requires_sub_agents", False) and not has_sub_agents:
+                continue
+            # Background-only tools (``message_parent``) act on this run's own
+            # background job, so root and blocking runs are never offered them.
+            if getattr(tool, "requires_background_run", False) and background_task_id is None:
                 continue
             if non_interactive_child and getattr(tool, "show_prompt_to_user", False):
                 continue
@@ -4144,6 +4152,9 @@ class Agent(PromptMixin, Executable):
             expected_sub_agent_fingerprints=self._active_sub_agent_fingerprints,
             agent_state_scope_key=scoped_state_key,
             allowed_tool_names=allowed_tool_names,
+            own_assignment_agent_id=self._db_agent_id if self._own_assignment_tool_names else None,
+            own_assignment_tool_names=self._own_assignment_tool_names,
+            own_tool_fingerprints=self._active_tool_policy_fingerprints,
         )
 
         params = LLMCallOverrides(

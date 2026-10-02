@@ -241,6 +241,7 @@ def tool(
     supports_async: bool = False,
     runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
     requires_sub_agents: bool = False,
+    requires_background_run: bool = False,
     require_approval: ApprovalConfigInput = False,
     client_dependencies: ClientDependenciesInput = None,
     integration_dependencies: tuple[ToolIntegrationDependencyInput, ...] | list[ToolIntegrationDependencyInput] = (),
@@ -274,6 +275,7 @@ def tool(
     supports_async: bool = False,
     runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
     requires_sub_agents: bool = False,
+    requires_background_run: bool = False,
     require_approval: ApprovalConfigInput = False,
     client_dependencies: ClientDependenciesInput = None,
     integration_dependencies: tuple[ToolIntegrationDependencyInput, ...] | list[ToolIntegrationDependencyInput] = (),
@@ -313,6 +315,9 @@ def tool(
         runtime_visibility: Whether the tool is always visible or only visible in goal-mode runs.
         requires_sub_agents: Whether the tool only acts on sub-agents the calling agent delegates to, so
             an agent with no sub-agents is never offered it.
+        requires_background_run: Whether the tool only works inside a background (non-blocking) delegated run,
+            so it is offered only there. An agent that inherits its parent's tools still holds its own
+            assignment of such a tool, checked against its own agent id.
         require_approval: Whether tool requires user approval before execution.
         client_dependencies: Registered client singleton names this tool depends on.
         integration_dependencies: First-party provider integrations this tool can use.
@@ -455,6 +460,7 @@ def tool(
             tool_instance.configure_execution_policy(auth=auth, supports_async=supports_async)
             tool_instance.configure_runtime_visibility(runtime_visibility)
             tool_instance.requires_sub_agents = requires_sub_agents
+            tool_instance.requires_background_run = requires_background_run
             if progress_updates:
                 normalized_progress_updates = normalize_progress_phrases(
                     progress_updates, owner_label=f"Tool {func_name!r}"
@@ -496,6 +502,7 @@ def tool(
                 supports_async=supports_async,
                 runtime_visibility=runtime_visibility,
                 requires_sub_agents=requires_sub_agents,
+                requires_background_run=requires_background_run,
                 progress_updates=progress_updates,
                 progress_update_interval_seconds=progress_update_interval_seconds,
                 randomize_progress=randomize_progress,

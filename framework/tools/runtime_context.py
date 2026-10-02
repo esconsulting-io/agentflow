@@ -33,6 +33,9 @@ class ToolExecutionContext:
     call_id: str
     parent_call_id: str | None = None
     root_call_id: str | None = None
+    # The background job id when the calling agent is a background (non-blocking)
+    # delegated child; ``None`` in root and blocking runs.
+    background_task_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,11 +282,16 @@ def build_tool_runtime_context(
         request_context,
         mcp_use_user_credential=mcp_use_user_credential,
     )
+    background_task_id = _optional_exact_id(
+        request_context.background_task_id if request_context is not None else None,
+        "background_task_id",
+    )
     return ToolRuntimeContext(
         execution=ToolExecutionContext(
             call_id=call_id,
             parent_call_id=parent_call_id,
             root_call_id=root_call_id,
+            background_task_id=background_task_id,
         ),
         conversation=ToolConversationContext(
             conversation_id=conversation_id,
