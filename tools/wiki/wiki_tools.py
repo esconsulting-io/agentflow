@@ -8,11 +8,11 @@ from typing import Annotated, Literal, NoReturn
 from pydantic import Field
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.context.tool_context import get_user_id
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text, redact_value
+from framework.tools.runtime_context import ToolRuntimeContext, require_runtime_user_id
 from framework.wiki import (
     MAX_WIKI_PAGE_CHARS,
     MAX_WIKI_PATH_CHARS,
@@ -137,13 +137,6 @@ def _raise_not_found(tool_name: str, error: WikiPageNotFound, unchanged: str, in
     )
 
 
-def _require_user_id(tool_name: str, inputs: dict[str, object]) -> str:
-    user_id = get_user_id()
-    if not user_id:
-        _raise_wiki_error(tool_name, "MISSING_CONTEXT", f"{tool_name} requires an authenticated user.", inputs)
-    return user_id
-
-
 def _format_updated_at(value: datetime) -> str:
     return value.isoformat()
 
@@ -175,6 +168,8 @@ async def load_wiki(
     query: WikiQuery | None = None,
     cursor: WikiCursor | None = None,
     limit: WikiLimit = 20,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> str:
     """
     Args:
@@ -209,7 +204,7 @@ async def load_wiki(
     except ValueError as e:
         _raise_wiki_error("load_wiki", "VALIDATION_ERROR", str(e), inputs)
 
-    user_id = _require_user_id("load_wiki", inputs)
+    user_id = require_runtime_user_id(runtime, "load_wiki")
     try:
         if action == "list":
             page = await list_wiki_tree_page(user_id, directory=path, cursor=cursor, limit=validated_limit)
@@ -288,6 +283,8 @@ async def write_wiki(
     path: WikiPath,
     content: WikiContent,
     expected_updated_at: WikiExpectedUpdatedAt | None = None,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> str:
     """
     Args:
@@ -296,7 +293,7 @@ async def write_wiki(
         expected_updated_at: Required when updating an existing page; omit only for create.
     """
     inputs = {"path": path, "content": content, "expected_updated_at": expected_updated_at}
-    user_id = _require_user_id("write_wiki", inputs)
+    user_id = require_runtime_user_id(runtime, "write_wiki")
     try:
         expected = validate_wiki_expected_updated_at(expected_updated_at)
         page = await upsert_wiki_page(user_id, path, content, expected_updated_at=expected)
@@ -341,6 +338,8 @@ async def edit_wiki(
     old_text: Annotated[str, Field(min_length=1, max_length=MAX_WIKI_PAGE_CHARS)],
     new_text: WikiContent,
     expected_updated_at: WikiExpectedUpdatedAt,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> str:
     """
     Args:
@@ -355,7 +354,7 @@ async def edit_wiki(
         "new_text": new_text,
         "expected_updated_at": expected_updated_at,
     }
-    user_id = _require_user_id("edit_wiki", inputs)
+    user_id = require_runtime_user_id(runtime, "edit_wiki")
     try:
         expected = validate_wiki_expected_updated_at(expected_updated_at)
         page = await edit_wiki_page(
@@ -408,6 +407,8 @@ async def move_wiki(
     source_path: WikiPath,
     destination_path: WikiPath,
     expected_updated_at: WikiExpectedUpdatedAt,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> str:
     """
     Args:
@@ -420,7 +421,7 @@ async def move_wiki(
         "destination_path": destination_path,
         "expected_updated_at": expected_updated_at,
     }
-    user_id = _require_user_id("move_wiki", inputs)
+    user_id = require_runtime_user_id(runtime, "move_wiki")
     try:
         expected = validate_wiki_expected_updated_at(expected_updated_at)
         if expected is None:
@@ -469,6 +470,8 @@ async def move_wiki(
 async def delete_wiki(
     path: WikiPath,
     expected_updated_at: WikiExpectedUpdatedAt,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> str:
     """
     Args:
@@ -476,7 +479,7 @@ async def delete_wiki(
         expected_updated_at: Timestamp returned by load_wiki(read).
     """
     inputs = {"path": path, "expected_updated_at": expected_updated_at}
-    user_id = _require_user_id("delete_wiki", inputs)
+    user_id = require_runtime_user_id(runtime, "delete_wiki")
     try:
         expected = validate_wiki_expected_updated_at(expected_updated_at)
         await delete_wiki_page(user_id, path, expected_updated_at=expected)

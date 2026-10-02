@@ -6,7 +6,6 @@ from pydantic import Field
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework import ToolRuntimeContext
-from framework.context.tool_context import get_agent_id, get_conversation_id, get_user_id
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -21,6 +20,7 @@ from framework.memory.memory_service import (
 from framework.memory.sleep_time import suppress_memory_creation
 from framework.security.redaction import redact_text
 from framework.services.settings_service import SettingsService
+from framework.tools.runtime_context import require_runtime_user_id
 
 logger = get_logger()
 
@@ -177,9 +177,7 @@ async def save_memory(
     *,
     runtime: ToolRuntimeContext,
 ) -> str:
-    user_id = runtime.identity.user_id
-    if not user_id:
-        _raise_memory_error("save_memory", "MISSING_CONTEXT", "save_memory requires an authenticated user.")
+    user_id = require_runtime_user_id(runtime, "save_memory")
     agent_id = runtime.identity.agent_id if scope == "agent" else None
     if scope == "agent" and not agent_id:
         _raise_memory_error("save_memory", "MISSING_CONTEXT", "save_memory with scope='agent' requires an agent.")
@@ -231,20 +229,18 @@ async def save_memory(
     group="Memory",
     icon="sparkles",
 )
-async def forget_memory(memory_id: MemoryId) -> str:
+async def forget_memory(memory_id: MemoryId, *, runtime: ToolRuntimeContext) -> str:
     """
     Args:
         memory_id: Stable memory row ID returned by save_memory or recall_memory.
     """
-    user_id = get_user_id()
-    if not user_id:
-        _raise_memory_error("forget_memory", "MISSING_CONTEXT", "forget_memory requires an authenticated user.")
+    user_id = require_runtime_user_id(runtime, "forget_memory")
     validated_memory_id = _validate_memory_id(memory_id, tool_name="forget_memory", source="forget_memory received")
     try:
         deleted = await delete_memory(
             user_id,
             validated_memory_id,
-            requesting_agent_id=get_agent_id(),
+            requesting_agent_id=runtime.identity.agent_id,
             enforce_agent_scope=True,
         )
     except SQLAlchemyError as e:
@@ -261,7 +257,7 @@ async def forget_memory(memory_id: MemoryId) -> str:
             f"Memory not found: {validated_memory_id}. It may already be forgotten or belong to another agent; "
             "call recall_memory for a current id.",
         )
-    conversation_id = get_conversation_id()
+    conversation_id = runtime.conversation.conversation_id
     if conversation_id:
         suppress_memory_creation(conversation_id)
     return "Memory forgotten."
@@ -283,17 +279,15 @@ async def forget_memory(memory_id: MemoryId) -> str:
     group="Memory",
     icon="sparkles",
 )
-async def recall_memory(query: MemoryQuery = "") -> str:
+async def recall_memory(query: MemoryQuery = "", *, runtime: ToolRuntimeContext) -> str:
     """
     Args:
         query: Search text for archival memory (semantic + keyword). Core memory is also
             returned; an empty string returns the default view-all result.
     """
-    user_id = get_user_id()
-    if not user_id:
-        _raise_memory_error("recall_memory", "MISSING_CONTEXT", "recall_memory requires an authenticated user.")
+    user_id = require_runtime_user_id(runtime, "recall_memory")
     await _require_memory_enabled(user_id, tool_name="recall_memory")
-    agent_id = get_agent_id()
+    agent_id = runtime.identity.agent_id
     try:
         matches = await recall_archival_matches(user_id, query, agent_id=agent_id)
         core_memories = await list_core_memories(user_id)
