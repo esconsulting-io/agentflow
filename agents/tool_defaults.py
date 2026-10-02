@@ -90,7 +90,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     },
     "DefaultSubAgent": _DEFAULT_SUB_AGENT_TOOLS,
     # ArtifactAuthorAgent is a purpose-built authoring agent. It only needs a
-    # small set of read-only context tools: read the conversation, load
+    # small set of read-only context tools: search and read conversations, load
     # artifact specs and skills, search the web/wiki for reference material,
     # and recall memory. It MUST NOT receive any tool
     # that could be misused to "render" the artifact (no html_canvas /
@@ -105,6 +105,8 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
             "read_conversation",
             "recall_memory",
             "retrieval",
+            "search_current_conversation",
+            "search_past_conversations",
             "search_web",
         }
     ),
