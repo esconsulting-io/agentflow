@@ -119,15 +119,50 @@ def _resolved_partition_key(partition: WikiScopePartition | None) -> str | None:
 
 
 class WikiPageConflict(RuntimeError):
-    """Raised when a CAS-guarded wiki write would clobber another update."""
+    """Raised when a CAS-guarded wiki write would clobber a version the caller did not read."""
+
+    def __init__(self, path: str, current_updated_at: datetime | None, *, reason: str = "changed after it was read"):
+        super().__init__(f"wiki page {path!r} {reason}")
+        self.path = path
+        self.current_updated_at = current_updated_at
+
+
+class WikiPageExists(WikiPageConflict):
+    """Raised when a create (no CAS token) targets a path that already holds a page."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__(path, None, reason="already exists")
 
 
 class WikiPageNotFound(RuntimeError):
     """Raised when a requested wiki page does not exist."""
 
+    def __init__(self, path: str) -> None:
+        super().__init__(f"wiki page {path!r} was not found")
+        self.path = path
+
 
 class WikiPageMoveCollision(RuntimeError):
     """Raised when a wiki move destination already exists."""
+
+    def __init__(self, destination_path: str) -> None:
+        super().__init__(f"wiki page {destination_path!r} already exists")
+        self.destination_path = destination_path
+
+
+class WikiEditTextNotFound(ValueError):
+    """Raised when an edit's ``old_text`` does not occur in the page."""
+
+    def __init__(self) -> None:
+        super().__init__("old_text was not found in the page")
+
+
+class WikiEditTextAmbiguous(ValueError):
+    """Raised when an edit's ``old_text`` occurs more than once in the page."""
+
+    def __init__(self, occurrences: int) -> None:
+        super().__init__(f"old_text appears {occurrences} times; provide a more specific edit")
+        self.occurrences = occurrences
 
 
 @dataclass(frozen=True, slots=True)
@@ -836,16 +871,17 @@ async def upsert_wiki_page(
     validated_path = validate_wiki_page_path(path)
     validated_content = validate_wiki_page_content(content)
     db = await get_database()
+    scope_partition_kwargs = _resolved_partition_kwargs(partition)
     result = await db.upsert_wiki_page(
         user_id,
         validated_path,
         validated_content,
-        **_resolved_partition_kwargs(partition),
+        **scope_partition_kwargs,
         expected_updated_at=expected_updated_at,
         check_cas=True,
         maintenance_claim=maintenance_claim,
     )
-    page = _require_saved_wiki_page(result, validated_path)
+    page = await _require_saved_wiki_page(result, user_id, validated_path, scope_partition_kwargs)
     _invalidate_prompt_cache(user_id)
     return page
 
@@ -872,15 +908,15 @@ async def edit_wiki_page(
     scope_partition_kwargs = _resolved_partition_kwargs(partition)
     current = await db.get_wiki_page(user_id, validated_path, **scope_partition_kwargs)
     if current is None:
-        raise WikiPageNotFound(f"wiki page {validated_path!r} was not found")
+        raise WikiPageNotFound(validated_path)
     if current.updated_at != expected_updated_at:
-        raise WikiPageConflict(f"wiki page {validated_path!r} was modified concurrently")
+        raise WikiPageConflict(validated_path, current.updated_at)
 
     occurrences = current.content.count(old_text)
     if occurrences == 0:
-        raise ValueError("old_text was not found in the page")
+        raise WikiEditTextNotFound()
     if occurrences > 1:
-        raise ValueError("old_text appears multiple times; provide a more specific edit")
+        raise WikiEditTextAmbiguous(occurrences)
 
     updated_content = current.content.replace(old_text, new_text, 1)
     validate_wiki_page_content(updated_content)
@@ -893,20 +929,37 @@ async def edit_wiki_page(
         check_cas=True,
         maintenance_claim=maintenance_claim,
     )
-    page = _require_saved_wiki_page(result, validated_path)
+    page = await _require_saved_wiki_page(result, user_id, validated_path, scope_partition_kwargs)
     _invalidate_prompt_cache(user_id)
     return page
 
 
-def _require_saved_wiki_page(
-    result: tuple[WikiPageWriteStatus, WikiPageData | None],
+async def _conflict_error(
+    user_id: str,
     path: str,
+    scope_partition_kwargs: dict[str, str],
+) -> WikiPageConflict | WikiPageNotFound:
+    """Describe a lost CAS race by the page's current version, or as not found when it is gone by now."""
+    db = await get_database()
+    current = await db.get_wiki_page(user_id, path, **scope_partition_kwargs)
+    if current is None:
+        return WikiPageNotFound(path)
+    return WikiPageConflict(path, current.updated_at)
+
+
+async def _require_saved_wiki_page(
+    result: tuple[WikiPageWriteStatus, WikiPageData | None],
+    user_id: str,
+    path: str,
+    scope_partition_kwargs: dict[str, str],
 ) -> WikiPageData:
     write_status, page = result
     if write_status == "not_found":
-        raise WikiPageNotFound(f"wiki page {path!r} was not found")
-    if write_status in {"conflict", "exists"}:
-        raise WikiPageConflict(f"wiki page {path!r} was modified concurrently")
+        raise WikiPageNotFound(path)
+    if write_status == "exists":
+        raise WikiPageExists(path)
+    if write_status == "conflict":
+        raise await _conflict_error(user_id, path, scope_partition_kwargs)
     if write_status != "saved" or page is None:
         raise RuntimeError("wiki write completed without a page")
     return page
@@ -930,19 +983,20 @@ async def move_wiki_page(
         raise ValueError("destination_path must differ from source_path")
 
     db = await get_database()
+    scope_partition_kwargs = _resolved_partition_kwargs(partition)
     move_status, page = await db.move_wiki_page(
         user_id,
         validated_source_path,
         validated_destination_path,
-        **_resolved_partition_kwargs(partition),
+        **scope_partition_kwargs,
         expected_updated_at=expected_updated_at,
     )
     if move_status == "not_found":
-        raise WikiPageNotFound(f"wiki page {validated_source_path!r} was not found")
+        raise WikiPageNotFound(validated_source_path)
     if move_status == "conflict":
-        raise WikiPageConflict(f"wiki page {validated_source_path!r} was modified concurrently")
+        raise await _conflict_error(user_id, validated_source_path, scope_partition_kwargs)
     if move_status == "collision":
-        raise WikiPageMoveCollision(f"wiki page {validated_destination_path!r} already exists")
+        raise WikiPageMoveCollision(validated_destination_path)
     if move_status != "moved" or page is None:
         raise RuntimeError("wiki move completed without a page")
     _invalidate_prompt_cache(user_id)
@@ -961,16 +1015,17 @@ async def delete_wiki_page(
 
     validated_path = validate_wiki_page_path(path)
     db = await get_database()
+    scope_partition_kwargs = _resolved_partition_kwargs(partition)
     delete_status = await db.delete_wiki_page(
         user_id,
         validated_path,
         expected_updated_at=expected_updated_at,
-        **_resolved_partition_kwargs(partition),
+        **scope_partition_kwargs,
     )
     if delete_status == "conflict":
-        raise WikiPageConflict(f"wiki page {validated_path!r} was modified concurrently")
+        raise await _conflict_error(user_id, validated_path, scope_partition_kwargs)
     if delete_status == "not_found":
-        raise WikiPageNotFound(f"wiki page {validated_path!r} was not found")
+        raise WikiPageNotFound(validated_path)
     if delete_status != "deleted":
         raise RuntimeError(f"unknown wiki delete status: {delete_status!r}")
     _invalidate_prompt_cache(user_id)

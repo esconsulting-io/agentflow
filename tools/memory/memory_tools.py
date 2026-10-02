@@ -1,5 +1,5 @@
 import json
-from typing import Annotated, Literal
+from typing import Annotated, Literal, NoReturn
 from uuid import UUID
 
 from pydantic import Field
@@ -26,6 +26,14 @@ logger = get_logger()
 
 # The replaced text is shown so the agent can tell the user what changed; long rows are cut to this length.
 MAX_PREVIOUS_CONTENT_CHARS = 300
+
+MemoryErrorType = Literal[
+    "MEMORY_NOT_FOUND",
+    "MEMORY_DISABLED",
+    "VALIDATION_ERROR",
+    "MISSING_CONTEXT",
+    "STORAGE_UNAVAILABLE",
+]
 
 MemoryContent = Annotated[
     str,
@@ -104,16 +112,26 @@ def _recall_match_item(index: int, match: object) -> dict[str, object]:
     return item
 
 
+def _raise_memory_error(tool_name: str, error_type: MemoryErrorType, message: str) -> NoReturn:
+    """Reject a memory tool call: log the rejection, then raise a typed, non-retryable error."""
+    logger.info(
+        f"{tool_name} rejected",
+        event="memory_tool_rejected",
+        data={"tool_name": tool_name, "error_type": error_type},
+    )
+    raise ToolError(redact_text(message), tool_name=tool_name, error_type=error_type, is_retryable=False)
+
+
 def _validate_memory_id(raw_memory_id: object, *, tool_name: str, source: str) -> str:
     if raw_memory_id is None or raw_memory_id == "":
-        raise ToolError(f"{source} an empty memory id", tool_name=tool_name)
+        _raise_memory_error(tool_name, "VALIDATION_ERROR", f"{source} an empty memory id")
     memory_id = str(raw_memory_id)
     try:
         parsed_memory_id = UUID(memory_id)
-    except ValueError as e:
-        raise ToolError(f"{source} a malformed memory id", tool_name=tool_name) from e
+    except ValueError:
+        _raise_memory_error(tool_name, "VALIDATION_ERROR", f"{source} a malformed memory id")
     if str(parsed_memory_id) != memory_id:
-        raise ToolError(f"{source} a malformed memory id", tool_name=tool_name)
+        _raise_memory_error(tool_name, "VALIDATION_ERROR", f"{source} a malformed memory id")
     return memory_id
 
 
@@ -128,7 +146,7 @@ def _log_memory_database_failure(tool_name: str, error: SQLAlchemyError) -> None
 async def _require_memory_enabled(user_id: str, *, tool_name: str) -> None:
     settings = await SettingsService().get_settings(user_id)
     if not settings["capabilities"]["memoryEnabled"]:
-        raise ToolError("Memory is turned off in settings.", tool_name=tool_name)
+        _raise_memory_error(tool_name, "MEMORY_DISABLED", "Memory is turned off in the user's settings.")
 
 
 @tool(
@@ -161,10 +179,10 @@ async def save_memory(
 ) -> str:
     user_id = runtime.identity.user_id
     if not user_id:
-        raise ToolError("save_memory requires user_id context", tool_name="save_memory")
+        _raise_memory_error("save_memory", "MISSING_CONTEXT", "save_memory requires an authenticated user.")
     agent_id = runtime.identity.agent_id if scope == "agent" else None
     if scope == "agent" and not agent_id:
-        raise ToolError("save_memory with scope='agent' requires agent_id context", tool_name="save_memory")
+        _raise_memory_error("save_memory", "MISSING_CONTEXT", "save_memory with scope='agent' requires an agent.")
     await _require_memory_enabled(user_id, tool_name="save_memory")
     conversation_id = runtime.conversation.conversation_id
     try:
@@ -177,14 +195,14 @@ async def save_memory(
             source_conversation_id=conversation_id,
         )
     except ValueError as e:
-        raise ToolError(f"Memory rejected: {e}.", tool_name="save_memory") from e
+        _raise_memory_error("save_memory", "VALIDATION_ERROR", f"Memory rejected: {e}.")
     except SQLAlchemyError as e:
         _log_memory_database_failure("save_memory", e)
-        raise ToolError(
+        _raise_memory_error(
+            "save_memory",
+            "STORAGE_UNAVAILABLE",
             "Memory could not be saved because of a database error; do not retry in this turn.",
-            tool_name="save_memory",
-            is_retryable=False,
-        ) from e
+        )
     if conversation_id:
         suppress_memory_creation(conversation_id)
     memory_id = created.memory.id
@@ -220,7 +238,7 @@ async def forget_memory(memory_id: MemoryId) -> str:
     """
     user_id = get_user_id()
     if not user_id:
-        raise ToolError("forget_memory requires user_id context", tool_name="forget_memory")
+        _raise_memory_error("forget_memory", "MISSING_CONTEXT", "forget_memory requires an authenticated user.")
     validated_memory_id = _validate_memory_id(memory_id, tool_name="forget_memory", source="forget_memory received")
     try:
         deleted = await delete_memory(
@@ -231,13 +249,18 @@ async def forget_memory(memory_id: MemoryId) -> str:
         )
     except SQLAlchemyError as e:
         _log_memory_database_failure("forget_memory", e)
-        raise ToolError(
+        _raise_memory_error(
+            "forget_memory",
+            "STORAGE_UNAVAILABLE",
             "Memory could not be forgotten because of a database error; do not retry in this turn.",
-            tool_name="forget_memory",
-            is_retryable=False,
-        ) from e
+        )
     if not deleted:
-        raise ToolError(f"Memory not found: {validated_memory_id}", tool_name="forget_memory")
+        _raise_memory_error(
+            "forget_memory",
+            "MEMORY_NOT_FOUND",
+            f"Memory not found: {validated_memory_id}. It may already be forgotten or belong to another agent; "
+            "call recall_memory for a current id.",
+        )
     conversation_id = get_conversation_id()
     if conversation_id:
         suppress_memory_creation(conversation_id)
@@ -268,13 +291,21 @@ async def recall_memory(query: MemoryQuery = "") -> str:
     """
     user_id = get_user_id()
     if not user_id:
-        raise ToolError("recall_memory requires user_id context", tool_name="recall_memory")
+        _raise_memory_error("recall_memory", "MISSING_CONTEXT", "recall_memory requires an authenticated user.")
     await _require_memory_enabled(user_id, tool_name="recall_memory")
     agent_id = get_agent_id()
-    matches = await recall_archival_matches(user_id, query, agent_id=agent_id)
-    core_memories = await list_core_memories(user_id)
-    if agent_id:
-        core_memories.extend(await list_core_memories(user_id, scope="agent", agent_id=agent_id))
+    try:
+        matches = await recall_archival_matches(user_id, query, agent_id=agent_id)
+        core_memories = await list_core_memories(user_id)
+        if agent_id:
+            core_memories.extend(await list_core_memories(user_id, scope="agent", agent_id=agent_id))
+    except SQLAlchemyError as e:
+        _log_memory_database_failure("recall_memory", e)
+        _raise_memory_error(
+            "recall_memory",
+            "STORAGE_UNAVAILABLE",
+            "Memory could not be searched because of a database error; do not retry in this turn.",
+        )
     if matches is None and not core_memories:
         return "No memories stored."
     if not matches and not core_memories:

@@ -6,11 +6,13 @@ from datetime import datetime
 from typing import Annotated, Literal, NoReturn
 
 from pydantic import Field
+from sqlalchemy.exc import SQLAlchemyError
 
 from framework.context.tool_context import get_user_id
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
-from framework.security.redaction import redact_value
+from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text, redact_value
 from framework.wiki import (
     MAX_WIKI_PAGE_CHARS,
     MAX_WIKI_PATH_CHARS,
@@ -19,7 +21,10 @@ from framework.wiki import (
     MAX_WIKI_SEARCH_QUERY_CHARS,
     MAX_WIKI_UPDATED_AT_CHARS,
     WIKI_EXPECTED_UPDATED_AT_PATTERN,
+    WikiEditTextAmbiguous,
+    WikiEditTextNotFound,
     WikiPageConflict,
+    WikiPageExists,
     WikiPageMoveCollision,
     WikiPageNotFound,
     delete_wiki_page,
@@ -47,10 +52,24 @@ WikiExpectedUpdatedAt = Annotated[
         pattern=WIKI_EXPECTED_UPDATED_AT_PATTERN,
     ),
 ]
+WikiErrorType = Literal[
+    "WIKI_PAGE_EXISTS",
+    "WIKI_PAGE_CONFLICT",
+    "WIKI_PAGE_NOT_FOUND",
+    "WIKI_DESTINATION_EXISTS",
+    "WIKI_EDIT_TEXT_NOT_FOUND",
+    "WIKI_EDIT_TEXT_AMBIGUOUS",
+    "VALIDATION_ERROR",
+    "MISSING_CONTEXT",
+    "STORAGE_UNAVAILABLE",
+]
 
 WIKI_LOAD_ACTIONS: tuple[WikiLoadAction, ...] = ("read", "list", "search")
 _WIKI_TEXT_INPUT_FIELDS = frozenset({"content", "old_text", "new_text"})
 _MAX_TOOL_ERROR_INPUT_CHARS = 256
+_FIND_PAGE_HINT = "Use load_wiki(action='list' or action='search') to find the path."
+
+logger = get_logger()
 
 
 def _safe_tool_inputs(inputs: dict[str, object]) -> dict[str, object]:
@@ -68,27 +87,61 @@ def _safe_tool_inputs(inputs: dict[str, object]) -> dict[str, object]:
     return safe_inputs
 
 
-def _require_user_id(tool_name: str, inputs: dict[str, object]) -> str:
-    user_id = get_user_id()
-    if not user_id:
-        raise ToolError(
-            message=f"{tool_name} requires user_id context.",
-            tool_name=tool_name,
-            error_type="WIKI_MEMORY_ERROR",
-            is_retryable=False,
-            inputs=_safe_tool_inputs(inputs),
-        )
-    return user_id
-
-
-def _raise_tool_error(tool_name: str, message: str, inputs: dict[str, object]) -> NoReturn:
+def _raise_wiki_error(
+    tool_name: str,
+    error_type: WikiErrorType,
+    message: str,
+    inputs: dict[str, object],
+) -> NoReturn:
+    """Reject a wiki tool call: log the rejection, then raise a typed, non-retryable error."""
+    logger.info(
+        f"{tool_name} rejected",
+        event="wiki_tool_rejected",
+        data={"tool_name": tool_name, "error_type": error_type},
+    )
     raise ToolError(
-        message=message,
+        message=redact_text(message),
         tool_name=tool_name,
-        error_type="WIKI_MEMORY_ERROR",
+        error_type=error_type,
         is_retryable=False,
         inputs=_safe_tool_inputs(inputs),
     )
+
+
+def _raise_storage_unavailable(tool_name: str, action: str, inputs: dict[str, object]) -> NoReturn:
+    _raise_wiki_error(
+        tool_name,
+        "STORAGE_UNAVAILABLE",
+        f"The wiki page could not be {action} because of a database error; do not retry in this turn.",
+        inputs,
+    )
+
+
+def _raise_conflict(tool_name: str, error: WikiPageConflict, unchanged: str, inputs: dict[str, object]) -> NoReturn:
+    current = _format_updated_at(error.current_updated_at) if error.current_updated_at is not None else "unknown"
+    _raise_wiki_error(
+        tool_name,
+        "WIKI_PAGE_CONFLICT",
+        f"{error.path} changed after you read it (current updated_at {current}); {unchanged}. Re-read it with "
+        "load_wiki(action='read') and retry with the new updated_at if the change still applies.",
+        inputs,
+    )
+
+
+def _raise_not_found(tool_name: str, error: WikiPageNotFound, unchanged: str, inputs: dict[str, object]) -> NoReturn:
+    _raise_wiki_error(
+        tool_name,
+        "WIKI_PAGE_NOT_FOUND",
+        f"Wiki page not found: {error.path}; {unchanged}. {_FIND_PAGE_HINT}",
+        inputs,
+    )
+
+
+def _require_user_id(tool_name: str, inputs: dict[str, object]) -> str:
+    user_id = get_user_id()
+    if not user_id:
+        _raise_wiki_error(tool_name, "MISSING_CONTEXT", f"{tool_name} requires an authenticated user.", inputs)
+    return user_id
 
 
 def _format_updated_at(value: datetime) -> str:
@@ -133,23 +186,28 @@ async def load_wiki(
     """
     inputs = {"action": action, "path": path, "query": query, "cursor": cursor, "limit": limit}
     if action not in WIKI_LOAD_ACTIONS:
-        _raise_tool_error("load_wiki", f"action must be one of: {', '.join(WIKI_LOAD_ACTIONS)}.", inputs)
+        _raise_wiki_error(
+            "load_wiki", "VALIDATION_ERROR", f"action must be one of: {', '.join(WIKI_LOAD_ACTIONS)}.", inputs
+        )
     if action != "search" and query is not None:
-        _raise_tool_error("load_wiki", "query is only valid when action='search'.", inputs)
+        _raise_wiki_error("load_wiki", "VALIDATION_ERROR", "query is only valid when action='search'.", inputs)
     if action == "search" and (not isinstance(query, str) or not query.strip()):
-        _raise_tool_error("load_wiki", "query is required for action='search'.", inputs)
+        _raise_wiki_error("load_wiki", "VALIDATION_ERROR", "query is required for action='search'.", inputs)
     if action == "read" and cursor is not None:
-        _raise_tool_error("load_wiki", "cursor is only valid when action='list' or action='search'.", inputs)
+        _raise_wiki_error(
+            "load_wiki", "VALIDATION_ERROR", "cursor is only valid when action='list' or action='search'.", inputs
+        )
     if action == "read" and path is not None and not path.endswith(".md"):
-        _raise_tool_error(
+        _raise_wiki_error(
             "load_wiki",
+            "VALIDATION_ERROR",
             "path for action='read' must end with .md; use action='list' to browse a directory.",
             inputs,
         )
     try:
         validated_limit = validate_wiki_search_limit(limit)
     except ValueError as e:
-        _raise_tool_error("load_wiki", str(e), inputs)
+        _raise_wiki_error("load_wiki", "VALIDATION_ERROR", str(e), inputs)
 
     user_id = _require_user_id("load_wiki", inputs)
     try:
@@ -181,12 +239,8 @@ async def load_wiki(
             read_path = path or "home.md"
             page = await get_wiki_page(user_id, read_path)
             if page is None:
-                raise ToolError(
-                    message=f"Wiki page not found: {read_path}",
-                    tool_name="load_wiki",
-                    error_type="WIKI_PAGE_NOT_FOUND",
-                    is_retryable=False,
-                    inputs=_safe_tool_inputs(inputs),
+                _raise_wiki_error(
+                    "load_wiki", "WIKI_PAGE_NOT_FOUND", f"Wiki page not found: {read_path}. {_FIND_PAGE_HINT}", inputs
                 )
             return _format_page(page.path, page.content, page.updated_at)
 
@@ -209,7 +263,9 @@ async def load_wiki(
             )
         return "\n".join(rendered_rows)
     except ValueError as e:
-        _raise_tool_error("load_wiki", str(e), inputs)
+        _raise_wiki_error("load_wiki", "VALIDATION_ERROR", str(e), inputs)
+    except SQLAlchemyError:
+        _raise_storage_unavailable("load_wiki", "read", inputs)
 
 
 @tool(
@@ -244,14 +300,27 @@ async def write_wiki(
     try:
         expected = validate_wiki_expected_updated_at(expected_updated_at)
         page = await upsert_wiki_page(user_id, path, content, expected_updated_at=expected)
-    except WikiPageConflict:
-        if expected_updated_at is None:
-            return "Wiki write rejected: page already exists. Read it first and pass expected_updated_at to update it."
-        return "Wiki write conflicted with a concurrent update and was not applied."
+    except WikiPageExists:
+        _raise_wiki_error(
+            "write_wiki",
+            "WIKI_PAGE_EXISTS",
+            f"Wiki page already exists: {path}; nothing was written. To replace it, read it with "
+            "load_wiki(action='read') and pass its updated_at as expected_updated_at; or choose another path.",
+            inputs,
+        )
+    except WikiPageConflict as e:
+        _raise_conflict("write_wiki", e, "nothing was written", inputs)
     except WikiPageNotFound:
-        return "Wiki write rejected: page no longer exists. Re-read before updating or recreate it intentionally."
+        _raise_wiki_error(
+            "write_wiki",
+            "WIKI_PAGE_NOT_FOUND",
+            f"Wiki page no longer exists: {path}; nothing was written. Omit expected_updated_at to create it again.",
+            inputs,
+        )
     except ValueError as e:
-        _raise_tool_error("write_wiki", str(e), inputs)
+        _raise_wiki_error("write_wiki", "VALIDATION_ERROR", str(e), inputs)
+    except SQLAlchemyError:
+        _raise_storage_unavailable("write_wiki", "saved", inputs)
     return f"Wiki page saved: {page.path}\nupdated_at: {_format_updated_at(page.updated_at)}"
 
 
@@ -296,12 +365,30 @@ async def edit_wiki(
             new_text,
             expected_updated_at=expected,
         )
-    except WikiPageConflict:
-        return "Wiki edit conflicted with a concurrent update and was not applied."
-    except WikiPageNotFound:
-        return "Wiki edit rejected: page not found."
+    except WikiPageConflict as e:
+        _raise_conflict("edit_wiki", e, "nothing was changed", inputs)
+    except WikiPageNotFound as e:
+        _raise_not_found("edit_wiki", e, "nothing was changed", inputs)
+    except WikiEditTextNotFound:
+        _raise_wiki_error(
+            "edit_wiki",
+            "WIKI_EDIT_TEXT_NOT_FOUND",
+            f"old_text does not occur in {path}; nothing was changed. Copy it exactly from load_wiki(action='read'), "
+            "including whitespace.",
+            inputs,
+        )
+    except WikiEditTextAmbiguous as e:
+        _raise_wiki_error(
+            "edit_wiki",
+            "WIKI_EDIT_TEXT_AMBIGUOUS",
+            f"old_text occurs {e.occurrences} times in {path}; nothing was changed. Include surrounding text so it "
+            "matches exactly once.",
+            inputs,
+        )
     except ValueError as e:
-        _raise_tool_error("edit_wiki", str(e), inputs)
+        _raise_wiki_error("edit_wiki", "VALIDATION_ERROR", str(e), inputs)
+    except SQLAlchemyError:
+        _raise_storage_unavailable("edit_wiki", "edited", inputs)
     return f"Wiki page edited: {page.path}\nupdated_at: {_format_updated_at(page.updated_at)}"
 
 
@@ -337,7 +424,7 @@ async def move_wiki(
     try:
         expected = validate_wiki_expected_updated_at(expected_updated_at)
         if expected is None:
-            _raise_tool_error("move_wiki", "expected_updated_at is required.", inputs)
+            _raise_wiki_error("move_wiki", "VALIDATION_ERROR", "expected_updated_at is required.", inputs)
         page = await move_wiki_page(
             user_id,
             source_path,
@@ -345,13 +432,21 @@ async def move_wiki(
             expected_updated_at=expected,
         )
     except WikiPageMoveCollision:
-        return "Wiki move rejected: destination page already exists."
-    except WikiPageConflict:
-        return "Wiki move conflicted with a concurrent source update and was not applied."
-    except WikiPageNotFound:
-        return "Wiki move rejected: source page not found."
+        _raise_wiki_error(
+            "move_wiki",
+            "WIKI_DESTINATION_EXISTS",
+            f"Destination {destination_path} already exists; nothing was moved. Choose another destination_path, or "
+            "merge into it with edit_wiki or write_wiki and then delete_wiki the source.",
+            inputs,
+        )
+    except WikiPageConflict as e:
+        _raise_conflict("move_wiki", e, "nothing was moved", inputs)
+    except WikiPageNotFound as e:
+        _raise_not_found("move_wiki", e, "nothing was moved", inputs)
     except ValueError as e:
-        _raise_tool_error("move_wiki", str(e), inputs)
+        _raise_wiki_error("move_wiki", "VALIDATION_ERROR", str(e), inputs)
+    except SQLAlchemyError:
+        _raise_storage_unavailable("move_wiki", "moved", inputs)
     return (
         f"Wiki page moved: {source_path} -> {page.path}\n"
         f"created_at: {_format_updated_at(page.created_at)}\n"
@@ -385,10 +480,12 @@ async def delete_wiki(
     try:
         expected = validate_wiki_expected_updated_at(expected_updated_at)
         await delete_wiki_page(user_id, path, expected_updated_at=expected)
-    except WikiPageConflict:
-        return "Wiki delete conflicted with a concurrent update and was not applied."
-    except WikiPageNotFound:
-        return "Wiki delete rejected: page not found."
+    except WikiPageConflict as e:
+        _raise_conflict("delete_wiki", e, "nothing was deleted", inputs)
+    except WikiPageNotFound as e:
+        _raise_not_found("delete_wiki", e, "nothing was deleted", inputs)
     except ValueError as e:
-        _raise_tool_error("delete_wiki", str(e), inputs)
+        _raise_wiki_error("delete_wiki", "VALIDATION_ERROR", str(e), inputs)
+    except SQLAlchemyError:
+        _raise_storage_unavailable("delete_wiki", "deleted", inputs)
     return f"Wiki page deleted: {path}"

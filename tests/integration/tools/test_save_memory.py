@@ -332,7 +332,11 @@ async def test_disabled_memory_rejects_without_writing(tenant: Tenant) -> None:
 
     error = _error(await _run(tenant, save_memory, {"content": "User prefers tea."}))
 
-    assert (error["error_message"], error["retryable"]) == ("Memory is turned off in settings.", False)
+    assert (error["error_type"], error["error_message"], error["retryable"]) == (
+        "MEMORY_DISABLED",
+        "Memory is turned off in the user's settings.",
+        False,
+    )
     assert await _rows(tenant) == []
 
 
