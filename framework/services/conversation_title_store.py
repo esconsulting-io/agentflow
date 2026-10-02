@@ -1,0 +1,176 @@
+"""Durable title ownership and user-message refresh checkpoints."""
+
+from collections.abc import Mapping
+from typing import Any, Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import text
+
+from framework.database.connection import get_async_session
+from framework.database.migration_models import visible_root_message_sql
+from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
+
+TITLE_STATE_KEY = "title_generation"
+DEFAULT_TITLE = "New Conversation"
+
+
+class TitleState(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    mode: Literal["auto", "manual"] = "auto"
+    last_user_seq: int = Field(default=-1, ge=-1)
+    pending_token: str | None = None
+    pending_until: float = Field(default=0, ge=0)
+
+
+def validate_title_metadata(metadata: Mapping[str, Any] | None) -> None:
+    if metadata is not None and TITLE_STATE_KEY in metadata:
+        raise ValueError(f"metadata cannot include reserved title metadata key: {TITLE_STATE_KEY}")
+
+
+async def read_state(conversation_id: str) -> tuple[str | None, TitleState] | None:
+    async with get_async_session() as session:
+        row = (
+            (
+                await session.execute(
+                    text("SELECT title, extra_metadata->'title_generation' AS state FROM conversations WHERE id=:id"),
+                    {"id": conversation_id},
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+    if row is None:
+        return None
+    # Missing state is the released legacy contract; malformed persisted state is an error.
+    state = TitleState(mode="manual") if row["state"] is None else TitleState.model_validate(row["state"])
+    return row["title"], state
+
+
+_HUMAN_USER_SQL = f"""{visible_root_message_sql("p")}
+    AND p.part_type='user'
+    AND p.enrichment_data->'automated' IS DISTINCT FROM 'true'::jsonb
+    AND p.enrichment_data->'regenerated' IS DISTINCT FROM 'true'::jsonb"""
+
+
+async def refresh_seed(conversation_id: str, *, after_seq: int, through_seq: int, interval: int) -> str | None:
+    """Two bounded queries, with at most six messages returned regardless of chat length."""
+    async with get_async_session() as session:
+        count = await session.scalar(
+            text(f"""
+            SELECT count(*) FROM (
+                SELECT 1 FROM conversation_parts p
+                WHERE p.conversation_id=:id AND p.seq>:after AND p.seq<=:through AND {_HUMAN_USER_SQL}
+                LIMIT :interval
+            ) eligible
+        """),
+            {"id": conversation_id, "after": after_seq, "through": through_seq, "interval": interval},
+        )
+        if count != interval:
+            return None
+        messages = (
+            (
+                await session.execute(
+                    text(f"""
+            SELECT left(p.content, 900) AS content FROM conversation_parts p
+            WHERE p.conversation_id=:id AND p.seq<=:through AND {_HUMAN_USER_SQL}
+                AND length(trim(p.content))>0
+            ORDER BY p.seq DESC LIMIT 6
+        """),
+                    {"id": conversation_id, "through": through_seq},
+                )
+            )
+            .scalars()
+            .all()
+        )
+    return "Recent user messages, oldest to newest:\n" + "\n\n".join(reversed(messages)) if messages else None
+
+
+async def write_generated_title(
+    conversation_id: str, title: str, *, user_seq: int | None = None, claim_token: str | None = None
+) -> bool:
+    """A rename or a newer refresh wins even if this model request finishes later."""
+    async with get_async_session() as session:
+        result = await session.execute(
+            text("""
+            UPDATE conversations SET title=:title, updated_at=now() AT TIME ZONE 'UTC',
+                extra_metadata=extra_metadata || jsonb_build_object('title_generation',
+                    jsonb_build_object('mode','auto','last_user_seq',
+                        COALESCE(CAST(:seq AS bigint),
+                            (extra_metadata->'title_generation'->>'last_user_seq')::bigint, -1)))
+            WHERE id=:id
+                AND COALESCE(extra_metadata->'title_generation'->>'mode', 'manual')='auto'
+                AND (CAST(:seq AS bigint) IS NULL OR
+                    COALESCE((extra_metadata->'title_generation'->>'last_user_seq')::bigint, -1)<CAST(:seq AS bigint))
+            AND (CAST(:token AS text) IS NULL OR extra_metadata->'title_generation'->>'pending_token'=:token)
+            RETURNING id
+        """),
+            {"id": conversation_id, "title": title, "seq": user_seq, "token": claim_token},
+        )
+        changed = result.scalar_one_or_none() is not None
+        await session.commit()
+    if changed:
+        await notify_conversation_stream_changed(conversation_id)
+    return changed
+
+
+async def claim_refresh(conversation_id: str, *, after_seq: int) -> str | None:
+    token = uuid4().hex
+    async with get_async_session() as session:
+        result = await session.execute(
+            text("""
+            UPDATE conversations SET extra_metadata=extra_metadata || jsonb_build_object('title_generation',
+                (extra_metadata->'title_generation') || jsonb_build_object(
+                    'pending_token', CAST(:token AS text), 'pending_until', extract(epoch from now())+180)),
+                updated_at=now() AT TIME ZONE 'UTC'
+            WHERE id=:id AND extra_metadata->'title_generation'->>'mode'='auto'
+                AND (extra_metadata->'title_generation'->>'last_user_seq')::bigint=:after
+                AND COALESCE((extra_metadata->'title_generation'->>'pending_until')::double precision,0)
+                    <extract(epoch from now())
+            RETURNING id
+        """),
+            {"id": conversation_id, "after": after_seq, "token": token},
+        )
+        claimed = result.scalar_one_or_none() is not None
+        await session.commit()
+    if claimed:
+        await notify_conversation_stream_changed(conversation_id)
+    return token if claimed else None
+
+
+async def release_refresh(conversation_id: str, token: str) -> None:
+    async with get_async_session() as session:
+        result = await session.execute(
+            text("""
+            UPDATE conversations SET extra_metadata=extra_metadata || jsonb_build_object('title_generation',
+                (extra_metadata->'title_generation') - 'pending_token' - 'pending_until'),
+                updated_at=now() AT TIME ZONE 'UTC'
+            WHERE id=:id AND extra_metadata->'title_generation'->>'pending_token'=:token
+            RETURNING id
+        """),
+            {"id": conversation_id, "token": token},
+        )
+        changed = result.scalar_one_or_none() is not None
+        await session.commit()
+    if changed:
+        await notify_conversation_stream_changed(conversation_id)
+
+
+async def reset_auto_title(conversation_id: str) -> bool:
+    """Reset an automatic placeholder without converting manual or legacy titles."""
+    async with get_async_session() as session:
+        result = await session.execute(
+            text("""
+            UPDATE conversations SET title=:title, updated_at=now() AT TIME ZONE 'UTC'
+            WHERE id=:id AND extra_metadata->'title_generation'->>'mode'='auto'
+                AND (extra_metadata->'title_generation'->>'last_user_seq')::bigint=-1
+            RETURNING id
+            """),
+            {"id": conversation_id, "title": DEFAULT_TITLE},
+        )
+        changed = result.scalar_one_or_none() is not None
+        await session.commit()
+    if changed:
+        await notify_conversation_stream_changed(conversation_id)
+    return changed

@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, cast as typing_cast
 import uuid
 
 from sqlalchemy import Integer, and_, case, cast, delete, desc, exists, func, or_, select, text, true
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
 from sqlalchemy.exc import IntegrityError, InvalidRequestError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker as sessionmaker, create_async_engine
 from sqlalchemy.orm.attributes import set_committed_value
@@ -739,6 +739,18 @@ class PostgreSQLDatabase(
                 if not db_conversation:
                     return None
 
+                if "title" in updates:
+                    # Every ordinary title mutation is a manual rename. Generated writes use the fenced title store.
+                    from framework.services.conversation_title_store import TITLE_STATE_KEY, TitleState
+
+                    state = TitleState(mode="manual")
+                    metadata = (
+                        cast(updates["metadata"], JSONB) if "metadata" in updates else Conversation.extra_metadata
+                    )
+                    updates = {
+                        **updates,
+                        "metadata": metadata.op("||")(cast({TITLE_STATE_KEY: state.model_dump()}, JSONB)),
+                    }
                 self._apply_updates(db_conversation, updates)
                 db_conversation.updated_at = utc_now_naive()
 

@@ -2402,11 +2402,11 @@ async def test_create_message_schedules_title_generation_for_default_session(mon
         warnings.append((message, kwargs))
 
     add_system_event_part = AsyncMock()
-    set_title = AsyncMock(return_value=None)
+    reset_title = AsyncMock(return_value=True)
 
     monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", fake_require_session)
     monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", add_system_event_part)
-    monkeypatch.setattr("app.endpoints.agent_lab.title_service.set_title", set_title)
+    monkeypatch.setattr("app.endpoints.agent_lab.conversation_title_store.reset_auto_title", reset_title)
     monkeypatch.setattr("app.endpoints.agent_lab.generate_title_background", fake_generate_title_background)
     monkeypatch.setattr("app.endpoints.agent_lab.fire_and_forget", fake_fire_and_forget)
     monkeypatch.setattr("app.endpoints.conversation_title_generation.logger.warning", warning)
@@ -2417,7 +2417,7 @@ async def test_create_message_schedules_title_generation_for_default_session(mon
         SimpleNamespace(user_id="auth0|user"),
     )
 
-    set_title.assert_awaited_once_with("conv_lab", "New Conversation")
+    reset_title.assert_awaited_once_with("conv_lab")
     assert len(scheduled) == 1
     coro, description, on_error = scheduled[0]
     assert description == "generate conversation title"

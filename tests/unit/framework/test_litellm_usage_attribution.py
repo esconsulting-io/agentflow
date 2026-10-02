@@ -46,7 +46,6 @@ from framework.observability.usage_context import (
     system_usage_attribution,
 )
 from framework.services import tenant_llm_service
-from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
 from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -275,14 +274,14 @@ async def test_title_generation_carries_conversation_id_and_call_id_into_usage_c
 ):
     """Title generation must carry both rollup and trace join keys."""
 
-    async def _noop_update(conversation_id: str, **kwargs):  # noqa: ARG001
-        return None
+    async def _persist_title(conversation_id: str, title: str, **kwargs):  # noqa: ARG001
+        return True
 
     async def _no_existing_conversation(conversation_id: str):  # noqa: ARG001
         return None
 
-    monkeypatch.setattr(ConversationService, "update_conversation", staticmethod(_noop_update))
-    monkeypatch.setattr(ConversationService, "get_conversation", staticmethod(_no_existing_conversation))
+    monkeypatch.setattr("framework.services.conversation_title_store.write_generated_title", _persist_title)
+    monkeypatch.setattr("framework.services.conversation_title_store.read_state", _no_existing_conversation)
 
     llm = _RecordingLLMService("Quarterly Revenue Questions")
     service = ConversationTitleService(llm_service=llm)
@@ -310,37 +309,40 @@ async def test_title_generation_carries_conversation_id_and_call_id_into_usage_c
 
 
 @pytest.mark.asyncio
-async def test_title_generation_call_id_is_unique_per_retitle_event(monkeypatch, _title_helper_enabled):
+@pytest.mark.parametrize("user_seqs", [None, (0, 10, 0)])
+async def test_title_generation_call_id_is_unique_per_retitle_event(monkeypatch, _title_helper_enabled, user_seqs):
     """Re-titling the same conversation must NOT reuse one call_id: the snapshot
     read path returns the most recent snapshot for a call_id, so a
     per-conversation key would let each re-title shadow the earlier ones on the
     join. Two different triggering messages for the same conversation must yield
     distinct call_ids; the same message must stay deterministic across retries."""
 
-    async def _noop_update(conversation_id: str, **kwargs):  # noqa: ARG001
-        return None
+    async def _persist_title(conversation_id: str, title: str, **kwargs):  # noqa: ARG001
+        return True
 
     async def _no_existing_conversation(conversation_id: str):  # noqa: ARG001
         return None
 
-    monkeypatch.setattr(ConversationService, "update_conversation", staticmethod(_noop_update))
-    monkeypatch.setattr(ConversationService, "get_conversation", staticmethod(_no_existing_conversation))
+    monkeypatch.setattr("framework.services.conversation_title_store.write_generated_title", _persist_title)
+    monkeypatch.setattr("framework.services.conversation_title_store.read_state", _no_existing_conversation)
 
     llm = _RecordingLLMService("A Title")
     service = ConversationTitleService(llm_service=llm)
 
-    # Force each call down the generation path (re-titling): otherwise the
-    # in-memory title cache populated by the first run would short-circuit the
-    # later calls, and we're pinning the per-event call_id, not the dedup cache.
+    # Isolate usage attribution from the existing-title short circuit.
     async def _no_existing_title(conversation_id: str):  # noqa: ARG001
         return None
 
     monkeypatch.setattr(service, "get_title", _no_existing_title)
 
-    await service.generate_title("What was Q3 revenue?", "conv-shared")
-    await service.generate_title("How did marketing spend trend?", "conv-shared")
-    # A retry of the first triggering message reproduces its deterministic key.
-    await service.generate_title("What was Q3 revenue?", "conv-shared")
+    first_message = "What was Q3 revenue?"
+    second_message = "How did marketing spend trend?" if user_seqs is None else first_message
+    for message, seq in zip(
+        (first_message, second_message, first_message),
+        user_seqs if user_seqs is not None else (None, None, None),
+        strict=True,
+    ):
+        await service.generate_title(message, "conv-shared", user_seq=seq)
 
     call_ids = [call["context"].call_id for call in llm.calls]
     assert len(call_ids) == 3

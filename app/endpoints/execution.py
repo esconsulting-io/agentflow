@@ -33,6 +33,7 @@ from app.endpoints.chat_preparation import (
     _PreparedActiveGoal,
     refresh_goal_mode_for_turn,
 )
+from app.endpoints.conversation_title_generation import log_title_generation_error, refresh_title_background
 from app.endpoints.conversations import _generate_title_background
 from app.endpoints.detached_stream import (
     _cancel_preflight_detached_stream,
@@ -660,13 +661,33 @@ def _schedule_auto_title_if_needed(
     prepared_run: ChatRunPreparation,
     *,
     conversation: ConversationData,
+    user_settings: dict[str, Any],
+    is_regeneration: bool = False,
 ) -> None:
-    if not prepared_run.should_auto_title or not _conversation_needs_auto_title(conversation):
+    if not prepared_run.should_auto_title:
         return
-    fire_and_forget(
-        _generate_title_background(conversation.id, prepared_run.capability_query),
-        description="generate conversation title",
-    )
+    if _conversation_needs_auto_title(conversation):
+        fire_and_forget(
+            _generate_title_background(
+                conversation.id, prepared_run.capability_query, user_seq=prepared_run.initial_seq - 1
+            ),
+            description="generate conversation title",
+            on_error=log_title_generation_error(conversation.id),
+        )
+    elif (
+        not prepared_run.request_context.automated
+        and not is_regeneration
+        and "title_generation" in conversation.metadata
+    ):
+        fire_and_forget(
+            refresh_title_background(
+                conversation.id,
+                user_seq=prepared_run.initial_seq - 1,
+                interval=user_settings["general"]["titleRegenerationInterval"],
+            ),
+            description="refresh conversation title",
+            on_error=log_title_generation_error(conversation.id),
+        )
 
 
 class ConversationResolveResult(NamedTuple):
@@ -2946,6 +2967,8 @@ async def _chat_with_agent_impl(
                     _schedule_auto_title_if_needed(
                         prepared_run,
                         conversation=conversation,
+                        user_settings=user_settings,
+                        is_regeneration=request.regenerate_after_user_part_id is not None,
                     )
                     kwargs = _build_runtime_kwargs(
                         request,
@@ -3259,6 +3282,8 @@ async def _chat_with_agent_impl(
         _schedule_auto_title_if_needed(
             prepared_run,
             conversation=conversation,
+            user_settings=user_settings,
+            is_regeneration=request.regenerate_after_user_part_id is not None,
         )
 
         async def _build_chat_response(
