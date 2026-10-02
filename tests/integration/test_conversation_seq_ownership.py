@@ -585,7 +585,7 @@ async def test_turn_boundary_reply_orders_after_the_injected_parent_message(seq_
                 return [ToolUse("get_current_conversation_link", {"label": "seq test"})]
             if "get_current_conversation_link" in results:
                 return ["no guidance arrived"]
-            return [ToolUse("message_parent", {"message": "Starting the task.", "mode": "send_and_continue"})]
+            return [ToolUse("message_parent", {"message": "Starting the task.", "mode": "send"})]
         if "message_sub_agent" in results:
             parent_message_sent.set()
             return ["sent"]
