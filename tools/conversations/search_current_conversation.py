@@ -12,7 +12,7 @@ from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.services.access_control_service import verify_conversation_access
 from framework.services.conversation_service import ConversationService
-from tools.conversations._render import MAX_CONTEXT_CHARS, log_recall_failure, render_current_conversation_recall
+from tools.conversations._render import MAX_CURRENT_RECALL_CHARS, log_recall_failure, render_current_conversation_recall
 
 _MAX_QUERY_CHARS = 500
 _MAX_MATCHES = 5
@@ -111,7 +111,7 @@ async def search_current_conversation(
     try:
         body = await render_current_conversation_recall(
             matches,
-            max_total_chars=MAX_CONTEXT_CHARS,
+            max_total_chars=MAX_CURRENT_RECALL_CHARS,
             parent_call_id=parent_call_id,
         )
     except SQLAlchemyError as e:

@@ -32,6 +32,11 @@ from framework.services.execution_contract import EXECUTION_REQUEST_PART_TYPES, 
 
 logger = get_logger()
 
+# ``ts_headline`` options for the match-centred excerpt shown on a recall
+# anchor: up to two fragments of 20-60 words around the hit, matched words
+# wrapped in « ».
+_SNIPPET_HEADLINE_OPTIONS = 'MaxFragments=2, MaxWords=60, MinWords=20, FragmentDelimiter=" … ", StartSel=«, StopSel=»'
+
 
 class _ConversationSearchMixin:
     async def search_conversations(
@@ -229,6 +234,7 @@ class _ConversationSearchMixin:
                             conversation=self._conversation_to_data(conv),
                             anchor_seq=int(row["anchor_seq"]),
                             score=float(row["score"]),
+                            snippet=str(row["snippet"]),
                         )
                     )
                     if len(matches) >= limit:
@@ -256,7 +262,10 @@ class _ConversationSearchMixin:
         started_before: datetime | None = None,
         scope_partition_key: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Return ranked (conversation_id, anchor_seq, score) rows.
+        """Return ranked (conversation_id, anchor_seq, score, snippet) rows.
+
+        ``snippet`` is a ``ts_headline`` excerpt around the hit, computed only
+        for the at most ``limit`` returned rows.
 
         Past-conversation search returns the best part per conversation.
         Exact current-conversation search returns several part-level anchors
@@ -309,10 +318,22 @@ class _ConversationSearchMixin:
         result = await session.execute(
             text(
                 f"""
-                SELECT conversation_id, anchor_seq, score
+                SELECT
+                    top.conversation_id,
+                    top.anchor_seq,
+                    top.score,
+                    ts_headline(
+                        'english',
+                        concat_ws(' ', p.content, p.input_data::text, p.output_data::text),
+                        {FTS_QUERY_TSQUERY_SQL},
+                        :headline_options
+                    ) AS snippet
+                FROM (
+                SELECT conversation_id, part_id, anchor_seq, score
                 FROM (
                     SELECT {distinct_sql}
                         cp.conversation_id,
+                        cp.id AS part_id,
                         cp.seq AS anchor_seq,
                         ts_rank({search_vector_sql}, {FTS_QUERY_TSQUERY_SQL}) AS score
                     FROM conversation_parts cp
@@ -359,6 +380,9 @@ class _ConversationSearchMixin:
                 ) ranked
                 ORDER BY score DESC
                 LIMIT :limit
+                ) top
+                JOIN conversation_parts p ON p.id = top.part_id
+                ORDER BY top.score DESC
                 """
             ),
             {
@@ -375,6 +399,7 @@ class _ConversationSearchMixin:
                 "excluded_origin_types": excluded_origin_types or None,
                 "limit": limit,
                 "scope_partition_key": scope_partition_key,
+                "headline_options": _SNIPPET_HEADLINE_OPTIONS,
             },
         )
         return [dict(r) for r in result.mappings().all()]

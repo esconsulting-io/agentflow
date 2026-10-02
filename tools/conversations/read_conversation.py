@@ -14,7 +14,7 @@ or users.
 
 from __future__ import annotations
 
-from typing import Annotated, NoReturn
+from typing import Annotated, Any, NoReturn
 
 from pydantic import Field
 
@@ -26,8 +26,8 @@ from framework.services.access_control_service import verify_conversation_access
 from framework.services.conversation_service import ConversationService
 from tools.conversations._render import (
     MAX_CONTEXT_CHARS,
-    render_part_line,
-    truncate,
+    ConversationRecord,
+    part_record,
 )
 
 _MIN_LIMIT = 1
@@ -44,6 +44,7 @@ logger = get_logger()
 ConversationId = Annotated[str, Field(min_length=1, max_length=_MAX_CONVERSATION_ID_CHARS)]
 ConversationFromSeq = Annotated[int, Field(ge=0)]
 ConversationLimit = Annotated[int, Field(ge=_MIN_LIMIT, le=_MAX_LIMIT)]
+ConversationPartOffset = Annotated[int, Field(ge=0)]
 
 
 def _raise_not_found(reason: str) -> NoReturn:
@@ -81,6 +82,7 @@ async def read_conversation(
     target_conversation_id: ConversationId,
     from_seq: ConversationFromSeq | None = None,
     limit: ConversationLimit = _DEFAULT_LIMIT,
+    part_offset: ConversationPartOffset = 0,
     *,
     runtime: ToolRuntimeContext,
 ) -> str:
@@ -135,6 +137,9 @@ async def read_conversation(
             details={"limit": limit},
         )
 
+    if part_offset and from_seq is None:
+        raise _invalid_part_offset("it requires from_seq")
+
     user_id = runtime.identity.user_id
     agent_id = runtime.identity.agent_id
     if not user_id or not agent_id:
@@ -166,60 +171,65 @@ async def read_conversation(
         limit=bounded_limit + 1,
         min_seq=min_seq,
     )
+    if part_offset and (not parts or parts[0].seq != from_seq):
+        raise _invalid_part_offset("no record has the given from_seq")
+    return _render_page(parts, limit=bounded_limit, part_offset=part_offset)
 
-    more_available = len(parts) > bounded_limit
-    visible_parts = parts[:bounded_limit]
 
-    rendered_lines: list[str] = []
+def _invalid_part_offset(reason: str) -> ToolError:
+    return ToolError(
+        f"part_offset is invalid: {reason}. Pass the part_offset from a [next_seq: N, part_offset: M] marker "
+        "together with its from_seq.",
+        tool_name="read_conversation",
+        is_retryable=False,
+        error_type="VALIDATION_ERROR",
+    )
+
+
+def _render_page(parts: list[Any], *, limit: int, part_offset: int) -> str:
+    """Render one page of whole records within ``MAX_CONTEXT_CHARS``.
+
+    A record that does not fit a non-empty page starts the next page. A record
+    larger than an empty page is sliced; its head names the character range and
+    the cursor carries ``part_offset`` so the next call continues inside it.
+    """
+    visible_parts = parts[:limit]
+    lines: list[str] = []
     used_chars = 0
-    # Highest seq we successfully consumed — whether rendered or deliberately
-    # skipped (system_event etc.). Drives the [next_seq] cursor so a chunk of
-    # unrenderable parts still advances pagination instead of looping.
-    last_consumed_seq: int | None = None
-    # Set to the seq of a part we COULD NOT consume because the char cap was
-    # hit. That part needs to be re-fetched, so the cursor points at it (not
-    # past it).
-    truncated_at_seq: int | None = None
-    # True when the char cap fired AFTER consuming a part — visible_parts may
-    # still hold unrendered rows even when ``more_available`` is False (no DB
-    # sentinel), so the marker must point past the consumed part.
-    hit_char_cap_after_consume = False
-    for part in visible_parts:
-        part_seq = part.seq if isinstance(part.seq, int) else None
-        lines = render_part_line(part)
-        if not lines:
-            # Non-renderable (system_event etc.) — counts as consumed.
-            if part_seq is not None:
-                last_consumed_seq = part_seq
+    cursor: str | None = None
+    for index, part in enumerate(visible_parts):
+        offset = part_offset if index == 0 else 0
+        record = part_record(part)
+        if record is None:
+            # Non-renderable (system_event etc.) — consumed, so the cursor still advances.
+            if offset:
+                raise _invalid_part_offset(f"record seq {part.seq} has no text")
             continue
-        block = "\n".join(lines)
-        separator_size = 1 if rendered_lines else 0  # newline between blocks
-        remaining = MAX_CONTEXT_CHARS - used_chars - separator_size
-        if remaining <= 0:
-            truncated_at_seq = part_seq
+        if offset and offset >= len(record.text):
+            raise _invalid_part_offset(f"record seq {part.seq} has only {len(record.text):,} characters")
+        head = record.head(_char_range(offset, len(record.text), record)) if offset else record.head()
+        line = f"{head} {record.text[offset:]}".rstrip()
+        separator_size = 1 if lines else 0
+        if used_chars + separator_size + len(line) <= MAX_CONTEXT_CHARS:
+            lines.append(line)
+            used_chars += separator_size + len(line)
+            continue
+        if lines:
+            cursor = f"[next_seq: {part.seq}]"
             break
-        block = truncate(block, remaining)
-        if not block:
-            truncated_at_seq = part_seq
-            break
-        rendered_lines.append(block)
-        used_chars += separator_size + len(block)
-        if part_seq is not None:
-            last_consumed_seq = part_seq
-        if used_chars >= MAX_CONTEXT_CHARS:
-            hit_char_cap_after_consume = True
-            break
+        # A single record larger than an empty page: return a slice and continue inside it.
+        widest_head = record.head(_char_range(offset, offset + MAX_CONTEXT_CHARS, record))
+        slice_end = offset + MAX_CONTEXT_CHARS - len(widest_head) - 1
+        lines.append(f"{record.head(_char_range(offset, slice_end, record))} {record.text[offset:slice_end]}")
+        cursor = f"[next_seq: {part.seq}, part_offset: {slice_end}]"
+        break
 
-    body = "\n".join(rendered_lines)
-
-    if truncated_at_seq is not None:
-        # Re-fetch the part we couldn't fit, not the one after it.
-        marker = f"[next_seq: {truncated_at_seq}]"
-    elif (more_available or hit_char_cap_after_consume) and last_consumed_seq is not None:
-        # Either the DB has rows beyond our slice, or the char cap fired
-        # mid-slice with visible parts still unread — both demand pagination.
-        marker = f"[next_seq: {last_consumed_seq + 1}]"
-    else:
-        marker = "[end_of_conversation]"
-
+    if cursor is None and len(parts) > limit:
+        cursor = f"[next_seq: {visible_parts[-1].seq + 1}]"
+    marker = cursor or "[end_of_conversation]"
+    body = "\n".join(lines)
     return f"{body}\n{marker}" if body else marker
+
+
+def _char_range(start: int, end: int, record: ConversationRecord) -> str:
+    return f"chars {start:,}-{min(end, len(record.text)):,} of {len(record.text):,}"
