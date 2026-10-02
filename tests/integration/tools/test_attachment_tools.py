@@ -21,7 +21,9 @@ import pytest_asyncio
 
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.tool_executor import ToolExecutor
+from framework.attachments import get_attachment_metadata
 from framework.attachments.ingestion import ingest_file
+from framework.attachments.metadata import metadata_conversation_id
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, tenant_context
 from framework.models.executable import ExecutionContext
@@ -440,6 +442,37 @@ async def test_edit_file_writes_a_new_attachment_and_leaves_the_original_untouch
     assert (edited["name"], edited["content_type"]) == ("plan.yaml", "application/yaml")
     assert _content(tool_result(await _read(world, edited["file_id"]))) == original.replace("draft", "final")
     assert _content(tool_result(await _read(world, written["file_id"]))) == original
+
+
+async def test_edit_file_stores_the_copy_in_the_editing_conversation(world: World) -> None:
+    """Fails when an edit made from one conversation adds a file to the conversation the source file lives in."""
+    source_conversation = await _conversation(world.tenant, _U1, "edit-source")
+    editing_conversation = await _conversation(world.tenant, _U1, "edit-target")
+    written = tool_result(
+        await run_tool(
+            write_file,
+            {"filename": "plan.md", "content": "status: draft\n"},
+            tenant=world.tenant,
+            user_id=_U1,
+            conversation_id=source_conversation,
+        )
+    )
+
+    edited = tool_result(
+        await run_tool(
+            edit_file,
+            {"file_id": written["file_id"], "old_text": "draft", "new_text": "final"},
+            tenant=world.tenant,
+            user_id=_U1,
+            conversation_id=editing_conversation,
+        )
+    )
+
+    copy = await get_attachment_metadata(edited["file_id"], tenant=world.tenant)
+    source = await get_attachment_metadata(written["file_id"], tenant=world.tenant)
+    assert copy is not None and source is not None
+    assert metadata_conversation_id(copy) == editing_conversation
+    assert metadata_conversation_id(source) == source_conversation
 
 
 @pytest.mark.parametrize(

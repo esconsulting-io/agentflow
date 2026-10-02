@@ -423,7 +423,9 @@ async def edit_file(
         attachment = await _store_text_file(
             filename=metadata["original_name"],
             text=edited,
-            conversation_id=metadata_conversation_id(metadata),
+            # The copy belongs to the conversation doing the edit. Read access to the source
+            # conversation must not be enough to add a file to it.
+            conversation_id=get_conversation_id(),
             tenant_id=tenant_id,
         )
     except Exception as exc:  # noqa: BLE001 - the model gets fixed text; the log keeps the cause
