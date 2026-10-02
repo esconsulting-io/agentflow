@@ -7,7 +7,7 @@ from inspect import isawaitable
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import and_, bindparam, func, select, text
+from sqlalchemy import Select, and_, bindparam, func, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1475,6 +1475,52 @@ class _ConversationPartsMixin:
             logger.error(f"Failed to get tool_response by call_id {call_id} conversation {conversation_id}: {e}")
             raise
 
+    @staticmethod
+    def _finished_sub_agent_invocations_stmt(
+        conversation_id: str, tool_name: str, before_seq: int
+    ) -> Select[tuple[str]]:
+        """Select call_ids of finished prior invocations of a named sub-agent.
+
+        Only completed, failed or cancelled invocations contribute prior memory,
+        so a still-running same-named sibling's delegated task, injected parent
+        messages and in-flight tool calls never leak into a new invocation.
+        Replaced invocations are excluded so a regenerate that supersedes a
+        sub-agent invocation does not leak its history into the next call.
+        """
+        return (
+            select(ConversationPart.call_id)
+            .where(
+                ConversationPart.conversation_id == conversation_id,
+                active_parts_filter(),
+                ConversationPart.part_type == "sub_agent_request",
+                ConversationPart.tool_name == tool_name,
+                ConversationPart.seq < before_seq,
+                ConversationPart.status.notin_(PENDING_EXECUTION_STATUSES),
+            )
+            .order_by(
+                ConversationPart.seq,
+                ConversationPart.started_at,
+                ConversationPart.id,
+            )
+        )
+
+    async def get_finished_sub_agent_invocation_call_ids(
+        self,
+        conversation_id: str,
+        tool_name: str,
+        before_seq: int,
+    ) -> list[str]:
+        """Return the sorted call_ids of finished prior invocations of a named sub-agent."""
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    self._finished_sub_agent_invocations_stmt(conversation_id, tool_name, before_seq)
+                )
+                return sorted(result.scalars().all())
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get finished sub-agent invocations for {tool_name} in {conversation_id}: {e}")
+            raise
+
     async def get_sub_agent_history_parts(
         self,
         conversation_id: str,
@@ -1484,35 +1530,18 @@ class _ConversationPartsMixin:
         limit: int | None = None,
         min_seq: int | None = None,
     ) -> list[ConversationPartData]:
-        """Get parts from previous invocations of a named sub-agent in a conversation.
+        """Get parts from finished previous invocations of a named sub-agent in a conversation.
 
-        Finds all prior sub_agent parts with the given tool_name, then loads
-        children before the same seq cutoff (parts whose parent_call_id is one of
-        those sub-agent call_ids), ordered by seq. Used to construct scoped
-        sub-agent memory.
+        Finds the finished prior sub_agent invocations with the given tool_name,
+        then loads children before the same seq cutoff (parts whose
+        parent_call_id is one of those sub-agent call_ids), ordered by seq.
+        Used to construct scoped sub-agent memory.
         """
         try:
             async with self.async_session_factory() as session:
-                # Find prior sub-agent invocation call_ids. Replaced parents
-                # are excluded so a regenerate that supersedes a sub-agent
-                # invocation does not leak its history into the next call.
-                sub_agent_stmt = (
-                    select(ConversationPart.call_id)
-                    .where(
-                        ConversationPart.conversation_id == conversation_id,
-                        active_parts_filter(),
-                        ConversationPart.part_type == "sub_agent_request",
-                        ConversationPart.tool_name == tool_name,
-                        ConversationPart.seq < before_seq,
-                    )
-                    .order_by(
-                        ConversationPart.seq,
-                        ConversationPart.started_at,
-                        ConversationPart.id,
-                    )
-                )
-                # Load all children of those invocations. Replaced children
-                # are filtered for the same reason as the parents above.
+                sub_agent_stmt = self._finished_sub_agent_invocations_stmt(conversation_id, tool_name, before_seq)
+                # Replaced children are filtered for the same reason as the
+                # replaced invocations.
                 children_stmt = (
                     select(ConversationPart)
                     .where(

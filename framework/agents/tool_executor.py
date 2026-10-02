@@ -2845,10 +2845,10 @@ class ToolExecutor:
             )
         # Write the delegated query as a user part inside the sub-agent scope.
         delegated_query = sub_agent._extract_message_from_tool_input(raw_args)
-        # Cut history off before the current sub-agent request. Its start row is
-        # persisted concurrently. Use the parent tool batch's starting seq so
-        # parallel sibling delegations from the same assistant turn cannot see
-        # each other's half-written delegated query as prior sub-agent memory.
+        # Prior sub-agent memory comes only from finished invocations, so a
+        # running same-named sibling (from this batch or an earlier turn) never
+        # contributes. The parent tool batch's starting seq still bounds the
+        # read so the current request, persisted concurrently, stays out of it.
         history_before_seq = batch.history_cutoff_seq
 
         # Read scoped history before recording the delegated query, except when

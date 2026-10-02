@@ -1849,6 +1849,16 @@ class ConversationService:
         return messages[-ConversationService.REWRITE_HISTORY_TURNS :]
 
     @staticmethod
+    async def get_finished_sub_agent_invocation_call_ids(
+        conversation_id: str,
+        tool_name: str,
+        before_seq: int,
+    ) -> list[str]:
+        """Get the sorted call_ids of finished prior invocations of a named sub-agent."""
+        db = await get_database()
+        return await db.get_finished_sub_agent_invocation_call_ids(conversation_id, tool_name, before_seq)
+
+    @staticmethod
     async def get_sub_agent_history(
         conversation_id: str,
         tool_name: str,
@@ -1856,7 +1866,7 @@ class ConversationService:
         *,
         min_seq: int | None = None,
     ) -> list[ConversationPartData]:
-        """Get scoped sub-agent conversation history from previous invocations."""
+        """Get scoped sub-agent conversation history from finished previous invocations."""
         db = await get_database()
         return await db.get_sub_agent_history_parts(conversation_id, tool_name, before_seq, min_seq=min_seq)
 
