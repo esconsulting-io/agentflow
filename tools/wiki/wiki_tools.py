@@ -35,7 +35,6 @@ from framework.wiki import (
     search_wiki,
     upsert_wiki_page,
     validate_wiki_expected_updated_at,
-    validate_wiki_search_limit,
 )
 
 WikiLoadAction = Literal["read", "list", "search"]
@@ -74,7 +73,7 @@ WikiErrorType = Literal[
     "STORAGE_UNAVAILABLE",
 ]
 
-WIKI_LOAD_ACTIONS: tuple[WikiLoadAction, ...] = ("read", "list", "search")
+WIKI_DEFAULT_ROWS = 20
 _WIKI_TEXT_INPUT_FIELDS = frozenset({"content", "old_text", "new_text"})
 _MAX_TOOL_ERROR_INPUT_CHARS = 256
 _FIND_PAGE_HINT = "Use load_wiki(action='list' or action='search') to find the path."
@@ -155,6 +154,17 @@ def _format_page(path: str, content: str, updated_at: datetime) -> str:
     return f"path: {path}\nupdated_at: {_format_updated_at(updated_at)}\n\n{content}"
 
 
+def _continuation_rows(action: Literal["list", "search"], has_more: bool, next_cursor: str | None) -> list[str]:
+    rows = [f"has_more: {str(has_more).lower()}", f"next_cursor: {next_cursor if next_cursor is not None else 'null'}"]
+    if has_more:
+        same = "path and limit" if action == "list" else "path, query, and limit"
+        rows.append(
+            f"continuation: Call load_wiki again with action='{action}', the same {same}, and cursor set exactly to "
+            "next_cursor."
+        )
+    return rows
+
+
 @tool(
     name="load_wiki",
     label="Load Wiki",
@@ -197,69 +207,41 @@ async def load_wiki(
         WikiCursor | None,
         Field(description="list and search only: next_cursor from the previous call, copied exactly."),
     ] = None,
-    limit: Annotated[WikiLimit, Field(description="list and search only: maximum rows, 1-50.")] = 20,
+    limit: Annotated[
+        WikiLimit | None,
+        Field(
+            description=f"list and search only: maximum rows, 1-{MAX_WIKI_SEARCH_MATCHES} "
+            f"(default {WIKI_DEFAULT_ROWS}).",
+        ),
+    ] = None,
     *,
     runtime: ToolRuntimeContext,
 ) -> str:
-    """
-    Args:
-        action: One of "read", "list", or "search".
-        path: Page path for read, or directory path for list/search. If omitted with action="read", reads home.md.
-        query: Search term. Required for action="search".
-        cursor: Opaque continuation cursor returned by a prior list/search call.
-        limit: Maximum list/search rows to return. Must be between 1 and 50.
-    """
     inputs = {"action": action, "path": path, "query": query, "cursor": cursor, "limit": limit}
-    if action not in WIKI_LOAD_ACTIONS:
-        _raise_wiki_error(
-            "load_wiki", "VALIDATION_ERROR", f"action must be one of: {', '.join(WIKI_LOAD_ACTIONS)}.", inputs
-        )
     if action != "search" and query is not None:
         _raise_wiki_error("load_wiki", "VALIDATION_ERROR", "query is only valid when action='search'.", inputs)
-    if action == "search" and (not isinstance(query, str) or not query.strip()):
+    if action == "read":
+        for name, value in (("cursor", cursor), ("limit", limit)):
+            if value is not None:
+                _raise_wiki_error(
+                    "load_wiki",
+                    "VALIDATION_ERROR",
+                    f"{name} is only valid when action='list' or action='search'.",
+                    inputs,
+                )
+        if path is not None and not path.endswith(".md"):
+            _raise_wiki_error(
+                "load_wiki",
+                "VALIDATION_ERROR",
+                "path for action='read' must end with .md; use action='list' to browse a directory.",
+                inputs,
+            )
+    if action == "search" and (query is None or not query.strip()):
         _raise_wiki_error("load_wiki", "VALIDATION_ERROR", "query is required for action='search'.", inputs)
-    if action == "read" and cursor is not None:
-        _raise_wiki_error(
-            "load_wiki", "VALIDATION_ERROR", "cursor is only valid when action='list' or action='search'.", inputs
-        )
-    if action == "read" and path is not None and not path.endswith(".md"):
-        _raise_wiki_error(
-            "load_wiki",
-            "VALIDATION_ERROR",
-            "path for action='read' must end with .md; use action='list' to browse a directory.",
-            inputs,
-        )
-    try:
-        validated_limit = validate_wiki_search_limit(limit)
-    except ValueError as e:
-        _raise_wiki_error("load_wiki", "VALIDATION_ERROR", str(e), inputs)
+    rows = limit if limit is not None else WIKI_DEFAULT_ROWS
 
     user_id = require_runtime_user_id(runtime, "load_wiki")
     try:
-        if action == "list":
-            page = await list_wiki_tree_page(user_id, directory=path, cursor=cursor, limit=validated_limit)
-            rendered_rows = ["entries:"]
-            for row in page.entries:
-                if row.kind == "directory":
-                    rendered_rows.append(f"- {row.path}/ ({row.page_count} pages)")
-                else:
-                    rendered_rows.append(
-                        f"- {row.path} ({row.size_chars} chars, updated_at {_format_updated_at(row.updated_at)})"
-                    )
-            if not page.entries:
-                rendered_rows.append("(none)")
-            rendered_rows.extend(
-                (
-                    f"has_more: {str(page.has_more).lower()}",
-                    f"next_cursor: {page.next_cursor if page.next_cursor is not None else 'null'}",
-                )
-            )
-            if page.has_more:
-                rendered_rows.append(
-                    "continuation: Call load_wiki again with action='list', the same path and limit, and cursor set "
-                    "exactly to next_cursor."
-                )
-            return "\n".join(rendered_rows)
         if action == "read":
             read_path = path or "home.md"
             page = await get_wiki_page(user_id, read_path)
@@ -268,24 +250,26 @@ async def load_wiki(
                     "load_wiki", "WIKI_PAGE_NOT_FOUND", f"Wiki page not found: {read_path}. {_FIND_PAGE_HINT}", inputs
                 )
             return _format_page(page.path, page.content, page.updated_at)
-
-        assert query is not None
-        search_page = await search_wiki(user_id, query, directory=path, cursor=cursor, limit=validated_limit)
+        if action == "list":
+            tree_page = await list_wiki_tree_page(user_id, directory=path, cursor=cursor, limit=rows)
+            rendered_rows = ["entries:"]
+            for row in tree_page.entries:
+                if row.kind == "directory":
+                    rendered_rows.append(f"- {row.path}/ ({row.page_count} pages)")
+                else:
+                    rendered_rows.append(
+                        f"- {row.path} ({row.size_chars} chars, updated_at {_format_updated_at(row.updated_at)})"
+                    )
+            if not tree_page.entries:
+                rendered_rows.append("(none)")
+            rendered_rows.extend(_continuation_rows("list", tree_page.has_more, tree_page.next_cursor))
+            return "\n".join(rendered_rows)
+        search_page = await search_wiki(user_id, query or "", directory=path, cursor=cursor, limit=rows)
         rendered_rows = ["matches:"]
         rendered_rows.extend(f"- {match.render()}" for match in search_page.matches)
         if not search_page.matches:
             rendered_rows.append("(none)")
-        rendered_rows.extend(
-            (
-                f"has_more: {str(search_page.has_more).lower()}",
-                f"next_cursor: {search_page.next_cursor if search_page.next_cursor is not None else 'null'}",
-            )
-        )
-        if search_page.has_more:
-            rendered_rows.append(
-                "continuation: Call load_wiki again with action='search', the same path, query, and limit, and "
-                "cursor set exactly to next_cursor."
-            )
+        rendered_rows.extend(_continuation_rows("search", search_page.has_more, search_page.next_cursor))
         return "\n".join(rendered_rows)
     except ValueError as e:
         _raise_wiki_error("load_wiki", "VALIDATION_ERROR", str(e), inputs)
@@ -326,12 +310,6 @@ async def write_wiki(
     *,
     runtime: ToolRuntimeContext,
 ) -> str:
-    """
-    Args:
-        path: Markdown page path relative to the wiki root, such as "projects/acme.md".
-        content: Complete replacement content for the page.
-        expected_updated_at: Required when updating an existing page; omit only for create.
-    """
     inputs = {"path": path, "content": content, "expected_updated_at": expected_updated_at}
     user_id = require_runtime_user_id(runtime, "write_wiki")
     try:
@@ -394,13 +372,6 @@ async def edit_wiki(
     *,
     runtime: ToolRuntimeContext,
 ) -> str:
-    """
-    Args:
-        path: Markdown page path relative to the wiki root.
-        old_text: Exact text to replace. Must appear exactly once.
-        new_text: Replacement text.
-        expected_updated_at: Timestamp returned by load_wiki(read).
-    """
     inputs = {
         "path": path,
         "old_text": old_text,
@@ -472,12 +443,6 @@ async def move_wiki(
     *,
     runtime: ToolRuntimeContext,
 ) -> str:
-    """
-    Args:
-        source_path: Existing markdown page path relative to the wiki root.
-        destination_path: New markdown page path relative to the wiki root.
-        expected_updated_at: Timestamp returned by load_wiki(read) for the source page.
-    """
     inputs = {
         "source_path": source_path,
         "destination_path": destination_path,
@@ -486,8 +451,6 @@ async def move_wiki(
     user_id = require_runtime_user_id(runtime, "move_wiki")
     try:
         expected = validate_wiki_expected_updated_at(expected_updated_at)
-        if expected is None:
-            _raise_wiki_error("move_wiki", "VALIDATION_ERROR", "expected_updated_at is required.", inputs)
         page = await move_wiki_page(
             user_id,
             source_path,
@@ -535,11 +498,6 @@ async def delete_wiki(
     *,
     runtime: ToolRuntimeContext,
 ) -> str:
-    """
-    Args:
-        path: Markdown page path relative to the wiki root.
-        expected_updated_at: Timestamp returned by load_wiki(read).
-    """
     inputs = {"path": path, "expected_updated_at": expected_updated_at}
     user_id = require_runtime_user_id(runtime, "delete_wiki")
     try:

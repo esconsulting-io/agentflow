@@ -212,10 +212,6 @@ async def save_memory(
     icon="sparkles",
 )
 async def forget_memory(memory_id: MemoryId, *, runtime: ToolRuntimeContext) -> str:
-    """
-    Args:
-        memory_id: Stable memory row ID returned by save_memory or recall_memory.
-    """
     user_id = require_runtime_user_id(runtime, "forget_memory")
     validated_memory_id = _validate_memory_id(memory_id, tool_name="forget_memory", source="forget_memory received")
     try:
@@ -267,11 +263,6 @@ async def forget_memory(memory_id: MemoryId, *, runtime: ToolRuntimeContext) -> 
     icon="sparkles",
 )
 async def recall_memory(query: MemoryQuery = "", *, runtime: ToolRuntimeContext) -> str:
-    """
-    Args:
-        query: Search text for archival memory (semantic + keyword). Core memory is also
-            returned; an empty string returns the default view-all result.
-    """
     user_id = require_runtime_user_id(runtime, "recall_memory")
     await _require_memory_enabled(user_id, tool_name="recall_memory")
     agent_id = runtime.identity.agent_id

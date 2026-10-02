@@ -180,6 +180,8 @@ class WikiSearchMatch:
             raise ValueError("content matches must use a positive line_number")
 
     def render(self) -> str:
+        if self.match_type == "path":
+            return f"{self.path} (path match)"
         return f"{self.path}:{self.line_number}: {self.snippet}"
 
 
@@ -973,10 +975,6 @@ async def move_wiki_page(
     expected_updated_at: datetime,
     partition: WikiScopePartition | None = None,
 ) -> WikiPageData:
-    if expected_updated_at is None:
-        raise ValueError("expected_updated_at is required")
-    if expected_updated_at == datetime.max:
-        raise ValueError("expected_updated_at must be earlier than the maximum supported datetime")
     validated_source_path = validate_wiki_page_path(source_path)
     validated_destination_path = validate_wiki_page_path(destination_path)
     if validated_source_path == validated_destination_path:
