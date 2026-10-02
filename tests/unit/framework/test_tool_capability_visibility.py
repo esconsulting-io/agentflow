@@ -61,7 +61,7 @@ def test_only_a_child_that_cannot_reach_the_user_loses_user_prompting_tools() ->
 
 def test_a_background_child_runs_without_user_prompting_tools() -> None:
     """The run context shipped to a background sub-agent job marks the child non-interactive."""
-    parent = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+    parent = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT, interactive_client=True)
     child = parent.for_child_agent()
 
     background = RuntimeContext.from_payload(_background_child_context(child).to_payload())

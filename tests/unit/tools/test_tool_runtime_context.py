@@ -14,6 +14,7 @@ from framework.context.tool_context import (
     get_agent_id,
     get_conversation_id,
     is_interactive_client,
+    set_interactive_client,
 )
 from framework.exceptions import MalformedSchemaError
 from framework.execution.runtime_context import RuntimeContext
@@ -214,6 +215,7 @@ async def test_tool_run_keeps_runtime_scope_in_worker_across_cross_task_iteratio
     clear_context()
     request_cache = ensure_request_cache()
     request_cache["scoped_skills"] = ["outer"]
+    set_interactive_client(True)
 
     @tool(name="cross_task_runtime_scope_fixture")
     async def cross_task_runtime_scope_fixture() -> AsyncIterator[dict[str, object]]:

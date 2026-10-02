@@ -39,7 +39,7 @@ current_tools: ContextVar[frozenset[str] | None] = ContextVar(
     "current_tools",
     default=None,
 )
-current_interactive_client: ContextVar[bool] = ContextVar("current_interactive_client", default=True)
+current_interactive_client: ContextVar[bool] = ContextVar("current_interactive_client", default=False)
 _REQUEST_CACHE_UPDATE_LOCK = RLock()
 
 
@@ -138,12 +138,19 @@ def resolve_interactive_client(
     origin_type: str | None = None,
     requested_interactive: bool | None = None,
 ) -> bool:
-    """Resolve whether this run can answer approval/question prompts in-turn."""
+    """Resolve whether this run can answer approval/question prompts in-turn.
+
+    A run with neither a principal nor an explicit flag has no known client, so it
+    resolves to non-interactive: prompting tools return immediately instead of
+    waiting for a person who is not there.
+    """
     if principal_type in {"machine", "internal_proxy"} or automated:
         return False
     if origin_type in _NON_INTERACTIVE_ORIGIN_TYPES:
         return False
-    return True if requested_interactive is None else requested_interactive
+    if requested_interactive is not None:
+        return requested_interactive
+    return principal_type is not None
 
 
 def get_runtime_scoped_context() -> dict[str, Any]:
@@ -584,7 +591,7 @@ def clear_context() -> None:
     current_tenant_id.set(None)
     current_agent_id.set(None)
     current_is_tenant_admin.set(False)
-    current_interactive_client.set(True)
+    current_interactive_client.set(False)
     _clear_request_scoped_state()
     set_current_tenant(None)
     clear_tenant_service_tier()
@@ -727,5 +734,5 @@ def set_full_context(
     current_tenant_id.set(validated_tenant_id)
     current_agent_id.set(validated_agent_id)
     current_is_tenant_admin.set(bool(is_tenant_admin))
-    current_interactive_client.set(True)
+    current_interactive_client.set(False)
     _clear_request_scoped_state()

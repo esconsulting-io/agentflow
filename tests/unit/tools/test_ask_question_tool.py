@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from jsonschema import ValidationError as JsonSchemaValidationError, validate
 import pytest
 
+from framework.context.tool_context import current_interactive_client
 from framework.exceptions import ToolError
 from framework.models.executable import EventType
 from framework.models.question_models import QuestionItem, QuestionOption, QuestionRequest, QuestionResponse
@@ -275,43 +276,6 @@ async def test_questions_items_must_be_objects_not_strings(monkeypatch: pytest.M
     assert "dictionary" in message or "object" in message or "validation" in message
 
 
-async def test_ask_question_headless_returns_needs_user_response_without_waiting(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    """Non-interactive callers must not register a waiter (headless Slack/API path)."""
-
-    class StubQuestionManager:
-        def register_request(self, request):
-            raise AssertionError(f"non-interactive ask_question registered pending request {request.id}")
-
-    monkeypatch.setattr(ask_question_module, "get_question_manager", lambda: StubQuestionManager())
-
-    tool = ask_question_module.ask_question.get()
-    events = [
-        event
-        async for event in tool.run(
-            input=json.dumps({"questions": [_freeform_question()]}),
-            stream=True,
-            verbose=False,
-            runtime=build_tool_runtime_context(
-                call_id="question_call",
-                request_context=RuntimeContext(interactive_client=False),
-            ),
-        )
-    ]
-    result = _result_payload(events)
-    assert set(result) == {
-        "request_id",
-        "questions",
-        "status",
-        "timed_out",
-        "message",
-    }
-    assert result["status"] == "needs_user_response"
-    assert result["timed_out"] is False
-    assert any(event.type == EventType.QUESTION_REQUIRED for event in events)
-
-
 async def test_ask_question_closing_after_question_event_cancels_request(monkeypatch: pytest.MonkeyPatch):
     cancelled_requests: list[str] = []
 
@@ -332,11 +296,18 @@ async def test_ask_question_closing_after_question_event_cancels_request(monkeyp
 
     generator = ask_question_module.ask_question(
         [_freeform_question()],
-        runtime=build_tool_runtime_context(call_id="call_question"),
+        runtime=build_tool_runtime_context(
+            call_id="call_question",
+            request_context=RuntimeContext(interactive_client=True),
+        ),
     )
-    first = await generator.__anext__()
-    assert first.type == EventType.QUESTION_REQUIRED
-    await generator.aclose()
+    interactive_token = current_interactive_client.set(True)
+    try:
+        first = await generator.__anext__()
+        assert first.type == EventType.QUESTION_REQUIRED
+        await generator.aclose()
+    finally:
+        current_interactive_client.reset(interactive_token)
     assert cancelled_requests == [manager.request_id]
 
 

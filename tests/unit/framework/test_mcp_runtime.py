@@ -144,6 +144,7 @@ async def test_mcp_oauth_server_always_resolves_current_user_credential(
                 call_id="mcp_missing_oauth",
                 tenant_id="agentflow",
                 user_id="bridge-principal-id",
+                request_context=RuntimeContext(interactive_client=True),
             ),
         )
 
@@ -2609,7 +2610,10 @@ async def test_mcp_oauth_pre_call_refresh_for_expiring_credential(monkeypatch: p
             {},
             context,
             runtime=build_tool_runtime_context(
-                call_id="mcp_call_oauth", tenant_id="agentflow", user_id="bridge-principal-id"
+                call_id="mcp_call_oauth",
+                tenant_id="agentflow",
+                user_id="bridge-principal-id",
+                request_context=RuntimeContext(interactive_client=True),
             ),
         )
 
@@ -2659,6 +2663,7 @@ async def test_mcp_oauth_runtime_rejects_tool_outside_current_user_projection(
                     call_id="mcp_user_projection",
                     tenant_id="agentflow",
                     user_id="bridge-user-a",
+                    request_context=RuntimeContext(interactive_client=True),
                 ),
             )
 
@@ -2716,7 +2721,10 @@ async def test_mcp_oauth_401_flips_needs_reauth_and_maps_error(monkeypatch: pyte
                 {},
                 context,
                 runtime=build_tool_runtime_context(
-                    call_id="mcp_call_401", tenant_id="agentflow", user_id="bridge-principal-id"
+                    call_id="mcp_call_401",
+                    tenant_id="agentflow",
+                    user_id="bridge-principal-id",
+                    request_context=RuntimeContext(interactive_client=True),
                 ),
             )
 
@@ -2766,7 +2774,10 @@ async def test_mcp_oauth_already_needs_reauth_maps_error_without_remote_call(
                 {},
                 context,
                 runtime=build_tool_runtime_context(
-                    call_id="mcp_call_dead_grant", tenant_id="agentflow", user_id="bridge-principal-id"
+                    call_id="mcp_call_dead_grant",
+                    tenant_id="agentflow",
+                    user_id="bridge-principal-id",
+                    request_context=RuntimeContext(interactive_client=True),
                 ),
             )
 
@@ -2822,7 +2833,10 @@ async def test_mcp_oauth_403_does_not_flip_status(monkeypatch: pytest.MonkeyPatc
                 {},
                 context,
                 runtime=build_tool_runtime_context(
-                    call_id="mcp_call_403", tenant_id="agentflow", user_id="bridge-principal-id"
+                    call_id="mcp_call_403",
+                    tenant_id="agentflow",
+                    user_id="bridge-principal-id",
+                    request_context=RuntimeContext(interactive_client=True),
                 ),
             )
 
