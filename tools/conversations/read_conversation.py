@@ -1,15 +1,17 @@
 """
-Paginated drill-in tool for past conversations.
+Paginated reader for a conversation this agent had with the current user.
 
-Companion to ``search_past_conversations``. The search tool returns a ±5
-window around the best-matching anchor; this tool reads arbitrary slices of a
-specific conversation by id when the windowed result isn't enough.
+Companion to ``search_past_conversations`` and ``search_current_conversation``:
+the searches return windows around matches; this tool reads a conversation in
+seq order by id, in whole records, with ``part_offset`` continuing inside a
+record longer than one page. It reads the root scope the history rebuilder
+replays (root turns plus direct tool/sub-agent calls and results), not nested
+sub-agent internals.
 
-Both tools share the per-agent scoping invariant: a conversation is only
-visible to the agent that ran it (matched on ``conversation.agent_id``) and to
-users with a sufficient conversation grant. Either mismatch returns the same
-opaque "Conversation not found" error so existence isn't leaked across agents
-or users.
+A conversation is visible only to the agent that ran it (matched on
+``conversation.agent_id``) and to users with a viewer grant. Every miss returns
+the same opaque ``CONVERSATION_NOT_FOUND`` so existence isn't leaked. Past
+conversations honour the user's Memory switch; the current one stays readable.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.services.access_control_service import verify_conversation_access
 from framework.services.conversation_service import ConversationService
+from framework.services.settings_service import SettingsService
 from tools.conversations._render import (
     MAX_CONTEXT_CHARS,
     RECALL_RECORDS_PREFACE,
@@ -182,6 +185,16 @@ async def read_conversation(
         _raise_not_found("agent_mismatch")
     if not await verify_conversation_access(target_conversation_id, user_id, required_access_level="viewer"):
         _raise_not_found("no_grant")
+    if target_conversation_id != runtime.conversation.conversation_id:
+        settings = await SettingsService().get_settings(user_id)
+        if not settings["capabilities"]["memoryEnabled"]:
+            raise ToolError(
+                "Memory is turned off in the user's settings, so past conversations can't be read. "
+                "The current conversation is still readable.",
+                tool_name="read_conversation",
+                is_retryable=False,
+                error_type="MEMORY_DISABLED",
+            )
 
     # Fetch one extra row to detect "more available" without a second query.
     parts = await ConversationService.get_conversation_parts(
@@ -189,6 +202,7 @@ async def read_conversation(
         parent_call_id="__unset__",
         limit=bounded_limit + 1,
         min_seq=min_seq,
+        root_scope_only=True,
     )
     if part_offset and (not parts or parts[0].seq != from_seq):
         raise _invalid_part_offset("no record has the given from_seq")

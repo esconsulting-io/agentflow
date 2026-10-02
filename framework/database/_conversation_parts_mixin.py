@@ -7,7 +7,7 @@ from inspect import isawaitable
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import and_, bindparam, func, select, text
+from sqlalchemy import and_, bindparam, func, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -939,6 +939,7 @@ class _ConversationPartsMixin:
         root_call_id: str | None = None,
         extra_metadata_contains: dict[str, Any] | None = None,
         include_replaced: bool = False,
+        root_scope_only: bool = False,
     ) -> list[ConversationPartData]:
         """Get conversation parts ordered by seq.
 
@@ -961,6 +962,9 @@ class _ConversationPartsMixin:
                 cares about runtime execution state regardless of UI
                 visibility — replaced rows still in ``running`` /
                 ``processing`` need their cancel tokens flipped.
+            root_scope_only: If true, return only root parts and the direct
+                children of root executions — the scope the root history
+                rebuilder replays — excluding nested sub-agent internals.
         """
         try:
             async with self.async_session_factory() as session:
@@ -983,6 +987,23 @@ class _ConversationPartsMixin:
                     stmt = stmt.where(ConversationPart.root_call_id == root_call_id)
                 if extra_metadata_contains is not None:
                     stmt = stmt.where(ConversationPart.extra_metadata.contains(extra_metadata_contains))
+                if root_scope_only:
+                    root_call_ids = (
+                        select(ConversationPart.call_id)
+                        .where(
+                            ConversationPart.conversation_id == conversation_id,
+                            ConversationPart.parent_call_id.is_(None),
+                            ConversationPart.call_id.is_not(None),
+                        )
+                        .scalar_subquery()
+                    )
+                    stmt = stmt.where(
+                        or_(
+                            ConversationPart.parent_call_id.is_(None),
+                            ConversationPart.parent_call_id == ConversationPart.root_call_id,
+                            ConversationPart.parent_call_id.in_(root_call_ids),
+                        )
+                    )
                 if parent_call_id != "__unset__":
                     if parent_call_id is None:
                         stmt = stmt.where(ConversationPart.parent_call_id.is_(None))

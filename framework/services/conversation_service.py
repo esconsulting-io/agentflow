@@ -1706,6 +1706,7 @@ class ConversationService:
         root_call_id: str | None = None,
         extra_metadata_contains: dict[str, Any] | None = None,
         include_replaced: bool = False,
+        root_scope_only: bool = False,
     ) -> list[ConversationPartData]:
         """Get conversation parts, optionally filtered by parent_call_id.
 
@@ -1730,6 +1731,7 @@ class ConversationService:
             root_call_id=root_call_id,
             extra_metadata_contains=extra_metadata_contains,
             include_replaced=include_replaced,
+            root_scope_only=root_scope_only,
         )
 
     @staticmethod

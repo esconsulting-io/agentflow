@@ -30,6 +30,7 @@ _EMPTY_CONTEXT = (
     "use search_current_conversation for it."
 )
 _TOOL_NAME = "search_past_conversations"
+_MORE_MATCHES_OMITTED = "[more_matches_omitted: narrow the query or add start_datetime/end_datetime]"
 
 
 def _recall_failed(cause: BaseException | None) -> ToolError:
@@ -168,6 +169,7 @@ async def search_past_conversations(
         matches,
         max_total_chars=MAX_CONTEXT_CHARS,
         max_matches=_MAX_MATCHES,
+        omitted_marker=_MORE_MATCHES_OMITTED,
     )
     if not body:
         raise _recall_failed(None)

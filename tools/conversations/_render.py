@@ -396,17 +396,20 @@ async def render_conversation_recall(
     *,
     max_total_chars: int,
     max_matches: int,
+    omitted_marker: str | None = None,
 ) -> str:
     """Reconstruct past-conversation matches into one rendered, char-bounded string.
 
     Used by both ``search_past_conversations`` (tool surface, large budget) and
     the per-turn auto-recall reminder path (small budget set by
     ``MemoryPolicy.conversation_max_chars``). Sections are whole and bounded
-    by the remaining budget. Returns ``""`` when no match yields a section so
-    callers can short-circuit on falsy output.
+    by the remaining budget. When ``omitted_marker`` is given and candidates
+    remain unrendered after the body is full, it ends the body. Returns ``""``
+    when no match yields a section so callers can short-circuit on falsy output.
     """
     if not matches or max_total_chars <= 0 or max_matches <= 0:
         return ""
+    budget = max_total_chars - (len(omitted_marker) + 1 if omitted_marker else 0)
 
     # Imported lazily to avoid module import cycles during bootstrap — the
     # rebuilder pulls in the full Agent class.
@@ -431,24 +434,26 @@ async def render_conversation_recall(
     histories = await asyncio.gather(*(rebuild_history(match) for match in matches))
     sections: list[str] = []
     used = len(RECALL_RECORDS_PREFACE) + 2
-    for match, history in zip(matches, histories, strict=True):
+    more_matches = False
+    for index, (match, history) in enumerate(zip(matches, histories, strict=True)):
         if history is None:
             continue
         separator_size = len(SECTION_SEPARATOR) if sections else 0
-        remaining = max_total_chars - used - separator_size
-        if remaining <= 0:
-            break
-        section = _render_match_section(match, history, max_chars=remaining)
+        remaining = budget - used - separator_size
+        section = _render_match_section(match, history, max_chars=remaining) if remaining > 0 else ""
         if not section:
+            more_matches = more_matches or bool(sections)
             continue
         sections.append(section)
         used += separator_size + len(section)
         if len(sections) >= max_matches:
+            more_matches = index + 1 < len(matches)
             break
 
     if not sections:
         return ""
-    return RECALL_RECORDS_PREFACE + "\n\n" + SECTION_SEPARATOR.join(sections)
+    body = RECALL_RECORDS_PREFACE + "\n\n" + SECTION_SEPARATOR.join(sections)
+    return f"{body}\n{omitted_marker}" if omitted_marker and more_matches else body
 
 
 def _pair_partner_indexes(parts: list[Any]) -> dict[int, int]:
