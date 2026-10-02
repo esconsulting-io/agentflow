@@ -32,7 +32,21 @@ async def prewarm_knowledge_base_search() -> None:
     the whole pre-warm stops after ``kb_prewarm_timeout`` seconds; anything not
     warmed then loads lazily on its first search, exactly as without pre-warm.
     A tenant with no assigned KBs is left untouched.
+
+    Pre-warm is only an optimisation, so it never fails tenant startup: any
+    error is logged and the affected KBs load on their first search instead.
     """
+    try:
+        await _prewarm_knowledge_base_search()
+    except Exception as exc:  # noqa: BLE001 - pre-warm is an optimisation and must not fail startup
+        logger.warning(
+            "Knowledge-base search pre-warm failed; knowledge bases load on first search",
+            event="kb_prewarm.failed",
+            data={"error_type": type(exc).__name__},
+        )
+
+
+async def _prewarm_knowledge_base_search() -> None:
     from framework.database.connection import get_current_tenant, get_database
     from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials
 
