@@ -26,6 +26,7 @@ from framework.services.access_control_service import verify_conversation_access
 from framework.services.conversation_service import ConversationService
 from tools.conversations._render import (
     MAX_CONTEXT_CHARS,
+    RECALL_RECORDS_PREFACE,
     ConversationRecord,
     part_record,
 )
@@ -40,6 +41,9 @@ _NOT_FOUND = (
 )
 
 logger = get_logger()
+
+# Room left for records on one page once the preface heads it.
+_PAGE_RECORD_CHARS = MAX_CONTEXT_CHARS - len(RECALL_RECORDS_PREFACE) - 2
 
 ConversationId = Annotated[
     str,
@@ -202,7 +206,7 @@ def _invalid_part_offset(reason: str) -> ToolError:
 
 
 def _render_page(parts: list[Any], *, limit: int, part_offset: int) -> str:
-    """Render one page of whole records within ``MAX_CONTEXT_CHARS``.
+    """Render one page of whole records within ``MAX_CONTEXT_CHARS``, headed by the records preface.
 
     A record that does not fit a non-empty page starts the next page. A record
     larger than an empty page is sliced; its head names the character range and
@@ -225,7 +229,7 @@ def _render_page(parts: list[Any], *, limit: int, part_offset: int) -> str:
         head = record.head(_char_range(offset, len(record.text), record)) if offset else record.head()
         line = f"{head} {record.text[offset:]}".rstrip()
         separator_size = 1 if lines else 0
-        if used_chars + separator_size + len(line) <= MAX_CONTEXT_CHARS:
+        if used_chars + separator_size + len(line) <= _PAGE_RECORD_CHARS:
             lines.append(line)
             used_chars += separator_size + len(line)
             continue
@@ -233,8 +237,8 @@ def _render_page(parts: list[Any], *, limit: int, part_offset: int) -> str:
             cursor = f"[next_seq: {part.seq}]"
             break
         # A single record larger than an empty page: return a slice and continue inside it.
-        widest_head = record.head(_char_range(offset, offset + MAX_CONTEXT_CHARS, record))
-        slice_end = offset + MAX_CONTEXT_CHARS - len(widest_head) - 1
+        widest_head = record.head(_char_range(offset, offset + _PAGE_RECORD_CHARS, record))
+        slice_end = offset + _PAGE_RECORD_CHARS - len(widest_head) - 1
         lines.append(f"{record.head(_char_range(offset, slice_end, record))} {record.text[offset:slice_end]}")
         cursor = f"[next_seq: {part.seq}, part_offset: {slice_end}]"
         break
@@ -242,8 +246,10 @@ def _render_page(parts: list[Any], *, limit: int, part_offset: int) -> str:
     if cursor is None and len(parts) > limit:
         cursor = f"[next_seq: {visible_parts[-1].seq + 1}]"
     marker = cursor or "[end_of_conversation]"
+    if not lines:
+        return marker
     body = "\n".join(lines)
-    return f"{body}\n{marker}" if body else marker
+    return f"{RECALL_RECORDS_PREFACE}\n\n{body}\n{marker}"
 
 
 def _char_range(start: int, end: int, record: ConversationRecord) -> str:
