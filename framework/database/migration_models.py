@@ -1384,6 +1384,44 @@ class WikiPage(Base):
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
 
 
+class WikiPageVersion(Base):
+    """Prior content of a personal wiki page, recorded when it is deleted, replaced or edited.
+
+    A side table rather than a soft-delete column: ``path`` is part of ``wiki_pages``' primary key, so a tombstoned
+    row would block re-creating the page.
+    """
+
+    __tablename__ = "wiki_page_versions"
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_user_id = Column(String(255), nullable=False)
+    scope_partition_key = Column(Text, nullable=False)
+    path = Column(String(500), nullable=False)
+    content = Column(Text, nullable=False)
+    created_at = Column(DateTime, nullable=False)
+    updated_at = Column(DateTime, nullable=False)
+    op = Column(String(16), nullable=False)
+    recorded_at = Column(DateTime, server_default=func.now(), nullable=False)
+    agent_id = Column(String(255), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("op IN ('deleted', 'replaced', 'edited')", name="ck_wiki_page_versions_op"),
+        Index(
+            "idx_wiki_page_versions_owner_partition_recorded",
+            "owner_user_id",
+            "scope_partition_key",
+            recorded_at.desc(),
+        ),
+        Index(
+            "idx_wiki_page_versions_owner_partition_path_recorded",
+            "owner_user_id",
+            "scope_partition_key",
+            "path",
+            recorded_at.desc(),
+        ),
+    )
+
+
 class ManagedWikiPage(Base):
     """Published scope-owned wiki content, separate from personal wiki pages."""
 
