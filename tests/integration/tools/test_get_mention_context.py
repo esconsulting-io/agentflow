@@ -206,10 +206,10 @@ async def test_assigned_readable_knowledge_base_resolves_as_searchable(seeded: S
         f"{_PROVENANCE}"
         f'<resolved_mention system="knowledge_base" type="knowledge_base" id="{seeded.kb_a}" '
         'name="Heronfield Handbook">\n'
-        "description: Heronfield Handbook description\n"
         "searchable_by_you: true\n"
         f'search_with: retrieval(knowledge_bases=["{seeded.kb_a}"])\n'
         "read_with: read_kb_document, passing the kb:// source of a retrieval result\n"
+        "description: Heronfield Handbook description\n"
         "</resolved_mention>"
     )
 
@@ -223,11 +223,11 @@ async def test_readable_unassigned_knowledge_base_resolves_as_not_searchable(see
         f"{_PROVENANCE}"
         f'<resolved_mention system="knowledge_base" type="knowledge_base" id="{seeded.kb_b}" '
         'name="Heronfield Archive">\n'
-        "description: Heronfield Archive description\n"
         "searchable_by_you: false\n"
         "note: retrieval will not search this knowledge base for you and read_kb_document cannot open its "
-        "documents, because it is not assigned to you. Tell the user you can see it but cannot search it; do not "
-        "answer as if you had read it.\n"
+        "documents in this run. Tell the user you can see it but cannot search it; do not answer as if you had "
+        "read it.\n"
+        "description: Heronfield Archive description\n"
         "</resolved_mention>"
     )
 

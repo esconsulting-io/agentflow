@@ -42,7 +42,14 @@ async def _knowledge_base_is_searchable_by_agent(kb_id: str) -> bool:
 
 
 def _summary_lines(fields: dict[str, Any]) -> str:
-    return "\n".join(f"{key}: {value}" for key, value in fields.items() if value not in (None, ""))
+    """Render one ``key: value`` line per field.
+
+    Values such as a KB description are user-authored, so each is collapsed to a
+    single line: a value can never add a line that reads like a system field.
+    """
+    return "\n".join(
+        f"{key}: {' '.join(str(value).split())}" for key, value in fields.items() if value not in (None, "")
+    )
 
 
 async def _knowledge_base_entity(ref: dict[str, Any], hydrated: MentionHydrationResult) -> dict[str, Any]:
@@ -60,11 +67,11 @@ async def _knowledge_base_entity(ref: dict[str, Any], hydrated: MentionHydration
             "searchable_by_you": "false",
             "note": (
                 "retrieval will not search this knowledge base for you and "
-                f"{KB_DOCUMENT_READER_TOOL_NAME} cannot open its documents, because it is not assigned to you. "
+                f"{KB_DOCUMENT_READER_TOOL_NAME} cannot open its documents in this run. "
                 "Tell the user you can see it but cannot search it; do not answer as if you had read it."
             ),
         }
-    content = _summary_lines({"description": hydrated.fields["description"], **follow_up})
+    content = _summary_lines({**follow_up, "description": hydrated.fields["description"]})
     return {**_entity_identity(ref, hydrated), "searchable_by_you": searchable, "content": content}
 
 
