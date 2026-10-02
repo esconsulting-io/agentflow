@@ -1,24 +1,9 @@
-"""
-Fetch and extract main textual content from URLs.
+"""SSRF-safe page reading for agents.
 
-Single SSRF-safe fetch + Trafilatura-extract path. Two public surfaces
-share it:
-
-- :func:`fetch_url_text` — coroutine returning the extracted text (or
-  ``""`` on any failure). Used by non-tool callers that want graceful
-  degradation, e.g. brand autofill grounding on URLs surfaced by a
-  Perplexity search response.
-- :func:`get_url_context` — ``@tool`` wrapper returning one typed page per
-  requested URL; a page that could not be read carries an ``error_type``,
-  and a call where no page could be read raises ``ALL_URLS_FAILED``.
-
-Both go through ``fetch_text_with_safe_redirects`` — agent-supplied URLs
-get the same SSRF guard as service-supplied URLs because an agent's
-context can be poisoned by untrusted document content (skill/KB/web).
-``PublicNetworkResolver`` is layered on the connector so DNS resolution
-at TCP-connect time gets the same public-IP filter; without it a DNS
-rebinding race between ``assert_url_fetch_allowed`` and the actual
-connect could slip through.
+Agent-supplied URLs go through ``fetch_text_with_safe_redirects`` because an agent's context can be poisoned by
+untrusted document content (skill/KB/web). ``PublicNetworkResolver`` is layered on the connector so DNS resolution
+at TCP-connect time gets the same public-IP filter; without it a DNS rebinding race between
+``assert_url_fetch_allowed`` and the actual connect could slip through.
 """
 
 import asyncio
@@ -92,10 +77,7 @@ _URL_CONTEXT_PROGRESS_UPDATES = (
     ProgressPhrase(phase="preparing_context", status="Preparing URL context..."),
 )
 
-# Many CDNs / origin servers block or rate-limit aiohttp's default
-# ``Python/aiohttp`` User-Agent. The legacy ``get_url_context`` set a
-# Mozilla-compatible UA on its httpx client; preserve that intent here so
-# the SSRF-safe collapse doesn't quietly degrade fetch success rates.
+# Many CDNs and origin servers block or rate-limit aiohttp's default ``Python/aiohttp`` User-Agent.
 _DEFAULT_HEADERS: dict[str, str] = {
     "User-Agent": "Mozilla/5.0 (compatible; Agent/1.0)",
 }
@@ -112,26 +94,13 @@ _pages: SingleFlightTtlCache[PageCacheKey, dict[str, Any]] = SingleFlightTtlCach
 _sessions_by_loop: dict[asyncio.AbstractEventLoop, aiohttp.ClientSession] = {}
 
 
-def _make_safe_session(*, limit: int | None = None) -> aiohttp.ClientSession:
-    """ClientSession with a connector that refuses non-public IPs at resolve time.
-
-    Pair with ``fetch_text_with_safe_redirects`` so URL- and DNS-level
-    SSRF checks both run on every request — the URL check guards the
-    literal target, the resolver guards what the kernel actually
-    connects to. ``limit`` caps the connection pool when set.
-    """
-    connector_kwargs: dict[str, Any] = {"resolver": PublicNetworkResolver()}
-    if limit is not None:
-        connector_kwargs["limit"] = limit
-    return aiohttp.ClientSession(connector=aiohttp.TCPConnector(**connector_kwargs))
-
-
 def _get_pooled_session() -> aiohttp.ClientSession:
     """The SSRF-safe session shared by every get_url_context call on this event loop."""
     loop = asyncio.get_running_loop()
     session = _sessions_by_loop.get(loop)
     if session is None or session.closed:
-        session = _make_safe_session(limit=MAX_POOLED_CONNECTIONS)
+        connector = aiohttp.TCPConnector(resolver=PublicNetworkResolver(), limit=MAX_POOLED_CONNECTIONS)
+        session = aiohttp.ClientSession(connector=connector)
         _sessions_by_loop[loop] = session
     return session
 
@@ -304,26 +273,6 @@ async def _read_page(url: str, *, session: aiohttp.ClientSession) -> dict[str, A
             is_retryable=False,
         )
     return _ok_page(url, final_url=response.url, title=document.title, extracted=document.text)
-
-
-async def fetch_url_text(
-    url: str,
-    *,
-    session: aiohttp.ClientSession | None = None,
-) -> str:
-    """SSRF-safe fetch + extract for non-tool callers.
-
-    Returns ``""`` on any failure — callers treat web grounding as
-    best-effort and shouldn't crash on a bad URL. ``session`` is optional;
-    pass a shared one when fanning out concurrent fetches to amortise
-    connection setup.
-    """
-    if session is None:
-        async with _make_safe_session() as owned_session:
-            page = await _read_page(url, session=owned_session)
-    else:
-        page = await _read_page(url, session=session)
-    return page["text"] if page["status"] == "ok" else ""
 
 
 @tool(

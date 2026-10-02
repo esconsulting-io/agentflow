@@ -7,7 +7,7 @@ import threading
 from typing import Annotated, Any, Literal
 from urllib.parse import parse_qs, urlparse
 
-from pydantic import Field
+from pydantic import AfterValidator, Field
 from requests import Session
 from requests.exceptions import ConnectionError as RequestsConnectionError, Timeout as RequestsTimeout
 from youtube_transcript_api import (
@@ -31,7 +31,6 @@ from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.content_trust import UNTRUSTED_WEB
 from framework.tools.result_serialization import HISTORY_RESULT_PREVIEW_CHARS
-from framework.utils.validation import validate_integer_range
 from tools.youtube.client_singleton import (
     MAX_YOUTUBE_SEARCH_RESULTS,
     MAX_YOUTUBE_VIDEO_IDS,
@@ -53,13 +52,7 @@ YOUTUBE_TRANSCRIPT_TIMEOUT_SECONDS = 20
 YOUTUBE_TRANSCRIPT_HTTP_TIMEOUT_SECONDS = 5
 YOUTUBE_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 YOUTUBE_LANGUAGE_RE = re.compile(r"^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$")
-ALLOWED_YOUTUBE_ORDERS: tuple[Literal["relevance", "date", "viewCount", "rating", "title"], ...] = (
-    "relevance",
-    "date",
-    "viewCount",
-    "rating",
-    "title",
-)
+DEFAULT_YOUTUBE_LANGUAGES = ("en",)
 
 SEARCH_YOUTUBE_VIDEOS_DESCRIPTION = (
     "Search YouTube by keyword via the YouTube Data API (~0.4 s; each call spends 101 units of a shared daily quota, "
@@ -95,11 +88,20 @@ GET_YOUTUBE_TRANSCRIPT_DESCRIPTION = (
     "tell the user, do not retry; PROVIDER_ERROR may be retried once."
 )
 
+
+def _reject_duplicates(values: list[str]) -> list[str]:
+    duplicates = sorted({value for value in values if values.count(value) > 1})
+    if duplicates:
+        raise ValueError(f"must not repeat values: {', '.join(duplicates)}")
+    return values
+
+
 YouTubeQuery = Annotated[
     str,
     Field(
         min_length=1,
         max_length=MAX_YOUTUBE_QUERY_CHARS,
+        pattern=r"^\S(?:.*\S)?$",
         description=(
             "Keywords as typed into YouTube search, e.g. 'pgvector HNSW tutorial'. -word excludes a word; a|b "
             "matches either."
@@ -122,6 +124,7 @@ YouTubeOrder = Annotated[
 YouTubeVideoId = Annotated[str, Field(pattern=YOUTUBE_VIDEO_ID_RE.pattern)]
 YouTubeVideoIds = Annotated[
     list[YouTubeVideoId],
+    AfterValidator(_reject_duplicates),
     Field(
         min_length=1,
         max_length=MAX_YOUTUBE_VIDEO_IDS,
@@ -136,6 +139,7 @@ YouTubeVideoRef = Annotated[
     Field(
         min_length=1,
         max_length=MAX_YOUTUBE_VIDEO_REF_CHARS,
+        pattern=r"^\S+$",
         description="A YouTube video URL (watch, youtu.be, shorts, embed or live) or an 11-character video ID.",
     ),
 ]
@@ -158,6 +162,7 @@ YouTubeTranscriptStartSeconds = Annotated[
 YouTubeLanguage = Annotated[str, Field(pattern=YOUTUBE_LANGUAGE_RE.pattern, max_length=12)]
 YouTubeLanguages = Annotated[
     list[YouTubeLanguage],
+    AfterValidator(_reject_duplicates),
     Field(
         min_length=1,
         max_length=MAX_YOUTUBE_LANGUAGE_CODES,
@@ -183,9 +188,6 @@ async def search_youtube_videos(
     order: YouTubeOrder = "relevance",
 ) -> dict[str, Any]:
     """Search YouTube; ``SEARCH_YOUTUBE_VIDEOS_DESCRIPTION`` is the model-facing contract."""
-    query = _validate_query(query)
-    limit = _validate_limit(limit)
-    order = _validate_order(order)
     client = await get_youtube_client()
     results = await client.search_videos(tool_name="search_youtube_videos", query=query, limit=limit, order=order)
     return {"results": results, "content_trust": UNTRUSTED_WEB}
@@ -204,7 +206,6 @@ async def search_youtube_videos(
 @depends_on_client("youtube")
 async def list_youtube_videos(video_ids: YouTubeVideoIds) -> dict[str, Any]:
     """Look up known video IDs; ``LIST_YOUTUBE_VIDEOS_DESCRIPTION`` is the model-facing contract."""
-    video_ids = _validate_video_ids(video_ids)
     client = await get_youtube_client()
     result = await client.list_videos(tool_name="list_youtube_videos", video_ids=video_ids)
     return {**result, "content_trust": UNTRUSTED_WEB}
@@ -229,8 +230,7 @@ async def get_youtube_transcript(
 ) -> dict[str, Any]:
     """Read one transcript page; ``GET_YOUTUBE_TRANSCRIPT_DESCRIPTION`` is the model-facing contract."""
     video_id = _extract_video_id(video_url_or_id)
-    language_codes = _validate_languages(languages)
-    max_chars = _validate_transcript_max_chars(max_chars)
+    language_codes = list(DEFAULT_YOUTUBE_LANGUAGES) if languages is None else languages
 
     try:
         fetched = await asyncio.wait_for(
@@ -346,49 +346,8 @@ def _unavailable(video_id: str, reason: str, message: str) -> ToolError:
     )
 
 
-def _validate_query(query: Any) -> str:
-    if not isinstance(query, str):
-        raise ToolError("query must be a string", tool_name="search_youtube_videos", error_type="VALIDATION_ERROR")
-    if query != query.strip():
-        raise ToolError(
-            "query must not have surrounding whitespace",
-            tool_name="search_youtube_videos",
-            error_type="VALIDATION_ERROR",
-        )
-    if not query:
-        raise ToolError("query is required", tool_name="search_youtube_videos", error_type="VALIDATION_ERROR")
-    if len(query) > MAX_YOUTUBE_QUERY_CHARS:
-        raise ToolError(
-            f"query cannot exceed {MAX_YOUTUBE_QUERY_CHARS} characters",
-            tool_name="search_youtube_videos",
-            error_type="VALIDATION_ERROR",
-        )
-    return query
-
-
-def _extract_video_id(value: Any) -> str:
-    if not isinstance(value, str):
-        raise ToolError(
-            "video_url_or_id must be a string",
-            tool_name="get_youtube_transcript",
-            error_type="VALIDATION_ERROR",
-        )
-    if value != value.strip():
-        raise ToolError(
-            "video_url_or_id must not have surrounding whitespace",
-            tool_name="get_youtube_transcript",
-            error_type="VALIDATION_ERROR",
-        )
-    if not value:
-        raise ToolError(
-            "video_url_or_id is required", tool_name="get_youtube_transcript", error_type="VALIDATION_ERROR"
-        )
-    if len(value) > MAX_YOUTUBE_VIDEO_REF_CHARS:
-        raise ToolError(
-            f"video_url_or_id cannot exceed {MAX_YOUTUBE_VIDEO_REF_CHARS} characters",
-            tool_name="get_youtube_transcript",
-            error_type="VALIDATION_ERROR",
-        )
+def _extract_video_id(value: str) -> str:
+    """The 11-character ID of a watch, youtu.be, shorts, embed, or live URL, or of a bare ID."""
     if YOUTUBE_VIDEO_ID_RE.fullmatch(value):
         return value
 
@@ -414,112 +373,6 @@ def _extract_video_id(value: Any) -> str:
             error_type="VALIDATION_ERROR",
         )
     return candidate
-
-
-def _validate_limit(value: Any) -> int:
-    return validate_integer_range(
-        value,
-        field_name="limit",
-        tool_name="search_youtube_videos",
-        minimum=1,
-        maximum=MAX_YOUTUBE_SEARCH_RESULTS,
-    )
-
-
-def _validate_transcript_max_chars(value: Any) -> int:
-    return validate_integer_range(
-        value,
-        field_name="max_chars",
-        tool_name="get_youtube_transcript",
-        minimum=1000,
-        maximum=MAX_YOUTUBE_TRANSCRIPT_CHARS,
-    )
-
-
-def _validate_languages(value: Any) -> list[str]:
-    if value is None:
-        return ["en"]
-    if not isinstance(value, list):
-        raise ToolError("languages must be a list", tool_name="get_youtube_transcript", error_type="VALIDATION_ERROR")
-    if not value or len(value) > MAX_YOUTUBE_LANGUAGE_CODES:
-        raise ToolError(
-            f"languages must include 1-{MAX_YOUTUBE_LANGUAGE_CODES} language codes",
-            tool_name="get_youtube_transcript",
-            error_type="VALIDATION_ERROR",
-        )
-    validated: list[str] = []
-    seen: set[str] = set()
-    for language in value:
-        if not isinstance(language, str) or not language:
-            raise ToolError(
-                "languages must contain language codes",
-                tool_name="get_youtube_transcript",
-                error_type="VALIDATION_ERROR",
-            )
-        if not YOUTUBE_LANGUAGE_RE.fullmatch(language):
-            raise ToolError(
-                "languages must contain valid language codes like en or pt-BR",
-                tool_name="get_youtube_transcript",
-                error_type="VALIDATION_ERROR",
-            )
-        if language in seen:
-            raise ToolError(
-                f"languages contains duplicate language code `{language}`",
-                tool_name="get_youtube_transcript",
-                error_type="VALIDATION_ERROR",
-            )
-        seen.add(language)
-        validated.append(language)
-    return validated
-
-
-def _validate_order(value: Any) -> Literal["relevance", "date", "viewCount", "rating", "title"]:
-    if value not in ALLOWED_YOUTUBE_ORDERS:
-        choices = ", ".join(ALLOWED_YOUTUBE_ORDERS)
-        raise ToolError(
-            f"order must be one of: {choices}",
-            tool_name="search_youtube_videos",
-            error_type="VALIDATION_ERROR",
-        )
-    return value
-
-
-def _validate_video_ids(video_ids: Any) -> list[str]:
-    tool_name = "list_youtube_videos"
-    if not isinstance(video_ids, list):
-        raise ToolError("video_ids must be a list", tool_name=tool_name, error_type="VALIDATION_ERROR")
-    if len(video_ids) > MAX_YOUTUBE_VIDEO_IDS:
-        raise ToolError(
-            f"video_ids cannot include more than {MAX_YOUTUBE_VIDEO_IDS} IDs",
-            tool_name=tool_name,
-            error_type="VALIDATION_ERROR",
-        )
-    validated: list[str] = []
-    seen: set[str] = set()
-    for video_id in video_ids:
-        if not isinstance(video_id, str) or not video_id:
-            raise ToolError(
-                "video_ids must contain non-empty strings",
-                tool_name=tool_name,
-                error_type="VALIDATION_ERROR",
-            )
-        if not YOUTUBE_VIDEO_ID_RE.fullmatch(video_id):
-            raise ToolError(
-                "video_ids must contain valid 11-character YouTube video IDs",
-                tool_name=tool_name,
-                error_type="VALIDATION_ERROR",
-            )
-        if video_id in seen:
-            raise ToolError(
-                f"video_ids contains duplicate video ID `{video_id}`",
-                tool_name=tool_name,
-                error_type="VALIDATION_ERROR",
-            )
-        seen.add(video_id)
-        validated.append(video_id)
-    if not validated:
-        raise ToolError("video_ids must include at least one ID", tool_name=tool_name, error_type="VALIDATION_ERROR")
-    return validated
 
 
 class _TranscriptTimeoutSession(Session):

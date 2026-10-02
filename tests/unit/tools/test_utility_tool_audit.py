@@ -263,36 +263,6 @@ def test_youtube_tool_schemas_expose_bounds() -> None:
     )
 
 
-@pytest.mark.asyncio
-async def test_youtube_video_ids_validate_before_client(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fail_get_youtube_client():
-        raise AssertionError("client should not be initialized for invalid IDs")
-
-    monkeypatch.setattr(youtube_tools, "get_youtube_client", fail_get_youtube_client)
-
-    with pytest.raises(ToolError, match="video_ids must contain valid"):
-        await youtube_tools.list_youtube_videos(["not-a-video-id"])
-    with pytest.raises(ToolError, match="valid 11-character"):
-        await youtube_tools.list_youtube_videos(["  "])
-    with pytest.raises(ToolError, match="valid 11-character"):
-        await youtube_tools.list_youtube_videos([" dQw4w9WgXcQ "])
-    with pytest.raises(ToolError, match="duplicate video ID"):
-        await youtube_tools.list_youtube_videos(["dQw4w9WgXcQ", "dQw4w9WgXcQ"])
-
-
-@pytest.mark.asyncio
-async def test_youtube_search_validates_order_before_client(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fail_get_youtube_client():
-        raise AssertionError("client should not be initialized for invalid order")
-
-    monkeypatch.setattr(youtube_tools, "get_youtube_client", fail_get_youtube_client)
-
-    with pytest.raises(ToolError, match="order must be one of"):
-        await youtube_tools.search_youtube_videos("agentflow", order="popular")
-    with pytest.raises(ToolError, match="query must not have surrounding whitespace"):
-        await youtube_tools.search_youtube_videos(" agentflow ")
-
-
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
@@ -305,27 +275,6 @@ async def test_youtube_search_validates_order_before_client(monkeypatch: pytest.
 )
 def test_youtube_transcript_extracts_video_id(value: str, expected: str) -> None:
     assert youtube_tools._extract_video_id(value) == expected
-
-
-@pytest.mark.asyncio
-async def test_youtube_transcript_validates_before_fetch(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fail_fetch(_video_id: str, _languages: list[str]):
-        raise AssertionError("transcript fetch should not run for invalid input")
-
-    monkeypatch.setattr(youtube_tools, "_fetch_transcript_sync", fail_fetch)
-
-    with pytest.raises(ToolError, match="valid YouTube video URL"):
-        await youtube_tools.get_youtube_transcript("https://example.com/watch?v=dQw4w9WgXcQ")
-    with pytest.raises(ToolError, match="must not have surrounding whitespace"):
-        await youtube_tools.get_youtube_transcript(" dQw4w9WgXcQ ")
-    with pytest.raises(ToolError, match="valid language codes"):
-        await youtube_tools.get_youtube_transcript("dQw4w9WgXcQ", languages=["not a code"])
-    with pytest.raises(ToolError, match="valid language codes"):
-        await youtube_tools.get_youtube_transcript("dQw4w9WgXcQ", languages=[" en "])
-    with pytest.raises(ToolError, match="duplicate language code"):
-        await youtube_tools.get_youtube_transcript("dQw4w9WgXcQ", languages=["en", "en"])
-    with pytest.raises(ToolError, match="max_chars must be"):
-        await youtube_tools.get_youtube_transcript("dQw4w9WgXcQ", max_chars=999)
 
 
 @pytest.mark.asyncio
