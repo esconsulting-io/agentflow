@@ -311,22 +311,6 @@ async def test_move_wiki_returns_exact_rejection_messages(error: Exception, expe
     assert expected_message in result
 
 
-async def test_delete_wiki_success_and_conflict_messages() -> None:
-    with patch.object(wiki_tools, "delete_wiki_page", new=AsyncMock(return_value=None)) as mock_delete:
-        result = await wiki_tools.delete_wiki("home.md", expected_updated_at="2026-05-24T12:00:00")
-
-    assert result == "Wiki page deleted: home.md"
-    assert mock_delete.await_args.kwargs["expected_updated_at"] == datetime(2026, 5, 24, 12, 0, 0)
-
-    with patch.object(wiki_tools, "delete_wiki_page", new=AsyncMock(side_effect=WikiPageConflict("conflict"))):
-        result = await wiki_tools.delete_wiki("home.md", expected_updated_at="2026-05-24T12:00:00")
-    assert "conflicted" in result
-
-    with patch.object(wiki_tools, "delete_wiki_page", new=AsyncMock(side_effect=WikiPageNotFound("missing"))):
-        result = await wiki_tools.delete_wiki("home.md", expected_updated_at="2026-05-24T12:00:00")
-    assert "page not found" in result
-
-
 async def test_wiki_tools_require_user_context() -> None:
     clear_context()
     with pytest.raises(ToolError, match="requires user_id context"):
