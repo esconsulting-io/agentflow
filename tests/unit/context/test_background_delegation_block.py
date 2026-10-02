@@ -64,7 +64,7 @@ async def test_present_when_tenant_user_token_and_tool_bound(monkeypatch):
     assert "Use message_sub_agent for new constraints or corrections." in result
     assert (
         "Cancel a task only if it is duplicate, obsolete, explicitly superseded, or clearly stalled—meaning "
-        "get_sub_agent_progress shows no progress well beyond the expected duration of the current step. "
+        "get_sub_agent_progress shows stale: true or idle_seconds well beyond the expected duration of current_step. "
         "Do not redispatch a task while an active child is already handling it." in result
     )
     assert "background work is the only outstanding work" in result

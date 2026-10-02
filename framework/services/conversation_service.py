@@ -1706,6 +1706,7 @@ class ConversationService:
         root_call_id: str | None = None,
         extra_metadata_contains: dict[str, Any] | None = None,
         include_replaced: bool = False,
+        newest_first: bool = False,
     ) -> list[ConversationPartData]:
         """Get conversation parts, optionally filtered by parent_call_id.
 
@@ -1730,7 +1731,14 @@ class ConversationService:
             root_call_id=root_call_id,
             extra_metadata_contains=extra_metadata_contains,
             include_replaced=include_replaced,
+            newest_first=newest_first,
         )
+
+    @staticmethod
+    async def count_scope_execution_requests_by_status(conversation_id: str, parent_call_id: str) -> dict[str, int]:
+        """Tool and sub-agent calls made directly in one execution scope, counted by status."""
+        db = await get_database()
+        return await db.count_scope_execution_requests_by_status(conversation_id, parent_call_id)
 
     @staticmethod
     async def get_first_conversation_part_contents(

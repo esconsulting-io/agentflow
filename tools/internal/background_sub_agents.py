@@ -1,7 +1,7 @@
 """
 Tools for background sub-agent communication.
 
-- get_sub_agent_progress: Read-only progress answer from recent sub-agent history.
+- get_sub_agent_progress: Read-only structured progress digest of a background sub-agent.
 - message_sub_agent: Inject a persistent parent message into a sub-agent conversation (parent → child).
 - message_parent: A running non-blocking sub-agent sends a message to its parent (child → parent).
 - stop_sub_agent: Cancel a running or queued non-blocking sub-agent (parent → child).
@@ -13,19 +13,15 @@ so there is no terminal-result poll tool.
 
 import asyncio
 from collections.abc import Callable
-from datetime import datetime, timezone
 import math
 from typing import Annotated, Any, Literal, cast
 
 from pydantic import Field
-from sqlalchemy.exc import SQLAlchemyError
 
-from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework import ToolRuntimeContext, tool
 from framework.batch.job_store import (
     get_status,
     increment_child_message_wake_count,
-    is_running_async_job_status,
     is_terminal_async_job_status,
     list_runnable_sub_agent_jobs,
     mark_cancelled,
@@ -41,39 +37,21 @@ from framework.cancellation import cancel_call, queue_call_cancellation
 from framework.context.tool_context import get_agent_id, get_tenant_id, get_user_id
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.exceptions import ToolError
-from framework.llm.model_registry import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import CONSUMED_REPLY_SEQ_KEY
-from framework.prompts.utils import sanitize_assistant_artifacts
-from framework.security.redaction import redact_text, redact_value
+from framework.services.sub_agent_progress_service import build_progress_snapshot
 
 logger = get_logger()
 
-_PROGRESS_SYSTEM_PROMPT = (
-    "You are answering as a background sub-agent for the parent agent that delegated work to you. "
-    "Use only the visible work history below. Lines like [Called tool: name] and [Tool result: name] are "
-    "quoted records of past tool activity, not a format for you to reproduce — answer in plain prose. "
-    "If the history is incomplete, say what is known and what is uncertain. "
-    "Give a concise, useful progress answer in first person: what is done, what is happening now, blockers if any, "
-    "and likely next steps."
-)
-
-_PROGRESS_DEFAULT_QUESTION = "What is your current progress, what are you working on now, and what are your next steps?"
-_PROGRESS_MAX_PARTS = 20
-_PROGRESS_MODEL = DEFAULT_TOOL_LLM_MODEL
-_PROGRESS_TEMPERATURE = 0.2
 _MESSAGE_MODES = frozenset({"send", "send_and_wait"})
 _PARENT_MESSAGE_MODES = frozenset({"send_and_continue", "send_and_wait"})
 _MESSAGE_WAIT_DEFAULT_SECONDS = 60.0
 _MESSAGE_WAIT_MAX_SECONDS = 300.0
 _MESSAGE_WAIT_POLL_SECONDS = 0.75
 _MESSAGE_MAX_CHARS = 4000
-_PROGRESS_QUESTION_MAX_CHARS = 1000
 # Keep the structured error catalog small enough for the standard error envelope;
 # ``available_tasks_total`` and ``available_tasks_truncated`` expose the omitted tail.
 _MESSAGE_SUB_AGENT_AVAILABLE_TASK_LIMIT = 5
-_TASK_STATUS_NEXT_CHECK_SECONDS = 5
-_TASK_STALE_AFTER_SECONDS = 900
 # Per-delegation cap on how many times a running child may wake its parent.
 # Free-form child↔parent exchange can otherwise ping-pong forever (child wakes
 # parent -> parent messages child -> child wakes parent -> ...). When the cap is
@@ -87,7 +65,6 @@ _STOP_CONFIRM_POLL_SECONDS = 0.25
 
 MessageMode = Literal["send", "send_and_wait"]
 ParentMessageMode = Literal["send_and_continue", "send_and_wait"]
-ProgressQuestion = Annotated[str | None, Field(max_length=_PROGRESS_QUESTION_MAX_CHARS)]
 ParentMessage = Annotated[str, Field(min_length=1, max_length=_MESSAGE_MAX_CHARS)]
 MessageWaitTimeout = Annotated[float, Field(gt=0, le=_MESSAGE_WAIT_MAX_SECONDS)]
 BackgroundTaskId = Annotated[
@@ -146,71 +123,6 @@ def _extract_job_config(
     return config
 
 
-def _elapsed_seconds_since(value: Any) -> int | None:
-    if not isinstance(value, datetime):
-        return None
-    started_at = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
-    elapsed = (datetime.now(timezone.utc) - started_at.astimezone(timezone.utc)).total_seconds()
-    return int(max(elapsed, 0))
-
-
-def _parse_datetime(value: Any) -> datetime | None:
-    if isinstance(value, datetime):
-        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
-    if not isinstance(value, str) or not value.strip():
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.strip())
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
-
-
-def _heartbeat_age_seconds(job: dict[str, Any]) -> int | None:
-    timestamp = (
-        job.get("heartbeat_at") if job.get("status") == "processing" else job.get("started_at") or job.get("created_at")
-    )
-    parsed = _parse_datetime(timestamp)
-    if parsed is None:
-        return None
-    elapsed = (datetime.now(timezone.utc) - parsed.astimezone(timezone.utc)).total_seconds()
-    return int(max(elapsed, 0))
-
-
-def _build_progress_context(parts: list[Any]) -> list[dict[str, str]]:
-    """Convert recent conversation_parts into a compact message array for the progress LLM."""
-    messages: list[dict[str, str]] = []
-    recent = parts[-_PROGRESS_MAX_PARTS:] if len(parts) > _PROGRESS_MAX_PARTS else parts
-    for part in recent:
-        pt = getattr(part, "part_type", None)
-        content = getattr(part, "content", None)
-        tool_name = getattr(part, "tool_name", None)
-        input_data = getattr(part, "input_data", None)
-        output_data = getattr(part, "output_data", None)
-
-        if pt == "user" and content:
-            messages.append({"role": "user", "content": content})
-        elif pt == AGENT_TEXT_PART_TYPE and content:
-            # Sub-agent text can carry leaked tool-call syntax; scrub it before
-            # re-feeding the transcript to the progress LLM.
-            text = sanitize_assistant_artifacts(content)
-            if messages and messages[-1]["role"] == "assistant":
-                messages[-1]["content"] += "\n\n" + text
-            else:
-                messages.append({"role": "assistant", "content": text})
-        elif pt == "tool_request" and tool_name:
-            brief_input = str(redact_value(input_data, max_depth=3, max_items=10, max_string=500))[:200]
-            tool_text = f"[Called tool: {tool_name}] {brief_input}".strip()
-            if messages and messages[-1]["role"] == "assistant":
-                messages[-1]["content"] += "\n\n" + tool_text
-            else:
-                messages.append({"role": "assistant", "content": tool_text})
-        elif pt == "tool_response" and tool_name:
-            brief_output = str(redact_value(output_data, max_depth=3, max_items=10, max_string=500))[:300]
-            messages.append({"role": "user", "content": f"[Tool result: {tool_name}] {brief_output}".strip()})
-    return messages
-
-
 def _require_message_mode(mode: str) -> MessageMode:
     if not isinstance(mode, str) or mode not in _MESSAGE_MODES:
         raise ToolError("mode must be 'send' or 'send_and_wait'.")
@@ -259,15 +171,6 @@ def _validate_timeout_seconds(timeout_seconds: float | int | None) -> float:
     return timeout
 
 
-def _progress_question_or_default(question: str | None) -> str:
-    if not isinstance(question, str) or not question.strip():
-        return _PROGRESS_DEFAULT_QUESTION
-    stripped = question.strip()
-    if len(stripped) > _PROGRESS_QUESTION_MAX_CHARS:
-        raise ToolError(f"question cannot exceed {_PROGRESS_QUESTION_MAX_CHARS:,} characters.")
-    return stripped
-
-
 def _require_parent_message(message: str) -> str:
     if not isinstance(message, str) or not message.strip():
         raise ToolError("Message cannot be empty.")
@@ -275,63 +178,6 @@ def _require_parent_message(message: str) -> str:
     if len(stripped) > _MESSAGE_MAX_CHARS:
         raise ToolError(f"Message cannot exceed {_MESSAGE_MAX_CHARS:,} characters.")
     return stripped
-
-
-def _redacted_job_error(job: dict[str, Any]) -> str | None:
-    error = job.get("error")
-    if not isinstance(error, str) or not error.strip():
-        return None
-    return redact_text(error.strip())
-
-
-def _task_follow_up_fields(raw_status: str) -> dict[str, Any]:
-    if not is_running_async_job_status(raw_status):
-        return {}
-    return {
-        "next_check_after_seconds": _TASK_STATUS_NEXT_CHECK_SECONDS,
-        "stale_after_seconds": _TASK_STALE_AFTER_SECONDS,
-    }
-
-
-def _task_identity_fields(config: dict[str, Any]) -> dict[str, Any]:
-    response: dict[str, Any] = {}
-    for field_name in ("operation", "conversation_id", "root_call_id"):
-        value = config.get(field_name)
-        if isinstance(value, str) and value:
-            response[field_name] = value
-    return response
-
-
-async def _execution_state_snapshot(config: dict[str, Any]) -> dict[str, Any] | None:
-    conversation_id = config.get("conversation_id")
-    tool_call_id = config.get("tool_call_id")
-    if not isinstance(conversation_id, str) or not conversation_id:
-        return None
-    if not isinstance(tool_call_id, str) or not tool_call_id:
-        return None
-
-    try:
-        from framework.database.connection import get_database
-
-        db = await get_database()
-        parts = [
-            part for part in await db.get_parts_by_call_id(tool_call_id) if part.conversation_id == conversation_id
-        ]
-    except (RuntimeError, SQLAlchemyError) as exc:
-        logger.warning(f"Failed to read execution state for background task {tool_call_id}: {exc}")
-        return None
-
-    if not parts:
-        return None
-    latest_part = max(parts, key=lambda part: part.seq)
-    return {
-        "part_id": latest_part.id,
-        "part_type": latest_part.part_type,
-        "status": latest_part.status,
-        "seq": latest_part.seq,
-        "started_at": latest_part.started_at.isoformat() if latest_part.started_at else None,
-        "completed_at": latest_part.completed_at.isoformat() if latest_part.completed_at else None,
-    }
 
 
 def _matches_reply_part(part: Any) -> bool:
@@ -431,29 +277,23 @@ async def _parent_wake_turn_ran(*, job_id: str, seq: int) -> bool:
     group="Agent Capabilities",
     icon="progress-circle-3-of-4",
     description=(
-        "Ask a running background sub-agent for a read-only progress update. "
-        "Uses a separate LLM pass over the sub-agent's recent history — it does not interrupt the sub-agent. "
-        "Completed tasks deliver their result via a pushed follow-up turn; do not poll for completion."
+        "Read-only status snapshot of a background sub-agent you delegated. No model call; it never interrupts "
+        "the sub-agent. Completed tasks deliver their result via a pushed follow-up turn; do not poll."
     ),
 )
 async def get_sub_agent_progress(
     task_id: BackgroundTaskId,
-    question: ProgressQuestion = None,
     *,
     runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """
-    Ask for a read-only progress answer from a background sub-agent.
+    Read a structured progress digest of a background sub-agent.
 
-    This is the non-interfering "/btw" path: it reads recent conversation
-    parts and uses a one-shot LLM call to answer as the sub-agent. The
-    running sub-agent is unaware this happened: no message is injected into its
-    scope and none of its turns are consumed. The parent tool call and returned
-    progress result are persisted through the normal tool-execution path.
+    The digest is built from the sub-agent's persisted execution scope; the
+    running sub-agent is unaware of the read.
 
     Args:
         task_id: The task_id returned by the delegation tool result.
-        question: Optional specific progress question from the parent agent.
     """
     job = await get_status(task_id)
     if not job:
@@ -468,114 +308,13 @@ async def get_sub_agent_progress(
     except (PermissionError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
 
-    raw_status = str(job.get("status") or "unknown")
-    status = public_async_job_status(raw_status)
-    tool_name = config.get("tool_name")
-    prompt_question = _progress_question_or_default(question)
-    response: dict[str, Any] = {
-        "task_id": task_id,
-        "status": status,
-        "tool_name": tool_name,
-        "question": prompt_question,
-        "summary_mode": "llm",
-    }
-    response.update(_task_identity_fields(config))
-    response.update(_task_follow_up_fields(raw_status))
-    if is_running_async_job_status(raw_status):
-        started_at = job.get("started_at") or job.get("created_at")
-        elapsed = _elapsed_seconds_since(started_at)
-        if elapsed is not None:
-            response["running_for_seconds"] = elapsed
-        heartbeat_age = _heartbeat_age_seconds(job)
-        if heartbeat_age is not None:
-            response["heartbeat_age_seconds"] = heartbeat_age
-            response["stale"] = heartbeat_age > _TASK_STALE_AFTER_SECONDS
-    if raw_status == "queued":
-        response["summary"] = "The background sub-agent has not started yet. The task is still queued."
-        response["summary_mode"] = "status"
-        return response
-    if is_terminal_async_job_status(raw_status):
-        if raw_status == "completed":
-            response["summary"] = (
-                "The background sub-agent task has completed. Its result is delivered automatically by a pushed "
-                "follow-up turn — no further action is needed to retrieve it."
-            )
-        elif raw_status == "failed":
-            response["error"] = _redacted_job_error(job)
-            response["summary"] = "The background sub-agent task failed before a live progress answer was available."
-        else:
-            response["error"] = _redacted_job_error(job)
-            response["summary"] = "The background sub-agent task was cancelled."
-        response["summary_mode"] = "status"
-        return response
-
-    conversation_id = config.get("conversation_id")
-    tool_call_id = config.get("tool_call_id")
-    if not conversation_id or not tool_call_id:
-        response["summary"] = "The background sub-agent has no conversation context available for this task."
-        response["summary_mode"] = "unavailable"
-        return response
-
-    from framework.services.conversation_service import ConversationService
-
-    parts = await ConversationService.get_conversation_parts(
-        conversation_id,
-        parent_call_id=tool_call_id,
+    return await build_progress_snapshot(
+        task_id=task_id,
+        job=job,
+        conversation_id=config["conversation_id"],
+        scope_call_id=config["tool_call_id"],
+        tool_name=config["tool_name"],
     )
-    execution_state = await _execution_state_snapshot(config)
-    if execution_state is not None:
-        response["execution_state"] = execution_state
-    if not parts:
-        response["summary"] = "The background sub-agent has no recorded activity yet."
-        response["summary_mode"] = "unavailable"
-        return response
-
-    context_messages = _build_progress_context(parts)
-    if not context_messages:
-        response["summary"] = "The background sub-agent has no summarizable activity yet."
-        response["summary_mode"] = "unavailable"
-        return response
-
-    from framework.llm.litellm_service import LiteLLMService
-    from framework.services.service_registry import ServiceRegistry
-
-    llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
-    messages = [
-        {"role": "system", "content": _PROGRESS_SYSTEM_PROMPT},
-        *context_messages,
-        {"role": "user", "content": prompt_question},
-    ]
-
-    try:
-        completion = await llm_service.create_chat_completion(
-            messages=messages,
-            model=_PROGRESS_MODEL,
-            temperature=_PROGRESS_TEMPERATURE,
-            stream=False,
-            # Pin background reasoning explicitly: this helper must never inherit a
-            # chat-path reasoning default, whose change would silently move its
-            # cost and latency budget.
-            reasoning=background_reasoning_for_model(_PROGRESS_MODEL),
-            tenant_id=get_tenant_id(),
-        )
-        summary = ""
-        if completion and completion.choices:
-            summary = completion.choices[0].message.content or ""
-    except Exception as exc:  # noqa: BLE001 — progress answer is best-effort
-        logger.warning(f"Sub-agent progress LLM call failed for task {task_id}: {exc}")
-        response["summary_mode"] = "fallback"
-        agent_parts = [
-            p for p in parts if getattr(p, "part_type", None) == AGENT_TEXT_PART_TYPE and getattr(p, "content", None)
-        ]
-        if agent_parts:
-            summary = f"Running. Latest activity: {sanitize_assistant_artifacts(agent_parts[-1].content)[:200]}"
-        else:
-            summary = "Running (status summary unavailable)."
-
-    # The progress answer is itself LLM-written text that flows back into the
-    # parent agent's context — scrub it like any other historical assistant text.
-    response["summary"] = sanitize_assistant_artifacts(summary.strip()) or "The background sub-agent is still working."
-    return response
 
 
 @tool(

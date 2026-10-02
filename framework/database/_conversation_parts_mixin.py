@@ -939,8 +939,9 @@ class _ConversationPartsMixin:
         root_call_id: str | None = None,
         extra_metadata_contains: dict[str, Any] | None = None,
         include_replaced: bool = False,
+        newest_first: bool = False,
     ) -> list[ConversationPartData]:
-        """Get conversation parts ordered by seq.
+        """Get conversation parts ordered by seq (descending when ``newest_first``).
 
         Args:
             conversation_id: The conversation ID.
@@ -988,11 +989,18 @@ class _ConversationPartsMixin:
                         stmt = stmt.where(ConversationPart.parent_call_id.is_(None))
                     else:
                         stmt = stmt.where(ConversationPart.parent_call_id == parent_call_id)
-                stmt = stmt.order_by(
-                    ConversationPart.seq,
-                    ConversationPart.started_at,
-                    ConversationPart.id,
-                )
+                if newest_first:
+                    stmt = stmt.order_by(
+                        ConversationPart.seq.desc(),
+                        ConversationPart.started_at.desc(),
+                        ConversationPart.id.desc(),
+                    )
+                else:
+                    stmt = stmt.order_by(
+                        ConversationPart.seq,
+                        ConversationPart.started_at,
+                        ConversationPart.id,
+                    )
                 if limit is not None:
                     stmt = stmt.limit(limit)
                 if offset:
@@ -1004,6 +1012,25 @@ class _ConversationPartsMixin:
         except SQLAlchemyError as e:
             logger.error(f"Failed to get conversation parts for {conversation_id}: {e}")
             raise
+
+    async def count_scope_execution_requests_by_status(
+        self,
+        conversation_id: str,
+        parent_call_id: str,
+    ) -> dict[str, int]:
+        """Count the tool and sub-agent calls made directly in one execution scope, by status, in one query."""
+        async with self.async_session_factory() as session:
+            result = await session.execute(
+                select(ConversationPart.status, func.count())
+                .where(
+                    ConversationPart.conversation_id == conversation_id,
+                    ConversationPart.parent_call_id == parent_call_id,
+                    ConversationPart.part_type.in_(("tool_request", "sub_agent_request")),
+                    active_parts_filter(),
+                )
+                .group_by(ConversationPart.status)
+            )
+            return {str(status): int(count) for status, count in result.all()}
 
     async def get_first_conversation_part_contents(
         self,
