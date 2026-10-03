@@ -337,6 +337,7 @@ async def _store_pre_split_conversation(file_id: str) -> str:
                     output_data=payload if is_response else None,
                     status="completed" if is_response else ("running" if is_request else None),
                     started_at=now,
+                    completed_at=now if is_response else None,
                 )
             )
     return conversation_id
