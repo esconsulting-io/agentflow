@@ -131,6 +131,19 @@ def is_interactive_client() -> bool:
     return current_interactive_client.get()
 
 
+def approval_can_reach_approver(*, interactive: bool) -> bool:
+    """Return whether an approval request raised by this run can reach a person who can decide it.
+
+    An interactive caller shows the approval card in-turn. A background async job acting for a delegated human
+    projects its pending approvals into that human's conversation as ``needs_approval`` markers. Every other
+    non-interactive run (scheduled service jobs, machine callers, headless API turns) has nobody to answer it.
+    """
+    if interactive:
+        return True
+    principal = current_auth_principal.get()
+    return principal is not None and principal.token_use == "internal_proxy" and principal.delegated_actor is not None
+
+
 def resolve_interactive_client(
     *,
     principal_type: str | None = None,

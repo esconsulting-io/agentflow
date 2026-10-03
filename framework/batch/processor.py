@@ -3328,6 +3328,7 @@ async def _approved_sub_agent_runner(
         approval_config=approval_config,
         context=approval_context,
         agent_name=None,
+        interactive=False,
         display_metadata=display_metadata,
         validate_modified_arguments=lambda updated: _validate_sub_agent_approval_arguments(
             sub_agent,

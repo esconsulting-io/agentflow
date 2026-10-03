@@ -1800,6 +1800,7 @@ class Tool(Executable):
             approval_config=effective_config,
             context=context,
             agent_name=None,
+            interactive=runtime.client.interactive,
             display_metadata=self.get_display_metadata(),
             validate_modified_arguments=_validate_modified_arguments,
             on_approved=on_approved,

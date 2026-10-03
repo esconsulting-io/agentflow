@@ -16,6 +16,7 @@ from typing import Any
 
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import (
+    approval_can_reach_approver,
     get_agent_name,
     get_user_id,
 )
@@ -259,6 +260,7 @@ async def handle_executable_approval_workflow(
     approval_config: ApprovalConfig | None,
     context: ExecutionContext,
     agent_name: str | None,
+    interactive: bool,
     display_metadata: dict[str, Any] | None = None,
     validate_modified_arguments: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     on_approved: Callable[[], Awaitable[None]] | None = None,
@@ -267,6 +269,10 @@ async def handle_executable_approval_workflow(
     root_call_id: str | None = None,
 ) -> AsyncIterator[Event]:
     """Gate an executable boundary with the standard approval events.
+
+    ``interactive`` is the caller's resolved interactivity. A run whose approval cannot reach anyone who can decide
+    it (see ``approval_can_reach_approver``) fails at once with ``APPROVAL_REQUIRES_INTERACTIVE_USER`` instead of
+    registering a request nobody will answer.
 
     ``arguments`` is mutated in place when an approver supplies modified
     arguments.
@@ -284,6 +290,18 @@ async def handle_executable_approval_workflow(
         return
 
     event_call_id = call_id or context.call_id
+    if not approval_can_reach_approver(interactive=interactive):
+        raise ToolExecutionError(
+            message=(
+                f"'{tool_name}' needs a person to approve it, but this run has no interactive user who can. "
+                "Ask the user to make this request from an interactive chat."
+            ),
+            tool_name=tool_name,
+            inputs=redact_value(arguments),
+            execution_id=event_call_id,
+            is_retryable=False,
+            error_type="APPROVAL_REQUIRES_INTERACTIVE_USER",
+        )
     event_parent_call_id = parent_call_id if parent_call_id is not None else context.parent_call_id
     event_root_call_id = root_call_id if root_call_id is not None else context.root_call_id
     mgr = get_approval_manager()
