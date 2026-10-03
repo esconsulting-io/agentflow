@@ -93,6 +93,9 @@ async def test_the_digest_reports_every_state_without_calling_the_model(children
         ),
         "the child's question to the parent",
     )
+    # The question also wakes the parent; let that turn's provider call land so the count below sees only
+    # what the progress read itself would make.
+    await harness.wait_for_parent_wake()
 
     calls_before = len(harness.provider.calls)
     running = (await harness.run_tool("get_sub_agent_progress", {"task_id": task_id}, harness.runtime())).ok()
