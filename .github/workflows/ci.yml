@@ -243,7 +243,9 @@ jobs:
           PY
 
       - name: Dependency vulnerability scan
-        run: uv run safety check --full-report
+        run: |
+          uv export --locked --all-groups --no-emit-project --no-hashes --output-file "$RUNNER_TEMP/security-requirements.txt"
+          uv run pip-audit --strict --no-deps --disable-pip --desc --requirement "$RUNNER_TEMP/security-requirements.txt"
 
       - name: Static security scan
         run: uv run bandit -r . -x './tests,./migrations,./.venv' --severity-level high --confidence-level high
