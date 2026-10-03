@@ -169,6 +169,11 @@ async def _list_readable_knowledge_base_records(
     agent_id = get_agent_id()
     scoped_ids = get_knowledge_bases()
     if agent_id is None and scoped_ids is None and requested_ids is None:
+        logger.warning(
+            "[Retrieval] Refused a search with no KB scope",
+            event="retrieval.no_kb_scope",
+            data={"error_type": "RETRIEVAL_EXECUTION_ERROR"},
+        )
         raise ToolError(
             "Knowledge base access requires an agent execution context, a run-scoped KB "
             "allowlist, or an explicit knowledge_bases filter.",
@@ -343,6 +348,15 @@ async def retrieval(
             available_kbs = resolution.knowledge_bases
 
             if not available_kbs and resolution.load_failures:
+                logger.error(
+                    "[Retrieval] Every knowledge base failed to load",
+                    event="retrieval.all_kbs_failed_to_load",
+                    data={
+                        "error_type": "RETRIEVAL_EXECUTION_ERROR",
+                        "failed_kb_ids": [failure.kb_id for failure in resolution.load_failures],
+                        "kb_filter_count": len(requested_ids) if requested_ids is not None else None,
+                    },
+                )
                 raise ToolError(
                     "The knowledge bases could not be loaded ("
                     + ", ".join(failure.kb_name for failure in resolution.load_failures)
@@ -352,6 +366,14 @@ async def retrieval(
                     is_retryable=True,
                 )
             if not available_kbs and requested_ids is not None:
+                logger.warning(
+                    "[Retrieval] No requested knowledge base is available",
+                    event="retrieval.kbs_not_available",
+                    data={
+                        "error_type": "KNOWLEDGE_BASE_NOT_AVAILABLE",
+                        "unresolved_kb_ids": resolution.unresolved_ids,
+                    },
+                )
                 raise ToolError(
                     KNOWLEDGE_BASE_NOT_AVAILABLE_MESSAGE,
                     tool_name="retrieval",
