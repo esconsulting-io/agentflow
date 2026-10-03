@@ -3,8 +3,12 @@
 Each case runs against real, freshly provisioned and bootstrapped tenant databases; the first tenant stores a
 Perplexity key through ``TenantExternalApiKeyService`` and the second has none. Perplexity is replayed at the HTTP
 transport layer: an ``httpx.MockTransport`` backs the pooled Perplexity client and answers every search with one
-recorded body from ``tests/fixtures/perplexity``. The query-generation, gap-analysis, and synthesis phases call the
-real LLM, so every case that reaches them is marked ``real_api`` and needs ``OPENAI_API_KEY``.
+recorded body from ``tests/fixtures/perplexity``.
+
+Cases that reach the query-generation, gap-analysis, and synthesis LLM phases run twice through the ``llm`` fixture:
+``recorded`` points LiteLLM's OpenAI provider (``OPENAI_BASE_URL``) at a local OpenAI-compatible server that replays
+the responses recorded from a live run in ``tests/fixtures/openai``, so CI runs them; ``live`` calls the real LLM, is
+marked ``real_api``, and needs ``OPENAI_API_KEY``.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ import re
 from typing import Any
 import uuid
 
+from aiohttp import web
 import httpx
 import pytest
 import pytest_asyncio
@@ -43,6 +48,12 @@ from tools.research.deep_research import deep_research
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio(loop_scope="module")]
 
 _FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "perplexity"
+_LLM_FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "openai"
+_LLM_RECORDINGS = {
+    "research_queries": "deep_research_queries.json",
+    "gap_analysis": "deep_research_gap_analysis.json",
+}
+_RECORDED_LLM_KEY = "sk-recorded-llm"
 _TENANT_PREFIX = "processing-test-deep-research-"
 _USER_ID = canonical_test_user_id("deep-research-integration")
 _TEST_ENCRYPTION_KEY = "5f" * 32
@@ -84,6 +95,43 @@ class RecordedPerplexity:
         if self._response is None:
             raise AssertionError(f"Unexpected Perplexity request #{len(self.requests)}")
         return self._response()
+
+
+class RecordedOpenAI:
+    """Local OpenAI-compatible server that replays the recorded response for each deep_research LLM phase.
+
+    Structured phases are identified by their ``response_format`` schema name and the streaming synthesis by
+    ``stream``; an unknown phase is a server error, so the run fails instead of receiving a wrong recording.
+    """
+
+    def __init__(self) -> None:
+        self.phases: list[str] = []
+        self.base_url = ""
+        self._runner: web.AppRunner | None = None
+
+    async def start(self) -> None:
+        app = web.Application()
+        app.router.add_post("/v1/chat/completions", self._chat_completions)
+        self._runner = web.AppRunner(app)
+        await self._runner.setup()
+        await web.TCPSite(self._runner, "127.0.0.1", 0).start()
+        host, port = self._runner.addresses[0][:2]
+        self.base_url = f"http://{host}:{port}/v1"
+
+    async def stop(self) -> None:
+        if self._runner is not None:
+            await self._runner.cleanup()
+
+    async def _chat_completions(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        if body.get("stream"):
+            self.phases.append("synthesis")
+            chunks = json.loads((_LLM_FIXTURES / "deep_research_synthesis_chunks.json").read_text())
+            stream = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
+            return web.Response(text=stream, content_type="text/event-stream")
+        phase = body["response_format"]["json_schema"]["name"]
+        self.phases.append(phase)
+        return web.json_response(json.loads((_LLM_FIXTURES / _LLM_RECORDINGS[phase]).read_text()))
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
@@ -130,18 +178,28 @@ def _no_platform_perplexity_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PERPLEXITY_API_KEY", raising=False)
 
 
-@pytest.fixture
-def llm_service() -> Any:
-    """Register the real LiteLLM service the research phases resolve from the service registry."""
-    if not os.getenv("OPENAI_API_KEY"):
-        pytest.fail("deep_research real_api cases require OPENAI_API_KEY")
+@pytest_asyncio.fixture(loop_scope="module", params=["recorded", pytest.param("live", marks=pytest.mark.real_api)])
+async def llm(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[RecordedOpenAI | None]:
+    """Register the real LiteLLM service, backed by the recorded OpenAI server (``recorded``) or the live API."""
+    recorded: RecordedOpenAI | None = None
+    if request.param == "recorded":
+        recorded = RecordedOpenAI()
+        await recorded.start()
+        monkeypatch.setenv("OPENAI_BASE_URL", recorded.base_url)
+        monkeypatch.setenv("OPENAI_API_KEY", _RECORDED_LLM_KEY)
+    elif not os.getenv("OPENAI_API_KEY"):
+        pytest.fail("deep_research live LLM cases require OPENAI_API_KEY")
     previous = ServiceRegistry.all().get("llm_service")
     ServiceRegistry.register("llm_service", LiteLLMService(default_model=DEFAULT_AGENT_LLM_MODEL))
-    yield
-    if previous is None:
-        ServiceRegistry.all().pop("llm_service", None)
-    else:
-        ServiceRegistry.register("llm_service", previous)
+    try:
+        yield recorded
+    finally:
+        if previous is None:
+            ServiceRegistry.all().pop("llm_service", None)
+        else:
+            ServiceRegistry.register("llm_service", previous)
+        if recorded is not None:
+            await recorded.stop()
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
@@ -221,10 +279,9 @@ def _error(events: list[Event]) -> dict[str, Any]:
     return errors[0]
 
 
-@pytest.mark.real_api
 async def test_deep_research_returns_a_report_whose_markers_index_its_sources(
     keyed_tenant: str,
-    llm_service: None,
+    llm: RecordedOpenAI | None,
     perplexity: RecordedPerplexity,
 ) -> None:
     """Fails when the payload shape drifts, sources come back empty, or a summary [n] marker has no source."""
@@ -266,12 +323,13 @@ async def test_deep_research_returns_a_report_whose_markers_index_its_sources(
     assert phases[0] == "starting"
     assert phases[-2:] == ["synthesizing", "complete"]
     assert isinstance(_progress(events)[-1]["knowledge_gaps_identified"], list)
+    if llm is not None:
+        assert llm.phases == ["research_queries", "gap_analysis", "synthesis"]
 
 
-@pytest.mark.real_api
 async def test_deep_research_retries_then_surfaces_rate_limiting_when_every_search_is_throttled(
     keyed_tenant: str,
-    llm_service: None,
+    llm: RecordedOpenAI | None,
     perplexity: RecordedPerplexity,
 ) -> None:
     """Fails when an all-429 round is swallowed into a report, not retried once, or loses its discriminator."""
@@ -289,12 +347,13 @@ async def test_deep_research_retries_then_surfaces_rate_limiting_when_every_sear
     attempts = Counter(perplexity.searched_queries())
     assert 1 <= len(attempts) <= 3
     assert set(attempts.values()) == {2}
+    if llm is not None:
+        assert llm.phases == ["research_queries"]
 
 
-@pytest.mark.real_api
 async def test_deep_research_without_a_tenant_key_is_a_configuration_error(
     tenants: tuple[str, str],
-    llm_service: None,
+    llm: RecordedOpenAI | None,
     perplexity: RecordedPerplexity,
 ) -> None:
     """Fails when a tenant without a Perplexity key gets a report or a retryable error instead of the key error."""
@@ -310,10 +369,9 @@ async def test_deep_research_without_a_tenant_key_is_a_configuration_error(
     assert perplexity.requests == []
 
 
-@pytest.mark.real_api
 async def test_deep_research_with_no_search_results_fails_with_no_results(
     keyed_tenant: str,
-    llm_service: None,
+    llm: RecordedOpenAI | None,
     perplexity: RecordedPerplexity,
 ) -> None:
     """Fails when a run that found no citable source synthesizes a report from model memory."""
@@ -327,6 +385,8 @@ async def test_deep_research_with_no_search_results_fails_with_no_results(
     assert (error["error_type"], error["retryable"]) == ("NO_RESULTS", False)
     assert perplexity.requests
     assert "synthesizing" not in [update["phase"] for update in _progress(events)]
+    if llm is not None:
+        assert llm.phases == ["research_queries", "gap_analysis"]
 
 
 @pytest.mark.parametrize(
