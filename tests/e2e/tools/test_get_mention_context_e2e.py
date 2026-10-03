@@ -1,11 +1,16 @@
-"""Live MainAgent journeys for ``@``-mentioned knowledge bases and files.
+"""Live MainAgent journeys where only ``get_mention_context`` can say what a ``<mention>`` refers to.
+
+Each prompt carries a bare ``<mention type id />`` tag in the message text, with no ``context_refs``, so nothing is
+resolved inbound and the agent holds only a type and an id. Every fact the answer is checked for exists only in the
+mentioned entity's identity: a KB that is readable but not assigned to MainAgent (so ``retrieval`` cannot reach it),
+a file's name, and a tenant-configured mention type's fields.
 
 Requires a running AgentFlow API with a real LLM and a tenant the test may write to. The server is
 ``AGENTFLOW_E2E_BASE_URL`` (default ``http://localhost:8000``). Requests authenticate with
 ``AGENTFLOW_E2E_BEARER_TOKEN`` when set; otherwise the server must run with ``DEV_AUTH_BYPASS=true`` and a tenant-admin
-dev principal (the KB journey attaches a KB to MainAgent). Each test creates and deletes its own KB or attachment
-through the public API. Assertions are structural: which tools ran, with which arguments, and whether the answer
-carries the seeded fact.
+dev principal (the ticket journey creates a mention type). Each test creates and deletes its own KB, attachment or
+mention type through the public API. Assertions are structural: which tools ran, with which arguments, whether they
+succeeded, and whether the answer carries a fact only the mention lookup returned.
 """
 
 from __future__ import annotations
@@ -144,9 +149,19 @@ async def _create_knowledge_base(client: httpx.AsyncClient, *, name: str, text: 
     pytest.fail(f"Knowledge base creation operation {operation_id} did not become ready")
 
 
-async def test_knowledge_base_mention_resolves_and_the_answer_uses_its_content() -> None:
-    """Fails when MainAgent cannot resolve an @-mentioned KB with get_mention_context or does not answer from it."""
-    name = f"Quillmoor Relay Handbook {uuid.uuid4().hex[:6]}"
+def _lookups(turn: ChatTurn, mention_type: str, mention_id: str) -> list[ToolCall]:
+    lookups = [call for call in turn.calls("get_mention_context") if call.arguments.get("mention_id") == mention_id]
+    assert lookups, ([call.name for call in turn.tool_calls], turn.answer[:600])
+    assert all(call.succeeded for call in lookups), [call.result for call in lookups]
+    assert lookups[0].arguments == {"mention_type": mention_type, "mention_id": mention_id}
+    return lookups
+
+
+async def test_unassigned_knowledge_base_mention_is_resolved_and_reported_as_not_searchable() -> None:
+    """Fails when MainAgent does not resolve a KB it is not assigned with get_mention_context, or answers as if it
+    had read a KB it cannot search."""
+    marker = uuid.uuid4().hex[:6]
+    name = f"Quillmoor Relay Handbook {marker}"
     text = (
         "# Quillmoor Relay Handbook\n\n## Warranty\n\n"
         "Every Quillmoor relay carries a 41-month limited warranty from the date of installation.\n"
@@ -155,40 +170,39 @@ async def test_knowledge_base_mention_resolves_and_the_answer_uses_its_content()
         agent_id = await _main_agent_id(client)
         kb_id = await _create_knowledge_base(client, name=name, text=text)
         try:
-            attached = await client.post(f"/api/v1/agents/{agent_id}/knowledge-bases/{kb_id}", headers=_headers())
-            assert attached.status_code == 200, attached.text[:500]
-
+            detached = await client.delete(f"/api/v1/agents/{agent_id}/knowledge-bases/{kb_id}", headers=_headers())
+            assert detached.status_code == 200, detached.text[:500]
             turn = await _chat(
                 client,
                 agent_id,
-                f'How long is the warranty on a Quillmoor relay, according to <mention type="knowledge_base" '
-                f'id="{kb_id}" />?',
+                f'What does <mention type="knowledge_base" id="{kb_id}" /> say about relay warranties? '
+                "Name the knowledge base in your answer.",
             )
         finally:
             await client.delete(f"/api/v1/knowledge-bases/{kb_id}", headers=_headers())
 
-    lookups = [call for call in turn.calls("get_mention_context") if call.arguments.get("mention_id") == kb_id]
-    assert lookups, [call.name for call in turn.tool_calls]
-    assert all(call.succeeded for call in lookups)
-    assert lookups[0].arguments == {"mention_type": "knowledge_base", "mention_id": kb_id}
-    assert "searchable_by_you: true" in json.dumps(lookups[0].result)
-    assert "41" in turn.answer
+    [lookup, *_] = _lookups(turn, "knowledge_base", kb_id)
+    assert "searchable_by_you: false" in json.dumps(lookup.result)
+    assert "Quillmoor" in turn.answer
+    assert "41" not in turn.answer
 
 
-async def test_file_mention_is_read_with_the_file_reader_not_knowledge_base_retrieval() -> None:
-    """Fails when MainAgent searches knowledge bases for an @-mentioned file instead of reading the file."""
+async def test_file_mention_is_identified_by_the_mention_lookup() -> None:
+    """Fails when MainAgent cannot say which file a bare file mention names without get_mention_context."""
+    stem = f"bramblewick-ledger-{uuid.uuid4().hex[:6]}"
     async with _client() as client:
         agent_id = await _main_agent_id(client)
-        created = await client.post("/api/v1/conversations", json={"agent_id": agent_id}, headers=_headers())
-        assert created.status_code == 200, created.text[:500]
-        conversation_id = created.json()["conversation"]["id"]
+        upload_conversation = await client.post(
+            "/api/v1/conversations", json={"agent_id": agent_id}, headers=_headers()
+        )
+        assert upload_conversation.status_code == 200, upload_conversation.text[:500]
         uploaded = await client.post(
             f"/api/v1/agents/{agent_id}/attachments",
             headers=_headers(json_body=False),
-            data={"conversation_id": conversation_id},
+            data={"conversation_id": upload_conversation.json()["conversation"]["id"]},
             files={
                 "file": (
-                    "bramblewick-orchard.md",
+                    f"{stem}.md",
                     b"# Bramblewick Orchard\n\nThe Bramblewick orchard ships 1,284 crates of pears every Thursday.\n",
                     "text/markdown",
                 )
@@ -200,16 +214,54 @@ async def test_file_mention_is_read_with_the_file_reader_not_knowledge_base_retr
         turn = await _chat(
             client,
             agent_id,
-            f'How many crates does the orchard ship each week, according to <mention type="file" id="{file_id}" />?',
-            conversation_id=conversation_id,
+            f'What is the file name of <mention type="file" id="{file_id}" />, and when was it uploaded? '
+            "I only need those details, not its contents.",
         )
 
-    assert turn.calls("retrieval") == []
-    file_lookups = [
-        call
-        for call in [*turn.calls("read_file"), *turn.calls("get_mention_context")]
-        if file_id in json.dumps(call.arguments)
-    ]
-    assert file_lookups, [call.name for call in turn.tool_calls]
-    assert any(call.name == "read_file" and call.succeeded for call in file_lookups)
-    assert "1,284" in turn.answer or "1284" in turn.answer
+    [lookup, *_] = _lookups(turn, "file", file_id)
+    assert f"{stem}.md" in json.dumps(lookup.result)
+    assert stem in turn.answer
+
+
+async def test_tenant_configured_mention_is_resolved_and_its_fields_answer_the_question() -> None:
+    """Fails when MainAgent does not resolve a tenant-configured mention it holds only by type and id, or does not
+    answer from the fields the lookup returned."""
+    marker = uuid.uuid4().hex[:6]
+    mention_type = f"e2e_ticket_{marker}"
+    ticket_id = f"SUP-{marker}"
+    async with _client() as client:
+        agent_id = await _main_agent_id(client)
+        created = await client.post(
+            "/api/v1/mention-types",
+            headers=_headers(),
+            json={
+                "key": mention_type,
+                "label": "Support ticket",
+                "description": "Customer support tickets",
+                "provider_key": "static",
+                "source_config": {
+                    "options": [
+                        {
+                            "id": ticket_id,
+                            "name": "Billing outage",
+                            "subtitle": "P1",
+                            "escalated_to": "Lanternwright team",
+                        }
+                    ]
+                },
+            },
+        )
+        assert created.status_code in {200, 201}, created.text[:500]
+        try:
+            turn = await _chat(
+                client,
+                agent_id,
+                f'A teammate flagged <mention type="{mention_type}" id="{ticket_id}" />. '
+                "Which team was it escalated to?",
+            )
+        finally:
+            await client.delete(f"/api/v1/mention-types/{mention_type}", headers=_headers())
+
+    [lookup, *_] = _lookups(turn, mention_type, ticket_id)
+    assert "Lanternwright" in json.dumps(lookup.result)
+    assert "Lanternwright" in turn.answer
