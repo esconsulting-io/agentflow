@@ -25,11 +25,14 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from agents.tool_defaults import get_system_agent_tool_defaults
+from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.integrations.perplexity import PERPLEXITY_INTEGRATION_ID, PERPLEXITY_SONAR_ENDPOINT
 from framework.models.executable import Event, EventType
+from framework.registry import tool_registry
 from framework.services.tenant_external_api_key_service import get_tenant_external_api_key_service
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.encryption import get_encryption_service
@@ -491,3 +494,35 @@ async def test_search_web_live_perplexity_returns_resolvable_citations(tenants: 
     for source in result["sources"]:
         assert source["citation"]["type"] == "web"
         assert source["citation"]["url"].startswith(("https://", "http://"))
+
+
+_SIBLING_HEDGE = re.compile(r"When you have them: (?P<hedged>[^.]*)\.")
+
+
+@pytest.mark.parametrize(
+    "agent_name", ["MainAgent", "ResearchAgent", "DefaultSubAgent", "ArtifactAuthorAgent", "ModelCouncilAgent"]
+)
+async def test_search_web_definition_names_unhedged_only_siblings_the_agent_is_offered(
+    tenants: tuple[str, str], tenant_keys: dict[str, str], agent_name: str
+) -> None:
+    """Fails when an agent offered search_web (the tenant has a Perplexity key) reads a sibling tool name outside
+    the 'When you have them' clause that the same agent is not offered."""
+    async with tenant_context(tenants[0]):
+        agent = await DatabaseBackedRegistry(cache_enabled=False).get_agent_by_name(agent_name, use_cache=False)
+    assert agent is not None
+    definitions = {definition["function"]["name"]: definition for definition in agent.tool_definitions}
+    offered = set(definitions)
+    assert ("search_web" in offered) == ("search_web" in get_system_agent_tool_defaults()[agent_name])
+    if "search_web" not in offered:
+        return
+
+    description = definitions["search_web"]["function"]["description"]
+    hedge = _SIBLING_HEDGE.search(description)
+    assert hedge is not None
+    unhedged = description[: hedge.start()] + description[hedge.end() :]
+    tool_names = {tool.name for tool in tool_registry.list_all_tools()} - {"search_web"}
+    named = {name for name in tool_names if re.search(rf"\b{re.escape(name)}\b", unhedged)}
+    assert named <= offered, f"{agent_name} is told to use tools it is not offered: {sorted(named - offered)}"
+    assert {"get_url_context", "deep_research", "retrieval"} <= {
+        name for name in tool_names if re.search(rf"\b{re.escape(name)}\b", hedge["hedged"])
+    }
