@@ -29,8 +29,9 @@ from framework.skills.defaults import SkillDefault
 
 _env: Environment | None = None
 
-_COMPANY_REFERENCE_PROFILE_FIELDS = ("company_name", "overview", "social_links", "company_links", "hero_image_url")
-_COMPANY_REFERENCE_ASSET_FIELDS = ("website_url",)
+# Company name, website, and overview reach the agent through the
+# ``company_context`` prompt block, so they never gate or fill this reference.
+_COMPANY_REFERENCE_PROFILE_FIELDS = ("social_links", "company_links", "hero_image_url")
 _VISUAL_REFERENCE_PROFILE_FIELDS = (
     "colors",
     "color_blends",
@@ -108,8 +109,8 @@ def _has_any(fields: tuple[str, ...], values: dict[str, Any]) -> bool:
     return any(has_brand_value(values.get(field)) for field in fields)
 
 
-def _has_company_reference_data(profile: dict[str, Any], assets: dict[str, Any]) -> bool:
-    return _has_any(_COMPANY_REFERENCE_PROFILE_FIELDS, profile) or _has_any(_COMPANY_REFERENCE_ASSET_FIELDS, assets)
+def _has_company_reference_data(profile: dict[str, Any]) -> bool:
+    return _has_any(_COMPANY_REFERENCE_PROFILE_FIELDS, profile)
 
 
 def _has_visual_reference_data(profile: dict[str, Any], assets: dict[str, Any]) -> bool:
@@ -119,10 +120,10 @@ def _has_visual_reference_data(profile: dict[str, Any], assets: dict[str, Any]) 
 def _should_render_file(path: str, profile: dict[str, Any], assets: dict[str, Any]) -> bool:
     normalized = path.replace("\\", "/")
     if normalized == "references/company-context.md":
-        return _has_company_reference_data(profile, assets)
+        return _has_company_reference_data(profile)
     if normalized == "references/visual-identity.md":
         return _has_visual_reference_data(profile, assets)
-    return _has_company_reference_data(profile, assets) or _has_visual_reference_data(profile, assets)
+    return _has_company_reference_data(profile) or _has_visual_reference_data(profile, assets)
 
 
 def render_brand_skill(
