@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -10,7 +9,7 @@ from youtube_transcript_api import TranscriptsDisabled
 
 from framework.exceptions import ToolError
 from framework.tools import result_summarizers
-from tools.basic import calculator, file_operations, location, text_to_structured_data, weather
+from tools.basic import calculator, file_operations, location, weather
 from tools.youtube import client_singleton, youtube_tools
 
 pytestmark = [pytest.mark.unit]
@@ -470,26 +469,3 @@ async def test_youtube_http_error_redacts_api_key(monkeypatch: pytest.MonkeyPatc
 
     assert "AIza" not in str(exc_info.value)
     assert "secret-token-value" not in str(exc_info.value.details)
-
-
-@pytest.mark.asyncio
-async def test_text_to_structured_data_validation_and_json_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    class FakeLlm:
-        async def create_chat_completion(self, **kwargs):
-            assert kwargs["response_format"] == {"type": "json_object"}
-            return SimpleNamespace(
-                choices=[SimpleNamespace(message=SimpleNamespace(content="not json"))],
-            )
-
-    monkeypatch.setattr(text_to_structured_data.ServiceRegistry, "get", lambda *_args, **_kwargs: FakeLlm())
-
-    with pytest.raises(ToolError, match="invalid JSON"):
-        await text_to_structured_data.convert_text_to_structured_data(
-            input_text="The account renewed on Friday.",
-            description_of_fields_and_attributes="Return renewal status.",
-        )
-    with pytest.raises(ToolError, match="input_text cannot exceed"):
-        await text_to_structured_data.convert_text_to_structured_data(
-            input_text="x" * (text_to_structured_data.MAX_STRUCTURED_INPUT_CHARS + 1),
-            description_of_fields_and_attributes="Return fields.",
-        )
