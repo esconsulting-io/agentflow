@@ -11,13 +11,16 @@ fact are near-identical and different facts are not.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
+import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
 import os
 import re
+import threading
 from typing import Any
 import uuid
 
@@ -104,6 +107,62 @@ class DeterministicEmbeddingProvider:
                 "usage": {"prompt_tokens": 8 * len(inputs), "total_tokens": 8 * len(inputs)},
             },
         )
+
+
+class UnavailableEmbeddingProvider:
+    """A real local HTTP server that answers every embeddings request with 503, recording each request it receives.
+
+    It sits behind real sockets, so every attempt any client layer (LiteLLM, the OpenAI SDK, httpx) makes is counted.
+    """
+
+    def __init__(self) -> None:
+        self.requests: list[dict[str, Any]] = []
+        provider = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                provider.requests.append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
+                body = json.dumps({"error": {"message": "provider unavailable", "type": "server_error"}}).encode()
+                self.send_response(503)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return None
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.base_url = f"http://127.0.0.1:{self._server.server_address[1]}/v1"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join()
+
+
+@contextlib.asynccontextmanager
+async def _unavailable_provider() -> AsyncIterator[UnavailableEmbeddingProvider]:
+    """Route the OpenAI provider to a local server that is down (503) over a real network client."""
+    stub = UnavailableEmbeddingProvider()
+    stub.start()
+    previous = litellm.aclient_session
+    client = httpx.AsyncClient()
+    litellm.aclient_session = client
+    litellm.in_memory_llm_clients_cache.flush_cache()
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv("OPENAI_BASE_URL", stub.base_url)
+            yield stub
+    finally:
+        litellm.aclient_session = previous
+        litellm.in_memory_llm_clients_cache.flush_cache()
+        await client.aclose()
+        stub.stop()
 
 
 @dataclass(frozen=True)
@@ -414,3 +473,36 @@ async def test_rows_written_before_the_result_change_are_recalled(tenant: Tenant
     assert recalled == [
         {"number": 1, "id": memory_id, "content": "User works in Lisbon.", "kind": "core", "scope": "user"}
     ]
+
+
+async def test_archival_save_makes_one_provider_attempt_when_the_provider_is_down(tenant: Tenant) -> None:
+    """Fails when an archival save whose embedding provider answers 503 retries the provider (more than one request
+    reaches it), reports success, or writes a row."""
+    content = "Codename is BLUEHERON."
+    async with _unavailable_provider() as stub:
+        error = _error(await _run(tenant, save_memory, {"content": content, "kind": "archival"}))
+
+    assert len(stub.requests) == 1
+    [request] = stub.requests
+    assert (request["input"], request["dimensions"]) == ([content], MEMORY_EMBEDDING_DIM)
+    assert error["error_type"] == "ServiceUnavailableError"
+    assert tenant.provider.requests == []
+    assert await _rows(tenant) == []
+
+
+async def test_recall_makes_one_provider_attempt_and_degrades_to_keyword_when_the_provider_is_down(
+    tenant: Tenant,
+) -> None:
+    """Fails when recall_memory retries a provider that answers 503 (more than one request reaches it), or does not
+    fall back to keyword recall of the stored archival memory."""
+    content = "Project BLUEHERON launches in March."
+    memory_id = _saved_id(
+        _result(await _run(tenant, save_memory, {"content": content, "kind": "archival"})), "Memory saved."
+    )
+
+    async with _unavailable_provider() as stub:
+        recalled = json.loads(_result(await _run(tenant, recall_memory, {"query": "BLUEHERON"})))
+
+    assert len(stub.requests) == 1
+    assert stub.requests[0]["input"] == ["BLUEHERON"]
+    assert [(item["id"], item["content"], item["kind"]) for item in recalled] == [(memory_id, content, "archival")]

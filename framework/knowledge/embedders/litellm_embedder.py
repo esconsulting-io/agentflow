@@ -28,6 +28,7 @@ import uuid
 
 import litellm
 from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
+from openai import AsyncOpenAI
 
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.billing.provider_receipts import (
@@ -71,8 +72,45 @@ from framework.utils.async_tasks import await_cancellation_safe
 logger = get_logger()
 
 
-async def aembedding_with_exact_provider_receipt(**kwargs: Any) -> Any:
-    """Use LiteLLM while retaining OpenRouter's raw decimal embedding charge."""
+class _SingleAttemptAsyncOpenAI(AsyncOpenAI):
+    """OpenAI SDK client that sends each request exactly once.
+
+    LiteLLM's OpenAI embedding path resolves ``max_retries`` as ``max_retries or DEFAULT_MAX_RETRIES``, so an
+    explicit ``0`` becomes the SDK default of 2 retries, and it writes that value onto any client it is handed. The
+    retry count is therefore pinned here and LiteLLM's assignment is ignored.
+    """
+
+    @property
+    def max_retries(self) -> int:
+        return 0
+
+    @max_retries.setter
+    def max_retries(self, _value: int) -> None:
+        return None
+
+
+async def _aembedding_single_attempt(**kwargs: Any) -> Any:
+    provider = provider_for_model(kwargs["model"])
+    if provider != "openai":
+        raise ValueError(f"single-attempt embedding dispatch supports only OpenAI models, not {provider}")
+    shared_http_client = litellm.aclient_session
+    client = _SingleAttemptAsyncOpenAI(
+        api_key=kwargs.get("api_key"), base_url=kwargs.get("api_base"), http_client=shared_http_client
+    )
+    try:
+        return await litellm.aembedding(client=client, **kwargs)
+    finally:
+        if shared_http_client is None:
+            await client.close()
+
+
+async def aembedding_with_exact_provider_receipt(*, single_attempt: bool, **kwargs: Any) -> Any:
+    """Use LiteLLM while retaining OpenRouter's raw decimal embedding charge.
+
+    ``single_attempt`` sends the request to the provider exactly once, with no provider-client retry.
+    """
+    if single_attempt:
+        return await _aembedding_single_attempt(**kwargs)
     if provider_for_model(kwargs["model"]) != "openrouter":
         return await litellm.aembedding(**kwargs)
 
@@ -132,10 +170,11 @@ class LiteLLMEmbedder(BaseEmbedder):
             resolve_tenant_model_policy: Whether to remap the model through the
                 tenant KB embedding selection. Memory embeddings keep this off
                 because their vector column is pinned to the default model.
-            request_timeout_seconds: Per-request provider timeout. When set, the
-                provider client does not retry, so a slow provider fails within
-                this bound; retry is left to the caller. ``None`` keeps the
-                provider client's own timeout and retry defaults.
+            request_timeout_seconds: Per-request provider timeout. When set, each
+                embedding is sent to the provider exactly once (OpenAI models
+                only), so a slow or failing provider fails within this bound;
+                retry is left to the caller. ``None`` keeps the provider
+                client's own timeout and retry defaults.
         """
         self.model = model
         self.effective_model = model
@@ -556,7 +595,9 @@ class LiteLLMEmbedder(BaseEmbedder):
                 resolved_model_name=resolved_model.model,
             )
             provider_started = True
-            response = await aembedding_with_exact_provider_receipt(**kwargs)
+            response = await aembedding_with_exact_provider_receipt(
+                single_attempt=self.request_timeout_seconds is not None, **kwargs
+            )
         except (asyncio.CancelledError, Exception) as exc:
             provider_outcome_uncertain = provider_started and not provider_rejection_proves_no_spend(type(exc).__name__)
             accounting = self._safe_record_embedding_usage(
@@ -630,7 +671,6 @@ class LiteLLMEmbedder(BaseEmbedder):
     def _apply_request_timeout(self, kwargs: dict[str, Any]) -> None:
         if self.request_timeout_seconds is not None:
             kwargs["timeout"] = self.request_timeout_seconds
-            kwargs["max_retries"] = 0
 
     async def _embed_query_resolved(
         self,
@@ -703,7 +743,9 @@ class LiteLLMEmbedder(BaseEmbedder):
             provider_started = True
             if on_provider_dispatch is not None:
                 on_provider_dispatch()
-            response = await aembedding_with_exact_provider_receipt(**kwargs)
+            response = await aembedding_with_exact_provider_receipt(
+                single_attempt=self.request_timeout_seconds is not None, **kwargs
+            )
         except (asyncio.CancelledError, Exception) as exc:
             provider_outcome_uncertain = provider_started and not provider_rejection_proves_no_spend(type(exc).__name__)
             accounting = self._safe_record_embedding_usage(
@@ -900,7 +942,9 @@ class LiteLLMEmbedder(BaseEmbedder):
                         resolved_model_name=resolved_model.model,
                     )
                     provider_started = True
-                    response = await aembedding_with_exact_provider_receipt(**kwargs)
+                    response = await aembedding_with_exact_provider_receipt(
+                        single_attempt=self.request_timeout_seconds is not None, **kwargs
+                    )
                 except (asyncio.CancelledError, Exception) as exc:
                     provider_outcome_uncertain = provider_started and not provider_rejection_proves_no_spend(
                         type(exc).__name__
