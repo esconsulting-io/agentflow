@@ -205,7 +205,7 @@ async def test_progress_is_scoped_bounded_and_fails_closed(children) -> None:
 
     async with harness.count_statements() as statements:
         digest = (await harness.run_tool("get_sub_agent_progress", {"task_id": task_id}, harness.runtime())).ok()
-    assert len(statements) <= 3, statements
+    assert 1 <= len(statements) <= 3, statements
     assert digest["tool_calls_completed"] == 667
     assert digest["tool_calls_failed"] == 333
     assert len(digest["recent_activity"]) == 5

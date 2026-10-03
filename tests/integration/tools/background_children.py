@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import json
@@ -48,6 +49,9 @@ from tests.fixtures.principals import set_full_context_fixture
 MODEL = "anthropic/claude-haiku-4-5-20251001"
 SCRIPTED_AGENTS = ("MainAgent", "ResearchAgent", "DefaultSubAgent")
 SETTLE_TIMEOUT_SECONDS = 120.0
+# The statement list of the active ``count_statements`` block; SQLAlchemy runs cursor events in a greenlet that
+# carries the awaiting task's context, so the listener sees which block (if any) issued a statement.
+_STATEMENT_SINK: ContextVar[list[str] | None] = ContextVar("orchestration_test_statement_sink", default=None)
 TASK_ID_RE = re.compile(r'task_id="([^"]+)"')
 USER_SUBJECT = "orchestration-owner"
 
@@ -455,20 +459,27 @@ class BackgroundChildren:
 
     @asynccontextmanager
     async def count_statements(self) -> AsyncIterator[list[str]]:
-        """Collect every SQL statement the tenant database executes inside the block."""
+        """Collect the SQL statements the tenant database executes for work started inside the block.
+
+        Only statements issued from this task's context (and tasks it starts) count, so the in-process worker's
+        polling and heartbeats, which run concurrently on the same engine, do not.
+        """
         statements: list[str] = []
         db = await get_database()
         engine = db.engine
         assert engine is not None
 
         def record(_conn: Any, _cursor: Any, statement: str, *_args: Any) -> None:
-            statements.append(statement)
+            if _STATEMENT_SINK.get() is statements:
+                statements.append(statement)
 
+        token = _STATEMENT_SINK.set(statements)
         sa.event.listen(engine.sync_engine, "before_cursor_execute", record)
         try:
             yield statements
         finally:
             sa.event.remove(engine.sync_engine, "before_cursor_execute", record)
+            _STATEMENT_SINK.reset(token)
 
     async def execute(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         """Run one statement against the disposable tenant database."""
