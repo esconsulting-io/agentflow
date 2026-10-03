@@ -48,11 +48,12 @@ Skeleton:
 ## Unsupported HTML
 
 Do not include:
-- `<script>`
+- `<script>` or `<noscript>`
 - iframes, forms, inputs, embeds, objects, or frames
 - external images
 - CSS `@import`
-- remote CSS `url()`
+- remote CSS `url()` or `image-set()`
+- SVG `<set>`/`<animate>` targeting `href`
 - inline event handlers
 - navigation links or behaviors
 - same-origin assumptions
