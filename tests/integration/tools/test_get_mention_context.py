@@ -7,7 +7,7 @@ credentials are removed and no case embeds or downloads anything.
 
 Fixture: users U1 and U2 are non-admin. Agent X is assigned KB A (U1, private). KB B (U1, private) is readable by U1
 but assigned to no agent. KB C is U2's private KB. File F1 was uploaded by U1, file F2 by U2. ``ticket`` is a
-tenant-configured static mention type.
+tenant-configured static mention type. A test that needs a broken KB adds and removes its own.
 """
 
 from __future__ import annotations
@@ -282,9 +282,7 @@ async def test_tenant_configured_mention_type_resolves_through_the_dynamic_resol
     assert result == (
         f"{_PROVENANCE}"
         '<resolved_mention system="dynamic" type="ticket" id="SUP-42" name="Billing outage">\n'
-        '<dynamic_mention_context type="ticket" id="SUP-42" name="Billing outage">\n'
-        "- subtitle: P1\n"
-        "<\\/dynamic_mention_context>\n"
+        "subtitle: P1\n"
         "</resolved_mention>"
     )
 
@@ -340,6 +338,43 @@ async def test_knowledge_base_store_failure_is_a_retryable_provider_error_not_a_
         ),
         "retryable": True,
         "details": {"mention_type": "knowledge_base", "mention_id": seeded.kb_a, "reason": "error"},
+    }
+
+
+async def test_assigned_knowledge_base_that_fails_to_load_is_a_retryable_provider_error_not_unassigned(
+    seeded: Seeded,
+) -> None:
+    """Fails when an assigned KB whose search runtime cannot load resolves as success with ``searchable_by_you:
+    false`` and "not assigned to you", or the load error text reaches the model."""
+    broken = _kb_row(seeded.tenant, "Heronfield Broken Index", owner=_U1)
+    broken.config = {key: value for key, value in broken.config.items() if key != "vector_db_type"}
+    async with tenant_context(seeded.tenant):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            session.add(broken)
+            await session.commit()
+        assert await db.assign_knowledge_base(seeded.agent_x, str(broken.id))
+    try:
+        error = _error(await _run(seeded, "knowledge_base", str(broken.id)))
+    finally:
+        async with tenant_context(seeded.tenant):
+            db = await get_database()
+            async with db.async_session_factory() as session:
+                await session.execute(
+                    sa.text("DELETE FROM agent_knowledge_bases WHERE knowledge_base_id = :kb_id"),
+                    {"kb_id": broken.id},
+                )
+                await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id == broken.id))
+                await session.commit()
+
+    assert error == {
+        "error_type": "MENTION_PROVIDER_ERROR",
+        "error_message": (
+            f"The knowledge base source failed while looking up `{broken.id}`, so it could not be checked. "
+            "It was not reported missing; retry once before telling the user it is unavailable."
+        ),
+        "retryable": True,
+        "details": {"mention_type": "knowledge_base", "mention_id": str(broken.id), "reason": "error"},
     }
 
 

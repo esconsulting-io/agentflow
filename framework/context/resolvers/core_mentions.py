@@ -14,6 +14,8 @@ from typing import Any
 
 from framework.context.entity_resolvers import build_unresolved_ref, entity_resolver
 from framework.context.tool_context import get_agent_id
+from framework.database.connection import get_database
+from framework.knowledge.kb_lookup import load_knowledge_base_for_runtime
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.defaults import get_builtin_mention_definitions
 from framework.mentions.models import MentionDefinition, MentionHydrationResult
@@ -34,11 +36,21 @@ def _require_builtin_definition(system: str, ref_type: str) -> MentionDefinition
 
 
 async def _knowledge_base_is_searchable_by_agent(kb_id: str) -> bool:
-    """Whether ``retrieval(knowledge_bases=[kb_id])`` would search this KB for the calling agent."""
+    """Whether ``retrieval(knowledge_bases=[kb_id])`` would search this KB for the calling agent.
+
+    Raises the load error when the KB is assigned to the agent but its search runtime cannot be loaded: a broken
+    KB must surface as a provider failure, never as one the agent is not assigned.
+    """
     from tools.internal.retrieval import _get_available_kbs
 
-    searchable = await _get_available_kbs([kb_id], agent_id=get_agent_id())
-    return any(kb.id == kb_id for kb in searchable)
+    agent_id = get_agent_id()
+    searchable = await _get_available_kbs([kb_id], agent_id=agent_id)
+    if any(kb.id == kb_id for kb in searchable):
+        return True
+    if agent_id is None or kb_id not in await (await get_database()).get_knowledge_bases(agent_id):
+        return False
+    await load_knowledge_base_for_runtime(kb_id)
+    return False
 
 
 def _summary_lines(fields: dict[str, Any]) -> str:
