@@ -109,6 +109,11 @@ def _mention_error(
     reason: str,
     retryable: bool = False,
 ) -> ToolError:
+    logger.info(
+        f"get_mention_context could not resolve a {mention_type} mention: {reason}",
+        event="tool.get_mention_context.unresolved",
+        data={"mention_type": mention_type, "reason": reason, "error_type": error_type},
+    )
     return ToolError(
         message,
         tool_name=TOOL_NAME,
@@ -174,11 +179,6 @@ async def get_mention_context(mention_type: MentionTypeKey, mention_id: MentionI
     [unavailable] = resolution.unavailable
     reason = unavailable["reason"]
     message, error_type, retryable = _UNRESOLVED_REASONS[reason]
-    logger.info(
-        f"get_mention_context could not resolve a {definition.key} mention: {reason}",
-        event="tool.get_mention_context.unresolved",
-        data={"mention_type": definition.key, "reason": reason, "error_type": error_type},
-    )
     raise _mention_error(
         message.format(label=definition.label.lower(), key=definition.key, id=mention_id),
         error_type=error_type,
