@@ -351,12 +351,13 @@ async def test_deep_research_retries_then_surfaces_rate_limiting_when_every_sear
         assert llm.phases == ["research_queries"]
 
 
-async def test_deep_research_without_a_tenant_key_is_a_configuration_error(
+@pytest.mark.parametrize("llm", ["recorded"], indirect=True)
+async def test_deep_research_without_a_tenant_key_fails_with_a_configuration_error_before_any_llm_call(
     tenants: tuple[str, str],
-    llm: RecordedOpenAI | None,
+    llm: RecordedOpenAI,
     perplexity: RecordedPerplexity,
 ) -> None:
-    """Fails when a tenant without a Perplexity key gets a report or a retryable error instead of the key error."""
+    """Fails when a tenant without a Perplexity key reaches the LLM, gets a report, or gets a retryable error."""
     error = _error(
         await _run_deep_research(tenants[1], {"query": "Compare pgvector and Qdrant licensing", "max_iterations": 1})
     )
@@ -367,6 +368,7 @@ async def test_deep_research_without_a_tenant_key_is_a_configuration_error(
         "Perplexity key not configured for this tenant - an admin can add it under LLM config / external keys.",
     )
     assert perplexity.requests == []
+    assert llm.phases == []
 
 
 async def test_deep_research_with_no_search_results_fails_with_no_results(

@@ -254,6 +254,11 @@ async def search_web_text(
     return _build_search_web_text_result(query, response, num_results=num_results)
 
 
+async def require_search_web_configured() -> None:
+    """Raise the ``CONFIGURATION_ERROR`` ``search_web_text`` would raise, without searching, when no key resolves."""
+    await _resolve_perplexity_api_key(_get_search_tenant_id())
+
+
 def _build_search_web_result(query: str, response: PerplexitySearchResponse, *, limit: int) -> dict[str, Any]:
     sources_by_index = {source.index: source for source in response.sources}
     selected: list[PerplexitySource] = []

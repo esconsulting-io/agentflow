@@ -30,7 +30,7 @@ from framework.models.agent_models import DeepResearchCompletionReason, DeepRese
 from framework.security.redaction import redact_text
 from framework.services import ServiceRegistry
 from framework.tools.progress import ToolProgress
-from tools.research.search_web import search_web_text
+from tools.research.search_web import require_search_web_configured, search_web_text
 
 logger = get_logger()
 
@@ -110,10 +110,12 @@ async def run_deep_research(
     """Run the research loop, yielding ``ToolProgress`` updates and then one ``DeepResearchOutcome``.
 
     Raises:
-        ToolError: the first search failure (unchanged discriminator) when every query in a round failed,
-            ``NO_RESULTS`` when the run gathered no citable source, or ``PROVIDER_ERROR`` when an LLM phase
-            that cannot degrade (query generation, synthesis) times out.
+        ToolError: ``CONFIGURATION_ERROR`` before any LLM call when the tenant has no Perplexity key, the first
+            search failure (unchanged discriminator) when every query in a round failed, ``NO_RESULTS`` when the
+            run gathered no citable source, or ``PROVIDER_ERROR`` when an LLM phase that cannot degrade (query
+            generation, synthesis) times out.
     """
+    await require_search_web_configured()
     llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
     state = ResearchState(query=query, max_iterations=max_iterations)
     logger.info(

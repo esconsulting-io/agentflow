@@ -118,7 +118,12 @@ async def deep_research(
                 yield {"type": "deep_research_result", **item.model_dump(mode="json")}
             else:
                 yield item
-    except ToolError:
+    except ToolError as exc:
+        logger.warning(
+            f"Deep research failed: {exc.error_type}",
+            event="deep_research.tool_error",
+            data={"error_type": exc.error_type, "retryable": exc.is_retryable},
+        )
         raise
     except Exception as exc:
         error = redact_text(str(exc), max_chars=MAX_RESEARCH_ERROR_CHARS)
