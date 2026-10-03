@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable
+from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 import uuid
 
@@ -35,15 +36,14 @@ from framework.prompts.agent_targets import validate_agent_execution_role
 from framework.prompts.catalog import project_prompt_block_ids
 from framework.prompts.catalog_projection import build_agent_prompt_catalog
 from framework.prompts.configuration import validate_prompt_block_ids
-from framework.prompts.errors import PromptBlockContractError
 from framework.registry import tool_registry
 from framework.security.redaction import redact_text
 from framework.services.admin_audit_log_service import record_audit_event
 from framework.services.agent_resource_tool_requirements import (
-    InvalidToolAssignmentsError,
     resolve_agent_tool_snapshot,
 )
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
+from framework.services.chat_background_css import CHAT_BACKGROUND_CSS_FORMAT
 from framework.services.knowledge_base_assignments import (
     runtime_visible_knowledge_base_ids,
     validate_knowledge_base_ids,
@@ -182,9 +182,13 @@ _REFLECTION_MODEL_ADAPTER = TypeAdapter(JsonSchemaModelId)
 logger = get_logger()
 
 
+def _error(message: str, error_type: str, *, retryable: bool = False) -> ToolError:
+    return ToolError(message, tool_name=_TOOL_NAME, error_type=error_type, is_retryable=retryable)
+
+
 def _validate_agent_id(agent_id: str) -> str:
     if not agent_id or agent_id != agent_id.strip():
-        raise ToolError("agent_id must be an exact non-blank identifier.", tool_name=_TOOL_NAME)
+        raise _error("agent_id must be an exact non-blank identifier.", "INVALID_ARGUMENTS")
     return agent_id
 
 
@@ -344,28 +348,28 @@ def _validate_request(
 ) -> None:
     paths = [change.path for change in changes]
     if len(paths) != len(set(paths)):
-        raise ToolError("changes must not contain duplicate paths.", tool_name=_TOOL_NAME)
+        raise _error("changes must not contain duplicate paths.", "INVALID_ARGUMENTS")
 
     allowed_paths = _USER_EDITABLE_PATHS if scope == "user" else _AGENT_EDITABLE_PATHS
     invalid_paths = [path for path in paths if path not in allowed_paths]
     if invalid_paths:
-        raise ToolError(f"{invalid_paths[0]} is not editable in the {scope} scope.", tool_name=_TOOL_NAME)
+        raise _error(f"{invalid_paths[0]} is not editable in the {scope} scope.", "PATH_NOT_EDITABLE")
     if scope == "user" and agent_id is not None:
-        raise ToolError("agent_id is only valid for the agent scope.", tool_name=_TOOL_NAME)
+        raise _error("agent_id is only valid for the agent scope.", "INVALID_ARGUMENTS")
 
     edits_prompt_composition = "prompts.blockIds" in paths
     if edits_prompt_composition and len(paths) != 1:
-        raise ToolError(
+        raise _error(
             "prompts.blockIds must be updated by itself so the revision-checked write stays atomic.",
-            tool_name=_TOOL_NAME,
+            "INVALID_ARGUMENTS",
         )
     if edits_prompt_composition and expected_revision is None:
-        raise ToolError(
+        raise _error(
             "expected_revision from read_settings prompts.revision is required to update prompts.blockIds.",
-            tool_name=_TOOL_NAME,
+            "INVALID_ARGUMENTS",
         )
     if not edits_prompt_composition and expected_revision is not None:
-        raise ToolError("expected_revision is only valid when updating prompts.blockIds.", tool_name=_TOOL_NAME)
+        raise _error("expected_revision is only valid when updating prompts.blockIds.", "INVALID_ARGUMENTS")
 
 
 def _user_patch(changes: list[EditSettingChange]) -> SettingsPatch:
@@ -397,7 +401,7 @@ async def _update_user_settings(
             values=_setting_values(updated, [change.path for change in changes]),
         )
     except (SQLAlchemyError, TypeError, ValueError, RuntimeError) as exc:
-        raise ToolError("Unable to update current settings.", tool_name=_TOOL_NAME) from exc
+        raise _error("Unable to update current settings.", "SETTINGS_UPDATE_FAILED", retryable=True) from exc
 
 
 def _agent_base_values(agent: AgentConfig) -> dict[str, JsonValue]:
@@ -535,25 +539,94 @@ async def _record_agent_settings_audit(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _AgentEdit:
+    """An agent-scope change set that passed every deterministic check."""
+
+    agent: AgentConfig
+    updates: dict[str, Any]
+    resources: dict[str, list[str]]
+    prompt_role: str | None
+
+
+async def _prompt_role(agent: AgentConfig, block_ids: list[str]) -> str | None:
+    """Validate a Prompt Builder composition against the agent's catalog and return the agent's execution role."""
+    runtime_agent = await shared_registry.get_agent_registry().get_agent_by_id(agent.id)
+    if runtime_agent is None:
+        raise _error("Agent not found or unavailable.", "AGENT_NOT_FOUND")
+    role = validate_agent_execution_role(runtime_agent.role)
+    catalog = await build_agent_prompt_catalog(agent.name, owner_agent_id=agent.id, role=role)
+    project_prompt_block_ids(catalog, block_ids)
+    return role
+
+
+async def _check_agent_edit(agent_id: str, changes: list[EditSettingChange]) -> _AgentEdit:
+    try:
+        db = await get_database()
+        agent = await db.get_agent(agent_id)
+        if agent is None or not agent.is_active or agent.id is None:
+            raise _error("Agent not found or unavailable.", "AGENT_NOT_FOUND")
+        paths = [change.path for change in changes]
+        if paths == ["prompts.blockIds"]:
+            role = await _prompt_role(agent, list(changes[0].value))
+            return _AgentEdit(agent=agent, updates={}, resources={}, prompt_role=role)
+        if (
+            agent.is_system_agent
+            and not is_main_agent(agent)
+            and any(path not in _SYSTEM_AGENT_EDITABLE_PATHS for path in paths)
+        ):
+            raise _error("Cannot edit this system agent setting.", "SYSTEM_AGENT_SETTING_LOCKED")
+        updates, raw_resources = _agent_updates(agent, changes)
+        resources = await _validate_resource_updates(db, agent.id, raw_resources)
+        return _AgentEdit(agent=agent, updates=updates, resources=resources, prompt_role=None)
+    except ToolError:
+        raise
+    except ValueError as exc:
+        raise _error(redact_text(str(exc)), "INVALID_SETTING_VALUE") from exc
+    except (SQLAlchemyError, RuntimeError) as exc:
+        raise _error("Unable to check agent settings.", "SETTINGS_UPDATE_FAILED", retryable=True) from exc
+
+
+async def _check_edit(
+    scope: SettingsScopeName,
+    changes: list[EditSettingChange],
+    agent_id: str | None = None,
+    expected_revision: int | None = None,
+    *,
+    runtime: ToolRuntimeContext,
+) -> _AgentEdit | None:
+    """Every deterministic edit_settings check: identity, paths, permission, target agent and values.
+
+    It runs before the approval request, so a call that would fail never asks the user to approve it, and again when
+    the approved call executes, because permission and the target agent can change while the approval waits. Returns
+    the checked agent edit, or ``None`` for the user scope.
+    """
+    if runtime.identity.user_id is None:
+        raise _error("edit_settings requires an authenticated user.", "AUTHENTICATION_REQUIRED")
+    _validate_request(scope, agent_id, changes, expected_revision)
+    if scope == "user":
+        return None
+    if not get_is_tenant_admin():
+        raise _error("Tenant admin permission is required to edit agent settings.", "PERMISSION_DENIED")
+    resolved_agent_id = agent_id or runtime.identity.agent_id
+    if resolved_agent_id is None:
+        raise _error("agent scope requires agent_id when no executing agent ID is available.", "INVALID_ARGUMENTS")
+    return await _check_agent_edit(_validate_agent_id(resolved_agent_id), changes)
+
+
+async def _check_before_approval(arguments: dict[str, Any], runtime: ToolRuntimeContext) -> None:
+    await _check_edit(**arguments, runtime=runtime)
+
+
 async def _update_prompt_composition(
     *,
     runtime: ToolRuntimeContext,
-    agent: AgentConfig,
+    edit: _AgentEdit,
     block_ids: list[str],
     expected_revision: int,
 ) -> EditAgentPromptSettingsResult:
-    registry = shared_registry.get_agent_registry()
-    runtime_agent = await registry.get_agent_by_id(agent.id)
-    if runtime_agent is None:
-        raise ToolError("Agent not found or unavailable.", tool_name=_TOOL_NAME)
-    role = validate_agent_execution_role(runtime_agent.role)
-    catalog = await build_agent_prompt_catalog(
-        agent.name,
-        owner_agent_id=agent.id,
-        role=role,
-    )
-    project_prompt_block_ids(catalog, block_ids)
-
+    agent = edit.agent
+    assert agent.id is not None
     prompt_config_service = await get_prompt_config_service()
     before_row = await prompt_config_service.get_tenant_prompt_config(agent_id=agent.id)
     if before_row is None:
@@ -561,7 +634,7 @@ async def _update_prompt_composition(
     persisted = await prompt_config_service.publish_tenant_prompt_config(
         agent_id=agent.id,
         agent_name=agent.name,
-        role=role,
+        role=edit.prompt_role,
         block_ids=block_ids,
         custom_instructions=before_row.custom_instructions,
         actor_user_id=runtime.identity.user_id,
@@ -587,36 +660,29 @@ async def _update_prompt_composition(
 async def _update_agent_settings(
     *,
     runtime: ToolRuntimeContext,
-    agent_id: str,
+    edit: _AgentEdit,
     changes: list[EditSettingChange],
     expected_revision: int | None,
 ) -> EditAgentSettingsResult | EditAgentPromptSettingsResult:
+    agent = edit.agent
+    agent_id = agent.id
+    assert agent_id is not None
     try:
-        db = await get_database()
-        agent = await db.get_agent(agent_id)
-        if agent is None or not agent.is_active or agent.id is None:
-            raise ToolError("Agent not found or unavailable.", tool_name=_TOOL_NAME)
-
         paths = [change.path for change in changes]
         if paths == ["prompts.blockIds"]:
             assert expected_revision is not None
             return await _update_prompt_composition(
                 runtime=runtime,
-                agent=agent,
+                edit=edit,
                 block_ids=list(changes[0].value),
                 expected_revision=expected_revision,
             )
 
-        if agent.is_system_agent and not is_main_agent(agent):
-            forbidden_paths = [path for path in paths if path not in _SYSTEM_AGENT_EDITABLE_PATHS]
-            if forbidden_paths:
-                raise ToolError("Cannot edit this system agent setting.", tool_name=_TOOL_NAME)
-
-        updates, raw_resources = _agent_updates(agent, changes)
+        db = await get_database()
+        validated_resources = dict(edit.resources)
         resource_paths = set(paths) & set(_RESOURCE_FIELD_BY_PATH)
         before_values = _agent_base_values(agent)
         before_values.update(await _load_agent_resource_values(db, agent_id, resource_paths))
-        validated_resources = await _validate_resource_updates(db, agent_id, raw_resources)
 
         async with db.async_session_factory() as session:
             if "kb_ids" in validated_resources:
@@ -641,7 +707,7 @@ async def _update_agent_settings(
             updated_agent = await db.update_agent_configuration_in_session(
                 session,
                 agent_id,
-                updates,
+                edit.updates,
                 tool_ids=resolved_tool_ids,
                 kb_ids=validated_resources.get("kb_ids"),
                 skill_ids=validated_resources.get("skill_ids"),
@@ -649,7 +715,7 @@ async def _update_agent_settings(
                 preserve_existing_tool_sources=preserve_existing_tool_sources,
             )
             if updated_agent is None:
-                raise ToolError("Agent not found or unavailable.", tool_name=_TOOL_NAME)
+                raise _error("Agent not found or unavailable.", "AGENT_NOT_FOUND")
             await session.commit()
 
         after_values = _agent_base_values(updated_agent)
@@ -679,35 +745,36 @@ async def _update_agent_settings(
     except ToolError:
         raise
     except PromptConfigRevisionConflict as exc:
-        raise ToolError(
+        raise _error(
             f"Prompt configuration changed; read prompts.revision again (current revision: {exc.current_revision}).",
-            tool_name=_TOOL_NAME,
+            "REVISION_CONFLICT",
         ) from exc
-    except (
-        InvalidToolAssignmentsError,
-        PromptBlockContractError,
-        SQLAlchemyError,
-        TypeError,
-        ValueError,
-        RuntimeError,
-    ) as exc:
-        raise ToolError("Unable to update agent settings.", tool_name=_TOOL_NAME) from exc
+    except ValueError as exc:
+        raise _error(redact_text(str(exc)), "INVALID_SETTING_VALUE") from exc
+    except (SQLAlchemyError, TypeError, RuntimeError) as exc:
+        raise _error("Unable to update agent settings.", "SETTINGS_UPDATE_FAILED", retryable=True) from exc
 
 
 @tool(
     name=_TOOL_NAME,
     label="Edit Settings",
     description=(
-        "Update exact current-user or active-agent settings paths. Call read_settings first to learn paths and current "
-        "values. User scope updates the authenticated user's application preferences. Agent scope defaults to the "
-        "executing agent unless agent_id is provided. prompts.blockIds must be the only change and requires the "
-        "current prompts.revision as expected_revision."
+        "Update exact current-user or active-agent settings paths after the user approves the change. Call "
+        "read_settings first to learn paths and current values. User scope updates the authenticated user's "
+        "application preferences. Agent scope needs tenant admin permission and defaults to the executing agent "
+        "unless agent_id is provided. prompts.blockIds must be the only change and requires the current "
+        f"prompts.revision as expected_revision. appearance.chatBackgroundCss must be {CHAT_BACKGROUND_CSS_FORMAT}, or "
+        "an empty string to reset it; image URLs and url() backgrounds are rejected. Returns {mode, scope, values: "
+        "[{path, value}]} with the stored values, plus agent_id, agent_name and, for prompts.blockIds, the new "
+        "revision in agent scope. Approval needs an interactive user, so a call from a headless run fails with "
+        "APPROVAL_REQUIRES_INTERACTIVE_USER."
     ),
     tags=["settings", "preferences", "configuration", "write"],
     group="Settings",
     icon="pencil_square",
     auth="user",
     require_approval=True,
+    pre_approval_check=_check_before_approval,
     cache="never",
 )
 async def edit_settings(
@@ -722,29 +789,18 @@ async def edit_settings(
 
     Args:
         scope: Update current-user application settings or active-agent configuration.
-        changes: One to eight exact path/value replacements learned from read_settings.
+        changes: One to eight exact path/value replacements learned from read_settings. Each value has the type
+            read_settings reports for its path.
         agent_id: Exact active-agent ID. Agent scope defaults to the executing agent ID.
         expected_revision: Required only for prompts.blockIds optimistic concurrency control.
     """
-    user_id = runtime.identity.user_id
-    if user_id is None:
-        raise ToolError("edit_settings requires user_id context", tool_name=_TOOL_NAME)
-    _validate_request(scope, agent_id, changes, expected_revision)
-
-    if scope == "user":
-        return await _update_user_settings(user_id, changes)
-    if not get_is_tenant_admin():
-        raise ToolError("Tenant admin permission is required to edit agent settings.", tool_name=_TOOL_NAME)
-
-    resolved_agent_id = agent_id or runtime.identity.agent_id
-    if resolved_agent_id is None:
-        raise ToolError(
-            "agent scope requires agent_id when no executing agent ID is available.",
-            tool_name=_TOOL_NAME,
-        )
+    edit = await _check_edit(scope, changes, agent_id, expected_revision, runtime=runtime)
+    if edit is None:
+        assert runtime.identity.user_id is not None
+        return await _update_user_settings(runtime.identity.user_id, changes)
     return await _update_agent_settings(
         runtime=runtime,
-        agent_id=_validate_agent_id(resolved_agent_id),
+        edit=edit,
         changes=changes,
         expected_revision=expected_revision,
     )

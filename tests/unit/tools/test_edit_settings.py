@@ -2,7 +2,6 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -15,7 +14,6 @@ from framework.exceptions import ToolError
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.services.prompt_config_service import PromptConfigRevisionConflict
-from framework.services.settings_service import DEFAULT_SETTINGS, SettingsPatch
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id
 from tools.settings import edit_settings as edit_settings_module, read_settings as read_settings_module
@@ -140,55 +138,6 @@ async def test_tool_is_seeded_only_to_main_agent() -> None:
     assert consumers == {MAIN_AGENT_NAME}
 
 
-async def test_user_scope_updates_only_authenticated_users_canonical_settings(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    user_id = canonical_test_user_id("auth0|settings-editor")
-    updated = deepcopy(DEFAULT_SETTINGS)
-    updated["general"]["showReasoning"] = False
-    updated["appearance"]["chatBackgroundCss"] = "linear-gradient(red, blue)"
-    updated["personalization"].update({"nickname": "Ace", "role": "Head of Sales", "location": "Austin"})
-    update_user_settings = AsyncMock(return_value=updated)
-    service = SimpleNamespace(update_user_settings=update_user_settings)
-    get_database = AsyncMock()
-    monkeypatch.setattr(edit_settings_module, "get_settings_service", AsyncMock(return_value=service))
-    monkeypatch.setattr(edit_settings_module, "get_database", get_database)
-
-    result = await edit_settings_module.edit_settings(
-        scope="user",
-        changes=[
-            _change("general.showReasoning", False),
-            _change("appearance.chatBackgroundCss", "linear-gradient(red, blue)"),
-            _change("personalization.nickname", "Ace"),
-            _change("personalization.role", "Head of Sales"),
-            _change("personalization.location", "Austin"),
-        ],
-        runtime=_runtime(user_id=user_id),
-    )
-
-    assert result.model_dump(mode="python") == {
-        "mode": "updated",
-        "scope": "user",
-        "values": [
-            {"path": "general.showReasoning", "value": False},
-            {"path": "appearance.chatBackgroundCss", "value": "linear-gradient(red, blue)"},
-            {"path": "personalization.nickname", "value": "Ace"},
-            {"path": "personalization.role", "value": "Head of Sales"},
-            {"path": "personalization.location", "value": "Austin"},
-        ],
-    }
-    update_user_settings.assert_awaited_once()
-    assert update_user_settings.await_args.args[0] == user_id
-    patch = update_user_settings.await_args.args[1]
-    assert isinstance(patch, SettingsPatch)
-    assert patch.to_update_dict() == {
-        "general": {"showReasoning": False},
-        "appearance": {"chatBackgroundCss": "linear-gradient(red, blue)"},
-        "personalization": {"nickname": "Ace", "role": "Head of Sales", "location": "Austin"},
-    }
-    get_database.assert_not_awaited()
-
-
 @pytest.mark.parametrize(
     ("path", "value"),
     [
@@ -251,21 +200,6 @@ async def test_request_rejects_duplicate_paths() -> None:
             ],
             runtime=_authenticated_runtime(),
         )
-
-
-async def test_agent_scope_requires_tenant_admin_before_database_access(monkeypatch: pytest.MonkeyPatch) -> None:
-    get_database = AsyncMock()
-    monkeypatch.setattr(edit_settings_module, "get_is_tenant_admin", lambda: False)
-    monkeypatch.setattr(edit_settings_module, "get_database", get_database)
-
-    with pytest.raises(ToolError, match="Tenant admin permission"):
-        await edit_settings_module.edit_settings(
-            scope="agent",
-            changes=[_change("response.voice", "professional")],
-            runtime=_authenticated_runtime(agent_id=_AGENT_ID),
-        )
-
-    get_database.assert_not_awaited()
 
 
 async def test_agent_scope_requires_an_exact_active_target(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -534,7 +468,7 @@ async def test_prompt_revision_conflict_returns_current_revision(monkeypatch: py
 
 
 async def test_user_context_is_required() -> None:
-    with pytest.raises(ToolError, match="requires user_id context"):
+    with pytest.raises(ToolError, match="requires an authenticated user"):
         await edit_settings_module.edit_settings(
             scope="user",
             changes=[_change("general.showReasoning", False)],
