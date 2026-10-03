@@ -337,6 +337,7 @@ async def test_search_attachments_rejects_malformed_filters(
         ("pipeline.yaml", "plant: tacoma\nrollout: 2026-10-14\nstages:\n  - calibrate\n  - ship\n"),
         ("feed.xml", '<?xml version="1.0"?>\n<feed><entry id="1">Tacoma</entry></feed>\n'),
         ("report.yml", "status: green\n"),
+        ("page.html", "<html><body><h1>Tacoma</h1><p>live 2026-10-14</p></body></html>\n"),
     ],
 )
 async def test_written_text_files_read_back_byte_for_byte(world: World, filename: str, content: str) -> None:
@@ -355,6 +356,22 @@ async def test_written_text_files_read_back_byte_for_byte(world: World, filename
     assert set(written) == {"file_id", "name", "size", "content_type"}
     assert (written["name"], written["size"]) == (filename, len(content.encode()))
     assert _content(tool_result(await _read(world, written["file_id"]))) == content
+
+
+async def test_an_uploaded_web_page_reads_as_its_text_without_markup_or_scripts(world: World, tmp_path: Path) -> None:
+    """Fails when an uploaded .html attachment reaches the model as raw markup instead of its parsed text."""
+    conversation_id = await _conversation(world.tenant, _U1, "uploaded page")
+    page = (
+        "<html><head><title>Rollout status</title><style>p { color: red; }</style>"
+        "<script>window.secret = 'never shown';</script></head>"
+        "<body><h1>Tacoma</h1><p>Goes live on 2026-10-14.</p></body></html>\n"
+    )
+    async with tenant_context(world.tenant):
+        file_id = await _upload(
+            tmp_path, tenant=world.tenant, name="status.html", text=page, conversation_id=conversation_id, owner=_U1
+        )
+
+    assert _content(tool_result(await _read(world, file_id))) == "Rollout status Tacoma Goes live on 2026-10-14."
 
 
 async def test_write_file_returns_the_same_file_only_for_the_same_name_and_content(world: World) -> None:

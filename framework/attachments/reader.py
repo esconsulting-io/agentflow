@@ -4,8 +4,8 @@ A page is the largest window of the attachment's text, at most ``READ_PAGE_CHARS
 conversation history whole. Its header names the attachment, the characters shown and, when more remains, the
 continuation cursor, which is repeated as the last line so a later preview still carries it.
 
-Text files (``TEXT_FILE_EXTENSIONS``) are read as their original UTF-8 bytes; every other type is read through its
-parser. The cursor is base64url ``{"file_id", "offset"}`` and stays valid across releases.
+Text files (``TEXT_FILE_EXTENSIONS``) are read as their original UTF-8 bytes; uploaded HTML and every other type are
+read through their parser. The cursor is base64url ``{"file_id", "offset"}`` and stays valid across releases.
 """
 
 from __future__ import annotations
@@ -110,7 +110,7 @@ async def fetch_text_attachment_bytes(metadata: dict[str, Any], *, tenant_id: st
 
 
 async def load_attachment_text(metadata: dict[str, Any], *, tenant_id: str, tool_name: str) -> str:
-    """Return an attachment's full text: original UTF-8 for text files, parsed text for every other type."""
+    """Return an attachment's full text: original UTF-8 for text files, parsed text for uploaded HTML and the rest."""
     file_id = metadata["file_id"]
     processing_status = metadata["processing_status"]
     if processing_status == ATTACHMENT_STATUS_PROCESSING:
@@ -120,7 +120,10 @@ async def load_attachment_text(metadata: dict[str, Any], *, tenant_id: str, tool
             error_type="FILE_PROCESSING",
             is_retryable=True,
         )
-    if metadata["file_type"].lower() in TEXT_FILE_EXTENSIONS:
+    file_type = metadata["file_type"].lower()
+    # An uploaded web page reaches the model as its parsed text; HTML written in a chat is read back as written.
+    uploaded_html = file_type == ".html" and metadata["source"] is None
+    if file_type in TEXT_FILE_EXTENSIONS and not uploaded_html:
         content = await fetch_text_attachment_bytes(metadata, tenant_id=tenant_id, tool_name=tool_name)
         return content.decode("utf-8", errors="replace")
     if processing_status != ATTACHMENT_STATUS_READY:
