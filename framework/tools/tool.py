@@ -67,6 +67,7 @@ from framework.tools.clean_validation import (
     create_model_from_signature,
     get_parameter_schema_clean,
     parse_tool_input_to_args,
+    typed_call_arguments,
     validate_parameters_clean,
 )
 from framework.tools.integration_dependencies import (
@@ -574,7 +575,9 @@ class Tool(Executable):
 
         self._analyze_function_signature()
 
-        # Use provided schema or generate from function signature
+        # Use provided schema or generate from function signature. Only a signature-derived schema declares the
+        # function's own parameter types, so only then does the call receive typed values instead of plain data.
+        self._args_schema_from_signature = provided_schema is None and self.sandbox_mode != "deno"
         if provided_schema is not None:
             if isinstance(provided_schema, dict):
                 # UI-created tools may provide an OpenAI/JSON-schema-like args dict.
@@ -730,6 +733,7 @@ class Tool(Executable):
         self._is_async = inspect.iscoroutinefunction(self.func)
         self._analyze_function_signature()
         self.args_schema = self._generate_schema()
+        self._args_schema_from_signature = True
         if self._has_public_params and self.args_schema is None:
             raise MalformedSchemaError(
                 f"Tool '{self.name}' declares public parameters but no parameter schema could be generated",
@@ -1618,22 +1622,28 @@ class Tool(Executable):
         if self.credentials is not None or "credentials" in self._param_names:
             framework_kwargs["credentials"] = self._credentials_for_injection()
 
+        # The function receives its declared types; ``validated_args`` stays the plain-data record the caller
+        # reports as the call's inputs on failure, so runtime objects are injected only into the call's own copy.
+        if self._args_schema_from_signature and self.args_schema is not None:
+            call_args = typed_call_arguments(validated_args, self.args_schema)
+        else:
+            call_args = dict(validated_args)
         if self.strict_runtime_contract:
             if self._runtime_param_name is not None:
-                validated_args[self._runtime_param_name] = runtime
+                call_args[self._runtime_param_name] = runtime
         elif self._accepts_var_kwargs:
-            validated_args = {**validated_args, **framework_kwargs}
+            call_args.update(framework_kwargs)
         else:
             for key, value in framework_kwargs.items():
                 if key in self._param_names:
-                    validated_args[key] = value
+                    call_args[key] = value
 
-        # Execute function (empty validated_args is harmless for **-unpacking)
+        # Execute function (empty call_args is harmless for **-unpacking)
         if self._is_async:
-            return await func(**validated_args) if self._has_params else await func()
+            return await func(**call_args) if self._has_params else await func()
 
         def _call_sync_tool() -> Any:
-            return func(**validated_args) if self._has_params else func()
+            return func(**call_args) if self._has_params else func()
 
         # Intentional: blocking sync tools must not pin the event loop, or
         # cancellation/SSE heartbeats cannot complete until the function returns.
