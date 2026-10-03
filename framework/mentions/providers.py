@@ -384,14 +384,11 @@ async def hydrate_mention_context(
     if isinstance(template, str) and template.strip():
         content = _render_template(template, fields)
     else:
-        tag_attrs = f'type="{escape(definition.key)}" id="{escape(hydrated.id)}" name="{escape(hydrated.name)}"'
-        lines = [f"<dynamic_mention_context {tag_attrs}>"]
-        for key, value in fields.items():
-            if key in {"id", "name"} or value in (None, ""):
-                continue
-            lines.append(f"- {escape(str(key))}: {escape(str(value))}")
-        lines.append("</dynamic_mention_context>")
-        content = "\n".join(lines)
+        content = "\n".join(
+            f"{escape(str(key))}: {escape(str(value))}"
+            for key, value in fields.items()
+            if key not in {"id", "name"} and value not in (None, "")
+        )
     return {
         "system": "dynamic",
         "type": definition.key,

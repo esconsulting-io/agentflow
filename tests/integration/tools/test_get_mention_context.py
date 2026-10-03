@@ -276,7 +276,8 @@ async def test_another_users_file_is_indistinguishable_from_a_missing_one(seeded
 
 
 async def test_tenant_configured_mention_type_resolves_through_the_dynamic_resolver(seeded: Seeded) -> None:
-    """Fails when tenant-configured types stop resolving through the shared renderer."""
+    """Fails when tenant-configured types stop resolving through the shared renderer, or the provider's content
+    repeats the identity the <resolved_mention> attributes already carry."""
     result = _result(await _run(seeded, "ticket", "SUP-42"))
 
     assert result == (
