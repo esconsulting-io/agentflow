@@ -43,7 +43,6 @@ from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
-from framework.models.executable import CONSUMED_REPLY_SEQ_KEY
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
@@ -501,9 +500,13 @@ async def deliver_to_parent(
     timeout_seconds: float,
     tenant_id: str,
     user_id: str,
+    consumed_seqs: list[int],
 ) -> dict[str, Any]:
     """Persist a child's message in its own scope, wake the parent through the outbox and, for
     ``send_and_wait``, wait for the parent's reply.
+
+    A reply delivered inline is a row this call consumed but did not write; its seq goes to
+    ``consumed_seqs`` (the calling runtime's executor-owned sink), never into the result.
 
     The aggregate per-conversation budget is checked before the per-task one, so a message the conversation
     budget refuses never burns a slot of the task's own budget. Over either budget nothing is written and the
@@ -654,8 +657,8 @@ async def deliver_to_parent(
         # same reply (exactly-once). The executor reads the consumed row's seq to
         # adopt a fresh owned block, so later child writes order after it.
         await ConversationService.mark_parent_reply_consumed_inline(outcome.reply.id)
+        consumed_seqs.append(outcome.reply.seq)
         response["reply"] = {"content": outcome.reply.content}
-        response[CONSUMED_REPLY_SEQ_KEY] = outcome.reply.seq
         response["note"] = "The parent replied."
         return response
     response["reply"] = None

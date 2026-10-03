@@ -86,5 +86,11 @@ async def message_parent(
             task_id=job.task_id,
         )
     return await deliver_to_parent(
-        job, message=message, mode=mode, timeout_seconds=timeout_seconds, tenant_id=tenant_id, user_id=user_id
+        job,
+        message=message,
+        mode=mode,
+        timeout_seconds=timeout_seconds,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        consumed_seqs=runtime.consumed_seqs,
     )

@@ -92,6 +92,10 @@ class ToolRuntimeContext:
     client: ToolClientContext = field(default_factory=ToolClientContext)
     budget_context: BudgetContext | None = None
     cancellation_token: asyncio.Event | None = field(default=None, repr=False)
+    # Seqs of conversation rows this call consumed but did not write (``message_parent``
+    # consuming the parent's injected reply inline). Executor-owned and never part of the
+    # result: the dispatching executor orders the context's later writes after them.
+    consumed_seqs: list[int] = field(default_factory=list, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,6 +271,7 @@ def build_tool_runtime_context(
     cancellation_token: asyncio.Event | None = None,
     request_context: RuntimeContext | None = None,
     mcp_use_user_credential: bool = False,
+    consumed_seqs: list[int] | None = None,
 ) -> ToolRuntimeContext:
     """Project agent/request state into the strict tool-facing contract."""
 
@@ -307,6 +312,7 @@ def build_tool_runtime_context(
         client=client,
         budget_context=budget_context,
         cancellation_token=cancellation_token,
+        consumed_seqs=consumed_seqs if consumed_seqs is not None else [],
     )
 
 

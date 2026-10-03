@@ -113,14 +113,21 @@ async def test_a_background_child_sends_and_the_parent_is_woken(children) -> Non
 
 
 async def test_send_and_wait_receives_the_parent_reply_exactly_once(children) -> None:
-    """Fails when the reply is missed, re-injected at the next turn boundary, or ordered before the question."""
+    """Fails when the reply is missed, re-injected at the next turn boundary, ordered before the question, or
+    the result the model reads carries the consumed row's internal seq, or the parent's wake does not tell it
+    how to answer a sub-agent that requested a reply."""
+    model_visible_results: list[dict[str, Any]] = []
+    wake_prompts: list[str] = []
 
     def script(call: ProviderCall) -> list[Any]:
         if call.agent == "MainAgent":
+            if "<sub_agent_message" in call.last_user_text() and not call.last_tool_results():
+                wake_prompts.append(call.last_user_text())
             return _answer_child(call, answer="blue")
         results = call.last_tool_results()
         if "message_parent" in results:
-            reply = json.loads(results["message_parent"])["reply"]
+            model_visible_results.append(json.loads(results["message_parent"]))
+            reply = model_visible_results[-1]["reply"]
             return [f"done: {reply['content']}"]
         if call.follows_own_reply:
             return ["finished"]
@@ -145,17 +152,22 @@ async def test_send_and_wait_receives_the_parent_reply_exactly_once(children) ->
     ]
     assert reply_part.content == "blue"
     assert reply_part.extra_metadata["reply_consumed_inline"] is True
-    assert _tool_responses(parts, "message_parent", child_call_id) == [
-        {
-            "sent": True,
-            "task_id": task_id,
-            "mode": "send_and_wait",
-            "reply_ready": True,
-            "reply": {"content": "blue"},
-            "consumed_reply_seq": reply_part.seq,
-            "note": "The parent replied.",
-        }
-    ]
+    expected_result = {
+        "sent": True,
+        "task_id": task_id,
+        "mode": "send_and_wait",
+        "reply_ready": True,
+        "reply": {"content": "blue"},
+        "note": "The parent replied.",
+    }
+    assert _tool_responses(parts, "message_parent", child_call_id) == [expected_result]
+    assert model_visible_results == [expected_result]
+    (wake_prompt,) = wake_prompts
+    assert (
+        f"The sub-agent requested a reply when it sent this message. Call message_sub_agent(task_id={task_id!r}, "
+        "message=...) with your answer or decision if the task still accepts messages. If it has already finished, "
+        "treat this as a delayed notification instead of claiming it remains blocked."
+    ) in wake_prompt
     answer = next(part for part in parts if part.parent_call_id == child_call_id and part.content == "done: blue")
     assert answer.seq > reply_part.seq
     child_requests_after_reply = [
@@ -323,7 +335,7 @@ async def test_a_stored_send_and_continue_call_still_replays(children) -> None:
     (task_id,) = await harness.background_task_ids("ResearchAgent")
     child_call_id = task_id.removeprefix("sub_agent_")
     await harness.wait_for_status(task_id, {"completed"})
-    await drain_wakes(harness)
+    await harness.wait_for_parent_wake()
 
     # Rewrite the stored call, its result and its transcript row to the shape
     # conversations recorded before the rename.
@@ -377,17 +389,6 @@ async def test_a_stored_send_and_continue_call_still_replays(children) -> None:
     )
     assert stored.input_data["mode"] == "send_and_continue"
     harness.assert_clean()
-
-
-async def drain_wakes(harness: BackgroundChildren) -> None:
-    """Wait until every parent wake the child requested has run its root turn."""
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + SETTLE_TIMEOUT_SECONDS
-    while not any(
-        call.agent == "MainAgent" and "<sub_agent_message" in call.last_user_text() for call in harness.provider.calls
-    ):
-        assert loop.time() < deadline, "the parent wake never ran"
-        await asyncio.sleep(0.25)
 
 
 async def test_the_conversation_budget_and_an_unobserved_wake(children, monkeypatch: pytest.MonkeyPatch) -> None:

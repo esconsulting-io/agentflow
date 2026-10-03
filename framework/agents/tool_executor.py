@@ -64,7 +64,6 @@ from framework.memory.recall import (
 )
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, ExecutionType, MessageRole
 from framework.models.executable import (
-    CONSUMED_REPLY_SEQ_KEY,
     USER_INTERACTION_EVENT_TYPES,
     USER_INTERACTION_WAIT_START_EVENTS,
     USER_INTERACTION_WAIT_TERMINAL_EVENTS,
@@ -495,6 +494,9 @@ class _ToolCallBatch:
     turn_reasoning_provenance: dict[str, str] | None = None
     assistant_tool_turn_index: int = 0
     trace_parent_call_id: str | None = None
+    # Seqs of rows the batch's tools consumed but did not write (an inline
+    # parent reply), reported through each tool runtime's ``consumed_seqs``.
+    consumed_seqs: list[int] = dataclasses.field(default_factory=list)
 
 
 async def _cache_tool_result(
@@ -2153,12 +2155,7 @@ class ToolExecutor:
         # A tool that consumed a row it did not write (an inline parent reply)
         # reports that row's seq. It lies past this context's block, so every
         # later write must come from a fresh owned block to order after it.
-        consumed_reply_seqs = [
-            result["result"][CONSUMED_REPLY_SEQ_KEY]
-            for result in batch.tool_results.values()
-            if isinstance(result.get("result"), dict) and CONSUMED_REPLY_SEQ_KEY in result["result"]
-        ]
-        if context.conversation_id and consumed_reply_seqs and max(consumed_reply_seqs) >= context.seq_counter:
+        if context.conversation_id and batch.consumed_seqs and max(batch.consumed_seqs) >= context.seq_counter:
             await adopt_owned_seq_block(context)
 
         # Rebuild the tool-result history before the memory manager compacts it.
@@ -3039,6 +3036,7 @@ class ToolExecutor:
             cancellation_token=context.cancellation_token,
             request_context=batch.request_context,
             mcp_use_user_credential=batch.mcp_use_user_credential,
+            consumed_seqs=batch.consumed_seqs,
         )
         run_kwargs: dict[str, Any] = {
             "input": raw_args,
