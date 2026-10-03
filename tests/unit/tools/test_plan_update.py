@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.database.base import ArtifactData
-from framework.exceptions import OptimisticLockError, ToolError
+from framework.exceptions import OptimisticLockError, ToolError, ToolValidationError
 from framework.models.agent_models import PlanOperation, StepStatus
 from framework.services.artifact_service import ArtifactService
 from framework.tools.runtime_context import build_tool_runtime_context
@@ -57,6 +57,7 @@ async def _run_update(**call_kwargs) -> list[dict]:
 async def _collect_update(**call_kwargs) -> list[dict]:
     from tools.internal.plan_update import update_plan
 
+    call_kwargs["updates"] = [StepUpdate.model_validate(update) for update in call_kwargs["updates"]]
     results = []
     async for item in update_plan(**call_kwargs):
         results.append(item)
@@ -272,18 +273,17 @@ async def test_step_not_found_raises_tool_error():
         )
 
 
-async def test_update_plan_rejects_too_many_updates_before_loading_artifacts():
-    with (
-        _patch_get(None) as mock_get,
-        pytest.raises(ToolError, match="updates cannot include more than"),
-    ):
-        await _run_update(
-            artifact_id=_ART_ID,
-            updates=[{"operation": "complete_step", "step_id": "step_1"}] * (plan_update_module.MAX_PLAN_UPDATES + 1),
-            **_KWARGS,
-        )
+async def test_update_plan_rejects_too_many_updates_at_the_schema_boundary():
+    from tools.internal.plan_update import update_plan
 
-    mock_get.assert_not_awaited()
+    with pytest.raises(ToolValidationError, match="at most 20 items"):
+        update_plan.get().validate_parameters(
+            {
+                "artifact_id": _ART_ID,
+                "updates": [{"operation": "complete_step", "step_id": "step_1"}]
+                * (plan_update_module.MAX_PLAN_UPDATES + 1),
+            }
+        )
 
 
 @pytest.mark.parametrize(
@@ -391,15 +391,14 @@ async def test_apply_update_missing_target_raises_step_not_found():
 
 async def test_update_plan_rejects_set_status_operation():
     """set_status is the user-facing verb; the agent keeps start_step/complete_step."""
-    plan = _make_plan(version=1)
-    with (
-        _patch_get(plan),
-        pytest.raises(ToolError, match="updates payload is invalid"),
-    ):
-        await _run_update(
-            artifact_id=_ART_ID,
-            updates=[{"operation": "set_status", "step_id": "step_1", "status": "completed"}],
-            **_KWARGS,
+    from tools.internal.plan_update import update_plan
+
+    with pytest.raises(ToolValidationError, match="updates.0.operation"):
+        update_plan.get().validate_parameters(
+            {
+                "artifact_id": _ART_ID,
+                "updates": [{"operation": "set_status", "step_id": "step_1", "status": "completed"}],
+            }
         )
 
 
@@ -644,15 +643,13 @@ async def test_batch_two_start_steps_yields_multiple_in_progress():
     assert is_plan_steps_payload(written_steps)
 
 
-async def test_update_plan_rejects_extra_step_update_fields_before_loading_artifacts():
-    with (
-        _patch_get(None) as mock_get,
-        pytest.raises(ToolError, match="Extra inputs are not permitted"),
-    ):
-        await _run_update(
-            artifact_id=_ART_ID,
-            updates=[{"operation": "complete_step", "step_id": "step_1", "unknown": True}],
-            **_KWARGS,
-        )
+async def test_update_plan_rejects_extra_step_update_fields_at_the_schema_boundary():
+    from tools.internal.plan_update import update_plan
 
-    mock_get.assert_not_awaited()
+    with pytest.raises(ToolValidationError, match="Unknown parameter 'updates.0.unknown'"):
+        update_plan.get().validate_parameters(
+            {
+                "artifact_id": _ART_ID,
+                "updates": [{"operation": "complete_step", "step_id": "step_1", "unknown": True}],
+            }
+        )

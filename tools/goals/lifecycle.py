@@ -110,17 +110,8 @@ def _evidence(summary: str, *, source_id: str) -> GoalEvidence:
     return GoalEvidence(source_type="conversation_part", source_id=source_id, summary=summary)
 
 
-def _evidence_input(value: GoalEvidenceInput | dict[str, Any], *, tool_name: str) -> GoalEvidenceInput:
-    if isinstance(value, GoalEvidenceInput):
-        return value
-    try:
-        return GoalEvidenceInput.model_validate(value)
-    except ValueError as exc:
-        raise _tool_error(tool_name, str(exc)) from exc
-
-
 def _evidence_inputs(
-    values: list[GoalEvidenceInput | dict[str, Any]] | None,
+    values: list[GoalEvidenceInput] | None,
     *,
     tool_name: str,
 ) -> list[GoalEvidence]:
@@ -136,14 +127,14 @@ def _evidence_inputs(
                 summary=item.summary,
                 metadata=item.metadata,
             )
-            for item in (_evidence_input(value, tool_name=tool_name) for value in values)
+            for item in values
         ]
     except ValueError as exc:
         raise _tool_error(tool_name, str(exc)) from exc
 
 
 def _criterion_updates(
-    values: list[GoalCriterionLifecycleUpdate | dict[str, Any]] | None,
+    values: list[GoalCriterionLifecycleUpdate] | None,
     *,
     tool_name: str,
     source_id: str,
@@ -153,13 +144,8 @@ def _criterion_updates(
     if len(values) > 50:
         raise _tool_error(tool_name, "criterion updates cannot include more than 50 items")
     updates: list[GoalCriterionUpdate] = []
-    for raw_item in values:
+    for item in values:
         try:
-            item = (
-                raw_item
-                if isinstance(raw_item, GoalCriterionLifecycleUpdate)
-                else GoalCriterionLifecycleUpdate.model_validate(raw_item)
-            )
             evidence = [_evidence(item.evidence_summary, source_id=source_id)] if item.evidence_summary else []
             updates.append(
                 GoalCriterionUpdate(
@@ -175,7 +161,7 @@ def _criterion_updates(
 
 
 def _checkpoint_criterion_updates(
-    values: list[GoalCriterionCheckpointUpdate | dict[str, Any]] | None,
+    values: list[GoalCriterionCheckpointUpdate] | None,
     *,
     tool_name: str,
 ) -> list[GoalCriterionUpdate]:
@@ -184,13 +170,8 @@ def _checkpoint_criterion_updates(
     if len(values) > 50:
         raise _tool_error(tool_name, "criterion updates cannot include more than 50 items")
     updates: list[GoalCriterionUpdate] = []
-    for raw_item in values:
+    for item in values:
         try:
-            item = (
-                raw_item
-                if isinstance(raw_item, GoalCriterionCheckpointUpdate)
-                else GoalCriterionCheckpointUpdate.model_validate(raw_item)
-            )
             updates.append(
                 GoalCriterionUpdate(
                     criterion_id=item.criterion_id,

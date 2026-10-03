@@ -1079,7 +1079,7 @@ async def test_wait_for_any_allows_different_event_filter(monkeypatch: pytest.Mo
     request_primitive.assert_awaited_once()
 
 
-async def test_wait_for_any_accepts_plain_json_branch_objects(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_wait_for_any_maps_event_and_timer_branches(monkeypatch: pytest.MonkeyPatch) -> None:
     request_primitive = AsyncMock(return_value=_result())
     monkeypatch.setattr(primitives.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
     monkeypatch.setattr(primitives, "request_goal_workflow_primitive", request_primitive)
@@ -1087,16 +1087,19 @@ async def test_wait_for_any_accepts_plain_json_branch_objects(monkeypatch: pytes
     await wait_for_any(
         purpose="Wait for either a reply or two minutes",
         branches=[
-            {
-                "id": "reply_received",
-                "label": "Reply received",
-                "wait_type": "event",
-                "event_id": "mail.email_received",
-                "event_filter": {
-                    "filters": [{"field": "threadId", "operator": "eq", "value": "thread_1"}],
+            WaitBranchInput.model_validate(branch)
+            for branch in [
+                {
+                    "id": "reply_received",
+                    "label": "Reply received",
+                    "wait_type": "event",
+                    "event_id": "mail.email_received",
+                    "event_filter": {
+                        "filters": [{"field": "threadId", "operator": "eq", "value": "thread_1"}],
+                    },
                 },
-            },
-            {"id": "timeout", "wait_type": "timer", "duration_value": 2, "duration_unit": "minutes"},
+                {"id": "timeout", "wait_type": "timer", "duration_value": 2, "duration_unit": "minutes"},
+            ]
         ],
         **_runtime_kwargs(),
     )
@@ -1131,19 +1134,22 @@ async def test_wait_for_any_rejects_invalid_catalog_field_value(monkeypatch: pyt
         await wait_for_any(
             purpose="Wait for either a reply or two minutes",
             branches=[
-                {
-                    "id": "reply_received",
-                    "label": "Reply received",
-                    "wait_type": "event",
-                    "event_id": "mail.email_received",
-                    "event_filter": {
-                        "filters": [
-                            {"field": "direction", "operator": "eq", "value": "inbound"},
-                            {"field": "threadId", "operator": "eq", "value": "thread_1"},
-                        ],
+                WaitBranchInput.model_validate(branch)
+                for branch in [
+                    {
+                        "id": "reply_received",
+                        "label": "Reply received",
+                        "wait_type": "event",
+                        "event_id": "mail.email_received",
+                        "event_filter": {
+                            "filters": [
+                                {"field": "direction", "operator": "eq", "value": "inbound"},
+                                {"field": "threadId", "operator": "eq", "value": "thread_1"},
+                            ],
+                        },
                     },
-                },
-                {"id": "timeout", "wait_type": "timer", "duration_value": 2, "duration_unit": "minutes"},
+                    {"id": "timeout", "wait_type": "timer", "duration_value": 2, "duration_unit": "minutes"},
+                ]
             ],
             **_runtime_kwargs(),
         )
@@ -1165,15 +1171,20 @@ async def test_wait_for_any_rejects_nested_operator_not_published_for_field(
         await wait_for_any(
             purpose="Wait for either a reply or two minutes",
             branches=[
-                {
-                    "id": "reply_received",
-                    "wait_type": "event",
-                    "event_id": "mail.email_received",
-                    "event_filter": {
-                        "filterGroups": [{"filters": [{"field": "threadId", "operator": "gt", "value": "thread_1"}]}]
+                WaitBranchInput.model_validate(branch)
+                for branch in [
+                    {
+                        "id": "reply_received",
+                        "wait_type": "event",
+                        "event_id": "mail.email_received",
+                        "event_filter": {
+                            "filterGroups": [
+                                {"filters": [{"field": "threadId", "operator": "gt", "value": "thread_1"}]}
+                            ]
+                        },
                     },
-                },
-                {"id": "timeout", "wait_type": "timer", "duration_value": 2, "duration_unit": "minutes"},
+                    {"id": "timeout", "wait_type": "timer", "duration_value": 2, "duration_unit": "minutes"},
+                ]
             ],
             **_runtime_kwargs(),
         )
