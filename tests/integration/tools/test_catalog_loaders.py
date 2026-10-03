@@ -8,7 +8,8 @@ the seeded catalog: bundled skills and artifact types synced at bootstrap.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 import uuid
 
@@ -18,9 +19,11 @@ import pytest_asyncio
 from framework.context.tool_context import current_agent_id, current_tools
 from framework.database.connection import get_database
 from framework.skills import get_skill
+from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.integration.tools.background_children import (
     BackgroundChildren,
     ProviderCall,
+    ToolOutcome,
     ToolUse,
     background_children,
 )
@@ -293,4 +296,111 @@ async def test_load_artifact_spec_returns_the_contract_and_names_each_failure(ch
     assert no_agent.failed("MISSING_CONTEXT")["error_message"] == (
         "load_artifact_spec requires an authenticated agent execution context."
     )
+    harness.assert_clean()
+
+
+def _hq_principal(harness: BackgroundChildren, decisions: list[dict[str, Any]]) -> Any:
+    """A principal whose HQ account scope carries runtime resource decisions over the agent's bound catalog."""
+    return authenticated_principal_fixture(
+        user_id=harness.user_id,
+        tenant_name=harness.tenant,
+        runtime_provider="external",
+        runtime_scope_path=({"provider": "external", "scopeType": "hq_account", "scopeId": "hq-1"},),
+        runtime_context={
+            "effectiveConfigDetail": {
+                "effectiveResourceBindings": [{"resource_type": "skill", "resource_id": "hq-skill"}],
+                "governedResourceTypes": ["skill"],
+                "resourceDecisions": [
+                    {
+                        "version": "v1",
+                        "registered": True,
+                        "strategy": "catalog",
+                        "scope_type": "hq_account",
+                        "scope_id": "hq-1",
+                        **decision,
+                    }
+                    for decision in decisions
+                ],
+            }
+        },
+    )
+
+
+async def _as(
+    harness: BackgroundChildren, principal: Any, tools: frozenset[str], run: Callable[[], Awaitable[ToolOutcome]]
+) -> ToolOutcome:
+    """Run ``run`` with ``principal`` and the run's tool catalog bound, in a copied context that does not leak."""
+
+    async def bound() -> ToolOutcome:
+        set_full_context_fixture(
+            None,
+            harness.tenant,
+            principal.user_id,
+            agent_id=harness.agent_ids["MainAgent"],
+            is_tenant_admin=True,
+            auth_principal=principal,
+        )
+        current_tools.set(tools)
+        return await run()
+
+    return await asyncio.create_task(bound())
+
+
+async def test_runtime_decisions_and_required_tools_gate_the_bound_catalog(children) -> None:
+    """Fails when an HQ decision that removes a bound skill or artifact type still lets it load (or leaks its
+    spec), when an HQ addition grants a skill the agent is not bound to, or when a skill whose required tools
+    are in the run's catalog does not load."""
+    harness: BackgroundChildren = await children(CallOnCue())
+    db = await get_database()
+    canvas = await get_skill(db, "html-canvas")
+    assert canvas is not None
+    goals = await get_skill(db, "goal-management")
+    assert goals is not None
+    (report_id,) = (await harness.execute("SELECT id FROM artifacts WHERE name = 'report'")).scalars().all()
+    loaders = frozenset({"load_skill", "load_artifact_spec"}) | canvas.required_tools
+
+    def load_skill(name: str) -> Callable[[], Awaitable[ToolOutcome]]:
+        return lambda: harness.run_tool("load_skill", {"skill_name": name}, harness.runtime())
+
+    added = _hq_principal(
+        harness, [{"resource_type": "skill", "resource_id": "hq-skill", "binding_action": "add", "enabled": True}]
+    )
+    assert (await _as(harness, added, loaders, load_skill("html-canvas"))).ok() == (
+        f"{canvas.body}\n\n---\nAvailable files (use load_skill with file_path to read):\n  design-principles.md"
+    )
+    assert (
+        (await _as(harness, added, loaders, load_skill("hq-skill")))
+        .failed("SKILL_NOT_FOUND")["error_message"]
+        .startswith("Skill 'hq-skill' not found in this agent's catalog.")
+    )
+
+    removed = _hq_principal(
+        harness,
+        [
+            {"resource_type": "skill", "resource_id": str(canvas.id), "binding_action": "remove", "enabled": False},
+            {
+                "resource_type": "artifact_type",
+                "resource_id": str(report_id),
+                "binding_action": "remove",
+                "enabled": False,
+            },
+        ],
+    )
+    denied_skill = (await _as(harness, removed, loaders, load_skill("html-canvas"))).failed("SKILL_NOT_FOUND")
+    assert denied_skill["error_message"].startswith("Skill 'html-canvas' not found in this agent's catalog.")
+    assert canvas.body not in denied_skill["error_message"]
+    (report_body,) = (await harness.execute("SELECT body FROM artifacts WHERE name = 'report'")).scalars().all()
+    denied_artifact = (
+        await _as(
+            harness,
+            removed,
+            loaders,
+            lambda: harness.run_tool("load_artifact_spec", {"artifact_type": "report"}, harness.runtime()),
+        )
+    ).failed("ARTIFACT_TYPE_NOT_FOUND")
+    assert denied_artifact["error_message"].startswith("Artifact type 'report' is not in this agent's catalog.")
+    assert report_body not in denied_artifact["error_message"]
+
+    with_goal_tools = loaders | goals.required_tools
+    assert (await _as(harness, added, with_goal_tools, load_skill("goal-management"))).ok().startswith(goals.body)
     harness.assert_clean()

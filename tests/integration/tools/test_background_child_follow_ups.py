@@ -1,0 +1,280 @@
+"""Parent wakes and completion follow-ups of real background children.
+
+The child-to-parent wake and the completion follow-up both reach the root agent
+through the outbox. These tests pin what makes them durable and independent: a
+failed wake is requeued as a wake job and its retry delivers it, a completion
+follow-up is not throttled by the interim-wake cap, a follow-up that cannot be
+enqueued leaves the job unfinished rather than finished with no follow-up, and a
+stray ``terminal_outcome`` in a result body does not strand finalization.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Callable
+import dataclasses
+from typing import Any
+
+import pytest
+import pytest_asyncio
+import sqlalchemy as sa
+
+from framework.batch import wake_throttle
+from framework.batch.background_follow_up import background_follow_up_seed_part_id
+from framework.batch.job_store import _claim_job_in_session
+from framework.batch.processor import _finalize_background_job
+from framework.cancellation import wait_for_call_inactive
+from framework.database.connection import get_database
+from framework.models.executable import reserve_owned_seq_block
+from framework.services.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION
+from framework.services.execution_service import ExecutionService
+from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from tests.integration.tools.background_children import (
+    SETTLE_TIMEOUT_SECONDS,
+    BackgroundChildren,
+    ProviderCall,
+    ProviderError,
+    ToolUse,
+    background_children,
+)
+
+pytestmark = [pytest.mark.integration, pytest.mark.sub_agents]
+
+_COMPLETION = "A non-blocking sub-agent call you initiated has finished."
+
+
+@pytest_asyncio.fixture
+async def children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[..., Any]]:
+    async with background_children(monkeypatch) as start:
+        yield start
+
+
+def _is_wake(call: ProviderCall) -> bool:
+    return call.agent == "MainAgent" and "<sub_agent_message" in call.last_user_text() and not call.last_tool_results()
+
+
+async def _until(condition: Callable[[], Any], what: str, harness: BackgroundChildren) -> Any:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + SETTLE_TIMEOUT_SECONDS
+    while True:
+        value = condition()
+        if asyncio.iscoroutine(value):
+            value = await value
+        if value:
+            return value
+        harness.assert_clean()
+        assert loop.time() < deadline, f"timed out waiting for {what}"
+        await asyncio.sleep(0.25)
+
+
+def _wake_calls(harness: BackgroundChildren) -> int:
+    return sum(1 for call in harness.provider.calls if _is_wake(call))
+
+
+async def _wake_job(harness: BackgroundChildren) -> dict[str, Any] | None:
+    result = await harness.execute(
+        "SELECT status, failed_attempts, error FROM batch_jobs WHERE metadata->>'operation' = :operation",
+        {"operation": CHILD_MESSAGE_WAKE_OPERATION},
+    )
+    rows = [dict(row) for row in result.mappings()]
+    assert len(rows) <= 1, rows
+    return rows[0] if rows else None
+
+
+async def _outbox_rows(harness: BackgroundChildren, handler: str) -> list[dict[str, Any]]:
+    result = await harness.execute(
+        "SELECT attempts, last_error FROM persistence_outbox WHERE handler = :handler", {"handler": handler}
+    )
+    return [dict(row) for row in result.mappings()]
+
+
+async def test_a_failed_parent_wake_is_requeued_and_its_retry_delivers_it(children) -> None:
+    """Fails when a wake whose parent turn failed is dropped or marked done instead of requeued with its error,
+    or when the retry does not run the parent's turn."""
+    retry_gate = asyncio.Event()
+
+    async def script(call: ProviderCall) -> Any:
+        if call.agent == "MainAgent":
+            if "START" in call.last_user_text() and not call.last_tool_results():
+                return [ToolUse("ResearchAgent", {"message": "Report in.", "blocking": False})]
+            if _is_wake(call):
+                if _wake_calls(harness) == 1:
+                    return ProviderError("parent model failed")
+                await retry_gate.wait()
+            return ["noted"]
+        if call.last_tool_results() or call.follows_own_reply:
+            return ["finished"]
+        return [ToolUse("message_parent", {"message": "Interim finding."})]
+
+    harness: BackgroundChildren = await children(script)
+    try:
+        await harness.root_turn("START")
+        (task_id,) = await harness.background_task_ids("ResearchAgent")
+        await harness.wait_for_status(task_id, {"completed"})
+
+        async def requeued() -> dict[str, Any] | None:
+            job = await _wake_job(harness)
+            return job if job is not None and job["failed_attempts"] == 1 else None
+
+        job = await _until(requeued, "the failed wake to be requeued", harness)
+        assert job["status"] in {"queued", "processing"}
+        assert "parent model failed" in job["error"]
+    finally:
+        retry_gate.set()
+
+    async def delivered() -> bool:
+        job = await _wake_job(harness)
+        return job is not None and job["status"] == "completed"
+
+    await _until(delivered, "the retried wake to complete", harness)
+    assert _wake_calls(harness) == 2
+    harness.assert_clean()
+
+
+async def test_a_completion_follow_up_runs_while_the_interim_wake_cap_is_full(
+    children, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a sub-agent's completion follow-up waits on the interim-wake cap that a held parent wake in
+    another conversation fills."""
+    monkeypatch.setenv("INTERIM_WAKE_CONCURRENCY", "1")
+    wake_gate = asyncio.Event()
+
+    async def script(call: ProviderCall) -> list[Any]:
+        if call.agent == "MainAgent":
+            prompt = call.last_user_text()
+            if call.last_tool_results():
+                return ["noted"]
+            if "START-X" in prompt:
+                return [ToolUse("ResearchAgent", {"message": "Child X reports.", "blocking": False})]
+            if "START-Y" in prompt:
+                return [ToolUse("ResearchAgent", {"message": "Child Y finishes.", "blocking": False})]
+            if _is_wake(call):
+                await wake_gate.wait()
+            return ["noted"]
+        if call.last_tool_results() or call.follows_own_reply:
+            return ["finished"]
+        if "Child X reports." in call.all_text():
+            return [ToolUse("message_parent", {"message": "X interim."})]
+        return ["finished"]
+
+    harness: BackgroundChildren = await children(script)
+    try:
+        await harness.root_turn("START-X")
+        await _until(lambda: any(_is_wake(call) for call in harness.provider.calls), "the held wake", harness)
+        assert wake_throttle.interim_wake_slot().locked()
+
+        other = dataclasses.replace(harness, conversation_id=await harness.new_conversation())
+        await other.root_turn("START-Y")
+        (task_y,) = await other.background_task_ids("ResearchAgent")
+        await _until(
+            lambda: any(
+                call.agent == "MainAgent"
+                and _COMPLETION in call.last_user_text()
+                and f"task_id: {task_y}" in call.last_user_text()
+                for call in harness.provider.calls
+            ),
+            "Y's completion follow-up",
+            harness,
+        )
+        assert wake_throttle.interim_wake_slot().locked()
+    finally:
+        wake_gate.set()
+    harness.assert_clean()
+
+
+async def test_a_follow_up_that_cannot_be_enqueued_leaves_the_job_unfinished(children) -> None:
+    """Fails when a completion whose follow-up could not be enqueued still commits the job and its transcript
+    row as finished, which would leave a finished task the parent is never told about."""
+    refuse_follow_ups = (
+        "CREATE FUNCTION orch_refuse_follow_up() RETURNS trigger AS $$ "
+        "BEGIN RAISE EXCEPTION 'outbox insert refused'; END $$ LANGUAGE plpgsql"
+    )
+
+    def script(call: ProviderCall) -> list[Any]:
+        if call.agent == "MainAgent":
+            if "START" in call.last_user_text() and not call.last_tool_results():
+                return [ToolUse("ResearchAgent", {"message": "Quick job.", "blocking": False})]
+            return ["noted"]
+        return ["finished"]
+
+    harness: BackgroundChildren = await children(script)
+    await harness.execute(refuse_follow_ups)
+    await harness.execute(
+        "CREATE TRIGGER orch_refuse_follow_up BEFORE INSERT ON persistence_outbox FOR EACH ROW "
+        f"WHEN (NEW.handler = '{HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP}') EXECUTE FUNCTION orch_refuse_follow_up()"
+    )
+    await harness.root_turn("START")
+    (task_id,) = await harness.background_task_ids("ResearchAgent")
+    call_id = task_id.removeprefix("sub_agent_")
+    await _until(
+        lambda: any(call.agent == "ResearchAgent" for call in harness.provider.calls), "the child's turn", harness
+    )
+    assert await wait_for_call_inactive(call_id, timeout=SETTLE_TIMEOUT_SECONDS)
+
+    assert (await harness.job(task_id))["status"] == "processing"
+    parts = await harness.parts()
+    (request,) = [part for part in parts if part.id == call_id]
+    assert request.status == "running"
+    assert background_follow_up_seed_part_id(task_id) not in {part.id for part in parts}
+    assert await _outbox_rows(harness, HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP) == []
+    assert not any(_COMPLETION in call.last_user_text() for call in harness.provider.calls)
+    harness.assert_clean()
+
+
+async def test_a_stray_terminal_outcome_in_a_result_body_does_not_strand_finalization(children) -> None:
+    """Fails when a result body carrying a non-contract ``terminal_outcome`` stops the job, its transcript row or
+    its completion follow-up from finishing, or when the stray value reaches the row's metadata."""
+
+    def script(call: ProviderCall) -> list[Any]:
+        return ["noted"]
+
+    harness: BackgroundChildren = await children(script)
+    task_id = await harness.queue_deferred_child()
+    call_id = task_id.removeprefix("sub_agent_")
+    seq, _ = await reserve_owned_seq_block(harness.conversation_id)
+    await ExecutionService.start_execution_part(
+        call_id,
+        harness.conversation_id,
+        "ResearchAgent",
+        "sub_agent_request",
+        {"message": "deferred"},
+        parent_call_id="orch_test_root",
+        root_call_id="orch_test_root",
+        seq=seq,
+        status="queued",
+    )
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(sa.text("UPDATE batch_jobs SET run_after = now() WHERE id = :id"), {"id": task_id})
+        ownership = await _claim_job_in_session(session, task_id)
+        await session.commit()
+    assert ownership is not None
+    result = {"ok": True, "terminal_outcome": "not_a_contract_value"}
+
+    await _finalize_background_job(
+        ownership=ownership,
+        tool_call_id=call_id,
+        tool_name="ResearchAgent",
+        conversation_id=harness.conversation_id,
+        role="sub-agent",
+        success=True,
+        background_result=result,
+    )
+
+    assert (await harness.job(task_id))["status"] == "completed"
+    parts = await harness.parts()
+    (request,) = [part for part in parts if part.id == call_id]
+    assert request.status == "completed"
+    (response,) = [part for part in parts if part.call_id == call_id and part.part_type == "sub_agent_response"]
+    assert response.status == "completed"
+    assert response.output_data == result
+    assert "terminal_outcome" not in response.extra_metadata
+    await _until(
+        lambda: any(
+            _COMPLETION in call.last_user_text() and f"task_id: {task_id}" in call.last_user_text()
+            for call in harness.provider.calls
+        ),
+        "the completion follow-up",
+        harness,
+    )
+    harness.assert_clean()
