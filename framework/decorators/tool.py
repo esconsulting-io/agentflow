@@ -58,6 +58,7 @@ from framework.tools.integration_dependencies import (
 )
 from framework.tools.tool import (
     TOOL_RUNTIME_VISIBILITY_ALWAYS,
+    PreApprovalCheck,
     Tool,
     ToolResultCacheMode,
     ToolRuntimeVisibility,
@@ -242,6 +243,7 @@ def tool(
     runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
     requires_sub_agents: bool = False,
     require_approval: ApprovalConfigInput = False,
+    pre_approval_check: PreApprovalCheck | None = None,
     client_dependencies: ClientDependenciesInput = None,
     integration_dependencies: tuple[ToolIntegrationDependencyInput, ...] | list[ToolIntegrationDependencyInput] = (),
     timeline_source: str | None = None,
@@ -275,6 +277,7 @@ def tool(
     runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
     requires_sub_agents: bool = False,
     require_approval: ApprovalConfigInput = False,
+    pre_approval_check: PreApprovalCheck | None = None,
     client_dependencies: ClientDependenciesInput = None,
     integration_dependencies: tuple[ToolIntegrationDependencyInput, ...] | list[ToolIntegrationDependencyInput] = (),
     timeline_source: str | None = None,
@@ -314,6 +317,8 @@ def tool(
         requires_sub_agents: Whether the tool only acts on sub-agents the calling agent delegates to, so
             an agent with no sub-agents is never offered it.
         require_approval: Whether tool requires user approval before execution.
+        pre_approval_check: Async check run with the call's typed arguments and runtime before any approval is
+            requested. Raise a typed ToolError from it to fail a call that would fail anyway, with no approval card.
         client_dependencies: Registered client singleton names this tool depends on.
         integration_dependencies: First-party provider integrations this tool can use.
         timeline_source: Type of sources this tool produces for UI (e.g., "emails", "meetings", "web").
@@ -425,6 +430,7 @@ def tool(
             if approval_config is not None:
                 tool_instance.approval_config = approval_config
                 logger.debug(f"Updated approval_config for existing tool '{func_name}'")
+            tool_instance.pre_approval_check = pre_approval_check
             if timeline_source is not None:
                 tool_instance.timeline_source = timeline_source
                 logger.debug(f"Updated timeline_source for existing tool '{func_name}'")
@@ -484,6 +490,7 @@ def tool(
                 icon_variant=icon_variant,
                 param_descriptions=param_descriptions,
                 approval_config=approval_config,
+                pre_approval_check=pre_approval_check,
                 timeline_source=timeline_source,
                 show_prompt_to_user=bool(show_prompt_to_user) if show_prompt_to_user is not None else False,
                 show_in_timeline=bool(show_in_timeline) if show_in_timeline is not None else True,
