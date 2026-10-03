@@ -216,24 +216,24 @@ async def _prompt_catalog(
     return await build_agent_prompt_catalog(agent_name, owner_agent_id=agent_id, role=role, rows=rows)
 
 
-def _prompt_blocks_response(blocks: list[PromptBlockCatalogItem]) -> PromptBlocksResponse:
+def _prompt_blocks_response(blocks: list[PromptBlockCatalogItem], *, agent_name: str) -> PromptBlocksResponse:
     """Project a catalog into the listing response consumed by the Prompt Builder."""
     return PromptBlocksResponse(
         blocks=blocks,
-        block_ids=_get_default_prompt_config(blocks)["block_ids"],
+        block_ids=_get_default_prompt_config(blocks, agent_name=agent_name)["block_ids"],
         available_categories=sorted({block.category for block in blocks}),
         catalog_revision=prompt_catalog_revision(blocks),
         available_inputs=list(USER_PROMPT_TEMPLATE_INPUTS),
     )
 
 
-def _get_default_prompt_config(catalog: list[PromptBlockCatalogItem]) -> dict[str, list[str]]:
+def _get_default_prompt_config(catalog: list[PromptBlockCatalogItem], *, agent_name: str) -> dict[str, list[str]]:
     """Get configurable defaults in canonical cross-lane slot order.
 
     The catalog must be built with the tenant's DB rows so unregistered
     tenant blocks (including dynamic template blocks) enter the defaults.
     """
-    return {"block_ids": default_prompt_block_ids(catalog)}
+    return {"block_ids": default_prompt_block_ids(catalog, agent_name=agent_name)}
 
 
 def _reconcile_saved_prompt_config(
@@ -418,7 +418,7 @@ async def _reset_config(
     rows = await load_db_prompt_blocks(None, include_disabled=True)
     shared_rows = [row for row in rows if row["owner_agent_id"] is None]
     catalog = await _prompt_catalog(agent_name, config_key, role=role, rows=shared_rows)
-    defaults = _get_default_prompt_config(catalog)
+    defaults = _get_default_prompt_config(catalog, agent_name=agent_name)
     snapshot_blocks = prompt_block_snapshots(catalog, defaults["block_ids"])
     before_row = await prompt_config_service.get_tenant_prompt_config(agent_id=config_key)
     persisted = await prompt_config_service.reset_tenant_prompt_config(
@@ -567,7 +567,7 @@ async def get_prompt_blocks(
     agent = await get_agent_by_id(id)
     config_key = _resolve_agent_db_id(agent, id)
     blocks = await _prompt_catalog(agent.name, config_key, role=_role(agent))
-    return _prompt_blocks_response(blocks)
+    return _prompt_blocks_response(blocks, agent_name=agent.name)
 
 
 @router.get("/prompts/block-defaults", response_model=PromptBlocksResponse)
@@ -580,7 +580,7 @@ async def get_prompt_block_defaults(
     Defaults are invocation-neutral; runtime overlays own mode-specific guidance.
     """
     blocks = await _prompt_catalog(_PROSPECTIVE_AGENT_NAME, None, role=ExecutionType.SUB_AGENT.value)
-    return _prompt_blocks_response(blocks)
+    return _prompt_blocks_response(blocks, agent_name=_PROSPECTIVE_AGENT_NAME)
 
 
 @router.get("/{id}/prompts/config", response_model=PromptConfigurationResponse)
@@ -1264,7 +1264,7 @@ async def get_subagent_prompt_blocks(
     sub_agent = await _require_prompt_sub_agent(id, subagent_id)
     config_key = _resolve_agent_db_id(sub_agent, subagent_id)
     blocks = await _prompt_catalog(sub_agent.name, config_key, role=_role(sub_agent))
-    return _prompt_blocks_response(blocks)
+    return _prompt_blocks_response(blocks, agent_name=sub_agent.name)
 
 
 @router.get("/{id}/subagents/{subagent_id}/prompts/blocks/{block_id}")

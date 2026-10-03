@@ -483,12 +483,12 @@ async def _sync_prompt_defaults(db: Any) -> int:
                 if row.block_ids is None:
                     raise ValueError(f"Agent {row.name!r} has a prompt configuration without block_ids")
                 validate_prompt_block_ids(row.block_ids, field_name="prompt_configs.block_ids")
-                block_ids = default_prompt_block_ids(catalog)
+                block_ids = default_prompt_block_ids(catalog, agent_name=row.name)
                 configuration_source = "system_default"
             elif row.block_ids is None:
                 if row.configuration_source is not None:
                     raise ValueError(f"Agent {row.name!r} has a prompt configuration without block_ids")
-                block_ids = default_prompt_block_ids(catalog)
+                block_ids = default_prompt_block_ids(catalog, agent_name=row.name)
                 configuration_source = "system_default"
             else:
                 if row.configuration_source is None:

@@ -72,7 +72,7 @@ async def _create_parent_agent(db) -> str:
 
 
 def _removable_block_ids(catalog) -> list[str]:
-    return _get_default_prompt_config(catalog)["block_ids"]
+    return _get_default_prompt_config(catalog, agent_name=_PROSPECTIVE_AGENT_NAME)["block_ids"]
 
 
 async def _prospective_sub_agent_defaults() -> list[str]:

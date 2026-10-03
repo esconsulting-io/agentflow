@@ -375,7 +375,7 @@ def test_prospective_agent_defaults_are_the_exact_neutral_composition(role: Exec
     # from the neutral composition.
     assert "error_handling" in available_ids
     assert next(item.label for item in catalog if item.id == "data_provenance") == "Data Provenance"
-    assert default_prompt_block_ids(catalog) == [
+    assert default_prompt_block_ids(catalog, agent_name="__prospective_agent__") == [
         "execution_protocol",
         "communication",
         "answer_format",
@@ -389,7 +389,9 @@ def test_prospective_agent_defaults_are_the_exact_neutral_composition(role: Exec
         "available_skills",
         "available_wiki",
     ]
-    assert {"role", "instructions", "sub_agent_context", "error_handling"}.isdisjoint(default_prompt_block_ids(catalog))
+    assert {"role", "instructions", "sub_agent_context", "error_handling"}.isdisjoint(
+        default_prompt_block_ids(catalog, agent_name="__prospective_agent__")
+    )
 
 
 def test_agent_catalog_prefers_snapshot_over_later_shared_edit() -> None:
