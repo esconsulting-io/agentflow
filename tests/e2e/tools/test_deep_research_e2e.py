@@ -1,4 +1,5 @@
-"""Live MainAgent -> ResearchAgent journeys that must choose ``deep_research`` (or not) and carry its citations.
+"""Live MainAgent -> ResearchAgent journeys: requested deep research runs and carries its citations; a single fact
+does not escalate to ``deep_research``.
 
 Requires a running AgentFlow API with a real LLM and a tenant Perplexity key. The server is
 ``AGENTFLOW_E2E_BASE_URL`` (default ``http://localhost:8000``). Requests authenticate with
@@ -141,10 +142,14 @@ def _only_research_agent_call(turn: ChatTurn) -> Call:
     return research_agents[0]
 
 
-async def test_main_agent_delegates_multi_part_research_and_cites_deep_research_sources() -> None:
-    """Fails when a multi-part research request skips deep_research or drops its returned source URLs."""
+async def test_main_agent_delegates_requested_deep_research_and_cites_its_sources() -> None:
+    """Fails when an explicit deep-research request skips deep_research or drops its returned source URLs.
+
+    The request names deep research because, for a multi-part question alone, ResearchAgent may correctly answer
+    with a series of search_web calls; this test pins the deep_research contract, not that model preference.
+    """
     turn = await _chat(
-        "Use ResearchAgent to research how pgvector and pgvecto.rs differ in licensing, index types, and "
+        "Use ResearchAgent to run deep research on how pgvector and pgvecto.rs differ in licensing, index types, and "
         "maintenance activity. Wait for the research to finish, then answer with source links."
     )
 
