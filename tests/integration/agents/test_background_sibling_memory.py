@@ -18,6 +18,7 @@ from typing import Any
 import uuid
 
 import pytest
+import sqlalchemy as sa
 
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
@@ -35,6 +36,8 @@ from framework.identity.principal import canonical_principal_id
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
+from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.kwargs_utils import build_call_id
 from tests.utils.agent_dispatch import execute_agent_sub_agent
 
@@ -274,4 +277,16 @@ async def test_background_sibling_dispatched_while_first_runs_does_not_see_its_t
         if task_a_job is not None and not task_a_job.done():
             research.gate(_TASK_A).set()
             await asyncio.wait_for(task_a_job, timeout=10)
+        await drain_background_tasks()
+        # The finished children enqueue root follow-ups for this agent-less conversation; they can never apply, and
+        # left pending they would be claimed by later tests sharing this session's disposable tenant.
+        db = await get_database()
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(
+                sa.text(
+                    "DELETE FROM persistence_outbox WHERE handler = :handler "
+                    "AND payload->>'conversation_id' = :conversation_id"
+                ),
+                {"handler": HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, "conversation_id": conversation_id},
+            )
         await ConversationService.delete_conversation(conversation_id)
