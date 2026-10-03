@@ -2617,6 +2617,8 @@ class PostgreSQLDatabase(
         offset: int = 0,
         source: str | None = None,
         content_hash: str | None = None,
+        filename: str | None = None,
+        content_type: str | None = None,
         uploaded_before: datetime | None = None,
     ) -> list[AttachmentData]:
         """Search attachments by various criteria."""
@@ -2634,6 +2636,8 @@ class PostgreSQLDatabase(
                         scope_partition_key=scope_partition_key,
                         source=source,
                         content_hash=content_hash,
+                        filename=filename,
+                        content_type=content_type,
                         uploaded_before=uploaded_before,
                     )
                 )
@@ -2740,6 +2744,8 @@ class PostgreSQLDatabase(
         scope_partition_key: str | None,
         source: str | None = None,
         content_hash: str | None = None,
+        filename: str | None = None,
+        content_type: str | None = None,
         uploaded_before: datetime | None = None,
     ) -> list[Any]:
         filters: list[Any] = []
@@ -2763,6 +2769,10 @@ class PostgreSQLDatabase(
             filters.append(Attachment.extra_metadata["source"].as_string() == source)
         if content_hash is not None:
             filters.append(Attachment.extra_metadata["content_hash"].as_string() == content_hash)
+        if filename is not None:
+            filters.append(Attachment.filename == filename)
+        if content_type is not None:
+            filters.append(Attachment.content_type == content_type)
         if uploaded_before is not None:
             filters.append(Attachment.uploaded_at < uploaded_before)
         if viewer_user_id is not None:

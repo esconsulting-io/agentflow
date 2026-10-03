@@ -1027,6 +1027,8 @@ async def test_find_existing_attachment_filters_before_limiting(monkeypatch):
         conversation_id="conv-1",
         source="report_csv",
         content_hash="hash-1",
+        filename="report.csv",
+        content_type="text/csv",
         tenant="tenant-a",
     )
 
@@ -1041,6 +1043,8 @@ async def test_find_existing_attachment_filters_before_limiting(monkeypatch):
             "conversation_id": "conv-1",
             "source": "report_csv",
             "content_hash": "hash-1",
+            "filename": "report.csv",
+            "content_type": "text/csv",
             "limit": 1,
         }
     ]

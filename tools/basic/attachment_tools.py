@@ -337,14 +337,18 @@ async def _store_text_file(*, filename: str, text: str, conversation_id: str | N
         "conversation that the user can download. filename is a plain name such as 'summary.md' (no folders); content "
         "is the complete file text, 1-262,144 characters. Returns {file_id, name, size, content_type}; read it back "
         "with read_attachment(file_id), change it with edit_file(file_id), and list your files with "
-        "search_attachments(origin='generated'). Writing the same content again in this conversation returns the same "
-        "file_id. To export an existing artifact or cached result instead, use save_as_file."
+        "search_attachments(origin='generated'). Writing the same filename and content again in this conversation "
+        "returns the same file_id; a different filename always creates a new file. To export an existing artifact or "
+        "cached result instead, use save_as_file."
     ),
     tags=["file", "write", "attachment"],
     group="File Operations",
     icon="document_text",
 )
-async def write_file(filename: AttachmentFilename, content: FileText) -> dict[str, Any]:
+async def write_file(
+    filename: AttachmentFilename,
+    content: Annotated[FileText, Field(description="The complete file text, written exactly as given.")],
+) -> dict[str, Any]:
     """Store authored text as a new attachment."""
     tool_name = "write_file"
     tenant_id = _require_tenant(tool_name)

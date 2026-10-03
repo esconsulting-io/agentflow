@@ -357,6 +357,42 @@ async def test_written_text_files_read_back_byte_for_byte(world: World, filename
     assert _content(tool_result(await _read(world, written["file_id"]))) == content
 
 
+async def test_write_file_returns_the_same_file_only_for_the_same_name_and_content(world: World) -> None:
+    """Fails when identical content written under a new filename returns the earlier file instead of a new one, or
+    when rewriting the same name and content creates a duplicate."""
+    conversation_id = await _conversation(world.tenant, _U1, "dedupe")
+    content = "site,go_live\nTacoma,2026-10-14\n"
+
+    async def write(filename: str) -> dict:
+        return tool_result(
+            await run_tool(
+                write_file,
+                {"filename": filename, "content": content},
+                tenant=world.tenant,
+                user_id=_U1,
+                conversation_id=conversation_id,
+            )
+        )
+
+    markdown = await write("rollout.md")
+    csv = await write("rollout.csv")
+    markdown_again = await write("rollout.md")
+
+    assert (csv["name"], csv["content_type"]) == ("rollout.csv", "text/csv")
+    assert csv["file_id"] != markdown["file_id"]
+    assert markdown_again == markdown
+    listing = tool_result(
+        await run_tool(
+            search_attachments,
+            {"attachment_conversation_id": conversation_id, "origin": "generated"},
+            tenant=world.tenant,
+            user_id=_U1,
+        )
+    )
+    assert listing.splitlines()[0] == "Found 2 attachment(s); showing 1-2:"
+    assert _content(tool_result(await _read(world, csv["file_id"]))) == content
+
+
 async def test_edit_file_writes_a_new_attachment_and_leaves_the_original_untouched(world: World) -> None:
     """Fails when edit_file overwrites the original, edits more or less than the one exact match, or loses the link
     to the version it replaced."""

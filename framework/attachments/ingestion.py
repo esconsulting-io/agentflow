@@ -535,13 +535,17 @@ async def find_existing_attachment_by_hash(
     conversation_id: str,
     source: str,
     content_hash: str,
+    filename: str,
+    content_type: str,
     tenant: str,
 ) -> dict[str, Any] | None:
-    """Return an existing attachment row with matching ``(source, content_hash)``.
+    """Return an existing attachment row with matching ``(source, filename, content_type, content_hash)``.
 
-    Used by :func:`ingest_bytes` to short-circuit re-uploads of identical bytes
-    within the same conversation. Returns the compact ``{file_id, name, size,
-    content_type}`` shape so callers can drop straight into a draft attachment.
+    Used by :func:`ingest_bytes` to short-circuit re-uploads of the same file
+    within the same conversation. The name and type are part of a file's
+    identity: identical bytes saved under another name are a different file.
+    Returns the compact ``{file_id, name, size, content_type}`` shape so callers
+    can drop straight into a draft attachment.
 
     The database applies the exact metadata filters before the result limit so
     duplicate detection is not dependent on how many attachments the
@@ -570,6 +574,8 @@ async def find_existing_attachment_by_hash(
             conversation_id=conversation_id,
             source=normalized_source,
             content_hash=normalized_hash,
+            filename=filename,
+            content_type=content_type,
             limit=1,
         )
 
@@ -629,8 +635,8 @@ async def ingest_bytes(
         to drop directly into ``<draft_email attachments=[...]>``.
 
     Idempotency: identical bytes ingested twice under the same
-    ``(conversation_id, source)`` resolve to the same ``file_id`` via a sha256
-    dedup lookup. This keeps draft revisions (re-materialize the same artifact
+    ``(conversation_id, source, filename, content_type)`` resolve to the same
+    ``file_id`` via a sha256 dedup lookup. This keeps draft revisions (re-materialize the same artifact
     each turn) from accumulating orphaned S3 objects.
     """
     normalized_tenant = tenant.strip()
@@ -661,6 +667,8 @@ async def ingest_bytes(
             conversation_id=conversation_id,
             source=cleaned_source,
             content_hash=content_hash,
+            filename=cleaned_filename,
+            content_type=content_type,
             tenant=normalized_tenant,
         )
         if existing is not None:
