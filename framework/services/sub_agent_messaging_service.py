@@ -36,6 +36,7 @@ from framework.batch.job_store import (
     sub_agent_async_job_id,
     validate_async_job_access,
 )
+from framework.batch.processor import ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS
 from framework.batch.wake_throttle import conversation_wake_budget, increment_conversation_wake_count
 from framework.cancellation import cancel_call, queue_call_cancellation
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
@@ -686,10 +687,12 @@ async def deliver_to_parent(
 async def stop_sub_agent_job(job: SubAgentJob, scope: RuntimeScope) -> dict[str, Any]:
     """Stop a background child the way the UI run-stop path does; ``stopped: false`` only for a finished task.
 
-    A queued task is cancelled on its row. A running one gets ``cancel_call``; when that cannot deliver (the
-    call is claimed but not registered, or Redis is unavailable) a task that finished meanwhile is reported as
-    finished, otherwise an owner-scoped stop marker is queued and the row is cancelled, and only when neither
-    lands is the stop ``CANCELLATION_UNAVAILABLE``. A delivered stop is confirmed by polling the row.
+    A queued task is cancelled on its row. A running one gets ``cancel_call``, and only that delivered stop is
+    confirmed, by polling the row the stopped run writes. When ``cancel_call`` cannot deliver (the run is in
+    another process and Redis is unavailable, or its call is not registered) a task that finished meanwhile is
+    reported as finished; otherwise an owner-scoped stop marker is queued and the row is cancelled, which the
+    run's lease heartbeat observes, so the stop is ``cancellation_requested`` and unconfirmed. Only when the
+    row cannot be cancelled is the stop ``CANCELLATION_UNAVAILABLE``.
     """
     raw_status = job.raw_status
     if is_terminal_async_job_status(raw_status):
@@ -714,17 +717,20 @@ async def stop_sub_agent_job(job: SubAgentJob, scope: RuntimeScope) -> dict[str,
     tenant_id = scope.tenant_id
     user_id = scope.user_id
     if not await cancel_call(tool_call_id, tenant=tenant_id, user_id=user_id):
-        # The run's call is not registered here or in Redis (claimed but not yet
-        # registered, or a delivery failure). Mirror the UI run-stop path: a
-        # task that finished meanwhile is already finished; otherwise leave an
-        # owner-scoped stop marker its registration consumes, and cancel the
-        # job row, which is the authority the completion follow-up reads.
+        # The run's call is not registered here or in Redis (another process
+        # with Redis unavailable, or not yet registered). Mirror the UI run-stop
+        # path: a task that finished meanwhile is already finished; otherwise
+        # leave an owner-scoped stop marker its registration consumes, and
+        # cancel the job row, which the run's lease heartbeat reads and halts
+        # on. This tool wrote that row itself, so reading it back confirms
+        # nothing about the run.
         raw_status = await _current_raw_status(job.task_id)
         if is_terminal_async_job_status(raw_status):
             return _already_finished_stop_result(job.task_id, raw_status)
-        queued = await queue_call_cancellation(tool_call_id, tenant=tenant_id, user_id=user_id)
-        marked = await mark_cancelled(job.task_id, STOP_REASON)
-        if not (queued or marked):
+        # The marker only speeds the stop up (a run that registers later, or a
+        # remote poller, reads it); the cancelled row is what halts the run.
+        await queue_call_cancellation(tool_call_id, tenant=tenant_id, user_id=user_id)
+        if not await mark_cancelled(job.task_id, STOP_REASON):
             raw_status = await _current_raw_status(job.task_id)
             if is_terminal_async_job_status(raw_status):
                 return _already_finished_stop_result(job.task_id, raw_status)
@@ -735,8 +741,17 @@ async def stop_sub_agent_job(job: SubAgentJob, scope: RuntimeScope) -> dict[str,
                 "stop_sub_agent again later in this conversation.",
                 task_id=job.task_id,
             )
+        _log_stopped(job.task_id, confirmed=False)
+        return {
+            "task_id": job.task_id,
+            "stopped": True,
+            "status": "cancellation_requested",
+            "confirmed": False,
+            "note": f"Stop recorded; the sub-agent halts within {int(ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS)} "
+            "seconds. No completion follow-up will arrive.",
+        }
 
-    # The UI's run-stop confirm loop: the job row is the authority.
+    # The UI's run-stop confirm loop: the stopped run writes the cancelled row.
     for _ in range(STOP_CONFIRM_ATTEMPTS):
         raw_status = await _current_raw_status(job.task_id)
         if raw_status == "cancelled":

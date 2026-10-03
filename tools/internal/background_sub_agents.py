@@ -17,6 +17,7 @@ from typing import Any
 
 from framework import ToolRuntimeContext, tool
 from framework.artifacts import ProgressPhrase
+from framework.batch.processor import ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS
 from framework.services.sub_agent_messaging_service import (
     MESSAGE_WAIT_DEFAULT_SECONDS,
     TASK_NOT_RUNNING,
@@ -163,7 +164,9 @@ async def message_sub_agent(
         "Stop a background (non-blocking) sub-agent you delegated in this conversation. Pass the exact "
         "task_id from the delegation result. Stopping is irreversible: unfinished work is discarded and no "
         "completion follow-up will arrive. Returns {task_id, stopped, status, confirmed, note}. stopped=true "
-        "with status 'cancelled' (confirmed) or 'cancellation_requested' (it halts within seconds). "
+        "with status 'cancelled' and confirmed=true means it has stopped; status 'cancellation_requested' with "
+        f"confirmed=false means the stop is recorded and it halts within {int(ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS)} "
+        "seconds (do not stop it again). "
         "stopped=false means it had already finished (completed, failed or cancelled); nothing to do. Errors: "
         "TASK_NOT_FOUND (lists your runnable tasks), CANCELLATION_UNAVAILABLE (the sub-agent is still "
         "running; tell the user). To change direction without losing work use message_sub_agent; to check "
@@ -178,8 +181,9 @@ async def stop_sub_agent(
     """
     Cancel a non-blocking background sub-agent.
 
-    A running sub-agent is interrupted via its cancellation token; a queued one
-    is marked cancelled before it starts. On cancel the framework skips the
+    A running sub-agent is interrupted via its cancellation token, or, when
+    that cannot be reached, by cancelling its job row, which its lease
+    heartbeat halts on; a queued one is marked cancelled before it starts. On cancel the framework skips the
     completion follow-up, so stopping a sub-agent you initiated does not push a
     spurious "completed" turn.
 

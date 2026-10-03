@@ -302,8 +302,25 @@ class BackgroundChildren:
             if part.part_type == "sub_agent_request" and part.call_id is not None
         ]
 
+    async def background_task_id(self, tool_name: str, message: str) -> str:
+        """Task id of the background dispatch of ``tool_name`` with ``message``.
+
+        Sibling dispatches from one model turn reserve their seq blocks concurrently, so their seq order is
+        not their order in the turn; tell them apart by what they were asked.
+        """
+        (task_id,) = [
+            f"sub_agent_{part.call_id}"
+            for part in await self.parts()
+            if part.part_type == "sub_agent_request"
+            and part.tool_name == tool_name
+            and part.call_id is not None
+            and part.input_data is not None
+            and part.input_data.get("message") == message
+        ]
+        return task_id
+
     async def background_task_ids(self, tool_name: str) -> list[str]:
-        """Task ids of the background (non-blocking) dispatches of ``tool_name``, in dispatch order."""
+        """Task ids of the background (non-blocking) dispatches of ``tool_name``, in seq order."""
         task_ids: list[str] = []
         for part in await self.parts():
             if part.part_type != "sub_agent_request" or part.tool_name != tool_name or part.call_id is None:
@@ -334,6 +351,17 @@ class BackgroundChildren:
             assert loop.time() < deadline, f"timed out waiting for {task_id} to reach {statuses}"
             await asyncio.sleep(0.25)
         return job
+
+    async def wait_for_parent_wake(self) -> None:
+        """Wait until the root agent's turn for a child-to-parent wake has made its provider call."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + SETTLE_TIMEOUT_SECONDS
+        while not any(
+            call.agent == "MainAgent" and "<sub_agent_message" in call.last_user_text() for call in self.provider.calls
+        ):
+            assert self.provider.script_errors == []
+            assert loop.time() < deadline, "the parent wake never ran"
+            await asyncio.sleep(0.25)
 
     def runtime(
         self,
