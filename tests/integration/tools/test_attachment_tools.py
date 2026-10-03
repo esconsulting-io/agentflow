@@ -27,8 +27,10 @@ from framework.attachments.metadata import metadata_conversation_id
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, tenant_context
 from framework.models.executable import ExecutionContext
+from framework.registry import tool_registry
 from framework.services.conversation_service import ConversationService
 from framework.tools.result_serialization import tool_result_fits_history
+from framework.tools.retired import RETIRED_TOOLS
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.integration.tools.kb_files_world import (
     InMemoryS3,
@@ -524,9 +526,10 @@ async def test_edit_file_cannot_reach_another_users_attachment(world: World) -> 
     assert world.s3.reads() == reads_before
 
 
-async def test_stored_calls_to_retired_tools_return_the_replacement_call_and_execute_nothing(world: World) -> None:
-    """Fails when MainAgent's executor runs, rejects as out of scope, or answers without a redirect a call to a
-    retired tool replayed from a pre-split conversation."""
+async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(world: World) -> None:
+    """Fails when MainAgent's executor runs a call replayed from a pre-split conversation, answers a re-issued
+    read_file without its replacement call, keeps a TOOL_RETIRED redirect for the deleted list_directory /
+    list_knowledge_bases, or drops read_file's history evictability."""
     stored_cursor = (
         base64.urlsafe_b64encode(
             json.dumps({"file_id": world.trace_id, "offset": 5000}, separators=(",", ":")).encode()
@@ -567,9 +570,13 @@ async def test_stored_calls_to_retired_tools_return_the_replacement_call_and_exe
         for message in context.conversation_history
         if message.get("role") == "tool"
     }
-    assert {call_id: result["error_type"] for call_id, result in results.items()} == dict.fromkeys(
-        calls, "TOOL_RETIRED"
-    )
+    assert {call_id: result["error_type"] for call_id, result in results.items()} == {
+        "call_read_file": "TOOL_RETIRED",
+        "call_read_kb": "TOOL_RETIRED",
+        "call_read_workspace": "TOOL_RETIRED",
+        "call_list_directory": "ValueError",
+        "call_list_kbs": "ValueError",
+    }
     assert results["call_read_file"]["error_message"] == (
         f'read_file was retired. Read this attachment with read_attachment(file_id="{world.trace_id}", '
         f'cursor="{stored_cursor}").'
@@ -583,10 +590,12 @@ async def test_stored_calls_to_retired_tools_return_the_replacement_call_and_exe
         'with search_attachments(origin="generated") and read one with read_attachment(file_id).'
     )
     assert results["call_list_directory"]["error_message"] == (
-        'list_directory was retired. Files you wrote are attachments: call search_attachments(origin="generated").'
+        "Tool 'list_directory' is not available in this execution scope"
     )
     assert results["call_list_kbs"]["error_message"] == (
-        "list_knowledge_bases was retired. Your knowledge bases (id, name, description) are listed in "
-        "<available_knowledge_bases> in your context; pass their ids to retrieval."
+        "Tool 'list_knowledge_bases' is not available in this execution scope"
     )
-    assert all(result["retryable"] is False for result in results.values())
+    assert all(result["retryable"] is False for call_id, result in results.items() if call_id.startswith("call_read"))
+    assert set(RETIRED_TOOLS) == {"read_file"}
+    assert [tool_registry.get_tool(name) for name in ("list_directory", "list_knowledge_bases")] == [None, None]
+    assert tool_registry.is_evictable("read_file") is True

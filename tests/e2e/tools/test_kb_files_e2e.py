@@ -1,5 +1,5 @@
 """Live MainAgent journeys for the knowledge-base and attachment tools, including a conversation stored before
-``read_file`` / ``list_directory`` / ``list_knowledge_bases`` were retired.
+``read_file`` was retired and ``list_directory`` / ``list_knowledge_bases`` were deleted.
 
 Requires a running AgentFlow API with a real LLM and embeddings at ``AGENTFLOW_E2E_BASE_URL`` (default
 ``http://localhost:8000``), authenticating with ``AGENTFLOW_E2E_BEARER_TOKEN`` when set and otherwise through
@@ -33,7 +33,8 @@ _BASE_URL = os.environ.get("AGENTFLOW_E2E_BASE_URL", "http://localhost:8000").rs
 _BEARER_TOKEN = os.environ.get("AGENTFLOW_E2E_BEARER_TOKEN")
 _TURN_TIMEOUT_SECONDS = 300.0
 _CALL_TYPES = {"tool", "sub_tool"}
-_RETIRED = {"read_file", "list_directory", "list_knowledge_bases"}
+_RETIRED = {"read_file"}
+_DELETED = {"list_directory", "list_knowledge_bases"}
 
 _VENDORS = (
     "vendor,category,spend_usd\n"
@@ -180,7 +181,7 @@ async def _upload(name: str, text: str, *, conversation_id: str | None = None) -
 
 
 def _assert_no_retired_tool_ran(turn: ChatTurn) -> None:
-    assert [call.name for call in turn.calls if call.name in _RETIRED and call.succeeded] == []
+    assert [call.name for call in turn.calls if call.name in _RETIRED | _DELETED and call.succeeded] == []
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
@@ -246,7 +247,7 @@ async def test_main_agent_finds_an_earlier_upload_by_name_and_reads_it() -> None
 
 async def test_main_agent_reads_a_whole_kb_document_after_retrieval(kestrel_kb: str) -> None:
     """Fails when MainAgent does not follow a retrieval passage into read_kb_document for a full procedure, calls
-    the retired KB catalog tool, or misses a step that lives outside the retrieved passages."""
+    the deleted KB catalog tool, or misses a step that lives outside the retrieved passages."""
     turn = await _chat(
         "List every numbered step of the Kestrel restart procedure exactly as written in the runbook, "
         "from step 1 through the final step."
@@ -343,8 +344,9 @@ async def _store_pre_split_conversation(file_id: str) -> str:
 
 async def test_a_conversation_stored_before_the_split_resumes_on_read_attachment() -> None:
     """Fails when a conversation holding stored read_file / list_directory / list_knowledge_bases calls can no longer
-    continue: the provider rejects the replayed history, the model cannot reach read_attachment with the stored
-    file_id, or a retired tool executes."""
+    continue or render: the provider rejects the replayed history, the stored calls of the deleted tools drop out of
+    the timeline, the model cannot reach read_attachment with the stored file_id, a retired or deleted tool executes,
+    or a re-issued read_file is answered without TOOL_RETIRED."""
     file_id = await _upload("sensor_trace.txt", _TRACE)
     conversation_id = await _store_pre_split_conversation(file_id)
 
@@ -360,3 +362,14 @@ async def test_a_conversation_stored_before_the_split_resumes_on_read_attachment
     _assert_no_retired_tool_ran(turn)
     assert all(call.error_type == "TOOL_RETIRED" for call in turn.calls if call.name in _RETIRED)
     assert "7741" in turn.answer
+
+    async with _client() as client:
+        timeline = await client.get(f"{_BASE_URL}/api/v1/conversations/{conversation_id}/timeline", headers=_headers())
+    assert timeline.status_code == 200, timeline.text[:500]
+    stored_events = {
+        (event["call_name"], event["type"])
+        for message in timeline.json()["messages"]
+        for event in message.get("unifiedEvents", [])
+        if event.get("root_call_id") == "root_pre_split" and event.get("call_name") in _DELETED
+    }
+    assert stored_events >= {(name, event_type) for name in _DELETED for event_type in ("start", "end")}

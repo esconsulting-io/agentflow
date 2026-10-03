@@ -1,8 +1,9 @@
-"""Tools removed from the catalog whose names still appear in stored conversations.
+"""Tools removed from the catalog whose stored payloads must stay eligible for history eviction.
 
 A retired name is never executed. Stored calls and results replay as history data; a re-issued call returns a
 ``TOOL_RETIRED`` error naming the replacement call, and ``evictable`` keeps old payloads eligible for history
-eviction exactly as when the tool was registered.
+eviction exactly as when the tool was registered. A deleted tool whose payloads were never evictable needs no entry:
+its stored calls replay as plain history and a re-issued call fails as an unknown tool.
 """
 
 from __future__ import annotations
@@ -62,26 +63,7 @@ def _read_file_redirect(arguments: Mapping[str, Any]) -> str:
 
 
 RETIRED_TOOLS: dict[str, RetiredTool] = {
-    tool.name: tool
-    for tool in (
-        RetiredTool(name="read_file", evictable=True, redirect=_read_file_redirect),
-        RetiredTool(
-            name="list_directory",
-            evictable=False,
-            redirect=lambda _arguments: (
-                "list_directory was retired. Files you wrote are attachments: call "
-                'search_attachments(origin="generated").'
-            ),
-        ),
-        RetiredTool(
-            name="list_knowledge_bases",
-            evictable=False,
-            redirect=lambda _arguments: (
-                "list_knowledge_bases was retired. Your knowledge bases (id, name, description) are listed in "
-                "<available_knowledge_bases> in your context; pass their ids to retrieval."
-            ),
-        ),
-    )
+    tool.name: tool for tool in (RetiredTool(name="read_file", evictable=True, redirect=_read_file_redirect),)
 }
 
 
