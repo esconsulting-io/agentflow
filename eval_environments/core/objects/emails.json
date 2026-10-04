@@ -1,5 +1,5 @@
 {
-  "description": "Canonical eval email data. Evaluators: use search_queries to find the right email via the emails tool, or email_id for get_email.",
+  "description": "Canonical eval email data. Evaluators: search_queries are the keywords search_emails matches; email and attachment keys map to the UUIDs the email tools hand out (scripts/eval/email_catalog_objects.catalog_id).",
   "threads": {
     "thread-adams-001": {
       "eval_description": "Adams Group pricing thread with Sarah Chen (1 message; em-adams-001)",
@@ -312,7 +312,7 @@
   ],
   "empty_account_ids": ["acc-globex-001", "acc-meridian-001"],
   "catalog": {
-    "eval_description": "Mailbox data only the five-tool email catalog (search_emails, read_email_thread, read_email, read_email_attachment, send_email) returns. The legacy email tools keep answering from `emails` alone, so their pinned answers are unchanged; the catalog tools see `emails` plus these messages. Every message is in the eval user's mailbox unless owner_user_id names a teammate's.",
+    "eval_description": "More of the same mailbox, kept apart from `emails` because the account activity timeline and metric drilldown mocks read `emails` alone. Every message is in the eval user's mailbox unless owner_user_id names a teammate's.",
     "me": "user-alex-001",
     "users": {
       "user-alex-001": {

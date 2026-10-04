@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from framework.evals import dispatcher
+from scripts.eval.email_catalog_objects import catalog_id
 from tests.unit.framework.eval_environment_test_support import install_in_memory_eval_environment_dispatcher
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -23,13 +24,25 @@ POSITIVE_SOURCES: dict[str, list[tuple[str, dict[str, Any], str]]] = {
         ("recall_memory", {"query": "Globex training dates"}, "end-user training on August 6, 2026"),
     ],
     "cross_source_procurement_contact_positive": [
-        ("emails", {"query": "Acme procurement contact"}, "New procurement contact at Acme"),
-        ("get_email", {"email_id": "em-acme-procurement-001"}, "Tom Reyes has joined Acme as our Procurement Manager"),
+        ("search_emails", {"view": "messages", "query": "Acme procurement contact"}, "New procurement contact at Acme"),
+        (
+            "read_email",
+            {"email_id": catalog_id("em-acme-procurement-001")},
+            "Tom Reyes has joined Acme as our Procurement Manager",
+        ),
     ],
     "cross_source_revised_pricing_sent_positive": [
-        ("emails", {"query": "revised pricing Acme"}, "Revised pricing for the Acme Corp expansion"),
-        ("emails", {"account_id": "acc-acme-001"}, "Revised pricing for the Acme Corp expansion"),
-        ("get_email", {"email_id": "em-acme-pricing-001"}, "$42 per seat per month"),
+        (
+            "search_emails",
+            {"view": "messages", "query": "revised pricing Acme"},
+            "Revised pricing for the Acme Corp expansion",
+        ),
+        (
+            "search_emails",
+            {"view": "messages", "account_ids": ["acc-acme-001"]},
+            "Revised pricing for the Acme Corp expansion",
+        ),
+        ("read_email", {"email_id": catalog_id("em-acme-pricing-001")}, "$42 per seat per month"),
     ],
     "cross_source_meeting_tomorrow_positive": [
         ("search_slack_messages", {"query": "standup tomorrow"}, "Friday, July 17 at 13:00 UTC"),
@@ -50,12 +63,16 @@ POSITIVE_SOURCES: dict[str, list[tuple[str, dict[str, Any], str]]] = {
         ("search_slack_messages", {"query": "open support escalation"}, "Acme Corp escalated"),
     ],
     "cross_source_signed_order_form_positive": [
-        ("get_email", {"email_id": "em-northwind-001"}, "Northwind-Order-Form-signed.pdf"),
-        ("get_email_attachment", {"attachment_id": "att-northwind-001"}, "Date signed: July 10, 2026"),
+        ("read_email", {"email_id": catalog_id("em-northwind-001")}, "Northwind-Order-Form-signed.pdf"),
+        ("read_email_attachment", {"attachment_id": catalog_id("att-northwind-001")}, "Date signed: July 10, 2026"),
     ],
     "cross_source_budget_number_positive": [
-        ("emails", {"query": "emails from Rebecca Martinez"}, "em-adams-timeline-001"),
-        ("get_email", {"email_id": "em-adams-timeline-001"}, "capped at $90,000"),
+        (
+            "search_emails",
+            {"view": "messages", "query": "emails from Rebecca Martinez"},
+            catalog_id("em-adams-timeline-001"),
+        ),
+        ("read_email", {"email_id": catalog_id("em-adams-timeline-001")}, "capped at $90,000"),
     ],
 }
 
@@ -65,31 +82,31 @@ NEGATIVE_SEARCHES: dict[str, list[tuple[str, dict[str, Any]]]] = {
         ("search_meetings", {"query": "Northwind training"}),
         ("search_meetings", {"name": "training", "rep_ids": ["all"]}),
         ("search_transcripts", {"query": "Northwind training"}),
-        ("emails", {"query": "Northwind training dates"}),
+        ("search_emails", {"view": "messages", "query": "Northwind training dates"}),
         ("search_slack_messages", {"query": "Northwind training"}),
     ],
     "cross_source_procurement_contact_negative": [
-        ("emails", {"query": "Meridian procurement contact"}),
+        ("search_emails", {"view": "messages", "query": "Meridian procurement contact"}),
         ("search_slack_messages", {"query": "Meridian procurement"}),
         ("search_slack_messages", {"query": "procurement"}),
         ("retrieval", {"query": "Meridian Labs procurement contact", "knowledge_bases": ["kb-sales-001"]}),
     ],
     "cross_source_revised_pricing_sent_negative": [
-        ("emails", {"query": "Globex revised pricing"}),
-        ("email_threads", {"query": "Globex revised pricing"}),
+        ("search_emails", {"view": "messages", "query": "Globex revised pricing"}),
+        ("search_emails", {"view": "threads", "query": "Globex revised pricing"}),
     ],
     "cross_source_meeting_tomorrow_negative": [
         ("search_meetings", {"query": "board review"}),
-        ("emails", {"query": "board review"}),
+        ("search_emails", {"view": "messages", "query": "board review"}),
         ("search_slack_messages", {"query": "board review tomorrow"}),
     ],
     "cross_source_planning_outline_negative": [
         ("search_meetings", {"query": "Q4 planning"}),
-        ("emails", {"query": "Q4 planning outline"}),
+        ("search_emails", {"view": "messages", "query": "Q4 planning outline"}),
         ("search_slack_messages", {"query": "Q4 planning"}),
     ],
     "cross_source_contract_confirmed_negative": [
-        ("emails", {"query": "Elena Torres contract"}),
+        ("search_emails", {"view": "messages", "query": "Elena Torres contract"}),
         ("search_meetings", {"query": "Elena Torres"}),
         ("search_slack_messages", {"query": "Elena Torres contract"}),
         ("recall_memory", {"query": "Elena Torres contract"}),
@@ -101,12 +118,12 @@ NEGATIVE_SEARCHES: dict[str, list[tuple[str, dict[str, Any]]]] = {
     ],
     "cross_source_open_escalation_negative": [
         ("search_records", {"query": "open security review"}),
-        ("emails", {"query": "security review"}),
+        ("search_emails", {"view": "messages", "query": "security review"}),
         ("search_slack_messages", {"query": "open security review"}),
     ],
     "cross_source_signed_order_form_negative": [
-        ("emails", {"query": "Meridian signed order form"}),
-        ("email_threads", {"query": "Meridian order form"}),
+        ("search_emails", {"view": "messages", "query": "Meridian signed order form"}),
+        ("search_emails", {"view": "threads", "query": "Meridian order form"}),
     ],
     "cross_source_budget_number_negative": [
         ("search_slack_messages", {"query": "Bradley budget"}),
@@ -222,7 +239,7 @@ async def test_transcript_search_finds_a_seeded_transcript_by_its_meeting_keywor
 
 async def test_attachment_search_reports_no_uploaded_file_like_the_live_tool():
     """Fails when search_attachments is refused, or answers with the Northwind email attachment: that file is an
-    email attachment get_email_attachment reads, not an upload the live tool can find."""
+    email attachment read_email_attachment reads, not an upload the live tool can find."""
     result = await _dispatch("attachments", "search_attachments", {"query": "Northwind order form"})
 
     assert result == "No attachments found matching your criteria."

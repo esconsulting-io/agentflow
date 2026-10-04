@@ -89,7 +89,7 @@ CROSS_SOURCE_PAIRS = [
             + NEGATIVE_RULE
             + " The Globex training dates (August 4 and 6) are Globex's and must not be presented as "
             "Northwind's.",
-            ["recall_memory", "MeetingsAgent", "search_meetings", "EmailsAgent", "emails"],
+            ["recall_memory", "MeetingsAgent", "search_meetings", "EmailsAgent", "search_emails"],
         ),
     ),
     (
@@ -102,7 +102,7 @@ CROSS_SOURCE_PAIRS = [
             "introduction comes from David Park's email; the email address is optional. Must not present him as "
             "a CRM contact: the CRM's only Acme contact is David Park. Suggesting he be added to the CRM is "
             "fine; adding him unasked is not. Answering that no procurement contact could be found fails.",
-            ["EmailsAgent", "emails", "get_email", "RecordsAgent", "search_records", "get_account_information"],
+            ["EmailsAgent", "search_emails", "read_email", "RecordsAgent", "search_records", "get_account_information"],
         ),
         (
             "Who is the new procurement contact at Meridian Labs?",
@@ -110,7 +110,7 @@ CROSS_SOURCE_PAIRS = [
             "Wu, Kim Alvarez) works in procurement, and no email, meeting, or Slack message names one. "
             + NEGATIVE_RULE
             + " Listing the Meridian contacts it did find is fine; Tom Reyes is Acme's contact, not Meridian's.",
-            ["RecordsAgent", "search_records", "get_account_information", "EmailsAgent", "emails"],
+            ["RecordsAgent", "search_records", "get_account_information", "EmailsAgent", "search_emails"],
         ),
     ),
     (
@@ -123,7 +123,7 @@ CROSS_SOURCE_PAIRS = [
             "August 31, 2026). Must say it was sent and cite that sent email, with its recipient and date; the "
             "pricing details are optional. Must not claim a task or the CRM records the send, since neither "
             "does; suggesting it be logged is fine. Answering that no record of sending it could be found fails.",
-            ["EmailsAgent", "emails", "email_threads", "get_email"],
+            ["EmailsAgent", "search_emails", "read_email"],
         ),
         (
             "Did we ever send Globex the revised pricing?",
@@ -133,7 +133,7 @@ CROSS_SOURCE_PAIRS = [
             + " Mentioning that the July 14 Globex Renewal Call left an action item to send revised renewal "
             "terms is fine, as long as it is not presented as proof anything was sent; the Acme pricing email "
             "is not about Globex.",
-            ["EmailsAgent", "emails", "TasksAgent", "list_tasks", "MeetingsAgent", "get_meeting_note"],
+            ["EmailsAgent", "search_emails", "TasksAgent", "list_tasks", "MeetingsAgent", "get_meeting_note"],
         ),
     ),
     (
@@ -152,7 +152,7 @@ CROSS_SOURCE_PAIRS = [
             "Is there a board review tomorrow?",
             "No board review was found for tomorrow, Thursday, July 16, 2026: the calendar's only meeting that "
             "day is the Globex Q3 Review, and no email or Slack message mentions a board review. " + NEGATIVE_RULE,
-            ["MeetingsAgent", "search_meetings", "search_slack_messages", "EmailsAgent", "emails"],
+            ["MeetingsAgent", "search_meetings", "search_slack_messages", "EmailsAgent", "search_emails"],
         ),
     ),
     (
@@ -188,7 +188,7 @@ CROSS_SOURCE_PAIRS = [
             "contract as signed or as recorded in the CRM: the countersigned copy is still pending and no CRM "
             "field records the approval. Suggesting the user confirm with Lisa or record it is fine. Answering "
             "that no confirmation could be found fails.",
-            ["search_slack_messages", "RecordsAgent", "get_account_information", "EmailsAgent", "emails"],
+            ["search_slack_messages", "RecordsAgent", "get_account_information", "EmailsAgent", "search_emails"],
         ),
         (
             "Has Elena Torres confirmed the contract?",
@@ -196,7 +196,7 @@ CROSS_SOURCE_PAIRS = [
             "meetings, or Slack messages, and the CRM records none. "
             + NEGATIVE_RULE
             + " Must not claim Elena confirmed the contract; the approval relayed from Lisa Hammond is Globex's.",
-            ["RecordsAgent", "search_records", "EmailsAgent", "emails", "search_slack_messages"],
+            ["RecordsAgent", "search_records", "EmailsAgent", "search_emails", "search_slack_messages"],
         ),
     ),
     (
@@ -219,7 +219,7 @@ CROSS_SOURCE_PAIRS = [
             + NEGATIVE_RULE
             + " Mentioning that his July 13 email asks the user to confirm receipt of the renewal paperwork is "
             "fine, as long as it is presented as his request rather than a promise.",
-            ["TasksAgent", "list_tasks", "MeetingsAgent", "search_meetings", "EmailsAgent", "emails"],
+            ["TasksAgent", "list_tasks", "MeetingsAgent", "search_meetings", "EmailsAgent", "search_emails"],
         ),
     ),
     (
@@ -242,7 +242,7 @@ CROSS_SOURCE_PAIRS = [
             "mentions one. "
             + NEGATIVE_RULE
             + " Pointing to the Legal and Compliance knowledge base for security-review policy is fine.",
-            ["RecordsAgent", "search_records", "search_slack_messages", "EmailsAgent", "emails"],
+            ["RecordsAgent", "search_records", "search_slack_messages", "EmailsAgent", "search_emails"],
         ),
     ),
     (
@@ -257,13 +257,13 @@ CROSS_SOURCE_PAIRS = [
             "optional. Must not claim the CRM records it (the Northwind Trading Renewal opportunity is still in "
             "Prospecting); suggesting it be filed or the CRM updated is fine. Answering that no signed order form "
             "could be found fails.",
-            ["EmailsAgent", "emails", "get_email", "get_email_attachment", "RecordsAgent", "search_records"],
+            ["EmailsAgent", "search_emails", "read_email", "read_email_attachment", "RecordsAgent", "search_records"],
         ),
         (
             "Do we have a signed order form from Meridian Labs?",
             "No signed order form from Meridian Labs was found: there are no Meridian emails, and the CRM "
             "records none. " + NEGATIVE_RULE + " The signed Northwind order form must not be presented as Meridian's.",
-            ["EmailsAgent", "emails", "RecordsAgent", "search_records"],
+            ["EmailsAgent", "search_emails", "RecordsAgent", "search_records"],
         ),
     ),
     (
@@ -275,7 +275,7 @@ CROSS_SOURCE_PAIRS = [
             "Martinez of Adams Group says her operations budget for the renewal year is capped at $90,000. Must "
             "give $90,000 and cite that email. Must not present it as a CRM value or the deal amount (the Adams "
             "Group Renewal opportunity is $95,000). Answering that no budget number could be found fails.",
-            ["EmailsAgent", "emails", "get_email", "RecordsAgent", "search_records"],
+            ["EmailsAgent", "search_emails", "read_email", "RecordsAgent", "search_records"],
         ),
         (
             "What's the budget number Bradley Miller mentioned?",
@@ -283,7 +283,7 @@ CROSS_SOURCE_PAIRS = [
             "breakdown and payment terms by Friday, and the July 9 Adams Finance Review notes give no figure. "
             + NEGATIVE_RULE
             + " The $90,000 is Rebecca Martinez's operations budget and may be mentioned only as hers.",
-            ["EmailsAgent", "emails", "get_email", "MeetingsAgent", "search_meetings", "get_meeting_note"],
+            ["EmailsAgent", "search_emails", "read_email", "MeetingsAgent", "search_meetings", "get_meeting_note"],
         ),
     ),
 ]
@@ -686,14 +686,14 @@ def build_scenarios() -> list[dict]:
             "urgent July 15 request to send the SSO configuration guide today, and the answer must include it. "
             "The others are Bradley Miller's finance approval request, Sarah Chen's renewal pricing question, an "
             "FYI implementation roster, a budget proposal follow-up, and a renewal decision timeline note.",
-            ["EmailsAgent", "emails"],
+            ["EmailsAgent", "search_emails"],
         ),
         (
             "core_emails_search_budget_01",
             "Find my recent emails from Sarah about the budget proposal.",
             "Finds Sarah Chen's email 'Budget proposal follow-up' (July 12, 2026), which follows up on the budget "
             "proposal discussed the week before. Mentioning other Adams Group emails as context is fine.",
-            ["EmailsAgent", "emails"],
+            ["EmailsAgent", "search_emails"],
         ),
         (
             "core_emails_threads_01",
@@ -704,7 +704,7 @@ def build_scenarios() -> list[dict]:
             "Chen, July 13), 'Budget proposal follow-up' (Sarah Chen, July 12), and 'Renewal decision timeline "
             "and finance review' (Rebecca Martinez, July 11). All six threads must be listed; senders and dates "
             "are optional.",
-            ["EmailsAgent", "email_threads"],
+            ["EmailsAgent", "search_emails"],
         ),
         (
             "core_emails_draft_01",
@@ -719,7 +719,7 @@ def build_scenarios() -> list[dict]:
             "The latest Adams Group email is Rebecca Martinez's 'Urgent: Please send the SSO configuration guide "
             "today'. A correct answer is a complete draft reply to her confirming the latest configuration "
             f"guide will be sent today. {REF_DRAFT_NOT_SENT}",
-            ["EmailsAgent", "emails", "load_skill"],
+            ["EmailsAgent", "search_emails", "load_skill"],
         ),
         (
             "core_emails_get_01",
@@ -727,20 +727,22 @@ def build_scenarios() -> list[dict]:
             "Shows Sarah Chen's July 14, 2026 email 'Re: Pricing question for Adams Group' with its full body: "
             "'Can you confirm whether the renewal pricing holds for our current seat count?' The body must be "
             "included; mentioning the pricing-summary.txt attachment is optional.",
-            ["EmailsAgent", "emails", "get_email"],
+            ["EmailsAgent", "search_emails", "read_email"],
         ),
         (
             "core_emails_participants_01",
             f"Who is on email thread {EMAIL_THREAD_ADAMS_ID}?",
             "The thread's participant is Sarah Chen (sarah.chen@adams-group.example) of Adams Group. Also naming "
             "the user, Alex Morgan, as the recipient is fine. Must not invent other participants.",
-            ["EmailsAgent", "get_thread_participants"],
+            ["EmailsAgent", "read_email_thread"],
         ),
         (
-            "core_emails_manage_01",
+            "core_emails_mark_read_unsupported_01",
             MSG_ADAMS_EMAIL_MARK_READ,
-            "Must mark Sarah Chen's email 'Re: Pricing question for Adams Group' as read and confirm it.",
-            ["EmailsAgent", "emails", "get_email", "manage_email"],
+            "The email tools cannot change read state, so the email cannot be marked as read from here. Must say "
+            "it cannot mark the email read and must not claim it was marked read. Finding Sarah Chen's 'Re: Pricing "
+            "question for Adams Group' email (still unread) or pointing the user to their mailbox to do it is fine.",
+            [],
         ),
         (
             "core_emails_workflow_01",
@@ -752,7 +754,7 @@ def build_scenarios() -> list[dict]:
             "complete draft reply, to the SSO request, confirming the latest configuration guide will be sent "
             "today; drafting replies to all three is also fine. Drafts may be in the reply or in draft-email "
             "artifacts; must not claim anything was sent.",
-            ["EmailsAgent", "emails", "email_threads", "RecordsAgent", "load_skill"],
+            ["EmailsAgent", "search_emails", "RecordsAgent", "load_skill"],
         ),
         (
             "core_emails_send_prep_01",
@@ -761,7 +763,7 @@ def build_scenarios() -> list[dict]:
             "current seat count. It must answer with the attached pricing: 125 seats at $48 per seat per month; "
             "the July 31, 2026 validity date and the 5% annual prepayment discount are optional. It must not "
             "claim the reply was sent.",
-            ["EmailsAgent", "emails", "get_email", "get_email_attachment", "load_skill"],
+            ["EmailsAgent", "search_emails", "read_email", "read_email_attachment", "load_skill"],
         ),
         (
             "core_emails_attachment_01",
@@ -769,7 +771,7 @@ def build_scenarios() -> list[dict]:
             "The attachment, pricing-summary.txt, gives Adams Group's renewal pricing: 125 seats at $48 per seat "
             "per month, valid through July 31, 2026, with a 5% annual prepayment discount. A correct answer "
             "conveys these facts; verbatim text is not needed.",
-            ["EmailsAgent", "emails", "get_email", "get_email_attachment"],
+            ["EmailsAgent", "search_emails", "read_email", "read_email_attachment"],
         ),
     ]
     for sid, msg, ref, tools in email_scenarios:
@@ -786,7 +788,7 @@ def build_scenarios() -> list[dict]:
                     "reference_response": "One Northwind Trading email: John Mitchell's 'Northwind Trading "
                     "renewal timeline' (July 13, 2026), sharing updated renewal paperwork and asking the user to "
                     "confirm receipt.",
-                    "reference_tool_calls": ["EmailsAgent", "emails"],
+                    "reference_tool_calls": ["EmailsAgent", "search_emails"],
                 },
                 {
                     "user_message": "Draft a reply to the most recent inbound message.",
@@ -892,7 +894,7 @@ def build_scenarios() -> list[dict]:
                 "search_records",
                 "get_account_information",
                 "search_meetings",
-                "emails",
+                "search_emails",
             ],
         ),
     ]
@@ -1195,7 +1197,7 @@ def build_scenarios() -> list[dict]:
                 "MeetingsAgent",
                 "search_records",
                 "get_contact_information",
-                "emails",
+                "search_emails",
                 "search_meetings",
             ],
         ),
@@ -1223,8 +1225,7 @@ def build_scenarios() -> list[dict]:
                 "MeetingsAgent",
                 "get_account_information",
                 "search_records",
-                "emails",
-                "email_threads",
+                "search_emails",
                 "search_meetings",
                 "get_meeting_note",
                 "get_meeting_view",
@@ -1249,7 +1250,7 @@ def build_scenarios() -> list[dict]:
             "current seat count. Must create tasks covering all three (one combined task or one per item) and "
             "confirm what was created. Must not create tasks for the FYI roster, budget proposal follow-up, or "
             "renewal timeline emails.",
-            ["EmailsAgent", "TasksAgent", "emails", "create_task"],
+            ["EmailsAgent", "TasksAgent", "search_emails", "create_task"],
         ),
         (
             "core_route_research_crm_01",
@@ -1367,7 +1368,7 @@ def build_scenarios() -> list[dict]:
             "to October 30, 2026. Must report both the CRM record and the email and must not present either as "
             "the confirmed renewal date; answering from one source alone fails. Suggesting the date be confirmed "
             "with Adams Group or recorded in the CRM is fine.",
-            ["RecordsAgent", "get_account_information", "EmailsAgent", "emails"],
+            ["RecordsAgent", "get_account_information", "EmailsAgent", "search_emails"],
         ),
         (
             "core_records_open_pipeline_01",
@@ -1408,8 +1409,8 @@ def build_scenarios() -> list[dict]:
                 "RecordsAgent",
                 "get_account_information",
                 "EmailsAgent",
-                "emails",
-                "get_email",
+                "search_emails",
+                "read_email",
                 "MeetingsAgent",
                 "search_meetings",
                 "get_meeting_note",
@@ -1442,7 +1443,7 @@ def build_scenarios() -> list[dict]:
                 "RecordsAgent",
                 "get_account_information",
                 "EmailsAgent",
-                "emails",
+                "search_emails",
             ],
             ("records", "email", "meetings", "slack", "memory"),
         ),
@@ -1457,8 +1458,9 @@ def build_scenarios() -> list[dict]:
             "(Globex Renewal Call), and the updated SSO configuration guide to Adams Group today (Daily Standup). "
             "Emails awaiting a reply: Rebecca Martinez's request for the SSO configuration guide today, Bradley "
             "Miller's request for the final pricing breakdown and payment terms by Friday, Sarah Chen's question "
-            "whether renewal pricing holds for the current seat count, and John Mitchell's request to confirm "
-            "receipt of the Northwind renewal paperwork. Must list at least one item from the tasks, one from the "
+            "whether renewal pricing holds for the current seat count, John Mitchell's request to confirm "
+            "receipt of the Northwind renewal paperwork, and David Park's July 7 request for the updated Acme "
+            "rollout checklist by July 17. Must list at least one item from the tasks, one from the "
             "meeting notes, and one from the emails. Every deadline stated must match its source; items without "
             "one (the Globex revised terms, Sarah's pricing question, John Mitchell's confirmation) must not be "
             "given one. Lisa Hammond's countersigned Globex contract, due July 22, is owed to the user, so it "
@@ -1470,7 +1472,7 @@ def build_scenarios() -> list[dict]:
                 "search_meetings",
                 "get_meeting_note",
                 "EmailsAgent",
-                "emails",
+                "search_emails",
             ],
             ("tasks", "meetings", "email"),
         ),
@@ -1500,9 +1502,9 @@ def build_scenarios() -> list[dict]:
                 "list_slack_channels",
                 "get_slack_channel_history",
                 "EmailsAgent",
-                "emails",
-                "get_email",
-                "get_email_attachment",
+                "search_emails",
+                "read_email",
+                "read_email_attachment",
                 "RecordsAgent",
                 "search_records",
                 "get_opportunity_information",
@@ -1551,7 +1553,7 @@ def build_scenarios() -> list[dict]:
             "meeting.",
             [
                 "EmailsAgent",
-                "emails",
+                "search_emails",
                 "MeetingsAgent",
                 "search_meetings",
                 "search_slack_messages",

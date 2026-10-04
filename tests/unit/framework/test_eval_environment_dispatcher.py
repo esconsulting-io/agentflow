@@ -18,6 +18,7 @@ from framework.models.executable import EventType
 from framework.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.tools.tool import Tool
+from scripts.eval.email_catalog_objects import catalog_id
 from tests.unit.framework.eval_environment_test_support import (
     install_in_memory_eval_environment_dispatcher,
     register_test_eval_environment,
@@ -416,12 +417,12 @@ async def test_core_hands_out_account_uuids_that_account_tools_accept_and_resolv
             "record_uuid": adams_id,
         },
     )
-    emails = await dispatch("emails", {"account_ids": [adams_id]})
+    emails = await dispatch("search_emails", {"view": "messages", "account_ids": [adams_id]})
     record = await dispatch("get_record", {"object_type": "accounts", "record_id": adams_id})
 
     assert adams_id == eval_account_key_to_uuid("acc-adams-001")
     assert (task["task"]["uuid"], task["task"]["record"]["uuid"]) == ("f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934", adams_id)
-    assert emails["emails"][0]["email_id"] == "em-adams-ops-001"
+    assert emails["emails"][0]["email_id"] == catalog_id("em-adams-ops-001")
     assert (record["record"]["id"], record["record"]["primaryContactId"]) == (adams_id, "con-sarah-001")
 
 
@@ -835,7 +836,7 @@ async def test_core_unknown_opportunity_id_reads_as_the_live_not_found():
         (
             "read_file",
             "`read_file` is not available in this eval environment; the environment answers related requests through "
-            "`load_wiki`, `get_email_attachment`, `search_attachments`.",
+            "`load_wiki`, `read_email_attachment`, `search_attachments`.",
         ),
         ("model_council", "`model_council` is not available in this eval environment."),
     ],
@@ -1294,20 +1295,18 @@ async def test_core_environment_returns_empty_email_search_for_unknown_sender():
     by_sender = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-email-miss-sender",
-        tool_name="emails",
-        arguments={"sender_email": "nobody@nowhere.invalid"},
+        tool_name="search_emails",
+        arguments={"view": "messages", "sender_emails": ["nobody@nowhere.invalid"]},
     )
-    assert by_sender["count"] == 0
-    assert by_sender["emails"] == []
+    assert (by_sender["returned"], by_sender["emails"]) == (0, [])
 
     by_query = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-email-miss-query",
-        tool_name="emails",
-        arguments={"query": "emails from nobody@nowhere.invalid"},
+        tool_name="search_emails",
+        arguments={"view": "messages", "query": "emails from nobody@nowhere.invalid"},
     )
-    assert by_query["count"] == 0
-    assert by_query["emails"] == []
+    assert (by_query["returned"], by_query["emails"]) == (0, [])
 
 
 @pytest.mark.asyncio
@@ -1673,45 +1672,43 @@ async def test_core_environment_returns_empty_history_for_accounts_without_activ
     globex_emails = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-globex-email-history",
-        tool_name="emails",
-        arguments={"query": "recent emails from Globex Industries"},
+        tool_name="search_emails",
+        arguments={"view": "messages", "query": "recent emails from Globex Industries"},
     )
-    assert globex_emails["count"] == 0
+    assert globex_emails["returned"] == 0
 
     globex_account_emails = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-globex-email-account-id",
-        tool_name="emails",
-        arguments={"account_id": "acc-globex-001"},
+        tool_name="search_emails",
+        arguments={"view": "messages", "account_ids": ["acc-globex-001"]},
     )
-    assert globex_account_emails["count"] == 0
-    assert globex_account_emails["emails"] == []
+    assert (globex_account_emails["returned"], globex_account_emails["emails"]) == (0, [])
 
     globex_threads = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-globex-email-threads",
-        tool_name="email_threads",
-        arguments={"account_id": "acc-globex-001"},
+        tool_name="search_emails",
+        arguments={"view": "threads", "account_ids": ["acc-globex-001"]},
     )
-    assert globex_threads["count"] == 0
-    assert globex_threads["threads"] == []
+    assert (globex_threads["returned"], globex_threads["threads"]) == (0, [])
 
     # Longer unrelated keys must not override account empty-history rules.
     globex_budget_emails = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-globex-budget-email-history",
-        tool_name="emails",
-        arguments={"query": "recent Globex emails about the budget proposal"},
+        tool_name="search_emails",
+        arguments={"view": "messages", "query": "recent Globex emails about the budget proposal"},
     )
-    assert globex_budget_emails["count"] == 0
+    assert globex_budget_emails["returned"] == 0
 
     meridian_emails = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-meridian-email-history",
-        tool_name="emails",
-        arguments={"query": "recent emails from Meridian Labs"},
+        tool_name="search_emails",
+        arguments={"view": "messages", "query": "recent emails from Meridian Labs"},
     )
-    assert meridian_emails["count"] == 0
+    assert meridian_emails["returned"] == 0
 
     meridian_meetings = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
@@ -1809,10 +1806,10 @@ async def test_core_environment_returns_entity_specific_research_results():
     northwind_emails = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-email-northwind",
-        tool_name="emails",
-        arguments={"query": "Northwind Trading"},
+        tool_name="search_emails",
+        arguments={"view": "messages", "query": "Northwind Trading"},
     )
-    assert northwind_emails["emails"][0]["email_id"] == "em-northwind-001"
+    assert northwind_emails["emails"][0]["email_id"] == catalog_id("em-northwind-001")
 
 
 @pytest.mark.asyncio
@@ -1842,18 +1839,19 @@ async def test_core_environment_emails_by_account_scope_returns_all_account_emai
     by_account_id = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-email-adams-account-id",
-        tool_name="emails",
-        arguments={"account_id": "acc-adams-001", "linked_only": True},
+        tool_name="search_emails",
+        arguments={"view": "messages", "account_ids": ["acc-adams-001"], "linked_only": True},
     )
-    assert by_account_id["count"] == 6
-    assert by_account_id["emails"][0]["email_id"] == "em-adams-ops-001"
+    assert by_account_id["returned"] == 6
+    assert by_account_id["emails"][0]["email_id"] == catalog_id("em-adams-ops-001")
 
     by_account_ids = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-email-adams-account-ids",
-        tool_name="emails",
+        tool_name="search_emails",
         arguments={
-            "rep_ids": ["all"],
+            "view": "messages",
+            "scope": "my_reports",
             "account_ids": ["acc-adams-001"],
             "linked_only": True,
             "days": 30,
@@ -1861,14 +1859,17 @@ async def test_core_environment_emails_by_account_scope_returns_all_account_emai
             "offset": 0,
         },
     )
-    assert by_account_ids["count"] == 6
+    assert by_account_ids["returned"] == 6
     assert {email["email_id"] for email in by_account_ids["emails"]} == {
-        "em-adams-ops-001",
-        "em-adams-finance-001",
-        "em-adams-001",
-        "em-adams-fyi-001",
-        "em-budget-001",
-        "em-adams-timeline-001",
+        catalog_id(key)
+        for key in (
+            "em-adams-ops-001",
+            "em-adams-finance-001",
+            "em-adams-001",
+            "em-adams-fyi-001",
+            "em-budget-001",
+            "em-adams-timeline-001",
+        )
     }
 
 
@@ -1877,21 +1878,31 @@ async def test_core_environment_email_rules_avoid_budget_adams_ambiguity():
     budget = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-email-budget",
-        tool_name="emails",
-        arguments={"query": "Sarah budget proposal"},
+        tool_name="search_emails",
+        arguments={"view": "messages", "query": "Sarah budget proposal"},
     )
-    assert budget["emails"][0]["email_id"] == "em-budget-001"
+    assert budget["emails"][0]["email_id"] == catalog_id("em-budget-001")
 
     adams = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-email-adams",
-        tool_name="emails",
-        arguments={"query": "recent emails from Adams Group"},
+        tool_name="search_emails",
+        arguments={"view": "messages", "query": "recent emails from Adams Group"},
     )
-    assert adams["emails"][0]["email_id"] == "em-adams-ops-001"
-    assert adams["count"] == 6
-    assert "em-adams-001" in {email["email_id"] for email in adams["emails"]}
-    assert {email["from_name"] for email in adams["emails"]} == {
+    assert adams["emails"][0]["email_id"] == catalog_id("em-adams-ops-001")
+    assert adams["returned"] == 6
+    assert {email["email_id"] for email in adams["emails"]} == {
+        catalog_id(key)
+        for key in (
+            "em-adams-ops-001",
+            "em-adams-finance-001",
+            "em-adams-001",
+            "em-adams-fyi-001",
+            "em-budget-001",
+            "em-adams-timeline-001",
+        )
+    }
+    assert {email["from"].split(" (")[0] for email in adams["emails"]} == {
         "Sarah Chen",
         "Rebecca Martinez",
         "Bradley Miller",
@@ -1900,52 +1911,58 @@ async def test_core_environment_email_rules_avoid_budget_adams_ambiguity():
     rebecca = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-email-rebecca",
-        tool_name="emails",
-        arguments={"query": "emails from Rebecca Martinez"},
+        tool_name="search_emails",
+        arguments={"view": "messages", "query": "emails from Rebecca Martinez"},
     )
     assert {email["email_id"] for email in rebecca["emails"]} == {
-        "em-adams-ops-001",
-        "em-adams-timeline-001",
+        catalog_id("em-adams-ops-001"),
+        catalog_id("em-adams-timeline-001"),
     }
 
 
 @pytest.mark.asyncio
-async def test_core_environment_thread_participants_match_exact_thread_id():
+async def test_core_environment_thread_reads_match_exact_thread_id():
     ops = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-thread-participants-ops",
-        tool_name="get_thread_participants",
-        arguments={"thread_id": "thread-adams-ops-001", "sender_email": None},
+        tool_name="read_email_thread",
+        arguments={"thread_id": "thread-adams-ops-001", "body": "none"},
     )
-    assert [person["name"] for person in ops["participants"]] == ["Rebecca Martinez"]
+    assert [(person["name"], person["internal"]) for person in ops["participants"]] == [
+        ("Rebecca Martinez", False),
+        ("Alex Morgan", True),
+    ]
 
     pricing = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-thread-participants-pricing",
-        tool_name="get_thread_participants",
+        tool_name="read_email_thread",
         arguments={"thread_id": "thread-adams-001"},
     )
-    assert [person["name"] for person in pricing["participants"]] == ["Sarah Chen"]
+    assert [person["name"] for person in pricing["participants"] if not person["internal"]] == ["Sarah Chen"]
 
-    unknown = await dispatcher.dispatch_eval_environment_tool(
-        eval_environment="core",
-        conversation_id="core-thread-participants-unknown",
-        tool_name="get_thread_participants",
-        arguments={"thread_id": "thread-unknown-001"},
-    )
-    assert unknown["participants"] == []
-    assert unknown["count"] == 0
+    with pytest.raises(dispatcher.EvalEnvironmentDispatchError) as unknown:
+        await dispatcher.dispatch_eval_environment_tool(
+            eval_environment="core",
+            conversation_id="core-thread-participants-unknown",
+            tool_name="read_email_thread",
+            arguments={"thread_id": "thread-unknown-001"},
+        )
+    assert unknown.value.error_type == "EMAIL_NOT_FOUND"
 
     listed = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-email-threads-adams-participants",
-        tool_name="email_threads",
-        arguments={"account_id": "acc-adams-001"},
+        tool_name="search_emails",
+        arguments={"view": "threads", "account_ids": ["acc-adams-001"]},
     )
     by_id = {thread["thread_id"]: thread for thread in listed["threads"]}
-    assert [person["name"] for person in by_id["thread-adams-ops-001"]["participants"]] == ["Rebecca Martinez"]
-    assert [person["name"] for person in by_id["thread-adams-finance-001"]["participants"]] == ["Bradley Miller"]
-    assert by_id["thread-adams-ops-001"]["from_name"] == "Rebecca Martinez"
+    assert by_id["thread-adams-ops-001"]["participants"] == [
+        "Rebecca Martinez (rebecca.martinez@adams-group.example)",
+        "Alex Morgan (alex.morgan@example.com) (int)",
+    ]
+    assert by_id["thread-adams-finance-001"]["last_from"] == "Bradley Miller (bradley.miller@adams-group.example)"
+    assert by_id["thread-adams-ops-001"]["awaiting"] == "our_reply"
 
 
 @pytest.mark.asyncio
@@ -2176,24 +2193,25 @@ async def test_core_environment_attachment_returns_readable_live_contract():
     email = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-readable-attachment-email",
-        tool_name="get_email",
-        arguments={"email_id": "em-adams-001"},
+        tool_name="read_email",
+        arguments={"email_id": catalog_id("em-adams-001")},
     )
-    email_attachment = email["email"]["attachments"][0]
-    assert email_attachment["name"] == "pricing-summary.txt"
-    assert "text" not in email_attachment
-    assert "summary" not in email_attachment
+    assert email["email"]["attachments"] == [
+        {"attachment_id": catalog_id("att-001"), "name": "pricing-summary.txt", "kind": "document", "kb": 0}
+    ]
 
     result = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-readable-attachment",
-        tool_name="get_email_attachment",
-        arguments={"email_id": "em-adams-001", "attachment_id": "att-001"},
+        tool_name="read_email_attachment",
+        arguments={"attachment_id": catalog_id("att-001")},
     )
     attachment = result["attachment"]
-    assert attachment["filename"] == "pricing-summary.txt"
-    assert attachment["content_type"] == "text/plain"
-    assert attachment["text_available"] is True
+    assert (result["content_trust"], attachment["name"], attachment["content_type"]) == (
+        "untrusted_external",
+        "pricing-summary.txt",
+        "text/plain",
+    )
     assert "$48 per seat per month" in attachment["text"]
 
 

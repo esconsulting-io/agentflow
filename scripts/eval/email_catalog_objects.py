@@ -1,9 +1,9 @@
-"""Core eval-environment mocks for the five-tool email catalog.
+"""Core eval-environment mocks for the email tools.
 
-The catalog (``search_emails``, ``read_email_thread``, ``read_email``, ``read_email_attachment``, ``send_email``)
-ships in the Syncly extension. These interactions answer it by exact tool name with its live result shapes: the
-``content_trust`` envelope, compact message rows, thread rows with reply state, the people roster, and counts. Its
-mailbox is the legacy ``emails`` plus ``catalog.emails``; the legacy email tools keep answering from ``emails`` alone.
+The email tools (``search_emails``, ``read_email_thread``, ``read_email``, ``read_email_attachment``, ``send_email``)
+ship in the Syncly extension. These interactions answer them by exact tool name with their live result shapes: the
+``content_trust`` envelope, compact message rows, thread rows with reply state, the people roster, and counts. The
+mailbox is ``emails`` plus ``catalog.emails``.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ THREAD_DEFAULT_MESSAGES = 10
 MAX_THREAD_PARTICIPANT_LABELS = 6
 _ATTACHMENT_KINDS = {"application/pdf": "pdf", "text/plain": "document"}
 _SUBJECT_PREFIX_RE = re.compile(r"^\s*((re|fw|fwd)\s*:\s*)+", re.IGNORECASE)
+_PERSON_ANCHORS = ("participant_emails", "sender_emails", "recipient_emails")
 _DATE_WINDOW = {
     "start": {"operator": "gte", "type": "date"},
     "end": {"operator": "lte", "type": "date"},
@@ -430,7 +431,11 @@ def _search_emails_interactions(
     list_views = ("messages", "threads", "count")
 
     # No anchor and no keyword: the user's own mailbox, newest first.
-    interactions = _search_interactions(mailbox, read_interaction, {"query": None}, mine, scope="mine", is_default=True)
+    unanchored = {
+        "query": None,
+        **dict.fromkeys(("account_ids", "linked_record_id", "thread_ids", *_PERSON_ANCHORS)),
+    }
+    interactions = _search_interactions(mailbox, read_interaction, unanchored, mine, scope="mine", is_default=True)
     interactions += _anchored_interactions(mailbox, read_interaction, {}, mine, scope="mine", views=every_view)
 
     # An account, sender, or participant anchor widens the search to every visible mailbox.
@@ -499,7 +504,7 @@ def _search_emails_interactions(
                 views=list_views,
                 match_query_contains=term,
             )
-    for term in email_objects["empty_search_queries"]:
+    for term in [email_objects["empty_search_query"], *email_objects["empty_search_queries"]]:
         interactions += _search_interactions(
             mailbox, read_interaction, {}, [], scope="mine", views=list_views, match_query_contains=term
         )
@@ -677,7 +682,99 @@ def _read_interactions(mailbox: _Mailbox, read_interaction: ReadInteraction) -> 
                     match_arguments={"attachment_id": catalog_id(attachment["attachment_id"])},
                 )
             )
+    # An id the mailbox does not hold fails as the live tools fail.
+    email_not_found = "No email with email_id {email_id} is visible to you. Use an email_id returned by search_emails."
+    interactions += [
+        read_interaction(
+            "read_email_thread",
+            {},
+            is_default=True,
+            match_arguments={"email_id": None},
+            raises={
+                "error_type": "EMAIL_NOT_FOUND",
+                "message": "No thread {thread_id} is visible to you. Use a thread_id or email_id returned by "
+                "search_emails.",
+            },
+        ),
+        read_interaction(
+            "read_email_thread",
+            {},
+            is_default=True,
+            match_arguments={"thread_id": None},
+            raises={"error_type": "EMAIL_NOT_FOUND", "message": email_not_found},
+        ),
+        read_interaction(
+            "read_email", {}, is_default=True, raises={"error_type": "EMAIL_NOT_FOUND", "message": email_not_found}
+        ),
+        read_interaction(
+            "read_email_attachment",
+            {},
+            is_default=True,
+            raises={
+                "error_type": "EMAIL_ATTACHMENT_NOT_FOUND",
+                "message": "No email attachment {attachment_id} is visible to you. Use an attachment_id from "
+                "search_emails, read_email or read_email_thread.",
+            },
+        ),
+    ]
     return interactions
+
+
+def _same_thread_reply_goal_wait(thread_id: str) -> dict[str, Any]:
+    """The email-reply wait data send_email returns, built without importing the extension-owned tool."""
+    event_filter = {
+        "filters": [
+            {"field": "direction", "operator": "eq", "value": "INBOUND"},
+            {"field": "threadId", "operator": "eq", "value": thread_id},
+        ]
+    }
+    return {
+        "kind": "same_thread_email_reply",
+        "event_id": "mail.email_received",
+        "event_filter": event_filter,
+        "catalog_lookup": {"tool": "list_goal_wait_events", "event_id": "mail.email_received"},
+        "wait_for_any_branch": {
+            "id": "reply_received",
+            "label": "Inbound reply on this email thread",
+            "wait_type": "event",
+            "event_id": "mail.email_received",
+            "event_filter": event_filter,
+        },
+        "contract": (
+            "Use this branch for same-thread reply waits. Keep direction=INBOUND exactly. Do not add sender, body, "
+            "token, or subject filters unless list_goal_wait_events exposes those exact wait_filter_fields for "
+            "mail.email_received."
+        ),
+    }
+
+
+def _sent_result(*, mode: str, message_id: str, thread_id: str, to: list[str], cc: list[str]) -> dict[str, Any]:
+    """send_email's live result for a sent message on a provider thread."""
+    return {
+        "sent": True,
+        "mode": mode,
+        "message_id": message_id,
+        "to": to,
+        "cc": cc,
+        "bcc": [],
+        "attachments": 0,
+        "action_handle": {"kind": "email_message", "origin": "agent", "message_id": message_id, "thread_id": thread_id},
+        "thread_id": thread_id,
+        "available_goal_waits": [_same_thread_reply_goal_wait(thread_id)],
+    }
+
+
+def _goal_invitation_send_interaction(read_interaction: ReadInteraction) -> dict[str, Any]:
+    """The goal-mode scenarios' new email to Dana Lee, whose reply the goal then waits for."""
+    message_id = "em-dana-meeting-001"
+    thread_id = "thread-dana-meeting-001"
+    return read_interaction(
+        "send_email",
+        _sent_result(mode="new", message_id=message_id, thread_id=thread_id, to=["dana.lee@acme-corp.example"], cc=[]),
+        access="write",
+        data_updates={"sent_emails": {message_id: {"thread_id": thread_id}}},
+        match_query_contains="dana.lee@acme-corp.example",
+    )
 
 
 def _reply_all_interaction(mailbox: _Mailbox, read_interaction: ReadInteraction, email_key: str) -> dict[str, Any]:
@@ -689,22 +786,7 @@ def _reply_all_interaction(mailbox: _Mailbox, read_interaction: ReadInteraction,
     message_id = f"<reply-all-{email_key}@mail.example.com>"
     return read_interaction(
         "send_email",
-        {
-            "sent": True,
-            "mode": "reply_all",
-            "message_id": message_id,
-            "to": to,
-            "cc": cc,
-            "bcc": [],
-            "attachments": 0,
-            "action_handle": {
-                "kind": "email_message",
-                "origin": "agent",
-                "message_id": message_id,
-                "thread_id": target["thread_id"],
-            },
-            "thread_id": target["thread_id"],
-        },
+        _sent_result(mode="reply_all", message_id=message_id, thread_id=target["thread_id"], to=to, cc=cc),
         access="write",
         data_updates={"sent_emails": {message_id: {"thread_id": target["thread_id"], "reply_to": email_key}}},
         match_arguments={"reply_to_email_id": target["email_id"], "reply_all": True},
@@ -732,6 +814,7 @@ def build_email_catalog_interactions(
         *_search_emails_interactions(mailbox, email_objects, read_interaction),
         *_read_interactions(mailbox, read_interaction),
         _reply_all_interaction(mailbox, read_interaction, "em-acme-rollout-12"),
+        _goal_invitation_send_interaction(read_interaction),
         *(
             read_interaction(
                 "resolve_users",

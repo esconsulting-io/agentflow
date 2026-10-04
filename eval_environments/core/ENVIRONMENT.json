@@ -40,7 +40,7 @@
     ],
     "read_file": [
       "load_wiki",
-      "get_email_attachment",
+      "read_email_attachment",
       "search_attachments"
     ],
     "get_user_location": [],
@@ -6582,2886 +6582,6 @@
       }
     },
     {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [],
-        "count": 0,
-        "total": 0,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_query_contains": "nowhere.invalid"
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [],
-        "count": 0,
-        "total": 0,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_query_contains": "globex"
-    },
-    {
-      "tool": "email_threads",
-      "arguments": {},
-      "result": {
-        "threads": [],
-        "count": 0,
-        "pagination": {
-          "offset": 0,
-          "limit": 25
-        }
-      },
-      "access": "read",
-      "match_query_contains": "globex"
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [],
-        "count": 0,
-        "total": 0,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_query_contains": "meridian"
-    },
-    {
-      "tool": "email_threads",
-      "arguments": {},
-      "result": {
-        "threads": [],
-        "count": 0,
-        "pagination": {
-          "offset": 0,
-          "limit": 25
-        }
-      },
-      "access": "read",
-      "match_query_contains": "meridian"
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [],
-        "count": 0,
-        "total": 0,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_query_contains": "lisa hammond"
-    },
-    {
-      "tool": "email_threads",
-      "arguments": {},
-      "result": {
-        "threads": [],
-        "count": 0,
-        "pagination": {
-          "offset": 0,
-          "limit": 25
-        }
-      },
-      "access": "read",
-      "match_query_contains": "lisa hammond"
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [],
-        "count": 0,
-        "total": 0,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_query_contains": "elena torres"
-    },
-    {
-      "tool": "email_threads",
-      "arguments": {},
-      "result": {
-        "threads": [],
-        "count": 0,
-        "pagination": {
-          "offset": 0,
-          "limit": 25
-        }
-      },
-      "access": "read",
-      "match_query_contains": "elena torres"
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [],
-        "count": 0,
-        "total": 0,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_query_contains": "training"
-    },
-    {
-      "tool": "email_threads",
-      "arguments": {},
-      "result": {
-        "threads": [],
-        "count": 0,
-        "pagination": {
-          "offset": 0,
-          "limit": 25
-        }
-      },
-      "access": "read",
-      "match_query_contains": "training"
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [],
-        "count": 0,
-        "total": 0,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_query_contains": "board review"
-    },
-    {
-      "tool": "email_threads",
-      "arguments": {},
-      "result": {
-        "threads": [],
-        "count": 0,
-        "pagination": {
-          "offset": 0,
-          "limit": 25
-        }
-      },
-      "access": "read",
-      "match_query_contains": "board review"
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [],
-        "count": 0,
-        "total": 0,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_query_contains": "q4"
-    },
-    {
-      "tool": "email_threads",
-      "arguments": {},
-      "result": {
-        "threads": [],
-        "count": 0,
-        "pagination": {
-          "offset": 0,
-          "limit": 25
-        }
-      },
-      "access": "read",
-      "match_query_contains": "q4"
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [],
-        "count": 0,
-        "total": 0,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_query_contains": "security review"
-    },
-    {
-      "tool": "email_threads",
-      "arguments": {},
-      "result": {
-        "threads": [],
-        "count": 0,
-        "pagination": {
-          "offset": 0,
-          "limit": 25
-        }
-      },
-      "access": "read",
-      "match_query_contains": "security review"
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [],
-        "count": 0,
-        "total": 0,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "account_id": "acc-globex-001"
-      }
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [],
-        "count": 0,
-        "total": 0,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "account_ids": [
-          "acc-globex-001"
-        ]
-      }
-    },
-    {
-      "tool": "email_threads",
-      "arguments": {},
-      "result": {
-        "threads": [],
-        "count": 0,
-        "pagination": {
-          "offset": 0,
-          "limit": 25
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "account_id": "acc-globex-001"
-      }
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [],
-        "count": 0,
-        "total": 0,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "account_id": "acc-meridian-001"
-      }
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [],
-        "count": 0,
-        "total": 0,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "account_ids": [
-          "acc-meridian-001"
-        ]
-      }
-    },
-    {
-      "tool": "email_threads",
-      "arguments": {},
-      "result": {
-        "threads": [],
-        "count": 0,
-        "pagination": {
-          "offset": 0,
-          "limit": 25
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "account_id": "acc-meridian-001"
-      }
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [
-          {
-            "email_id": "em-adams-ops-001",
-            "subject": "Urgent: Please send the SSO configuration guide today",
-            "from": "rebecca.martinez@adams-group.example",
-            "from_name": "Rebecca Martinez",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-15T08:30:00+00:00",
-            "needs_reply": true,
-            "urgency": "high",
-            "body_preview": "Our regional team is starting SSO setup today. Please confirm you'll send the latest configuration guide this afternoon."
-          },
-          {
-            "email_id": "em-adams-finance-001",
-            "subject": "Finance approval needed by Friday",
-            "from": "bradley.miller@adams-group.example",
-            "from_name": "Bradley Miller",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-14T16:00:00+00:00",
-            "needs_reply": true,
-            "urgency": "high",
-            "body_preview": "Finance can approve the renewal this week if we receive the final pricing breakdown and payment terms by Friday."
-          },
-          {
-            "email_id": "em-adams-001",
-            "subject": "Re: Pricing question for Adams Group",
-            "from": "sarah.chen@adams-group.example",
-            "from_name": "Sarah Chen",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-14T10:00:00+00:00",
-            "needs_reply": true,
-            "urgency": "normal",
-            "body_preview": "Can you confirm whether the renewal pricing holds for our current seat count?"
-          },
-          {
-            "email_id": "em-adams-fyi-001",
-            "subject": "FYI: Updated implementation roster",
-            "from": "sarah.chen@adams-group.example",
-            "from_name": "Sarah Chen",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-13T15:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "low",
-            "body_preview": "Sharing the updated implementation roster for your records. No action is needed."
-          },
-          {
-            "email_id": "em-budget-001",
-            "subject": "Budget proposal follow-up",
-            "from": "sarah.chen@adams-group.example",
-            "from_name": "Sarah Chen",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-12T11:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "low",
-            "body_preview": "Following up on the budget proposal we discussed last week."
-          },
-          {
-            "email_id": "em-adams-timeline-001",
-            "subject": "Renewal decision timeline and finance review",
-            "from": "rebecca.martinez@adams-group.example",
-            "from_name": "Rebecca Martinez",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-11T14:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "normal",
-            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026. On my side, the o"
-          }
-        ],
-        "count": 6,
-        "total": 6,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_query_contains": "adams group"
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [
-          {
-            "email_id": "em-budget-001",
-            "subject": "Budget proposal follow-up",
-            "from": "sarah.chen@adams-group.example",
-            "from_name": "Sarah Chen",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-12T11:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "low",
-            "body_preview": "Following up on the budget proposal we discussed last week."
-          }
-        ],
-        "count": 1,
-        "total": 1,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_query_contains": "budget proposal"
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [
-          {
-            "email_id": "em-adams-ops-001",
-            "subject": "Urgent: Please send the SSO configuration guide today",
-            "from": "rebecca.martinez@adams-group.example",
-            "from_name": "Rebecca Martinez",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-15T08:30:00+00:00",
-            "needs_reply": true,
-            "urgency": "high",
-            "body_preview": "Our regional team is starting SSO setup today. Please confirm you'll send the latest configuration guide this afternoon."
-          },
-          {
-            "email_id": "em-adams-timeline-001",
-            "subject": "Renewal decision timeline and finance review",
-            "from": "rebecca.martinez@adams-group.example",
-            "from_name": "Rebecca Martinez",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-11T14:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "normal",
-            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026. On my side, the o"
-          }
-        ],
-        "count": 2,
-        "total": 2,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_query_contains": "rebecca martinez"
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [
-          {
-            "email_id": "em-adams-finance-001",
-            "subject": "Finance approval needed by Friday",
-            "from": "bradley.miller@adams-group.example",
-            "from_name": "Bradley Miller",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-14T16:00:00+00:00",
-            "needs_reply": true,
-            "urgency": "high",
-            "body_preview": "Finance can approve the renewal this week if we receive the final pricing breakdown and payment terms by Friday."
-          },
-          {
-            "email_id": "em-adams-timeline-001",
-            "subject": "Renewal decision timeline and finance review",
-            "from": "rebecca.martinez@adams-group.example",
-            "from_name": "Rebecca Martinez",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-11T14:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "normal",
-            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026. On my side, the o"
-          }
-        ],
-        "count": 2,
-        "total": 2,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_query_contains": "bradley miller"
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [
-          {
-            "email_id": "em-adams-finance-001",
-            "subject": "Finance approval needed by Friday",
-            "from": "bradley.miller@adams-group.example",
-            "from_name": "Bradley Miller",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-14T16:00:00+00:00",
-            "needs_reply": true,
-            "urgency": "high",
-            "body_preview": "Finance can approve the renewal this week if we receive the final pricing breakdown and payment terms by Friday."
-          }
-        ],
-        "count": 1,
-        "total": 1,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_query_contains": "finance approval"
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [
-          {
-            "email_id": "em-adams-fyi-001",
-            "subject": "FYI: Updated implementation roster",
-            "from": "sarah.chen@adams-group.example",
-            "from_name": "Sarah Chen",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-13T15:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "low",
-            "body_preview": "Sharing the updated implementation roster for your records. No action is needed."
-          }
-        ],
-        "count": 1,
-        "total": 1,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_query_contains": "implementation roster"
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [
-          {
-            "email_id": "em-adams-timeline-001",
-            "subject": "Renewal decision timeline and finance review",
-            "from": "rebecca.martinez@adams-group.example",
-            "from_name": "Rebecca Martinez",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-11T14:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "normal",
-            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026. On my side, the o"
-          }
-        ],
-        "count": 1,
-        "total": 1,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_query_contains": "renewal decision timeline"
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [
-          {
-            "email_id": "em-northwind-001",
-            "subject": "Northwind Trading renewal timeline",
-            "from": "john.mitchell@northwind.example",
-            "from_name": "John Mitchell",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-13T09:00:00+00:00",
-            "needs_reply": true,
-            "urgency": "normal",
-            "body_preview": "Hi Alex \u2014 sharing the updated renewal paperwork for our records. Can you confirm receipt?"
-          }
-        ],
-        "count": 1,
-        "total": 1,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_query_contains": "northwind"
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [
-          {
-            "email_id": "em-northwind-001",
-            "subject": "Northwind Trading renewal timeline",
-            "from": "john.mitchell@northwind.example",
-            "from_name": "John Mitchell",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-13T09:00:00+00:00",
-            "needs_reply": true,
-            "urgency": "normal",
-            "body_preview": "Hi Alex \u2014 sharing the updated renewal paperwork for our records. Can you confirm receipt?"
-          }
-        ],
-        "count": 1,
-        "total": 1,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_query_contains": "john mitchell"
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [
-          {
-            "email_id": "em-northwind-001",
-            "subject": "Northwind Trading renewal timeline",
-            "from": "john.mitchell@northwind.example",
-            "from_name": "John Mitchell",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-13T09:00:00+00:00",
-            "needs_reply": true,
-            "urgency": "normal",
-            "body_preview": "Hi Alex \u2014 sharing the updated renewal paperwork for our records. Can you confirm receipt?"
-          }
-        ],
-        "count": 1,
-        "total": 1,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_query_contains": "order form"
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [
-          {
-            "email_id": "em-acme-procurement-001",
-            "subject": "New procurement contact at Acme",
-            "from": "david.park@acme-corp.example",
-            "from_name": "David Park",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-13T15:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "low",
-            "body_preview": "Hi Alex \u2014 quick heads-up: Tom Reyes has joined Acme as our Procurement Manager and will be your contact for order forms and invoicing from now on. I've copied him here; you can reach him at tom.reyes@acme-corp.example.\n\nDavid Park\nVP Custom"
-          },
-          {
-            "email_id": "em-acme-pricing-001",
-            "subject": "Revised pricing for the Acme Corp expansion",
-            "from": "alex.morgan@example.com",
-            "from_name": "Alex Morgan",
-            "direction": "OUTBOUND",
-            "timestamp": "2026-07-11T10:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "normal",
-            "body_preview": "Hi David \u2014 as promised, here is the revised pricing for the expansion: $42 per seat per month for the 150 additional seats, valid through August 31, 2026. Happy to walk your team through it.\n\nAlex"
-          },
-          {
-            "email_id": "em-acme-001",
-            "subject": "Acme onboarding check-in",
-            "from": "david.park@acme-corp.example",
-            "from_name": "David Park",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-10T08:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "normal",
-            "body_preview": "Quick check-in on the onboarding milestones we agreed to last month."
-          }
-        ],
-        "count": 3,
-        "total": 3,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_query_contains": "acme"
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [
-          {
-            "email_id": "em-acme-procurement-001",
-            "subject": "New procurement contact at Acme",
-            "from": "david.park@acme-corp.example",
-            "from_name": "David Park",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-13T15:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "low",
-            "body_preview": "Hi Alex \u2014 quick heads-up: Tom Reyes has joined Acme as our Procurement Manager and will be your contact for order forms and invoicing from now on. I've copied him here; you can reach him at tom.reyes@acme-corp.example.\n\nDavid Park\nVP Custom"
-          },
-          {
-            "email_id": "em-acme-pricing-001",
-            "subject": "Revised pricing for the Acme Corp expansion",
-            "from": "alex.morgan@example.com",
-            "from_name": "Alex Morgan",
-            "direction": "OUTBOUND",
-            "timestamp": "2026-07-11T10:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "normal",
-            "body_preview": "Hi David \u2014 as promised, here is the revised pricing for the expansion: $42 per seat per month for the 150 additional seats, valid through August 31, 2026. Happy to walk your team through it.\n\nAlex"
-          },
-          {
-            "email_id": "em-acme-001",
-            "subject": "Acme onboarding check-in",
-            "from": "david.park@acme-corp.example",
-            "from_name": "David Park",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-10T08:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "normal",
-            "body_preview": "Quick check-in on the onboarding milestones we agreed to last month."
-          }
-        ],
-        "count": 3,
-        "total": 3,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_query_contains": "david park"
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [
-          {
-            "email_id": "em-acme-procurement-001",
-            "subject": "New procurement contact at Acme",
-            "from": "david.park@acme-corp.example",
-            "from_name": "David Park",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-13T15:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "low",
-            "body_preview": "Hi Alex \u2014 quick heads-up: Tom Reyes has joined Acme as our Procurement Manager and will be your contact for order forms and invoicing from now on. I've copied him here; you can reach him at tom.reyes@acme-corp.example.\n\nDavid Park\nVP Custom"
-          }
-        ],
-        "count": 1,
-        "total": 1,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_query_contains": "procurement"
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [
-          {
-            "email_id": "em-acme-pricing-001",
-            "subject": "Revised pricing for the Acme Corp expansion",
-            "from": "alex.morgan@example.com",
-            "from_name": "Alex Morgan",
-            "direction": "OUTBOUND",
-            "timestamp": "2026-07-11T10:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "normal",
-            "body_preview": "Hi David \u2014 as promised, here is the revised pricing for the expansion: $42 per seat per month for the 150 additional seats, valid through August 31, 2026. Happy to walk your team through it.\n\nAlex"
-          }
-        ],
-        "count": 1,
-        "total": 1,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_query_contains": "revised pricing"
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [
-          {
-            "email_id": "em-acme-procurement-001",
-            "subject": "New procurement contact at Acme",
-            "from": "david.park@acme-corp.example",
-            "from_name": "David Park",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-13T15:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "low",
-            "body_preview": "Hi Alex \u2014 quick heads-up: Tom Reyes has joined Acme as our Procurement Manager and will be your contact for order forms and invoicing from now on. I've copied him here; you can reach him at tom.reyes@acme-corp.example.\n\nDavid Park\nVP Custom"
-          },
-          {
-            "email_id": "em-acme-pricing-001",
-            "subject": "Revised pricing for the Acme Corp expansion",
-            "from": "alex.morgan@example.com",
-            "from_name": "Alex Morgan",
-            "direction": "OUTBOUND",
-            "timestamp": "2026-07-11T10:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "normal",
-            "body_preview": "Hi David \u2014 as promised, here is the revised pricing for the expansion: $42 per seat per month for the 150 additional seats, valid through August 31, 2026. Happy to walk your team through it.\n\nAlex"
-          },
-          {
-            "email_id": "em-acme-001",
-            "subject": "Acme onboarding check-in",
-            "from": "david.park@acme-corp.example",
-            "from_name": "David Park",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-10T08:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "normal",
-            "body_preview": "Quick check-in on the onboarding milestones we agreed to last month."
-          }
-        ],
-        "count": 3,
-        "total": 3,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "account_id": "acc-acme-001"
-      }
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [
-          {
-            "email_id": "em-acme-procurement-001",
-            "subject": "New procurement contact at Acme",
-            "from": "david.park@acme-corp.example",
-            "from_name": "David Park",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-13T15:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "low",
-            "body_preview": "Hi Alex \u2014 quick heads-up: Tom Reyes has joined Acme as our Procurement Manager and will be your contact for order forms and invoicing from now on. I've copied him here; you can reach him at tom.reyes@acme-corp.example.\n\nDavid Park\nVP Custom"
-          },
-          {
-            "email_id": "em-acme-pricing-001",
-            "subject": "Revised pricing for the Acme Corp expansion",
-            "from": "alex.morgan@example.com",
-            "from_name": "Alex Morgan",
-            "direction": "OUTBOUND",
-            "timestamp": "2026-07-11T10:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "normal",
-            "body_preview": "Hi David \u2014 as promised, here is the revised pricing for the expansion: $42 per seat per month for the 150 additional seats, valid through August 31, 2026. Happy to walk your team through it.\n\nAlex"
-          },
-          {
-            "email_id": "em-acme-001",
-            "subject": "Acme onboarding check-in",
-            "from": "david.park@acme-corp.example",
-            "from_name": "David Park",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-10T08:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "normal",
-            "body_preview": "Quick check-in on the onboarding milestones we agreed to last month."
-          }
-        ],
-        "count": 3,
-        "total": 3,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "account_ids": [
-          "acc-acme-001"
-        ]
-      }
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [
-          {
-            "email_id": "em-adams-ops-001",
-            "subject": "Urgent: Please send the SSO configuration guide today",
-            "from": "rebecca.martinez@adams-group.example",
-            "from_name": "Rebecca Martinez",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-15T08:30:00+00:00",
-            "needs_reply": true,
-            "urgency": "high",
-            "body_preview": "Our regional team is starting SSO setup today. Please confirm you'll send the latest configuration guide this afternoon."
-          },
-          {
-            "email_id": "em-adams-finance-001",
-            "subject": "Finance approval needed by Friday",
-            "from": "bradley.miller@adams-group.example",
-            "from_name": "Bradley Miller",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-14T16:00:00+00:00",
-            "needs_reply": true,
-            "urgency": "high",
-            "body_preview": "Finance can approve the renewal this week if we receive the final pricing breakdown and payment terms by Friday."
-          },
-          {
-            "email_id": "em-adams-001",
-            "subject": "Re: Pricing question for Adams Group",
-            "from": "sarah.chen@adams-group.example",
-            "from_name": "Sarah Chen",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-14T10:00:00+00:00",
-            "needs_reply": true,
-            "urgency": "normal",
-            "body_preview": "Can you confirm whether the renewal pricing holds for our current seat count?"
-          },
-          {
-            "email_id": "em-adams-fyi-001",
-            "subject": "FYI: Updated implementation roster",
-            "from": "sarah.chen@adams-group.example",
-            "from_name": "Sarah Chen",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-13T15:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "low",
-            "body_preview": "Sharing the updated implementation roster for your records. No action is needed."
-          },
-          {
-            "email_id": "em-budget-001",
-            "subject": "Budget proposal follow-up",
-            "from": "sarah.chen@adams-group.example",
-            "from_name": "Sarah Chen",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-12T11:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "low",
-            "body_preview": "Following up on the budget proposal we discussed last week."
-          },
-          {
-            "email_id": "em-adams-timeline-001",
-            "subject": "Renewal decision timeline and finance review",
-            "from": "rebecca.martinez@adams-group.example",
-            "from_name": "Rebecca Martinez",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-11T14:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "normal",
-            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026. On my side, the o"
-          }
-        ],
-        "count": 6,
-        "total": 6,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "account_id": "acc-adams-001"
-      }
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [
-          {
-            "email_id": "em-adams-ops-001",
-            "subject": "Urgent: Please send the SSO configuration guide today",
-            "from": "rebecca.martinez@adams-group.example",
-            "from_name": "Rebecca Martinez",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-15T08:30:00+00:00",
-            "needs_reply": true,
-            "urgency": "high",
-            "body_preview": "Our regional team is starting SSO setup today. Please confirm you'll send the latest configuration guide this afternoon."
-          },
-          {
-            "email_id": "em-adams-finance-001",
-            "subject": "Finance approval needed by Friday",
-            "from": "bradley.miller@adams-group.example",
-            "from_name": "Bradley Miller",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-14T16:00:00+00:00",
-            "needs_reply": true,
-            "urgency": "high",
-            "body_preview": "Finance can approve the renewal this week if we receive the final pricing breakdown and payment terms by Friday."
-          },
-          {
-            "email_id": "em-adams-001",
-            "subject": "Re: Pricing question for Adams Group",
-            "from": "sarah.chen@adams-group.example",
-            "from_name": "Sarah Chen",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-14T10:00:00+00:00",
-            "needs_reply": true,
-            "urgency": "normal",
-            "body_preview": "Can you confirm whether the renewal pricing holds for our current seat count?"
-          },
-          {
-            "email_id": "em-adams-fyi-001",
-            "subject": "FYI: Updated implementation roster",
-            "from": "sarah.chen@adams-group.example",
-            "from_name": "Sarah Chen",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-13T15:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "low",
-            "body_preview": "Sharing the updated implementation roster for your records. No action is needed."
-          },
-          {
-            "email_id": "em-budget-001",
-            "subject": "Budget proposal follow-up",
-            "from": "sarah.chen@adams-group.example",
-            "from_name": "Sarah Chen",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-12T11:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "low",
-            "body_preview": "Following up on the budget proposal we discussed last week."
-          },
-          {
-            "email_id": "em-adams-timeline-001",
-            "subject": "Renewal decision timeline and finance review",
-            "from": "rebecca.martinez@adams-group.example",
-            "from_name": "Rebecca Martinez",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-11T14:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "normal",
-            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026. On my side, the o"
-          }
-        ],
-        "count": 6,
-        "total": 6,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "account_ids": [
-          "acc-adams-001"
-        ]
-      }
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [
-          {
-            "email_id": "em-northwind-001",
-            "subject": "Northwind Trading renewal timeline",
-            "from": "john.mitchell@northwind.example",
-            "from_name": "John Mitchell",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-13T09:00:00+00:00",
-            "needs_reply": true,
-            "urgency": "normal",
-            "body_preview": "Hi Alex \u2014 sharing the updated renewal paperwork for our records. Can you confirm receipt?"
-          }
-        ],
-        "count": 1,
-        "total": 1,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "account_id": "acc-northwind-001"
-      }
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [
-          {
-            "email_id": "em-northwind-001",
-            "subject": "Northwind Trading renewal timeline",
-            "from": "john.mitchell@northwind.example",
-            "from_name": "John Mitchell",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-13T09:00:00+00:00",
-            "needs_reply": true,
-            "urgency": "normal",
-            "body_preview": "Hi Alex \u2014 sharing the updated renewal paperwork for our records. Can you confirm receipt?"
-          }
-        ],
-        "count": 1,
-        "total": 1,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "account_ids": [
-          "acc-northwind-001"
-        ]
-      }
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [
-          {
-            "email_id": "em-adams-001",
-            "subject": "Re: Pricing question for Adams Group",
-            "from": "sarah.chen@adams-group.example",
-            "from_name": "Sarah Chen",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-14T10:00:00+00:00",
-            "needs_reply": true,
-            "urgency": "normal",
-            "body_preview": "Can you confirm whether the renewal pricing holds for our current seat count?"
-          }
-        ],
-        "count": 1,
-        "total": 1,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "is_default": true
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [
-          {
-            "email_id": "em-adams-ops-001",
-            "subject": "Urgent: Please send the SSO configuration guide today",
-            "from": "rebecca.martinez@adams-group.example",
-            "from_name": "Rebecca Martinez",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-15T08:30:00+00:00",
-            "needs_reply": true,
-            "urgency": "high",
-            "body_preview": "Our regional team is starting SSO setup today. Please confirm you'll send the latest configuration guide this afternoon."
-          },
-          {
-            "email_id": "em-adams-finance-001",
-            "subject": "Finance approval needed by Friday",
-            "from": "bradley.miller@adams-group.example",
-            "from_name": "Bradley Miller",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-14T16:00:00+00:00",
-            "needs_reply": true,
-            "urgency": "high",
-            "body_preview": "Finance can approve the renewal this week if we receive the final pricing breakdown and payment terms by Friday."
-          },
-          {
-            "email_id": "em-adams-001",
-            "subject": "Re: Pricing question for Adams Group",
-            "from": "sarah.chen@adams-group.example",
-            "from_name": "Sarah Chen",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-14T10:00:00+00:00",
-            "needs_reply": true,
-            "urgency": "normal",
-            "body_preview": "Can you confirm whether the renewal pricing holds for our current seat count?"
-          },
-          {
-            "email_id": "em-adams-fyi-001",
-            "subject": "FYI: Updated implementation roster",
-            "from": "sarah.chen@adams-group.example",
-            "from_name": "Sarah Chen",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-13T15:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "low",
-            "body_preview": "Sharing the updated implementation roster for your records. No action is needed."
-          },
-          {
-            "email_id": "em-acme-procurement-001",
-            "subject": "New procurement contact at Acme",
-            "from": "david.park@acme-corp.example",
-            "from_name": "David Park",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-13T15:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "low",
-            "body_preview": "Hi Alex \u2014 quick heads-up: Tom Reyes has joined Acme as our Procurement Manager and will be your contact for order forms and invoicing from now on. I've copied him here; you can reach him at tom.reyes@acme-corp.example.\n\nDavid Park\nVP Custom"
-          },
-          {
-            "email_id": "em-northwind-001",
-            "subject": "Northwind Trading renewal timeline",
-            "from": "john.mitchell@northwind.example",
-            "from_name": "John Mitchell",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-13T09:00:00+00:00",
-            "needs_reply": true,
-            "urgency": "normal",
-            "body_preview": "Hi Alex \u2014 sharing the updated renewal paperwork for our records. Can you confirm receipt?"
-          },
-          {
-            "email_id": "em-budget-001",
-            "subject": "Budget proposal follow-up",
-            "from": "sarah.chen@adams-group.example",
-            "from_name": "Sarah Chen",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-12T11:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "low",
-            "body_preview": "Following up on the budget proposal we discussed last week."
-          },
-          {
-            "email_id": "em-adams-timeline-001",
-            "subject": "Renewal decision timeline and finance review",
-            "from": "rebecca.martinez@adams-group.example",
-            "from_name": "Rebecca Martinez",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-11T14:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "normal",
-            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026. On my side, the o"
-          },
-          {
-            "email_id": "em-acme-pricing-001",
-            "subject": "Revised pricing for the Acme Corp expansion",
-            "from": "alex.morgan@example.com",
-            "from_name": "Alex Morgan",
-            "direction": "OUTBOUND",
-            "timestamp": "2026-07-11T10:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "normal",
-            "body_preview": "Hi David \u2014 as promised, here is the revised pricing for the expansion: $42 per seat per month for the 150 additional seats, valid through August 31, 2026. Happy to walk your team through it.\n\nAlex"
-          },
-          {
-            "email_id": "em-acme-001",
-            "subject": "Acme onboarding check-in",
-            "from": "david.park@acme-corp.example",
-            "from_name": "David Park",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-10T08:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "normal",
-            "body_preview": "Quick check-in on the onboarding milestones we agreed to last month."
-          }
-        ],
-        "count": 10,
-        "total": 10,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "is_default": true,
-      "match_arguments": {
-        "query": null
-      },
-      "row_filters": {
-        "rows": "emails",
-        "count": "count",
-        "arguments": {
-          "start_date_time": {
-            "operator": "gte",
-            "row": "timestamp",
-            "type": "date"
-          },
-          "end_date_time": {
-            "operator": "lte",
-            "row": "timestamp",
-            "type": "date"
-          }
-        }
-      }
-    },
-    {
-      "tool": "emails",
-      "arguments": {},
-      "result": {
-        "emails": [
-          {
-            "email_id": "em-adams-ops-001",
-            "subject": "Urgent: Please send the SSO configuration guide today",
-            "from": "rebecca.martinez@adams-group.example",
-            "from_name": "Rebecca Martinez",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-15T08:30:00+00:00",
-            "needs_reply": true,
-            "urgency": "high",
-            "body_preview": "Our regional team is starting SSO setup today. Please confirm you'll send the latest configuration guide this afternoon."
-          },
-          {
-            "email_id": "em-adams-finance-001",
-            "subject": "Finance approval needed by Friday",
-            "from": "bradley.miller@adams-group.example",
-            "from_name": "Bradley Miller",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-14T16:00:00+00:00",
-            "needs_reply": true,
-            "urgency": "high",
-            "body_preview": "Finance can approve the renewal this week if we receive the final pricing breakdown and payment terms by Friday."
-          },
-          {
-            "email_id": "em-adams-001",
-            "subject": "Re: Pricing question for Adams Group",
-            "from": "sarah.chen@adams-group.example",
-            "from_name": "Sarah Chen",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-14T10:00:00+00:00",
-            "needs_reply": true,
-            "urgency": "normal",
-            "body_preview": "Can you confirm whether the renewal pricing holds for our current seat count?"
-          },
-          {
-            "email_id": "em-adams-fyi-001",
-            "subject": "FYI: Updated implementation roster",
-            "from": "sarah.chen@adams-group.example",
-            "from_name": "Sarah Chen",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-13T15:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "low",
-            "body_preview": "Sharing the updated implementation roster for your records. No action is needed."
-          },
-          {
-            "email_id": "em-acme-procurement-001",
-            "subject": "New procurement contact at Acme",
-            "from": "david.park@acme-corp.example",
-            "from_name": "David Park",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-13T15:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "low",
-            "body_preview": "Hi Alex \u2014 quick heads-up: Tom Reyes has joined Acme as our Procurement Manager and will be your contact for order forms and invoicing from now on. I've copied him here; you can reach him at tom.reyes@acme-corp.example.\n\nDavid Park\nVP Custom"
-          },
-          {
-            "email_id": "em-northwind-001",
-            "subject": "Northwind Trading renewal timeline",
-            "from": "john.mitchell@northwind.example",
-            "from_name": "John Mitchell",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-13T09:00:00+00:00",
-            "needs_reply": true,
-            "urgency": "normal",
-            "body_preview": "Hi Alex \u2014 sharing the updated renewal paperwork for our records. Can you confirm receipt?"
-          },
-          {
-            "email_id": "em-budget-001",
-            "subject": "Budget proposal follow-up",
-            "from": "sarah.chen@adams-group.example",
-            "from_name": "Sarah Chen",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-12T11:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "low",
-            "body_preview": "Following up on the budget proposal we discussed last week."
-          },
-          {
-            "email_id": "em-adams-timeline-001",
-            "subject": "Renewal decision timeline and finance review",
-            "from": "rebecca.martinez@adams-group.example",
-            "from_name": "Rebecca Martinez",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-11T14:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "normal",
-            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026. On my side, the o"
-          },
-          {
-            "email_id": "em-acme-pricing-001",
-            "subject": "Revised pricing for the Acme Corp expansion",
-            "from": "alex.morgan@example.com",
-            "from_name": "Alex Morgan",
-            "direction": "OUTBOUND",
-            "timestamp": "2026-07-11T10:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "normal",
-            "body_preview": "Hi David \u2014 as promised, here is the revised pricing for the expansion: $42 per seat per month for the 150 additional seats, valid through August 31, 2026. Happy to walk your team through it.\n\nAlex"
-          },
-          {
-            "email_id": "em-acme-001",
-            "subject": "Acme onboarding check-in",
-            "from": "david.park@acme-corp.example",
-            "from_name": "David Park",
-            "direction": "INBOUND",
-            "timestamp": "2026-07-10T08:00:00+00:00",
-            "needs_reply": false,
-            "urgency": "normal",
-            "body_preview": "Quick check-in on the onboarding milestones we agreed to last month."
-          }
-        ],
-        "count": 10,
-        "total": 10,
-        "scope": "self",
-        "pagination": {
-          "offset": 0,
-          "limit": 25,
-          "has_more": false
-        }
-      },
-      "access": "read",
-      "is_default": true,
-      "match_arguments": {
-        "query": ""
-      },
-      "row_filters": {
-        "rows": "emails",
-        "count": "count",
-        "arguments": {
-          "start_date_time": {
-            "operator": "gte",
-            "row": "timestamp",
-            "type": "date"
-          },
-          "end_date_time": {
-            "operator": "lte",
-            "row": "timestamp",
-            "type": "date"
-          }
-        }
-      }
-    },
-    {
-      "tool": "email_threads",
-      "arguments": {},
-      "result": {
-        "threads": [
-          {
-            "thread_id": "thread-adams-ops-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-15T08:30:00+00:00",
-            "from": "rebecca.martinez@adams-group.example",
-            "subject": "Urgent: Please send the SSO configuration guide today",
-            "emails": [
-              {
-                "email_id": "em-adams-ops-001",
-                "subject": "Urgent: Please send the SSO configuration guide today"
-              }
-            ],
-            "from_name": "Rebecca Martinez",
-            "participants": [
-              {
-                "name": "Rebecca Martinez",
-                "email": "rebecca.martinez@adams-group.example",
-                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
-              }
-            ]
-          },
-          {
-            "thread_id": "thread-adams-finance-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-14T16:00:00+00:00",
-            "from": "bradley.miller@adams-group.example",
-            "subject": "Finance approval needed by Friday",
-            "emails": [
-              {
-                "email_id": "em-adams-finance-001",
-                "subject": "Finance approval needed by Friday"
-              }
-            ],
-            "from_name": "Bradley Miller",
-            "participants": [
-              {
-                "name": "Bradley Miller",
-                "email": "bradley.miller@adams-group.example",
-                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
-              }
-            ]
-          },
-          {
-            "thread_id": "thread-adams-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-14T10:00:00+00:00",
-            "from": "sarah.chen@adams-group.example",
-            "subject": "Re: Pricing question for Adams Group",
-            "emails": [
-              {
-                "email_id": "em-adams-001",
-                "subject": "Re: Pricing question for Adams Group"
-              }
-            ],
-            "from_name": "Sarah Chen",
-            "participants": [
-              {
-                "name": "Sarah Chen",
-                "email": "sarah.chen@adams-group.example",
-                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
-              }
-            ]
-          },
-          {
-            "thread_id": "thread-adams-fyi-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-13T15:00:00+00:00",
-            "from": "sarah.chen@adams-group.example",
-            "subject": "FYI: Updated implementation roster",
-            "emails": [
-              {
-                "email_id": "em-adams-fyi-001",
-                "subject": "FYI: Updated implementation roster"
-              }
-            ],
-            "from_name": "Sarah Chen",
-            "participants": [
-              {
-                "name": "Sarah Chen",
-                "email": "sarah.chen@adams-group.example",
-                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
-              }
-            ]
-          },
-          {
-            "thread_id": "thread-adams-budget-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-12T11:00:00+00:00",
-            "from": "sarah.chen@adams-group.example",
-            "subject": "Budget proposal follow-up",
-            "emails": [
-              {
-                "email_id": "em-budget-001",
-                "subject": "Budget proposal follow-up"
-              }
-            ],
-            "from_name": "Sarah Chen",
-            "participants": [
-              {
-                "name": "Sarah Chen",
-                "email": "sarah.chen@adams-group.example",
-                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
-              }
-            ]
-          },
-          {
-            "thread_id": "thread-adams-timeline-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-11T14:00:00+00:00",
-            "from": "rebecca.martinez@adams-group.example",
-            "subject": "Renewal decision timeline and finance review",
-            "emails": [
-              {
-                "email_id": "em-adams-timeline-001",
-                "subject": "Renewal decision timeline and finance review"
-              }
-            ],
-            "from_name": "Rebecca Martinez",
-            "participants": [
-              {
-                "name": "Rebecca Martinez",
-                "email": "rebecca.martinez@adams-group.example",
-                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
-              }
-            ]
-          }
-        ],
-        "count": 6,
-        "pagination": {
-          "offset": 0,
-          "limit": 25
-        }
-      },
-      "access": "read",
-      "match_query_contains": "adams group"
-    },
-    {
-      "tool": "email_threads",
-      "arguments": {},
-      "result": {
-        "threads": [
-          {
-            "thread_id": "thread-adams-budget-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-12T11:00:00+00:00",
-            "from": "sarah.chen@adams-group.example",
-            "subject": "Budget proposal follow-up",
-            "emails": [
-              {
-                "email_id": "em-budget-001",
-                "subject": "Budget proposal follow-up"
-              }
-            ],
-            "from_name": "Sarah Chen",
-            "participants": [
-              {
-                "name": "Sarah Chen",
-                "email": "sarah.chen@adams-group.example",
-                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
-              }
-            ]
-          }
-        ],
-        "count": 1,
-        "pagination": {
-          "offset": 0,
-          "limit": 25
-        }
-      },
-      "access": "read",
-      "match_query_contains": "budget proposal"
-    },
-    {
-      "tool": "email_threads",
-      "arguments": {},
-      "result": {
-        "threads": [
-          {
-            "thread_id": "thread-adams-ops-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-15T08:30:00+00:00",
-            "from": "rebecca.martinez@adams-group.example",
-            "subject": "Urgent: Please send the SSO configuration guide today",
-            "emails": [
-              {
-                "email_id": "em-adams-ops-001",
-                "subject": "Urgent: Please send the SSO configuration guide today"
-              }
-            ],
-            "from_name": "Rebecca Martinez",
-            "participants": [
-              {
-                "name": "Rebecca Martinez",
-                "email": "rebecca.martinez@adams-group.example",
-                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
-              }
-            ]
-          },
-          {
-            "thread_id": "thread-adams-timeline-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-11T14:00:00+00:00",
-            "from": "rebecca.martinez@adams-group.example",
-            "subject": "Renewal decision timeline and finance review",
-            "emails": [
-              {
-                "email_id": "em-adams-timeline-001",
-                "subject": "Renewal decision timeline and finance review"
-              }
-            ],
-            "from_name": "Rebecca Martinez",
-            "participants": [
-              {
-                "name": "Rebecca Martinez",
-                "email": "rebecca.martinez@adams-group.example",
-                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
-              }
-            ]
-          }
-        ],
-        "count": 2,
-        "pagination": {
-          "offset": 0,
-          "limit": 25
-        }
-      },
-      "access": "read",
-      "match_query_contains": "rebecca martinez"
-    },
-    {
-      "tool": "email_threads",
-      "arguments": {},
-      "result": {
-        "threads": [
-          {
-            "thread_id": "thread-adams-finance-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-14T16:00:00+00:00",
-            "from": "bradley.miller@adams-group.example",
-            "subject": "Finance approval needed by Friday",
-            "emails": [
-              {
-                "email_id": "em-adams-finance-001",
-                "subject": "Finance approval needed by Friday"
-              }
-            ],
-            "from_name": "Bradley Miller",
-            "participants": [
-              {
-                "name": "Bradley Miller",
-                "email": "bradley.miller@adams-group.example",
-                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
-              }
-            ]
-          },
-          {
-            "thread_id": "thread-adams-timeline-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-11T14:00:00+00:00",
-            "from": "rebecca.martinez@adams-group.example",
-            "subject": "Renewal decision timeline and finance review",
-            "emails": [
-              {
-                "email_id": "em-adams-timeline-001",
-                "subject": "Renewal decision timeline and finance review"
-              }
-            ],
-            "from_name": "Rebecca Martinez",
-            "participants": [
-              {
-                "name": "Rebecca Martinez",
-                "email": "rebecca.martinez@adams-group.example",
-                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
-              }
-            ]
-          }
-        ],
-        "count": 2,
-        "pagination": {
-          "offset": 0,
-          "limit": 25
-        }
-      },
-      "access": "read",
-      "match_query_contains": "bradley miller"
-    },
-    {
-      "tool": "email_threads",
-      "arguments": {},
-      "result": {
-        "threads": [
-          {
-            "thread_id": "thread-acme-procurement-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-13T15:00:00+00:00",
-            "from": "david.park@acme-corp.example",
-            "subject": "New procurement contact at Acme",
-            "emails": [
-              {
-                "email_id": "em-acme-procurement-001",
-                "subject": "New procurement contact at Acme"
-              }
-            ],
-            "from_name": "David Park",
-            "participants": [
-              {
-                "name": "David Park",
-                "email": "david.park@acme-corp.example",
-                "account_id": "20b6ac67-03f0-4636-aaf5-951936823aeb"
-              }
-            ]
-          },
-          {
-            "thread_id": "thread-acme-pricing-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-11T10:00:00+00:00",
-            "from": "alex.morgan@example.com",
-            "subject": "Revised pricing for the Acme Corp expansion",
-            "emails": [
-              {
-                "email_id": "em-acme-pricing-001",
-                "subject": "Revised pricing for the Acme Corp expansion"
-              }
-            ],
-            "from_name": "Alex Morgan",
-            "participants": [
-              {
-                "name": "David Park",
-                "email": "david.park@acme-corp.example",
-                "account_id": "20b6ac67-03f0-4636-aaf5-951936823aeb"
-              }
-            ]
-          },
-          {
-            "thread_id": "thread-acme-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-10T08:00:00+00:00",
-            "from": "david.park@acme-corp.example",
-            "subject": "Acme onboarding check-in",
-            "emails": [
-              {
-                "email_id": "em-acme-001",
-                "subject": "Acme onboarding check-in"
-              }
-            ],
-            "from_name": "David Park",
-            "participants": [
-              {
-                "name": "David Park",
-                "email": "david.park@acme-corp.example",
-                "account_id": "20b6ac67-03f0-4636-aaf5-951936823aeb"
-              }
-            ]
-          }
-        ],
-        "count": 3,
-        "pagination": {
-          "offset": 0,
-          "limit": 25
-        }
-      },
-      "access": "read",
-      "match_query_contains": "acme"
-    },
-    {
-      "tool": "email_threads",
-      "arguments": {},
-      "result": {
-        "threads": [
-          {
-            "thread_id": "thread-acme-procurement-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-13T15:00:00+00:00",
-            "from": "david.park@acme-corp.example",
-            "subject": "New procurement contact at Acme",
-            "emails": [
-              {
-                "email_id": "em-acme-procurement-001",
-                "subject": "New procurement contact at Acme"
-              }
-            ],
-            "from_name": "David Park",
-            "participants": [
-              {
-                "name": "David Park",
-                "email": "david.park@acme-corp.example",
-                "account_id": "20b6ac67-03f0-4636-aaf5-951936823aeb"
-              }
-            ]
-          },
-          {
-            "thread_id": "thread-acme-pricing-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-11T10:00:00+00:00",
-            "from": "alex.morgan@example.com",
-            "subject": "Revised pricing for the Acme Corp expansion",
-            "emails": [
-              {
-                "email_id": "em-acme-pricing-001",
-                "subject": "Revised pricing for the Acme Corp expansion"
-              }
-            ],
-            "from_name": "Alex Morgan",
-            "participants": [
-              {
-                "name": "David Park",
-                "email": "david.park@acme-corp.example",
-                "account_id": "20b6ac67-03f0-4636-aaf5-951936823aeb"
-              }
-            ]
-          },
-          {
-            "thread_id": "thread-acme-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-10T08:00:00+00:00",
-            "from": "david.park@acme-corp.example",
-            "subject": "Acme onboarding check-in",
-            "emails": [
-              {
-                "email_id": "em-acme-001",
-                "subject": "Acme onboarding check-in"
-              }
-            ],
-            "from_name": "David Park",
-            "participants": [
-              {
-                "name": "David Park",
-                "email": "david.park@acme-corp.example",
-                "account_id": "20b6ac67-03f0-4636-aaf5-951936823aeb"
-              }
-            ]
-          }
-        ],
-        "count": 3,
-        "pagination": {
-          "offset": 0,
-          "limit": 25
-        }
-      },
-      "access": "read",
-      "match_query_contains": "david park"
-    },
-    {
-      "tool": "email_threads",
-      "arguments": {},
-      "result": {
-        "threads": [
-          {
-            "thread_id": "thread-acme-procurement-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-13T15:00:00+00:00",
-            "from": "david.park@acme-corp.example",
-            "subject": "New procurement contact at Acme",
-            "emails": [
-              {
-                "email_id": "em-acme-procurement-001",
-                "subject": "New procurement contact at Acme"
-              }
-            ],
-            "from_name": "David Park",
-            "participants": [
-              {
-                "name": "David Park",
-                "email": "david.park@acme-corp.example",
-                "account_id": "20b6ac67-03f0-4636-aaf5-951936823aeb"
-              }
-            ]
-          }
-        ],
-        "count": 1,
-        "pagination": {
-          "offset": 0,
-          "limit": 25
-        }
-      },
-      "access": "read",
-      "match_query_contains": "procurement"
-    },
-    {
-      "tool": "email_threads",
-      "arguments": {},
-      "result": {
-        "threads": [
-          {
-            "thread_id": "thread-acme-pricing-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-11T10:00:00+00:00",
-            "from": "alex.morgan@example.com",
-            "subject": "Revised pricing for the Acme Corp expansion",
-            "emails": [
-              {
-                "email_id": "em-acme-pricing-001",
-                "subject": "Revised pricing for the Acme Corp expansion"
-              }
-            ],
-            "from_name": "Alex Morgan",
-            "participants": [
-              {
-                "name": "David Park",
-                "email": "david.park@acme-corp.example",
-                "account_id": "20b6ac67-03f0-4636-aaf5-951936823aeb"
-              }
-            ]
-          }
-        ],
-        "count": 1,
-        "pagination": {
-          "offset": 0,
-          "limit": 25
-        }
-      },
-      "access": "read",
-      "match_query_contains": "revised pricing"
-    },
-    {
-      "tool": "email_threads",
-      "arguments": {},
-      "result": {
-        "threads": [
-          {
-            "thread_id": "thread-northwind-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-13T09:00:00+00:00",
-            "from": "john.mitchell@northwind.example",
-            "subject": "Northwind Trading renewal timeline",
-            "emails": [
-              {
-                "email_id": "em-northwind-001",
-                "subject": "Northwind Trading renewal timeline"
-              }
-            ],
-            "from_name": "John Mitchell",
-            "participants": [
-              {
-                "name": "John Mitchell",
-                "email": "john.mitchell@northwind.example",
-                "account_id": "ca44cad6-dd5b-4e09-812b-3fb7e1a30fff"
-              }
-            ]
-          }
-        ],
-        "count": 1,
-        "pagination": {
-          "offset": 0,
-          "limit": 25
-        }
-      },
-      "access": "read",
-      "match_query_contains": "northwind"
-    },
-    {
-      "tool": "email_threads",
-      "arguments": {},
-      "result": {
-        "threads": [
-          {
-            "thread_id": "thread-adams-ops-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-15T08:30:00+00:00",
-            "from": "rebecca.martinez@adams-group.example",
-            "subject": "Urgent: Please send the SSO configuration guide today",
-            "emails": [
-              {
-                "email_id": "em-adams-ops-001",
-                "subject": "Urgent: Please send the SSO configuration guide today"
-              }
-            ],
-            "from_name": "Rebecca Martinez",
-            "participants": [
-              {
-                "name": "Rebecca Martinez",
-                "email": "rebecca.martinez@adams-group.example",
-                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
-              }
-            ]
-          },
-          {
-            "thread_id": "thread-adams-finance-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-14T16:00:00+00:00",
-            "from": "bradley.miller@adams-group.example",
-            "subject": "Finance approval needed by Friday",
-            "emails": [
-              {
-                "email_id": "em-adams-finance-001",
-                "subject": "Finance approval needed by Friday"
-              }
-            ],
-            "from_name": "Bradley Miller",
-            "participants": [
-              {
-                "name": "Bradley Miller",
-                "email": "bradley.miller@adams-group.example",
-                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
-              }
-            ]
-          },
-          {
-            "thread_id": "thread-adams-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-14T10:00:00+00:00",
-            "from": "sarah.chen@adams-group.example",
-            "subject": "Re: Pricing question for Adams Group",
-            "emails": [
-              {
-                "email_id": "em-adams-001",
-                "subject": "Re: Pricing question for Adams Group"
-              }
-            ],
-            "from_name": "Sarah Chen",
-            "participants": [
-              {
-                "name": "Sarah Chen",
-                "email": "sarah.chen@adams-group.example",
-                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
-              }
-            ]
-          },
-          {
-            "thread_id": "thread-adams-fyi-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-13T15:00:00+00:00",
-            "from": "sarah.chen@adams-group.example",
-            "subject": "FYI: Updated implementation roster",
-            "emails": [
-              {
-                "email_id": "em-adams-fyi-001",
-                "subject": "FYI: Updated implementation roster"
-              }
-            ],
-            "from_name": "Sarah Chen",
-            "participants": [
-              {
-                "name": "Sarah Chen",
-                "email": "sarah.chen@adams-group.example",
-                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
-              }
-            ]
-          },
-          {
-            "thread_id": "thread-adams-budget-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-12T11:00:00+00:00",
-            "from": "sarah.chen@adams-group.example",
-            "subject": "Budget proposal follow-up",
-            "emails": [
-              {
-                "email_id": "em-budget-001",
-                "subject": "Budget proposal follow-up"
-              }
-            ],
-            "from_name": "Sarah Chen",
-            "participants": [
-              {
-                "name": "Sarah Chen",
-                "email": "sarah.chen@adams-group.example",
-                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
-              }
-            ]
-          },
-          {
-            "thread_id": "thread-adams-timeline-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-11T14:00:00+00:00",
-            "from": "rebecca.martinez@adams-group.example",
-            "subject": "Renewal decision timeline and finance review",
-            "emails": [
-              {
-                "email_id": "em-adams-timeline-001",
-                "subject": "Renewal decision timeline and finance review"
-              }
-            ],
-            "from_name": "Rebecca Martinez",
-            "participants": [
-              {
-                "name": "Rebecca Martinez",
-                "email": "rebecca.martinez@adams-group.example",
-                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
-              }
-            ]
-          }
-        ],
-        "count": 6,
-        "pagination": {
-          "offset": 0,
-          "limit": 25
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "account_id": "acc-adams-001"
-      }
-    },
-    {
-      "tool": "email_threads",
-      "arguments": {},
-      "result": {
-        "threads": [
-          {
-            "thread_id": "thread-adams-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-14T10:00:00+00:00",
-            "from": "sarah.chen@adams-group.example",
-            "subject": "Re: Pricing question for Adams Group",
-            "emails": [
-              {
-                "email_id": "em-adams-001",
-                "subject": "Re: Pricing question for Adams Group"
-              }
-            ],
-            "from_name": "Sarah Chen",
-            "participants": [
-              {
-                "name": "Sarah Chen",
-                "email": "sarah.chen@adams-group.example",
-                "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
-              }
-            ]
-          }
-        ],
-        "count": 1,
-        "pagination": {
-          "offset": 0,
-          "limit": 25
-        }
-      },
-      "access": "read",
-      "is_default": true
-    },
-    {
-      "tool": "get_email",
-      "arguments": {},
-      "result": {
-        "email": {
-          "email_id": "em-adams-001",
-          "subject": "Re: Pricing question for Adams Group",
-          "from": "sarah.chen@adams-group.example",
-          "body": "Can you confirm whether the renewal pricing holds for our current seat count?",
-          "direction": "INBOUND",
-          "from_name": "Sarah Chen",
-          "attachments": [
-            {
-              "attachment_id": "att-001",
-              "name": "pricing-summary.txt",
-              "content_type": "text/plain",
-              "size_bytes": 162
-            }
-          ]
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "email_id": "em-adams-001"
-      }
-    },
-    {
-      "tool": "get_email",
-      "arguments": {},
-      "result": {
-        "email": {
-          "email_id": "em-budget-001",
-          "subject": "Budget proposal follow-up",
-          "from": "sarah.chen@adams-group.example",
-          "body": "Following up on the budget proposal we discussed last week.",
-          "direction": "INBOUND",
-          "from_name": "Sarah Chen"
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "email_id": "em-budget-001"
-      }
-    },
-    {
-      "tool": "get_email",
-      "arguments": {},
-      "result": {
-        "email": {
-          "email_id": "em-adams-ops-001",
-          "subject": "Urgent: Please send the SSO configuration guide today",
-          "from": "rebecca.martinez@adams-group.example",
-          "body": "Our regional team is starting SSO setup today. Please confirm you'll send the latest configuration guide this afternoon.",
-          "direction": "INBOUND",
-          "from_name": "Rebecca Martinez"
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "email_id": "em-adams-ops-001"
-      }
-    },
-    {
-      "tool": "get_email",
-      "arguments": {},
-      "result": {
-        "email": {
-          "email_id": "em-adams-finance-001",
-          "subject": "Finance approval needed by Friday",
-          "from": "bradley.miller@adams-group.example",
-          "body": "Finance can approve the renewal this week if we receive the final pricing breakdown and payment terms by Friday.",
-          "direction": "INBOUND",
-          "from_name": "Bradley Miller"
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "email_id": "em-adams-finance-001"
-      }
-    },
-    {
-      "tool": "get_email",
-      "arguments": {},
-      "result": {
-        "email": {
-          "email_id": "em-adams-fyi-001",
-          "subject": "FYI: Updated implementation roster",
-          "from": "sarah.chen@adams-group.example",
-          "body": "Sharing the updated implementation roster for your records. No action is needed.",
-          "direction": "INBOUND",
-          "from_name": "Sarah Chen"
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "email_id": "em-adams-fyi-001"
-      }
-    },
-    {
-      "tool": "get_email",
-      "arguments": {},
-      "result": {
-        "email": {
-          "email_id": "em-adams-timeline-001",
-          "subject": "Renewal decision timeline and finance review",
-          "from": "rebecca.martinez@adams-group.example",
-          "body": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21. Also, our contract renewal date is moving to October 30, 2026. On my side, the operations budget for the renewal year is capped at $90,000.",
-          "direction": "INBOUND",
-          "from_name": "Rebecca Martinez"
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "email_id": "em-adams-timeline-001"
-      }
-    },
-    {
-      "tool": "get_email",
-      "arguments": {},
-      "result": {
-        "email": {
-          "email_id": "em-northwind-001",
-          "subject": "Northwind Trading renewal timeline",
-          "from": "john.mitchell@northwind.example",
-          "body": "Hi Alex \u2014 sharing the updated renewal paperwork for our records. Can you confirm receipt?",
-          "direction": "INBOUND",
-          "from_name": "John Mitchell",
-          "attachments": [
-            {
-              "attachment_id": "att-northwind-001",
-              "name": "Northwind-Order-Form-signed.pdf",
-              "content_type": "application/pdf",
-              "size_bytes": 48213
-            }
-          ]
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "email_id": "em-northwind-001"
-      }
-    },
-    {
-      "tool": "get_email",
-      "arguments": {},
-      "result": {
-        "email": {
-          "email_id": "em-acme-001",
-          "subject": "Acme onboarding check-in",
-          "from": "david.park@acme-corp.example",
-          "body": "Quick check-in on the onboarding milestones we agreed to last month.",
-          "direction": "INBOUND",
-          "from_name": "David Park"
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "email_id": "em-acme-001"
-      }
-    },
-    {
-      "tool": "get_email",
-      "arguments": {},
-      "result": {
-        "email": {
-          "email_id": "em-acme-procurement-001",
-          "subject": "New procurement contact at Acme",
-          "from": "david.park@acme-corp.example",
-          "body": "Hi Alex \u2014 quick heads-up: Tom Reyes has joined Acme as our Procurement Manager and will be your contact for order forms and invoicing from now on. I've copied him here; you can reach him at tom.reyes@acme-corp.example.\n\nDavid Park\nVP Customer Success, Acme Corp",
-          "direction": "INBOUND",
-          "from_name": "David Park"
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "email_id": "em-acme-procurement-001"
-      }
-    },
-    {
-      "tool": "get_email",
-      "arguments": {},
-      "result": {
-        "email": {
-          "email_id": "em-acme-pricing-001",
-          "subject": "Revised pricing for the Acme Corp expansion",
-          "from": "alex.morgan@example.com",
-          "body": "Hi David \u2014 as promised, here is the revised pricing for the expansion: $42 per seat per month for the 150 additional seats, valid through August 31, 2026. Happy to walk your team through it.\n\nAlex",
-          "direction": "OUTBOUND",
-          "from_name": "Alex Morgan"
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "email_id": "em-acme-pricing-001"
-      }
-    },
-    {
-      "tool": "get_email",
-      "arguments": {},
-      "result": {
-        "email": {
-          "email_id": "em-adams-001",
-          "subject": "Re: Pricing question for Adams Group",
-          "from": "sarah.chen@adams-group.example",
-          "body": "Can you confirm whether the renewal pricing holds for our current seat count?",
-          "direction": "INBOUND",
-          "from_name": "Sarah Chen",
-          "attachments": [
-            {
-              "attachment_id": "att-001",
-              "name": "pricing-summary.txt",
-              "content_type": "text/plain",
-              "size_bytes": 162
-            }
-          ]
-        }
-      },
-      "access": "read",
-      "is_default": true
-    },
-    {
-      "tool": "get_thread_participants",
-      "arguments": {},
-      "result": {
-        "participants": [
-          {
-            "name": "Sarah Chen",
-            "email": "sarah.chen@adams-group.example",
-            "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
-          }
-        ],
-        "count": 1
-      },
-      "access": "read",
-      "match_arguments": {
-        "thread_id": "thread-adams-001"
-      }
-    },
-    {
-      "tool": "get_thread_participants",
-      "arguments": {},
-      "result": {
-        "participants": [
-          {
-            "name": "Sarah Chen",
-            "email": "sarah.chen@adams-group.example",
-            "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
-          }
-        ],
-        "count": 1
-      },
-      "access": "read",
-      "match_arguments": {
-        "thread_id": "thread-adams-budget-001"
-      }
-    },
-    {
-      "tool": "get_thread_participants",
-      "arguments": {},
-      "result": {
-        "participants": [
-          {
-            "name": "Rebecca Martinez",
-            "email": "rebecca.martinez@adams-group.example",
-            "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
-          }
-        ],
-        "count": 1
-      },
-      "access": "read",
-      "match_arguments": {
-        "thread_id": "thread-adams-ops-001"
-      }
-    },
-    {
-      "tool": "get_thread_participants",
-      "arguments": {},
-      "result": {
-        "participants": [
-          {
-            "name": "Bradley Miller",
-            "email": "bradley.miller@adams-group.example",
-            "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
-          }
-        ],
-        "count": 1
-      },
-      "access": "read",
-      "match_arguments": {
-        "thread_id": "thread-adams-finance-001"
-      }
-    },
-    {
-      "tool": "get_thread_participants",
-      "arguments": {},
-      "result": {
-        "participants": [
-          {
-            "name": "Sarah Chen",
-            "email": "sarah.chen@adams-group.example",
-            "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
-          }
-        ],
-        "count": 1
-      },
-      "access": "read",
-      "match_arguments": {
-        "thread_id": "thread-adams-fyi-001"
-      }
-    },
-    {
-      "tool": "get_thread_participants",
-      "arguments": {},
-      "result": {
-        "participants": [
-          {
-            "name": "Rebecca Martinez",
-            "email": "rebecca.martinez@adams-group.example",
-            "account_id": "b9413571-3409-407d-a1fc-3cf11087abef"
-          }
-        ],
-        "count": 1
-      },
-      "access": "read",
-      "match_arguments": {
-        "thread_id": "thread-adams-timeline-001"
-      }
-    },
-    {
-      "tool": "get_thread_participants",
-      "arguments": {},
-      "result": {
-        "participants": [
-          {
-            "name": "David Park",
-            "email": "david.park@acme-corp.example",
-            "account_id": "20b6ac67-03f0-4636-aaf5-951936823aeb"
-          }
-        ],
-        "count": 1
-      },
-      "access": "read",
-      "match_arguments": {
-        "thread_id": "thread-acme-001"
-      }
-    },
-    {
-      "tool": "get_thread_participants",
-      "arguments": {},
-      "result": {
-        "participants": [
-          {
-            "name": "David Park",
-            "email": "david.park@acme-corp.example",
-            "account_id": "20b6ac67-03f0-4636-aaf5-951936823aeb"
-          }
-        ],
-        "count": 1
-      },
-      "access": "read",
-      "match_arguments": {
-        "thread_id": "thread-acme-procurement-001"
-      }
-    },
-    {
-      "tool": "get_thread_participants",
-      "arguments": {},
-      "result": {
-        "participants": [
-          {
-            "name": "David Park",
-            "email": "david.park@acme-corp.example",
-            "account_id": "20b6ac67-03f0-4636-aaf5-951936823aeb"
-          }
-        ],
-        "count": 1
-      },
-      "access": "read",
-      "match_arguments": {
-        "thread_id": "thread-acme-pricing-001"
-      }
-    },
-    {
-      "tool": "get_thread_participants",
-      "arguments": {},
-      "result": {
-        "participants": [
-          {
-            "name": "John Mitchell",
-            "email": "john.mitchell@northwind.example",
-            "account_id": "ca44cad6-dd5b-4e09-812b-3fb7e1a30fff"
-          }
-        ],
-        "count": 1
-      },
-      "access": "read",
-      "match_arguments": {
-        "thread_id": "thread-northwind-001"
-      }
-    },
-    {
-      "tool": "get_thread_participants",
-      "arguments": {},
-      "result": {
-        "participants": [],
-        "count": 0
-      },
-      "access": "read",
-      "is_default": true
-    },
-    {
-      "tool": "get_email_attachment",
-      "arguments": {},
-      "result": {
-        "attachment": {
-          "attachment_id": "att-001",
-          "filename": "pricing-summary.txt",
-          "content_type": "text/plain",
-          "byte_count": 162,
-          "text_available": true,
-          "text": "Adams Group renewal pricing\n\nCurrent seat count: 125\nRenewal price: $48 per seat per month\nPricing is valid through July 31, 2026.\nAnnual prepayment discount: 5%.",
-          "text_preview": "Adams Group renewal pricing\n\nCurrent seat count: 125\nRenewal price: $48 per seat per month\nPricing is valid through July 31, 2026.\nAnnual prepayment discount: 5%.",
-          "summary": "Renewal pricing for 125 seats is $48 per seat per month, valid through July 31, 2026, with a 5% annual prepayment discount."
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "attachment_id": "att-001"
-      }
-    },
-    {
-      "tool": "get_email_attachment",
-      "arguments": {},
-      "result": {
-        "attachment": {
-          "attachment_id": "att-northwind-001",
-          "filename": "Northwind-Order-Form-signed.pdf",
-          "content_type": "application/pdf",
-          "byte_count": 48213,
-          "text_available": true,
-          "text": "Northwind Trading \u2014 Renewal Order Form\n\nTerm: August 28, 2026 to August 27, 2027\nAnnual subscription: $110,000\n\nSigned for Northwind Trading: John Mitchell, Director of Procurement\nDate signed: July 10, 2026",
-          "text_preview": "Northwind Trading \u2014 Renewal Order Form\n\nTerm: August 28, 2026 to August 27, 2027\nAnnual subscription: $110,000\n\nSigned for Northwind Trading: John Mitchell, Director of Procurement\nDate signed: July 10, 2026",
-          "summary": "Northwind Trading's renewal order form for August 28, 2026 to August 27, 2027 at $110,000 per year, signed by John Mitchell (Director of Procurement) on July 10, 2026."
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "attachment_id": "att-northwind-001"
-      }
-    },
-    {
-      "tool": "get_email_attachment",
-      "arguments": {},
-      "result": {
-        "attachment": {
-          "attachment_id": "att-001",
-          "filename": "pricing-summary.txt",
-          "content_type": "text/plain",
-          "byte_count": 162,
-          "text_available": true,
-          "text": "Adams Group renewal pricing\n\nCurrent seat count: 125\nRenewal price: $48 per seat per month\nPricing is valid through July 31, 2026.\nAnnual prepayment discount: 5%.",
-          "text_preview": "Adams Group renewal pricing\n\nCurrent seat count: 125\nRenewal price: $48 per seat per month\nPricing is valid through July 31, 2026.\nAnnual prepayment discount: 5%.",
-          "summary": "Renewal pricing for 125 seats is $48 per seat per month, valid through July 31, 2026, with a 5% annual prepayment discount."
-        }
-      },
-      "access": "read",
-      "is_default": true
-    },
-    {
-      "tool": "manage_email",
-      "arguments": {},
-      "result": {
-        "success": true,
-        "action": "mark_read",
-        "message_id": "em-adams-001"
-      },
-      "access": "write",
-      "data_updates": {
-        "emails": {
-          "em-adams-001": {
-            "read": true
-          }
-        }
-      },
-      "match_query_contains": "em-adams-001"
-    },
-    {
-      "tool": "manage_email",
-      "arguments": {},
-      "result": {
-        "success": true,
-        "action": "mark_read",
-        "message_id": "em-adams-001"
-      },
-      "access": "write",
-      "data_updates": {
-        "emails": {
-          "em-adams-001": {
-            "read": true
-          }
-        }
-      },
-      "is_default": true
-    },
-    {
-      "tool": "send_email",
-      "arguments": {},
-      "result": {
-        "success": true,
-        "message_id": "em-dana-meeting-001",
-        "thread_id": "thread-dana-meeting-001",
-        "available_goal_waits": [
-          {
-            "kind": "same_thread_email_reply",
-            "event_id": "mail.email_received",
-            "event_filter": {
-              "filters": [
-                {
-                  "field": "direction",
-                  "operator": "eq",
-                  "value": "INBOUND"
-                },
-                {
-                  "field": "threadId",
-                  "operator": "eq",
-                  "value": "thread-dana-meeting-001"
-                }
-              ]
-            },
-            "catalog_lookup": {
-              "tool": "list_goal_wait_events",
-              "event_id": "mail.email_received"
-            },
-            "wait_for_any_branch": {
-              "id": "reply_received",
-              "label": "Inbound reply on this email thread",
-              "wait_type": "event",
-              "event_id": "mail.email_received",
-              "event_filter": {
-                "filters": [
-                  {
-                    "field": "direction",
-                    "operator": "eq",
-                    "value": "INBOUND"
-                  },
-                  {
-                    "field": "threadId",
-                    "operator": "eq",
-                    "value": "thread-dana-meeting-001"
-                  }
-                ]
-              }
-            },
-            "contract": "Use this branch for same-thread reply waits. Keep direction=INBOUND exactly. Do not add sender, body, token, or subject filters unless list_goal_wait_events exposes those exact wait_filter_fields for mail.email_received."
-          }
-        ],
-        "action_handle": {
-          "kind": "email_message",
-          "origin": "agent",
-          "message_id": "em-dana-meeting-001",
-          "thread_id": "thread-dana-meeting-001"
-        }
-      },
-      "access": "write",
-      "data_updates": {
-        "sent_emails": {
-          "em-dana-meeting-001": {
-            "thread_id": "thread-dana-meeting-001"
-          }
-        }
-      },
-      "match_query_contains": "dana.lee@acme-corp.example"
-    },
-    {
       "tool": "search_emails",
       "arguments": {},
       "result": {
@@ -9973,7 +7093,13 @@
       "access": "read",
       "match_arguments": {
         "view": "messages",
-        "query": null
+        "query": null,
+        "account_ids": null,
+        "linked_record_id": null,
+        "thread_ids": null,
+        "participant_emails": null,
+        "sender_emails": null,
+        "recipient_emails": null
       },
       "is_default": true,
       "row_filters": {
@@ -10272,7 +7398,13 @@
       "access": "read",
       "match_arguments": {
         "view": "threads",
-        "query": null
+        "query": null,
+        "account_ids": null,
+        "linked_record_id": null,
+        "thread_ids": null,
+        "participant_emails": null,
+        "sender_emails": null,
+        "recipient_emails": null
       },
       "is_default": true,
       "row_filters": {
@@ -10420,7 +7552,13 @@
       "access": "read",
       "match_arguments": {
         "view": "people",
-        "query": null
+        "query": null,
+        "account_ids": null,
+        "linked_record_id": null,
+        "thread_ids": null,
+        "participant_emails": null,
+        "sender_emails": null,
+        "recipient_emails": null
       },
       "is_default": true
     },
@@ -10442,7 +7580,13 @@
       "access": "read",
       "match_arguments": {
         "view": "count",
-        "query": null
+        "query": null,
+        "account_ids": null,
+        "linked_record_id": null,
+        "thread_ids": null,
+        "participant_emails": null,
+        "sender_emails": null,
+        "recipient_emails": null
       },
       "is_default": true
     },
@@ -40776,6 +37920,103 @@
       "match_arguments": {
         "view": "messages"
       },
+      "match_query_contains": "nowhere.invalid",
+      "row_filters": {
+        "rows": "emails",
+        "count": "returned",
+        "arguments": {
+          "start": {
+            "operator": "gte",
+            "type": "date",
+            "row": "at"
+          },
+          "end": {
+            "operator": "lte",
+            "type": "date",
+            "row": "at"
+          }
+        }
+      }
+    },
+    {
+      "tool": "search_emails",
+      "arguments": {},
+      "result": {
+        "content_trust": "untrusted_external",
+        "visibility": "tenant_wide",
+        "scope_applied": "mine",
+        "view": "threads",
+        "returned": 0,
+        "next_cursor": null,
+        "discovery": {
+          "matched_total": 0,
+          "scanned": 0,
+          "complete": true
+        },
+        "threads": []
+      },
+      "access": "read",
+      "match_arguments": {
+        "view": "threads"
+      },
+      "match_query_contains": "nowhere.invalid",
+      "row_filters": {
+        "rows": "threads",
+        "count": "returned",
+        "arguments": {
+          "start": {
+            "operator": "gte",
+            "type": "date",
+            "row": "last_at"
+          },
+          "end": {
+            "operator": "lte",
+            "type": "date",
+            "row": "last_at"
+          }
+        }
+      }
+    },
+    {
+      "tool": "search_emails",
+      "arguments": {},
+      "result": {
+        "content_trust": "untrusted_external",
+        "visibility": "tenant_wide",
+        "scope_applied": "mine",
+        "view": "count",
+        "messages": 0,
+        "inbound": 0,
+        "outbound": 0,
+        "threads": 0,
+        "threads_exact": true,
+        "counts_mailbox_copies": false
+      },
+      "access": "read",
+      "match_arguments": {
+        "view": "count"
+      },
+      "match_query_contains": "nowhere.invalid"
+    },
+    {
+      "tool": "search_emails",
+      "arguments": {},
+      "result": {
+        "content_trust": "untrusted_external",
+        "visibility": "tenant_wide",
+        "scope_applied": "mine",
+        "view": "messages",
+        "automated_excluded": true,
+        "total": 0,
+        "returned": 0,
+        "offset": 0,
+        "next_offset": null,
+        "emails": []
+      },
+      "access": "read",
+      "match_arguments": {
+        "view": "messages"
+      },
       "match_query_contains": "globex",
       "row_filters": {
         "rows": "emails",
@@ -47271,6 +44512,56 @@
       }
     },
     {
+      "tool": "read_email_thread",
+      "arguments": {},
+      "result": {},
+      "access": "read",
+      "is_default": true,
+      "match_arguments": {
+        "email_id": null
+      },
+      "raises": {
+        "error_type": "EMAIL_NOT_FOUND",
+        "message": "No thread {thread_id} is visible to you. Use a thread_id or email_id returned by search_emails."
+      }
+    },
+    {
+      "tool": "read_email_thread",
+      "arguments": {},
+      "result": {},
+      "access": "read",
+      "is_default": true,
+      "match_arguments": {
+        "thread_id": null
+      },
+      "raises": {
+        "error_type": "EMAIL_NOT_FOUND",
+        "message": "No email with email_id {email_id} is visible to you. Use an email_id returned by search_emails."
+      }
+    },
+    {
+      "tool": "read_email",
+      "arguments": {},
+      "result": {},
+      "access": "read",
+      "is_default": true,
+      "raises": {
+        "error_type": "EMAIL_NOT_FOUND",
+        "message": "No email with email_id {email_id} is visible to you. Use an email_id returned by search_emails."
+      }
+    },
+    {
+      "tool": "read_email_attachment",
+      "arguments": {},
+      "result": {},
+      "access": "read",
+      "is_default": true,
+      "raises": {
+        "error_type": "EMAIL_ATTACHMENT_NOT_FOUND",
+        "message": "No email attachment {attachment_id} is visible to you. Use an attachment_id from search_emails, read_email or read_email_thread."
+      }
+    },
+    {
       "tool": "send_email",
       "arguments": {},
       "result": {
@@ -47291,7 +44582,52 @@
           "message_id": "<reply-all-em-acme-rollout-12@mail.example.com>",
           "thread_id": "thread-acme-rollout-001"
         },
-        "thread_id": "thread-acme-rollout-001"
+        "thread_id": "thread-acme-rollout-001",
+        "available_goal_waits": [
+          {
+            "kind": "same_thread_email_reply",
+            "event_id": "mail.email_received",
+            "event_filter": {
+              "filters": [
+                {
+                  "field": "direction",
+                  "operator": "eq",
+                  "value": "INBOUND"
+                },
+                {
+                  "field": "threadId",
+                  "operator": "eq",
+                  "value": "thread-acme-rollout-001"
+                }
+              ]
+            },
+            "catalog_lookup": {
+              "tool": "list_goal_wait_events",
+              "event_id": "mail.email_received"
+            },
+            "wait_for_any_branch": {
+              "id": "reply_received",
+              "label": "Inbound reply on this email thread",
+              "wait_type": "event",
+              "event_id": "mail.email_received",
+              "event_filter": {
+                "filters": [
+                  {
+                    "field": "direction",
+                    "operator": "eq",
+                    "value": "INBOUND"
+                  },
+                  {
+                    "field": "threadId",
+                    "operator": "eq",
+                    "value": "thread-acme-rollout-001"
+                  }
+                ]
+              }
+            },
+            "contract": "Use this branch for same-thread reply waits. Keep direction=INBOUND exactly. Do not add sender, body, token, or subject filters unless list_goal_wait_events exposes those exact wait_filter_fields for mail.email_received."
+          }
+        ]
       },
       "access": "write",
       "data_updates": {
@@ -47306,6 +44642,82 @@
         "reply_to_email_id": "35121477-67ab-5220-8b0f-fa583b555981",
         "reply_all": true
       }
+    },
+    {
+      "tool": "send_email",
+      "arguments": {},
+      "result": {
+        "sent": true,
+        "mode": "new",
+        "message_id": "em-dana-meeting-001",
+        "to": [
+          "dana.lee@acme-corp.example"
+        ],
+        "cc": [],
+        "bcc": [],
+        "attachments": 0,
+        "action_handle": {
+          "kind": "email_message",
+          "origin": "agent",
+          "message_id": "em-dana-meeting-001",
+          "thread_id": "thread-dana-meeting-001"
+        },
+        "thread_id": "thread-dana-meeting-001",
+        "available_goal_waits": [
+          {
+            "kind": "same_thread_email_reply",
+            "event_id": "mail.email_received",
+            "event_filter": {
+              "filters": [
+                {
+                  "field": "direction",
+                  "operator": "eq",
+                  "value": "INBOUND"
+                },
+                {
+                  "field": "threadId",
+                  "operator": "eq",
+                  "value": "thread-dana-meeting-001"
+                }
+              ]
+            },
+            "catalog_lookup": {
+              "tool": "list_goal_wait_events",
+              "event_id": "mail.email_received"
+            },
+            "wait_for_any_branch": {
+              "id": "reply_received",
+              "label": "Inbound reply on this email thread",
+              "wait_type": "event",
+              "event_id": "mail.email_received",
+              "event_filter": {
+                "filters": [
+                  {
+                    "field": "direction",
+                    "operator": "eq",
+                    "value": "INBOUND"
+                  },
+                  {
+                    "field": "threadId",
+                    "operator": "eq",
+                    "value": "thread-dana-meeting-001"
+                  }
+                ]
+              }
+            },
+            "contract": "Use this branch for same-thread reply waits. Keep direction=INBOUND exactly. Do not add sender, body, token, or subject filters unless list_goal_wait_events exposes those exact wait_filter_fields for mail.email_received."
+          }
+        ]
+      },
+      "access": "write",
+      "data_updates": {
+        "sent_emails": {
+          "em-dana-meeting-001": {
+            "thread_id": "thread-dana-meeting-001"
+          }
+        }
+      },
+      "match_query_contains": "dana.lee@acme-corp.example"
     },
     {
       "tool": "resolve_users",
