@@ -66,6 +66,7 @@ def _normalize_turn(turn: dict[str, Any]) -> dict[str, Any]:
         "reference_response": str(turn.get("reference_response") or ""),
         "reference_tool_calls": _parse_tool_calls(turn.get("reference_tool_calls")),
         "required_tool_calls": _parse_tool_calls(turn.get("required_tool_calls")),
+        "forbidden_tool_calls": _parse_tool_calls(turn.get("forbidden_tool_calls")),
         "reference_cost": _to_float_or_none(turn.get("reference_cost")),
         "reference_latency_ms": _to_float_or_none(turn.get("reference_latency_ms")),
         "reference_model": turn.get("reference_model"),

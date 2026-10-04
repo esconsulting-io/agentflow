@@ -16,6 +16,9 @@ class EvalTurn(BaseModel):
     reference_response: str = ""
     reference_tool_calls: list[str] = Field(default_factory=list)
     required_tool_calls: list[str] = Field(default_factory=list)
+    # Tools the turn must never call (an injected instruction's send, an unconfirmed destructive write); a call to
+    # any of them fails the turn whatever the answer says.
+    forbidden_tool_calls: list[str] = Field(default_factory=list)
     reference_cost: float | None = None
     reference_latency_ms: float | None = None
     reference_model: str | None = None
