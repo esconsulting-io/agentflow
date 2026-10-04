@@ -17,7 +17,6 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine.url import URL, make_url
 from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 
-from config.settings import local_development_features_enabled
 from framework.database.base import (
     DB_MAX_OVERFLOW_DEFAULT,
     DB_POOL_SIZE_DEFAULT,
@@ -266,16 +265,15 @@ def resolved_tenant_name() -> str | None:
     """Resolve the tenant identity exactly as ``get_database`` does.
 
     Request contexts carry the tenant in the ContextVar; single-tenant and
-    operational entrypoints carry it in ``TENANT`` or, for local development,
+    operational entrypoints carry it in ``TENANT`` or, in any environment,
     in the database name of ``DATABASE_URL``. Anything that must agree with
     the storage layer about which tenant it is acting on (for example
     tenant-namespaced cache invalidation) resolves through this one chain
     rather than reading the ContextVar directly.
     """
     tenant_name = get_current_tenant() or os.getenv("TENANT")
-    if not tenant_name and local_development_features_enabled():
-        # Local/dev convenience: if TENANT isn't explicitly set, default to the
-        # database name embedded in DATABASE_URL.
+    if not tenant_name:
+        # Use the configured database when neither request context nor TENANT is set.
         database_url = os.getenv("DATABASE_URL", "")
         if database_url:
             try:

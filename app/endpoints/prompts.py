@@ -69,6 +69,7 @@ from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.extensions import RequestUserProfile
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
+from framework.knowledge.scope_policy import runtime_principal_can_read_owner
 from framework.knowledge.search_models import SearchParams
 from framework.knowledge_bases import list_knowledge_bases
 from framework.memory.auto_recall import (
@@ -126,6 +127,7 @@ from framework.services.prompt_config_service import (
     PromptConfigRevisionConflict,
     get_prompt_config_service,
 )
+from framework.services.subagent_service import SubAgentService
 from framework.services.tool_service import ToolService, tool_runtime_from_data
 from framework.skills import filter_skills_for_available_tools, list_skills
 from framework.vision import get_default_vision_model, supports_vision_model
@@ -705,7 +707,8 @@ async def preview_prospective_system_prompt(
     knowledge_bases = [
         kb
         for kb in knowledge_bases
-        if runtime_resource_is_enabled(
+        if runtime_principal_can_read_owner(current_user, kb.owner_scope)
+        and runtime_resource_is_enabled(
             current_user,
             resource_type="knowledge_base",
             resource_name=kb.name,
@@ -1228,6 +1231,26 @@ async def get_prompt_block_details(
 # =============================================================================
 
 
+async def _require_prompt_sub_agent(parent_id: str, subagent_id: str) -> Agent:
+    """Resolve an admin prompt target without requiring a delegation assignment.
+
+    Keep runtime lookup for assigned children. The admin-only prompt routes may
+    also manage parentless agents, using the same ownership check as agent config.
+    Runtime delegation itself continues to require an active relationship.
+    """
+    parent = await get_agent_by_id(parent_id)
+    try:
+        return await require_sub_agent(parent, subagent_id)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        try:
+            await SubAgentService.require_sub_agent(parent_id, subagent_id, allow_unassigned=True)
+        except LookupError:
+            raise exc from None
+        return await get_agent_by_id(subagent_id)
+
+
 @router.get(
     "/{id}/subagents/{subagent_id}/prompts/blocks",
     response_model=PromptBlocksResponse,
@@ -1238,8 +1261,7 @@ async def get_subagent_prompt_blocks(
     _current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
 ):
     """Get available prompt blocks for a sub-agent."""
-    agent = await get_agent_by_id(id)
-    sub_agent = await require_sub_agent(agent, subagent_id)
+    sub_agent = await _require_prompt_sub_agent(id, subagent_id)
     config_key = _resolve_agent_db_id(sub_agent, subagent_id)
     blocks = await _prompt_catalog(sub_agent.name, config_key, role=_role(sub_agent))
     return _prompt_blocks_response(blocks)
@@ -1253,8 +1275,7 @@ async def get_subagent_prompt_block_details(
     _current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
 ):
     """Get detailed information about a specific prompt block for a sub-agent."""
-    agent = await get_agent_by_id(id)
-    sub_agent = await require_sub_agent(agent, subagent_id)
+    sub_agent = await _require_prompt_sub_agent(id, subagent_id)
     config_key = _resolve_agent_db_id(sub_agent, subagent_id)
     catalog = await _prompt_catalog(sub_agent.name, config_key, role=_role(sub_agent))
     details = next((item for item in catalog if item.id == block_id), None)
@@ -1276,8 +1297,7 @@ async def get_subagent_prompt_configuration(
     current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
 ):
     """Get current prompt configuration for a sub-agent."""
-    agent = await get_agent_by_id(id)
-    sub_agent = await require_sub_agent(agent, subagent_id)
+    sub_agent = await _require_prompt_sub_agent(id, subagent_id)
     config_agent_id = _resolve_agent_db_id(sub_agent, subagent_id)
     return await _load_config(config_agent_id, sub_agent.name, role=_role(sub_agent))
 
@@ -1293,8 +1313,7 @@ async def save_subagent_prompt_configuration(
     current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
 ):
     """Save prompt configuration for a sub-agent."""
-    agent = await get_agent_by_id(id)
-    sub_agent = await require_sub_agent(agent, subagent_id)
+    sub_agent = await _require_prompt_sub_agent(id, subagent_id)
     config_key = _resolve_agent_db_id(sub_agent, subagent_id)
     return await _save_and_persist(config_key, sub_agent.name, request, current_user, role=_role(sub_agent))
 
@@ -1310,8 +1329,7 @@ async def reset_subagent_prompt_configuration(
     current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
 ):
     """Reset sub-agent prompt configuration to defaults."""
-    agent = await get_agent_by_id(id)
-    sub_agent = await require_sub_agent(agent, subagent_id)
+    sub_agent = await _require_prompt_sub_agent(id, subagent_id)
     config_key = _resolve_agent_db_id(sub_agent, subagent_id)
     try:
         await _reset_config(
@@ -1334,8 +1352,7 @@ async def get_subagent_prompt_preview(
     _current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
 ):
     """Generate prompt preview for a sub-agent."""
-    agent = await get_agent_by_id(id)
-    sub_agent = await require_sub_agent(agent, subagent_id)
+    sub_agent = await _require_prompt_sub_agent(id, subagent_id)
     config_key = _resolve_agent_db_id(sub_agent, subagent_id)
     set_agent_name(sub_agent.name)
     if sub_agent_id := getattr(sub_agent, "_db_agent_id", None):
@@ -1360,8 +1377,7 @@ async def preview_subagent_system_prompt(
     current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> SystemPromptPreviewResponse:
-    parent_agent = await get_agent_by_id(id)
-    sub_agent = await require_sub_agent(parent_agent, subagent_id)
+    sub_agent = await _require_prompt_sub_agent(id, subagent_id)
     return await _preview_system_prompt_for_agent(
         request,
         id=subagent_id,

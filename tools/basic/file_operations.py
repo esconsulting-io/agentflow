@@ -43,7 +43,10 @@ from framework.context.tool_context import (
 from framework.database.connection import get_database
 from framework.decorators import tool
 from framework.exceptions import ToolError
-from framework.execution.scoped_runtime import runtime_managed_file_is_enabled, runtime_resource_is_enabled
+from framework.execution.scoped_runtime import (
+    runtime_managed_file_is_enabled,
+    runtime_resource_is_enabled,
+)
 from framework.knowledge.access_policy import can_read_knowledge_base
 from framework.knowledge.citation_locator import parse_kb_document_locator
 from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
@@ -54,6 +57,7 @@ from framework.knowledge.kb_source_objects import (
     KBSourceObjectTooLargeError,
     read_kb_source_object,
 )
+from framework.knowledge.scope_policy import runtime_principal_can_read_owner
 from framework.services.access_control_service import require_conversation_access
 from framework.services.s3_service import get_s3_service
 from framework.utils.timeout_utils import run_with_timeout
@@ -349,8 +353,9 @@ async def _read_kb_document(
     if not agent_id:
         raise ToolError(tool_name=tool_name, message="Agent context required for KB document access")
 
+    principal = get_auth_principal()
     if not runtime_resource_is_enabled(
-        get_auth_principal(),
+        principal,
         resource_type="knowledge_base",
         resource_name=kb_id,
         resource_id=kb_id,
@@ -368,7 +373,11 @@ async def _read_kb_document(
 
     matching_kbs = await list_registered_knowledge_bases(kb_ids=[kb_id], limit=1)
     kb = next((candidate for candidate in matching_kbs if candidate.id == kb_id), None)
-    if kb is None or not can_read_knowledge_base(
+    if kb is None:
+        raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
+    if not runtime_principal_can_read_owner(principal, getattr(kb, "owner_scope", None)):
+        raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
+    if not can_read_knowledge_base(
         kb,
         user_id=get_user_id(),
         is_tenant_admin=get_is_tenant_admin(),

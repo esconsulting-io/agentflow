@@ -11,7 +11,9 @@ import pytest
 from framework.batch import job_store
 from framework.budget.context import get_current_budget_context
 from framework.budget.providers import tenant_budget_context
+from framework.context.tool_context import get_auth_principal, get_tenant_id
 from framework.knowledge import creation, creation_runtime
+from framework.plugins.contracts import ScopeRef
 from framework.services import ServiceRegistry
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 
@@ -63,6 +65,9 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
     operation = SimpleNamespace(
         id=uuid.UUID(operation_id),
         target_kb_id=target_kb_id,
+        owner_provider="xplor",
+        owner_scope_type="hq",
+        owner_scope_id="hq-1",
         settings=settings,
         runtime_context={
             "version": 1,
@@ -78,6 +83,7 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
     stages: list[str] = []
     tenant_contexts: list[str] = []
     rebuild_budget_contexts = []
+    rebuild_tool_contexts = []
 
     monkeypatch.setattr(creation, "set_current_tenant", tenant_contexts.append)
     ownership = make_batch_job_ownership("job-1")
@@ -92,10 +98,17 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
     monkeypatch.setattr(creation, "operation_execution_context", AsyncMock(return_value=(operation, [manifest])))
     monkeypatch.setattr(creation, "_register_provisional_ledger", AsyncMock())
     monkeypatch.setattr(creation, "_mark_provisional_present", AsyncMock())
-    monkeypatch.setattr(creation_runtime, "create_kb_instance", lambda **_kwargs: kb)
+
+    def _create_kb_instance(**kwargs):
+        kb._id = kwargs["kb_id"]
+        return kb
+
+    monkeypatch.setattr(creation_runtime, "create_kb_instance", _create_kb_instance)
 
     async def _rebuild(_kb):
         rebuild_budget_contexts.append(get_current_budget_context())
+        principal = get_auth_principal()
+        rebuild_tool_contexts.append((get_tenant_id(), principal.tenant_name if principal is not None else None))
         return {"doc-1"}
 
     monkeypatch.setattr(creation_runtime, "rebuild_provisional_kb", AsyncMock(side_effect=_rebuild))
@@ -118,6 +131,7 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
     creation.finalize_ready_operation.assert_awaited_once_with(operation_id, "tenant-1")
     creation_runtime.rebuild_provisional_kb.assert_awaited_once_with(kb)
     assert rebuild_budget_contexts == [budget_context]
+    assert rebuild_tool_contexts == [("tenant-1", "tenant-1")]
     job_store.mark_completed.assert_awaited_once_with(ownership)
     assert source.exists()
 
@@ -149,6 +163,7 @@ async def test_worker_removes_owned_s3_download_directory(monkeypatch, tmp_path,
 
     def create_kb_instance(**kwargs):
         assert kwargs["source_paths"] == [str(downloaded_paths[0])]
+        kb._id = kwargs["kb_id"]
         return kb
 
     async def rebuild_provisional_kb(_kb):
@@ -216,6 +231,9 @@ def _patch_worker_happy_path(monkeypatch, tmp_path, settings: dict) -> tuple[str
     operation = SimpleNamespace(
         id=uuid.UUID(operation_id),
         target_kb_id=target_kb_id,
+        owner_provider="xplor",
+        owner_scope_type="hq",
+        owner_scope_id="hq-1",
         settings=settings,
         runtime_context={
             "version": 1,
@@ -232,6 +250,7 @@ def _patch_worker_happy_path(monkeypatch, tmp_path, settings: dict) -> tuple[str
 
     def _create(**kwargs):
         create_kwargs.update(kwargs)
+        kb._id = kwargs["kb_id"]
         return kb
 
     monkeypatch.setattr(creation, "set_current_tenant", lambda _tenant_id: None)
@@ -275,6 +294,8 @@ async def test_worker_generates_description_for_published_kb_from_original_filen
     await creation.process_kb_creation_job(job_id="job-desc", operation_id=operation_id, tenant_id="tenant-1")
 
     assert "enable_llm_enrichment" not in create_kwargs
+    assert create_kwargs["kb_id"] == str(target_kb_id)
+    assert create_kwargs["owner_scope"] == ScopeRef(provider="xplor", scope_type="hq", scope_id="hq-1")
     assert len(llm_service.calls) == 1
     prompt = llm_service.calls[0]["messages"][0]["content"]
     assert "Quarterly Report.pdf" in prompt

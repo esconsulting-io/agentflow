@@ -69,12 +69,14 @@ from framework.knowledge.kb_persistence import (
     build_kb_cache_fingerprint,
     build_kb_config_dict,
     mark_enrichment_completed,
+    source_kb_metadata,
 )
 from framework.knowledge.kb_source_objects import validate_kb_source_object_key
 from framework.knowledge.mixins.result_fusion import apply_maximal_marginal_relevance
 from framework.knowledge.processors import ContextualConfig, ContxtProcessor
 from framework.knowledge.query_rewriters import LLMQueryRewriter
 import framework.knowledge.rerankers.litellm_reranker as litellm_reranker
+from framework.knowledge.scope_policy import owner_scope_from_columns
 from framework.knowledge.search_config import get_performance_constant
 from framework.knowledge.search_models import SearchParams, SearchType
 from framework.knowledge.search_orchestrator import SearchOrchestrator
@@ -87,9 +89,15 @@ from framework.knowledge.vectordb.pgvector_db import MISSING_CACHE_FINGERPRINT, 
 from framework.llm.retry_manager import RetryManager
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import RetryStrategy
-from framework.observability.llmobs import annotate_llmobs_span, resolve_ml_app, start_llmobs_span
+from framework.observability.llmobs import (
+    annotate_llmobs_span,
+    mark_llmobs_span_error,
+    resolve_ml_app,
+    start_llmobs_span,
+)
 from framework.observability.metrics import MetricsClient
 from framework.observability.tracing import start_span
+from framework.plugins.contracts import ScopeRef
 from framework.services import ServiceRegistry
 from framework.services.s3_service import get_s3_service, get_tenant_s3_bucket_name
 
@@ -139,6 +147,7 @@ class KnowledgeBase:
         is_public: bool = False,
         created_by_user_id: str | None = None,
         tenant: str | None = None,
+        owner_scope: ScopeRef | None = None,
         # Basic configuration
         tags: list[str] | None = None,
         group: str = "Knowledge Bases",
@@ -230,6 +239,7 @@ class KnowledgeBase:
 
         self._config = cfg
         self._init_from_config(cfg)
+        self.owner_scope = owner_scope
 
     def _init_from_config(self, cfg: KBConfig) -> None:
         """Initialize KB properties from a KBConfig object."""
@@ -362,7 +372,7 @@ class KnowledgeBase:
         """
         return {
             "enrichment_schema": self.enrichment_schema,
-            "kb_metadata": self.kb_metadata,
+            "kb_metadata": source_kb_metadata(self.kb_metadata),
         }
 
     def _storage_tenant(self) -> str:
@@ -1725,140 +1735,156 @@ class KnowledgeBase:
             },
         )
 
-        with start_span(
-            "kb.search",
-            resource=self.name or "unknown",
-            tags={"search_type": _kb_search_type, "kb.name": self.name or "unknown"},
-        ) as _kb_span:
-            # Apply KB-level defaults for title_alpha and field_alphas if not set
-            if params.title_alpha is None and self.default_title_alpha is not None:
-                params.title_alpha = self.default_title_alpha
-            if params.field_alphas is None and self.default_field_alphas:
-                params.field_alphas = self.default_field_alphas
+        try:
+            with start_span(
+                "kb.search",
+                resource=self.name or "unknown",
+                tags={"search_type": _kb_search_type, "kb.name": self.name or "unknown"},
+            ) as _kb_span:
+                # Apply KB-level defaults for title_alpha and field_alphas if not set
+                if params.title_alpha is None and self.default_title_alpha is not None:
+                    params.title_alpha = self.default_title_alpha
+                if params.field_alphas is None and self.default_field_alphas:
+                    params.field_alphas = self.default_field_alphas
 
-            orchestrator = SearchOrchestrator(self)
-            response = await orchestrator.search(params)
-            final_documents = response.results
-            if principal is not None:
-                final_documents = [
-                    doc
-                    for doc in final_documents
-                    if runtime_managed_file_is_enabled(
-                        principal,
-                        kb_id=str(self.id),
-                        document_id=str(doc.metadata.get("document_id") or doc.metadata.get("source_file") or doc.id),
-                        resource_name=str(
-                            doc.metadata.get("filename")
-                            or doc.metadata.get("source_file")
-                            or doc.metadata.get("document_id")
-                            or doc.id
-                        ),
-                    )
-                ]
-                final_documents = final_documents[:requested_top_k]
+                orchestrator = SearchOrchestrator(self)
+                response = await orchestrator.search(params)
+                final_documents = response.results
+                if principal is not None:
+                    final_documents = [
+                        doc
+                        for doc in final_documents
+                        if runtime_managed_file_is_enabled(
+                            principal,
+                            kb_id=str(self.id),
+                            document_id=str(
+                                doc.metadata.get("document_id") or doc.metadata.get("source_file") or doc.id
+                            ),
+                            resource_name=str(
+                                doc.metadata.get("filename")
+                                or doc.metadata.get("source_file")
+                                or doc.metadata.get("document_id")
+                                or doc.id
+                            ),
+                        )
+                    ]
+                    final_documents = final_documents[:requested_top_k]
 
-            search_type = cast(SearchType, params.search_type).value
-            if params.enable_mmr and search_type == "semantic" and final_documents:
-                # Reuse the embedding from the search executor instead of re-embedding
-                query_embedding = response.query_embedding or await self.embedder.embed_query(query)
-                if not query_embedding:
-                    raise SearchError(
-                        message="MMR reranking requires a non-empty query embedding",
-                        query=query,
-                        search_type="semantic",
-                        kb_name=self.name,
-                        retryable=False,
-                    )
+                search_type = cast(SearchType, params.search_type).value
+                if params.enable_mmr and search_type == "semantic" and final_documents:
+                    # Reuse the embedding from the search executor instead of re-embedding
+                    query_embedding = response.query_embedding or await self.embedder.embed_query(query)
+                    if not query_embedding:
+                        raise SearchError(
+                            message="MMR reranking requires a non-empty query embedding",
+                            query=query,
+                            search_type="semantic",
+                            kb_name=self.name,
+                            retryable=False,
+                        )
+                    try:
+                        await self._attach_stored_embeddings(final_documents)
+                        document_score_tuples = []
+                        for doc in final_documents:
+                            score = doc.metadata.get("score")
+                            if score is None:
+                                raise ValueError(f"Document missing 'score' in metadata. Doc ID: {doc.id}")
+                            document_score_tuples.append((doc, score))
+
+                        mmr_results = await apply_maximal_marginal_relevance(
+                            document_score_tuples,
+                            query_embedding,
+                            top_k=params.top_k,
+                            lambda_param=params.mmr_lambda,
+                            embedder=self.embedder,
+                        )
+                        final_documents = [doc for doc, _ in mmr_results]
+                    except Exception as e:  # noqa: BLE001
+                        raise SearchError(
+                            message=f"MMR reranking failed: {e}",
+                            query=query,
+                            search_type="semantic",
+                            kb_name=self.name,
+                            retryable=False,
+                        ) from e
+
+                # Final stage: attach surrounding chunks to the surviving top
+                # results only, AFTER fusion/rerank/MMR, so neighbors never
+                # influence ranking. The returned list can exceed top_k by the
+                # attached neighbors.
+                if params.enable_surrounding_chunks and params.neighboring_chunks_count > 0 and final_documents:
+                    from framework.knowledge.mixins.context_expansion import expand_final_results
+
+                    try:
+                        final_documents = await expand_final_results(
+                            final_documents,
+                            params.neighboring_chunks_count,
+                            self.vector_db,
+                        )
+                    except Exception as e:  # noqa: BLE001
+                        raise SearchError(
+                            message=f"Neighboring chunk expansion failed: {e}",
+                            query=query,
+                            search_type=search_type,
+                            kb_name=self.name,
+                            retryable=False,
+                        ) from e
+                for doc in final_documents:
+                    doc.metadata.pop("embedding", None)
+
+                _kb_search_duration = time.perf_counter() - _kb_search_start
                 try:
-                    await self._attach_stored_embeddings(final_documents)
-                    document_score_tuples = []
-                    for doc in final_documents:
-                        score = doc.metadata.get("score")
-                        if score is None:
-                            raise ValueError(f"Document missing 'score' in metadata. Doc ID: {doc.id}")
-                        document_score_tuples.append((doc, score))
-
-                    mmr_results = await apply_maximal_marginal_relevance(
-                        document_score_tuples,
-                        query_embedding,
-                        top_k=params.top_k,
-                        lambda_param=params.mmr_lambda,
-                        embedder=self.embedder,
-                    )
-                    final_documents = [doc for doc, _ in mmr_results]
-                except Exception as e:  # noqa: BLE001
-                    raise SearchError(
-                        message=f"MMR reranking failed: {e}",
-                        query=query,
-                        search_type="semantic",
-                        kb_name=self.name,
-                        retryable=False,
-                    ) from e
-
-            # Final stage: attach surrounding chunks to the surviving top
-            # results only, AFTER fusion/rerank/MMR, so neighbors never
-            # influence ranking. The returned list can exceed top_k by the
-            # attached neighbors.
-            if params.enable_surrounding_chunks and params.neighboring_chunks_count > 0 and final_documents:
-                from framework.knowledge.mixins.context_expansion import expand_final_results
-
+                    _kb_span.set_tag("kb.results_count", len(final_documents))
+                    _kb_span.set_metric("kb.search_duration_seconds", _kb_search_duration)
+                except Exception:  # noqa: BLE001 — observability tagging, non-critical
+                    pass
                 try:
-                    final_documents = await expand_final_results(
-                        final_documents,
-                        params.neighboring_chunks_count,
-                        self.vector_db,
+                    _kb_m = MetricsClient.get()
+                    _kb_tags = [f"kb:{self.name}"]
+                    _kb_m.histogram("kb.search_duration_seconds", _kb_search_duration, tags=_kb_tags)
+                    _kb_m.histogram("kb.results_count", float(len(final_documents)), tags=_kb_tags)
+                except Exception:  # noqa: BLE001 — observability metrics, non-critical
+                    pass
+
+            # Annotate and close the LLMObs retrieval span
+            if _kb_llmobs_handle is not None:
+                with contextlib.suppress(ValueError, TypeError, RuntimeError):
+                    annotate_llmobs_span(
+                        span=_kb_llmobs_handle.span,
+                        output_data=[
+                            {
+                                "id": getattr(doc, "id", None),
+                                "name": getattr(doc, "name", None)
+                                or (doc.metadata.get("title") if doc.metadata else None),
+                                "score": doc.metadata.get("score") if doc.metadata else None,
+                                "text": ((doc.content[:500] + "...") if len(doc.content) > 500 else doc.content)
+                                if doc.content
+                                else None,
+                            }
+                            for doc in final_documents[:10]
+                        ],
+                        metrics={"duration_seconds": _kb_search_duration, "results_count": float(len(final_documents))},
+                        tags={
+                            "kb.name": self.name or "unknown",
+                            "search_type": _kb_search_type,
+                            "results_count": str(len(final_documents)),
+                        },
                     )
-                except Exception as e:  # noqa: BLE001
-                    raise SearchError(
-                        message=f"Neighboring chunk expansion failed: {e}",
-                        query=query,
-                        search_type=search_type,
-                        kb_name=self.name,
-                        retryable=False,
-                    ) from e
-            for doc in final_documents:
-                doc.metadata.pop("embedding", None)
-
-            _kb_search_duration = time.perf_counter() - _kb_search_start
-            try:
-                _kb_span.set_tag("kb.results_count", len(final_documents))
-                _kb_span.set_metric("kb.search_duration_seconds", _kb_search_duration)
-            except Exception:  # noqa: BLE001 — observability tagging, non-critical
-                pass
-            try:
-                _kb_m = MetricsClient.get()
-                _kb_tags = [f"kb:{self.name}"]
-                _kb_m.histogram("kb.search_duration_seconds", _kb_search_duration, tags=_kb_tags)
-                _kb_m.histogram("kb.results_count", float(len(final_documents)), tags=_kb_tags)
-            except Exception:  # noqa: BLE001 — observability metrics, non-critical
-                pass
-
-        # Annotate and close the LLMObs retrieval span
-        if _kb_llmobs_handle is not None:
-            with contextlib.suppress(ValueError, TypeError, RuntimeError):
-                annotate_llmobs_span(
+            return final_documents
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — keep search errors visible after recording telemetry
+            if _kb_llmobs_handle is not None:
+                mark_llmobs_span_error(
                     span=_kb_llmobs_handle.span,
-                    output_data=[
-                        {
-                            "id": getattr(doc, "id", None),
-                            "name": getattr(doc, "name", None) or (doc.metadata.get("title") if doc.metadata else None),
-                            "score": doc.metadata.get("score") if doc.metadata else None,
-                            "text": ((doc.content[:500] + "...") if len(doc.content) > 500 else doc.content)
-                            if doc.content
-                            else None,
-                        }
-                        for doc in final_documents[:10]
-                    ],
-                    metrics={"duration_seconds": _kb_search_duration, "results_count": float(len(final_documents))},
-                    tags={
-                        "kb.name": self.name or "unknown",
-                        "search_type": _kb_search_type,
-                        "results_count": str(len(final_documents)),
-                    },
+                    error_type=type(exc).__name__,
+                    error_message=str(exc),
                 )
-            _kb_llmobs_handle.close()
-
-        return final_documents
+            raise
+        finally:
+            if _kb_llmobs_handle is not None:
+                with contextlib.suppress(Exception):
+                    _kb_llmobs_handle.close()
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize KB metadata for LLM discovery and UI display.
@@ -1987,6 +2013,13 @@ class KnowledgeBase:
             existing = result.scalar_one_or_none()
 
             if existing:
+                persisted_owner_scope = owner_scope_from_columns(
+                    getattr(existing, "owner_provider", None),
+                    getattr(existing, "owner_scope_type", None),
+                    getattr(existing, "owner_scope_id", None),
+                )
+                if persisted_owner_scope != self.owner_scope:
+                    raise ValueError("Knowledge-base owner scope is immutable")
                 existing.name = self.name
                 existing.is_public = self.is_public
                 existing.created_by_user_id = self.created_by_user_id or existing.created_by_user_id
@@ -2015,6 +2048,9 @@ class KnowledgeBase:
                     extra_metadata=self.kb_metadata,
                     enrichment_completed_at=self.enrichment_completed_at,
                     is_active=True if is_active is None else is_active,
+                    owner_provider=self.owner_scope.provider if self.owner_scope is not None else None,
+                    owner_scope_type=self.owner_scope.scope_type if self.owner_scope is not None else None,
+                    owner_scope_id=self.owner_scope.scope_id if self.owner_scope is not None else None,
                 )
                 session.add(kb_record)
 
@@ -2066,6 +2102,11 @@ class KnowledgeBase:
                 is_public=record.is_public,
                 created_by_user_id=record.created_by_user_id,
                 tenant=config.get("tenant"),
+                owner_scope=owner_scope_from_columns(
+                    getattr(record, "owner_provider", None),
+                    getattr(record, "owner_scope_type", None),
+                    getattr(record, "owner_scope_id", None),
+                ),
                 # Configuration fields
                 tags=config["tags"],
                 group=config["group"],
@@ -2114,8 +2155,9 @@ class KnowledgeBase:
         name: str,
         *,
         include_unavailable: bool = False,
+        owner_scope: ScopeRef | None = None,
     ) -> Optional["KnowledgeBase"]:
-        """Load KB from PostgreSQL by name."""
+        """Load KB from PostgreSQL by name within one owner boundary."""
         db = await get_database()
 
         async with db.async_session_factory() as session:
@@ -2123,6 +2165,18 @@ class KnowledgeBase:
                 KnowledgeBaseModel.name == name,
                 KnowledgeBaseModel.is_active.is_(True),
             )
+            if owner_scope is None:
+                query = query.where(
+                    KnowledgeBaseModel.owner_provider.is_(None),
+                    KnowledgeBaseModel.owner_scope_type.is_(None),
+                    KnowledgeBaseModel.owner_scope_id.is_(None),
+                )
+            else:
+                query = query.where(
+                    KnowledgeBaseModel.owner_provider == owner_scope.provider,
+                    KnowledgeBaseModel.owner_scope_type == owner_scope.scope_type,
+                    KnowledgeBaseModel.owner_scope_id == owner_scope.scope_id,
+                )
             if not include_unavailable:
                 query = query.where(KnowledgeBaseModel.available.is_(True))
             result = await session.execute(query)

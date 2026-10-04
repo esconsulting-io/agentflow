@@ -675,46 +675,6 @@ async def test_rebuild_history_skips_tool_part_missing_call_id():
 
 
 @pytest.mark.asyncio
-async def test_rebuild_history_deduplicates_tool_call_ids():
-    """Duplicate tool call IDs are logged as warnings and deduplicated (latest kept)."""
-    parts = [
-        _make_part("user", "Run two tools", 0),
-        _make_part("agent_text", "Calling tools.", 1, call_id="a1"),
-        _make_part(
-            "tool_request",
-            None,
-            2,
-            call_id="t1",
-            parent_call_id="a1",
-            tool_name="lookup_a",
-            status="completed",
-            input_data={"query": "a"},
-        ),
-        _make_part(
-            "tool_request",
-            None,
-            3,
-            call_id="t1",
-            parent_call_id="a1",
-            tool_name="lookup_b",
-            status="completed",
-            input_data={"query": "b"},
-        ),
-    ]
-
-    with patch(
-        "framework.services.conversation_service.ConversationService.get_conversation_parts",
-        new_callable=AsyncMock,
-        return_value=parts,
-    ):
-        history = await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
-
-    # Duplicates are deduplicated — the rebuild keeps the latest and strips orphans.
-    # The exact output depends on the stripping logic, but it should not raise.
-    assert isinstance(history, list)
-
-
-@pytest.mark.asyncio
 async def test_rebuild_history_trailing_system_event():
     """Regression: stored system events (artifact actions, compaction markers)
     are replayed as user-role messages. When a stored system event is the last

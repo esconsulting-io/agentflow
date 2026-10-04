@@ -23,6 +23,7 @@ from framework.knowledge import kb_lookup, kb_registry
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.llm.litellm_service import _BudgetReservationBundle
+from framework.plugins.contracts import ScopeRef
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal import retrieval as retrieval_module
@@ -157,7 +158,7 @@ def _real_kb(
 
 
 @pytest.fixture()
-def _mock_embedding_io():
+def _mock_embedding_io(admitted_budget_context):
     """Stub only the provider + budget boundaries of LiteLLMEmbedder.
 
     Returns the ``aembedding`` call list so a test can assert the query hit
@@ -273,6 +274,9 @@ async def test_load_from_database_hydrates_updated_at(monkeypatch):
         updated_at=updated_at,
         enrichment_completed_at=None,
         available=True,
+        owner_provider="xplor",
+        owner_scope_type="account",
+        owner_scope_id="downtown",
     )
     monkeypatch.setattr("framework.knowledge.knowledge_base.get_database", AsyncMock(return_value=_Db([record])))
 
@@ -282,6 +286,7 @@ async def test_load_from_database_hydrates_updated_at(monkeypatch):
     assert kb.id == str(record.id)
     assert kb.created_at == created_at
     assert kb.updated_at == updated_at
+    assert kb.owner_scope == ScopeRef(provider="xplor", scope_type="account", scope_id="downtown")
 
 
 @pytest.mark.asyncio
@@ -590,6 +595,23 @@ async def test_registry_replace_removes_stale_name_alias():
     assert kb_registry.get_by_id("kb-1") is fresh
     assert kb_registry.get_by_name("New Name") is fresh
     assert kb_registry.get_by_name("Old Name") is None
+
+
+@pytest.mark.asyncio
+async def test_registry_duplicate_names_are_ambiguous_until_one_is_removed():
+    first = _real_kb("kb-1", "Parking Policy", datetime(2026, 5, 16, 12, 0, 0, tzinfo=timezone.utc))
+    second = _real_kb("kb-2", "Parking Policy", datetime(2026, 5, 16, 12, 1, 0, tzinfo=timezone.utc))
+
+    await kb_registry.register(first, auto_initialize=False)
+    await kb_registry.register(second, auto_initialize=False)
+
+    assert kb_registry.get_by_id("kb-1") is first
+    assert kb_registry.get_by_id("kb-2") is second
+    assert kb_registry.get_by_name("Parking Policy") is None
+
+    kb_registry.unregister_if_current(second)
+
+    assert kb_registry.get_by_name("Parking Policy") is first
 
 
 @pytest.mark.asyncio

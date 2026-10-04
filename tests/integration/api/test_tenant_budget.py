@@ -1,56 +1,47 @@
-"""Integration tests for the per-tenant LLM budget cap.
+"""Admin budget API against isolated PostgreSQL and real Redis admission.
 
-Exercises the admin budget API (``GET/PUT /api/v1/admin/budget``) and the
-enforcement path that reads the same per-tenant cap
-(:func:`framework.llm.litellm_service.check_and_reserve_tenant_capacity`). Runs against
-a real tenant Postgres — skipped when ``DATABASE_URL`` is unset.
-
-Coverage:
-
-- GET returns the env fallback when no DB override is set.
-- PUT stores a value, GET reflects it, enforcement uses it.
-- PUT null clears the override.
-- PUT zero / negative → HTTP 400.
-- Enforcement: cap=$5 with spend=$5 → ``TenantBudgetExceeded`` carrying
-  ``tenant_id``, ``current_spend``, ``limit``, ``period``, and
-  ``period_resets_at``; the FastAPI handler maps it to 429 with the
-  structured body.
-- Cache invalidation: PUT busts the in-process TTL cache so the next
-  enforcement check sees the new cap within the same test run.
-- Tenant isolation: a PUT on tenant A doesn't change tenant B's cap.
-
-``tenant_config`` is wiped between tests so each case starts from the
-seeded NULL row.
+Covers cap edits, exact live spend, outstanding holds, validation, authorization,
+and retained user-cap configuration. Provider dispatch/denial is covered by
+test_funder_dispatch_wiring.py and test_funder_budget_api.py, not the retired
+tenant preflight helper. Every test owns a fresh schema and financial state.
 """
 
 from __future__ import annotations
 
-import contextlib
 from datetime import datetime, timezone
 from decimal import Decimal
+import importlib
 import os
+import uuid
 
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from httpx import ASGITransport, AsyncClient
 import pytest
-import sqlalchemy as sa
 
 from app.asgi import app
 from app.middleware.auth0_middleware import get_current_user
+from config import settings as config
 from config.settings import LLM_BUDGET_PER_TENANT, LLM_BUDGET_PER_USER
-from framework.budget.grant_repository import provision_budget_counters_in_session
-from framework.budget.identity import BudgetPeriod
-from framework.budget.policy_store import get_active_budget_policy_in_session
-from framework.budget.providers import tenant_budget_context
-from framework.budget.resolution import BudgetAttemptDimensions, resolve_budget_counters
-from framework.context.tool_context import current_auth_principal
+from framework.budget import funder_runtime
+from framework.budget.context import BudgetContext, BudgetSubject
+from framework.budget.funder_authority import FunderFence, FunderRedisAuthority
+from framework.budget.funder_rebuild import initialize_funder
+from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
+from framework.budget.policy import BudgetPolicyDocument
+from framework.budget.policy_store import (
+    append_budget_policy_version_in_session,
+    ensure_budget_policy_in_session,
+    get_active_budget_policy_in_session,
+)
+from framework.database import connection
 from framework.database.connection import get_database, set_current_tenant
-from framework.llm import litellm_service
-from framework.llm.litellm_service import (
-    TenantBudgetExceeded,
-    UserBudgetExceeded,
-    _budget_key,
-    _user_budget_key,
-    check_and_reserve_tenant_capacity,
+from framework.database.migration_models import (
+    BudgetPolicyActive,
+    BudgetPolicyVersion,
+    TenantConfigModel,
+    TenantMonthSpend,
+    UserBudgetConfig,
 )
 from framework.services import tenant_config_service, user_budget_service
 from framework.services.tenant_config_service import (
@@ -64,12 +55,7 @@ from framework.services.user_budget_service import (
     set_user_monthly_budget,
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-from tests.integration.api.canonical_usage_columns import (
-    CANONICAL_USAGE_COLUMNS_SQL,
-    CANONICAL_USAGE_VALUES_SQL,
-    canonical_usage_params,
-    truncate_exact_usage_events,
-)
+from tests.integration.test_durable_attempt_evidence import isolated_attempts
 
 pytestmark = [
     pytest.mark.integration,
@@ -86,15 +72,6 @@ pytestmark = [
 
 TENANT = os.getenv("TENANT", "")
 OTHER_TENANT = "other-tenant"
-_CONFIGURED_REDIS_URL = os.getenv("REDIS_URL")
-
-
-@pytest.fixture(autouse=True)
-def _use_real_budget_redis(clean_test_environment, monkeypatch):
-    if _CONFIGURED_REDIS_URL:
-        monkeypatch.setattr(litellm_service, "REDIS_URL", _CONFIGURED_REDIS_URL)
-        monkeypatch.setattr(litellm_service, "_budget_redis", None)
-        monkeypatch.setattr(litellm_service, "_budget_redis_checked", False)
 
 
 @pytest.fixture(autouse=True)
@@ -113,117 +90,105 @@ def _tenant_context():
 
 
 @pytest.fixture(autouse=True)
-async def _reset_tenant_config():
-    """Clear the tenant_config override + invalidate the cache around each test.
+async def _isolated_budget_database(monkeypatch, clean_test_environment, _tenant_context):
+    from types import SimpleNamespace
 
-    The singleton row is seeded at migration time with NULL; resetting to
-    NULL between tests avoids cross-test contamination when a prior test
-    sets an override.
-    """
-    await _reset_budget_row()
-    tenant_config_service._cache.clear()
-    user_budget_service._cache.clear()
-    yield
-    await _reset_budget_row()
-    tenant_config_service._cache.clear()
-    user_budget_service._cache.clear()
+    async with isolated_attempts(monkeypatch) as (sessions, engine):
+        async with engine.begin() as conn:
+            # Replace the helper's minimal cap table with the full API model.
+            await conn.run_sync(TenantConfigModel.__table__.drop)
+            for table in (
+                BudgetPolicyVersion.__table__,
+                BudgetPolicyActive.__table__,
+                TenantConfigModel.__table__,
+                TenantMonthSpend.__table__,
+                UserBudgetConfig.__table__,
+            ):
+                await conn.run_sync(lambda sync, table=table: table.create(sync))
+            for revision in ("0214_budget_change_audit",):
+                migration = importlib.import_module(f"migrations.versions.{revision}")
+
+                def upgrade(sync, migration=migration):
+                    with Operations.context(MigrationContext.configure(sync)):
+                        migration.upgrade()
+
+                await conn.run_sync(upgrade)
+        async with sessions() as session:
+            await ensure_budget_policy_in_session(
+                session,
+                policy_id="default",
+                default_document=BudgetPolicyDocument(
+                    monthly_cap_usd=str(LLM_BUDGET_PER_TENANT),
+                    user_budget_enabled=True,
+                    user_monthly_cap_usd=str(LLM_BUDGET_PER_USER),
+                ),
+            )
+            session.add(TenantConfigModel(id=_SINGLETON_ID))
+            await session.commit()
+        original = connection._tenant_database_registry.get_or_create
+
+        async def database(tenant):
+            if tenant == TENANT:
+                return SimpleNamespace(async_session_factory=sessions)
+            return await original(tenant)
+
+        monkeypatch.setattr(connection._tenant_database_registry, "get_or_create", database)
+        async with connection.tenant_context(TENANT):
+            yield
 
 
 @pytest.fixture(autouse=True)
-async def _reset_budget_reservations():
-    """Reset recorded usage rows and reservation backends so enforcement tests are deterministic."""
-    await _clear_budget_state()
-    await _clear_usage_rows()
+async def _reset_tenant_config(_isolated_budget_database):
+    """Invalidate service caches around each test's independently seeded schema."""
+    tenant_config_service._cache.clear()
+    user_budget_service._cache.clear()
     yield
-    await _clear_budget_state()
-    await _clear_usage_rows()
-
-
-async def _reset_budget_row() -> None:
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        await session.execute(
-            sa.text(
-                "UPDATE budget_policy_active SET active_version = 1, lock_version = lock_version + 1, "
-                "updated_at = now() WHERE policy_id = 'default'"
-            )
-        )
-        await session.execute(sa.text("DELETE FROM budget_policy_versions WHERE policy_id = 'default' AND version > 1"))
-        await session.execute(
-            sa.text(
-                "UPDATE tenant_config SET monthly_budget_usd = NULL, updated_by_user_id = NULL "
-                "WHERE id = CAST(:id AS UUID)"
-            ),
-            {"id": _SINGLETON_ID},
-        )
-        await session.execute(sa.text("DELETE FROM user_budget_config"))
-        await session.commit()
-
-
-async def _clear_budget_state() -> None:
-    r = litellm_service._get_budget_redis()
-    if r is not None:
-        for tenant in (TENANT, OTHER_TENANT):
-            with contextlib.suppress(Exception):
-                await r.delete(_budget_key(tenant))
-            with contextlib.suppress(Exception):
-                await r.delete(_user_budget_key(tenant, canonical_test_user_id("auth0|alice")))
-
-
-async def _clear_usage_rows() -> None:
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        await truncate_exact_usage_events(session)
-        await session.execute(sa.text("DELETE FROM persistence_outbox"))
-        await session.commit()
-
-
-async def _insert_usage_event(
-    *,
-    tenant: str = TENANT,
-    user_id: str | None = None,
-    total_cost_usd: float,
-) -> None:
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        await session.execute(
-            sa.text(
-                """
-                INSERT INTO llm_usage_events (
-                    tenant_name, user_id, principal_type, provider, model_name,
-                    input_tokens, output_tokens, cached_tokens, cache_write_tokens, reasoning_tokens,
-                    input_cost_usd, output_cost_usd, cached_cost_usd, cache_write_cost_usd,
-                    total_cost_usd, pricing_version, success, metadata,
-                    """
-                + CANONICAL_USAGE_COLUMNS_SQL
-                + """
-                ) VALUES (
-                    :tenant_name, :user_id, 'human', 'openai', 'openai/gpt-5.4-mini',
-                    1, 1, 0, 0, 0,
-                    0, :total_cost_usd, 0, 0,
-                    :total_cost_usd, 'test-pricing', true, '{}'::jsonb,
-                    """
-                + CANONICAL_USAGE_VALUES_SQL
-                + """
-                )
-                """
-            ),
-            {
-                "tenant_name": tenant,
-                "user_id": user_id,
-                "total_cost_usd": total_cost_usd,
-                **canonical_usage_params(
-                    tenant_name=tenant,
-                    created_at=None,
-                    total_cost_usd=total_cost_usd,
-                ),
-            },
-        )
-        await session.commit()
+    tenant_config_service._cache.clear()
+    user_budget_service._cache.clear()
 
 
 @pytest.fixture
-def authed_client():
+async def enrolled_budget(_reset_tenant_config, _tenant_context, monkeypatch):
+    """Own a fresh authority; never borrow an existing tenant's financial state."""
+    context = BudgetContext(
+        provider="default",
+        funder_subject=BudgetSubject(provider="default", subject_type="tenant", subject_id=uuid.uuid4().hex),
+    )
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        active = await get_active_budget_policy_in_session(session, policy_id="default")
+        active = await append_budget_policy_version_in_session(
+            session,
+            policy_id="default",
+            document=active.document.model_copy(update={"user_budget_enabled": False}),
+            expected_lock_version=active.lock_version,
+            updated_by_user_id="test-admin",
+        )
+        await session.commit()
+    fence = FunderFence(
+        TenantShardIdentity.from_tenant_database(environment=config.settings.ENVIRONMENT, tenant_database=TENANT),
+        canonical_budget_subject_key(context),
+        datetime.now(timezone.utc).date().replace(day=1),
+        uuid.uuid4(),
+        active.digest,
+        active.document.monthly_cap_usd,
+    )
+    async with FunderRedisAuthority.connect(os.environ["BUDGET_TEST_REDIS_URL"]) as authority:
+        await initialize_funder(
+            db.async_session_factory, authority, fence, actor="test-admin", reason="isolated API test"
+        )
+        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        try:
+            yield context, fence, authority
+        finally:
+            # Immutable financial/audit rows are removed only with this test's schema.
+            keys = [key async for key in authority.redis.scan_iter(match=f"{fence.prefix}:*")]
+            if keys:
+                await authority.redis.delete(*keys)
+
+
+@pytest.fixture
+def authed_client(enrolled_budget):
     """AsyncClient with a stubbed Auth0 dependency tied to ``TENANT``.
 
     Uses the ``dev|local-dev-user`` ID to exercise the development-only admin
@@ -236,6 +201,7 @@ def authed_client():
         principal_type="user",
         token_scopes=[],
         raw_token=None,
+        runtime_budget_context=enrolled_budget[0],
     )
     try:
         yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
@@ -288,72 +254,20 @@ async def test_get_returns_env_fallback_when_no_override(authed_client):
     assert body["period_resets_at"].endswith("Z")
 
 
-async def test_budget_usage_returns_rollup_contract_and_live_primary_status(authed_client):
+async def test_budget_response_preserves_exact_redis_spend(authed_client, enrolled_budget):
+    _, fence, authority = enrolled_budget
+    exact_cost = Decimal("0.12345678")
+    attempt_id = uuid.uuid4()
+    await authority.reserve(fence, attempt_id, "a" * 64, Decimal("1"))
+    await authority.settle(fence, attempt_id, "a" * 64, "b" * 64, exact_cost)
+
     async with authed_client as client:
-        resp = await client.get("/api/v1/admin/budget/usage", params={"days": 7})
-
-    assert resp.status_code == 200, resp.text
-    body = resp.json()
-    assert body["reporting_only"] is True
-    assert body["primary_budget"]["effective_cap_usd"] == pytest.approx(LLM_BUDGET_PER_TENANT)
-    assert isinstance(body["rollups"], list)
-    assert isinstance(body["lineage"], list)
-
-
-async def test_budget_response_preserves_exact_spend_alongside_legacy_numbers(authed_client):
-    exact_cost = Decimal("0.1234567891234567890123456789")
-    context = tenant_budget_context(TENANT)
-    period_start = BudgetPeriod.from_instant(datetime.now(timezone.utc)).period_start
-    counter_key: str | None = None
-    try:
-        db = await get_database()
-        async with db.async_session_factory() as session:
-            active = await get_active_budget_policy_in_session(session, policy_id="default")
-            specs = resolve_budget_counters(
-                budget_context=context,
-                policy=active.document.model_copy(update={"user_budget_enabled": False}),
-                reservation_usd=Decimal("1"),
-                attempt_dimensions=BudgetAttemptDimensions(),
-            )
-            counter_key = specs[0].counter_key
-            await provision_budget_counters_in_session(
-                session,
-                period_start=period_start,
-                budget_context=context,
-                counter_specs=specs,
-                policy_id=active.policy_id,
-                policy_version=active.version,
-                policy_digest=active.digest,
-            )
-            await session.execute(
-                sa.text(
-                    "UPDATE budget_monthly_balances SET committed_cost_usd = :exact_cost "
-                    "WHERE period_start = :period_start AND counter_key = :counter_key"
-                ),
-                {"exact_cost": exact_cost, "period_start": period_start, "counter_key": counter_key},
-            )
-            await session.commit()
-
-        async with authed_client as client:
-            response = await client.get("/api/v1/admin/budget")
-
-        assert response.status_code == 200, response.text
-        primary = response.json()["primary_budget"]
-        assert isinstance(primary["committed_cost_usd"], float)
-        assert primary["committed_cost_usd_exact"] == str(exact_cost)
-        assert f'"committed_cost_usd_exact":"{exact_cost}"' in response.text
-    finally:
-        if counter_key is not None:
-            db = await get_database()
-            async with db.async_session_factory() as session:
-                await session.execute(
-                    sa.text(
-                        "DELETE FROM budget_monthly_balances "
-                        "WHERE period_start = :period_start AND counter_key = :counter_key"
-                    ),
-                    {"period_start": period_start, "counter_key": counter_key},
-                )
-                await session.commit()
+        response = await client.get("/api/v1/admin/budget")
+    assert response.status_code == 200, response.text
+    primary = response.json()["primary_budget"]
+    assert primary["committed_cost_usd"] == pytest.approx(float(exact_cost))
+    assert primary["committed_cost_usd_exact"] == str(exact_cost)
+    assert primary["unsettled_reserved_usd"] == 0
 
 
 async def test_put_sets_value_and_get_reflects(authed_client):
@@ -367,63 +281,25 @@ async def test_put_sets_value_and_get_reflects(authed_client):
     assert get_resp.json()["tenant_cap_usd"] == pytest.approx(42.5)
 
 
-async def test_lowering_cap_below_authorized_cost_reports_immediate_hard_stop(authed_client):
-    context = tenant_budget_context(TENANT)
-    period_start = BudgetPeriod.from_instant(datetime.now(timezone.utc)).period_start
-    counter_key: str | None = None
-    try:
-        async with authed_client as client:
-            seeded = await client.put("/api/v1/admin/budget", json={"tenant_cap_usd": 100.0})
-            assert seeded.status_code == 200, seeded.text
+async def test_lowering_cap_below_authorized_cost_reports_immediate_hard_stop(authed_client, enrolled_budget):
+    context, _, authority = enrolled_budget
+    async with authed_client as client:
+        seeded = await client.put("/api/v1/admin/budget", json={"tenant_cap_usd": 100.0})
+        assert seeded.status_code == 200, seeded.text
+        db = await get_database()
+        fence = await funder_runtime.load_runtime_fence(
+            db.async_session_factory, context=context, instant=datetime.now(timezone.utc)
+        )
+        await authority.reserve(fence, uuid.uuid4(), "a" * 64, Decimal("75"))
+        lowered = await client.put("/api/v1/admin/budget", json={"tenant_cap_usd": 50.0})
 
-            db = await get_database()
-            async with db.async_session_factory() as session:
-                active = await get_active_budget_policy_in_session(session, policy_id="default")
-                specs = resolve_budget_counters(
-                    budget_context=context,
-                    policy=active.document.model_copy(update={"user_budget_enabled": False}),
-                    reservation_usd=Decimal("1"),
-                    attempt_dimensions=BudgetAttemptDimensions(),
-                )
-                counter_key = specs[0].counter_key
-                await provision_budget_counters_in_session(
-                    session,
-                    period_start=period_start,
-                    budget_context=context,
-                    counter_specs=specs,
-                    policy_id=active.policy_id,
-                    policy_version=active.version,
-                    policy_digest=active.digest,
-                )
-                await session.execute(
-                    sa.text(
-                        "UPDATE budget_monthly_balances SET committed_cost_usd = 75 "
-                        "WHERE period_start = :period_start AND counter_key = :counter_key"
-                    ),
-                    {"period_start": period_start, "counter_key": counter_key},
-                )
-                await session.commit()
-
-            lowered = await client.put("/api/v1/admin/budget", json={"tenant_cap_usd": 50.0})
-
-        assert lowered.status_code == 200, lowered.text
-        primary = lowered.json()["primary_budget"]
-        assert primary["effective_cap_usd"] == pytest.approx(50.0)
-        assert primary["authorized_monthly_cost_usd"] == pytest.approx(75.0)
-        assert primary["remaining_usd"] == 0
-        assert primary["over_limit"] is True
-    finally:
-        if counter_key is not None:
-            db = await get_database()
-            async with db.async_session_factory() as session:
-                await session.execute(
-                    sa.text(
-                        "DELETE FROM budget_monthly_balances "
-                        "WHERE period_start = :period_start AND counter_key = :counter_key"
-                    ),
-                    {"period_start": period_start, "counter_key": counter_key},
-                )
-                await session.commit()
+    assert lowered.status_code == 200, lowered.text
+    primary = lowered.json()["primary_budget"]
+    assert primary["effective_cap_usd"] == 50.0
+    assert primary["authorized_monthly_cost_usd"] == 75.0
+    assert primary["unsettled_reserved_usd"] == 75.0
+    assert primary["remaining_usd"] == 0
+    assert primary["over_limit"] is True
 
 
 async def test_put_rounds_budget_values_consistently(authed_client):
@@ -607,132 +483,9 @@ async def test_list_user_budgets_without_filter_is_capped():
     assert len(values) == 2
 
 
-# ---------------------------------------------------------------------------
-# Enforcement — the test that was missing
-# ---------------------------------------------------------------------------
-
-
-async def test_enforcement_raises_tenant_budget_exceeded():
-    """Cap=$5, recorded spend=$5 means next check raises with the structured payload."""
-    await set_tenant_monthly_budget(5.0, updated_by=canonical_test_user_id("auth0|admin"))
-    await _insert_usage_event(total_cost_usd=5.0)
-
-    with pytest.raises(TenantBudgetExceeded) as exc_info:
-        await check_and_reserve_tenant_capacity(TENANT)
-
-    exc = exc_info.value
-    assert exc.tenant_id == TENANT
-    assert exc.current_spend == pytest.approx(5.0)
-    assert exc.limit == pytest.approx(5.0)
-    assert exc.period == "month"
-    assert exc.period_resets_at is not None
-    # Reset is always the first instant of some future month, UTC-aligned.
-    assert exc.period_resets_at.day == 1
-    assert exc.period_resets_at.hour == 0
-    assert exc.period_resets_at.tzinfo is not None
-
-
-async def test_enforcement_raises_user_budget_exceeded():
-    """User cap=$3, recorded user spend=$3 means next check raises before provider call."""
-    await set_tenant_monthly_budget(100.0, updated_by=canonical_test_user_id("auth0|admin"))
-    await set_user_monthly_budget(
-        canonical_test_user_id("auth0|alice"), 3.0, updated_by=canonical_test_user_id("auth0|admin")
-    )
-    await _insert_usage_event(user_id=canonical_test_user_id("auth0|alice"), total_cost_usd=3.0)
-
-    token = current_auth_principal.set(
-        authenticated_principal_fixture(user_id=canonical_test_user_id("auth0|alice"), tenant_name=TENANT)
-    )
-    try:
-        with pytest.raises(UserBudgetExceeded) as exc_info:
-            await check_and_reserve_tenant_capacity(TENANT)
-    finally:
-        current_auth_principal.reset(token)
-
-    exc = exc_info.value
-    assert exc.tenant_id == TENANT
-    assert exc.user_id == canonical_test_user_id("auth0|alice")
-    assert exc.current_spend == pytest.approx(3.0)
-    assert exc.limit == pytest.approx(3.0)
-
-
-async def test_tenant_budget_context_mismatch_enforces_configured_cap():
-    """A tenant ContextVar mismatch should still enforce the requested tenant's configured cap."""
-    await set_tenant_monthly_budget(5.0, updated_by=canonical_test_user_id("auth0|admin"))
-    await _insert_usage_event(total_cost_usd=5.0)
-
-    set_current_tenant(OTHER_TENANT)
-    try:
-        with pytest.raises(TenantBudgetExceeded) as exc_info:
-            await check_and_reserve_tenant_capacity(TENANT)
-    finally:
-        set_current_tenant(TENANT)
-
-    assert exc_info.value.tenant_id == TENANT
-    assert exc_info.value.limit == pytest.approx(5.0)
-
-
-async def test_enforcement_via_http_returns_structured_429(authed_client):
-    """End-to-end: hit a route that triggers the budget check and assert the 429 shape.
-
-    We invoke the exception handler directly by raising inside a test
-    route override — the admin budget endpoints don't call
-    ``check_and_reserve_tenant_capacity`` themselves, so piggybacking on them wouldn't
-    exercise the handler.
-    """
-    from fastapi import APIRouter
-
-    probe = APIRouter()
-
-    @probe.get("/_test/budget-probe")
-    async def _probe() -> dict[str, str]:  # pragma: no cover — purpose is to raise
-        await check_and_reserve_tenant_capacity(TENANT)
-        return {"ok": "true"}
-
-    original_route_count = len(app.router.routes)
-    app.include_router(probe)
-    try:
-        await set_tenant_monthly_budget(5.0, updated_by=canonical_test_user_id("auth0|admin"))
-        await _insert_usage_event(total_cost_usd=5.0)
-        async with authed_client as client:
-            resp = await client.get("/_test/budget-probe")
-    finally:
-        del app.router.routes[original_route_count:]
-
-    assert resp.status_code == 429, resp.text
-    body = resp.json()
-    assert body["error"] == "tenant_budget_exceeded"
-    assert body["current_spend_usd"] == pytest.approx(5.0)
-    assert body["tenant_cap_usd"] == pytest.approx(5.0)
-    assert body["period"] == "month"
-    assert body["period_resets_at"].endswith("Z")
-    assert "message" in body and body["message"]
-    # Retry-After must be a positive integer (seconds until reset).
-    retry_after = resp.headers.get("retry-after")
-    assert retry_after is not None
-    assert int(retry_after) >= 1
-
-
-# ---------------------------------------------------------------------------
-# Cache invalidation
-# ---------------------------------------------------------------------------
-
-
-async def test_put_busts_cache_so_new_cap_is_live_immediately():
-    """After a PUT, the very next :func:`check_and_reserve_tenant_capacity` must use the new cap."""
-    await set_tenant_monthly_budget(100.0, updated_by=canonical_test_user_id("auth0|admin"))
-    # Prime the cache with the current value.
-    assert await get_tenant_monthly_budget() == pytest.approx(100.0)
-
-    # Now lower the cap to $5 and record $5 of durable spend.
-    await set_tenant_monthly_budget(5.0, updated_by=canonical_test_user_id("auth0|admin"))
-    await _insert_usage_event(total_cost_usd=5.0)
-
-    # If the cache wasn't busted, check_and_reserve_tenant_capacity would still see $100
-    # and let the call through. It should see $5 and raise.
-    with pytest.raises(TenantBudgetExceeded):
-        await check_and_reserve_tenant_capacity(TENANT)
-
+# Dispatch denial, tenant isolation and cap-change admission are exercised at
+# the real provider boundary in test_funder_dispatch_wiring.py and
+# test_funder_budget_api.py. The retired preflight helper is not that boundary.
 
 # ---------------------------------------------------------------------------
 # Tenant isolation

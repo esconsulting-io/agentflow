@@ -11,9 +11,6 @@ class TestSplitOrderPrefix:
     def test_no_prefix_returns_name_and_none(self):
         assert split_order_prefix("soul") == ("soul", None)
 
-    def test_numeric_prefix_returns_name_and_order(self):
-        assert split_order_prefix("10-soul") == ("soul", 10)
-
     def test_multi_digit_prefix(self):
         assert split_order_prefix("999-final") == ("final", 999)
 

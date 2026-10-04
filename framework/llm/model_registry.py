@@ -10,13 +10,17 @@ from hashlib import sha256
 import json
 from math import isfinite
 from pathlib import Path
-from typing import Annotated, Any, Literal, Mapping, Self, TypeAlias, get_args
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Mapping, Self, TypeAlias, get_args
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
+from framework.llm.operation_catalog import OPERATION_PRICES
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.response_formats import validate_response_format
 from framework.llm.utils import extract_provider
+
+if TYPE_CHECKING:
+    from framework.extensions.contributions import ExtensionModelPricingProvenance
 
 SamplingParameter: TypeAlias = Literal["temperature", "top_p", "frequency_penalty", "presence_penalty"]
 SAMPLING_PARAMETER_NAMES: tuple[SamplingParameter, ...] = (
@@ -421,6 +425,23 @@ class ReasoningConfig(BaseModel):
         return cls(mode="effort", effort=reasoning_effort)
 
 
+def configured_llm_reasoning(llm_config: Mapping[str, Any]) -> ReasoningConfig | None:
+    """The reasoning intent an agent's ``llm_config`` selects, or ``None`` for the model default.
+
+    ``llm_config`` may carry ``reasoning`` (a :class:`ReasoningConfig` or its
+    payload) or the legacy ``reasoning_effort`` key, never both.
+    """
+    configured = llm_config.get("reasoning")
+    legacy_effort = llm_config.get("reasoning_effort")
+    if configured is not None and legacy_effort is not None:
+        raise ValueError("llm_config.reasoning and legacy reasoning_effort cannot both be supplied")
+    if configured is not None:
+        return configured if isinstance(configured, ReasoningConfig) else ReasoningConfig.model_validate(configured)
+    if legacy_effort is not None:
+        return ReasoningConfig.from_legacy(legacy_effort)
+    return None
+
+
 @dataclass(frozen=True)
 class ReasoningDecision:
     """Runtime-only semantic result; provider IDs and wire evidence stay elsewhere."""
@@ -571,8 +592,24 @@ def background_reasoning_for_model(model: str) -> ReasoningConfig:
     The pin is computed against the model the caller names. If tenant model
     policy later remaps the request to a model that cannot honour it, the
     dispatch boundary rejects it loudly rather than quietly changing the intent.
+
+    Budget-thinking models are the exception to ``"low"``: there the effort is a
+    1024-token extended-thinking budget that must fit under ``max_tokens``, and
+    helper calls routinely cap output far below that (titles at 100, query
+    rewriting at 300). Pinning ``"low"`` rejects those calls at dispatch, so
+    background work turns thinking off on budget models that can stop reasoning.
     """
-    efforts = request_reasoning_efforts(getattr(get_model_spec(model), "reasoning", None))
+    spec = get_model_spec(model)
+    capabilities = getattr(spec, "reasoning", None)
+    if (
+        spec is not None
+        and spec.thinking_mechanism == "budget"
+        and capabilities is not None
+        and capabilities.state == "supported"
+        and capabilities.supports_disabled
+    ):
+        return ReasoningConfig(mode="disabled")
+    efforts = request_reasoning_efforts(capabilities)
     if not efforts:
         return ReasoningConfig()
     if BACKGROUND_REASONING_EFFORT in efforts:
@@ -980,6 +1017,62 @@ def _load_static_code_catalog(path: Path = _CODE_CATALOG_PATH) -> tuple[dict[str
 
 _CANONICAL_REGISTRY, _CODE_CATALOG_METADATA, _CODE_CATALOG_DIGEST = _load_static_code_catalog()
 
+_EMBEDDING_MODEL_SPECS: dict[str, ModelSpec] = {
+    "openai/text-embedding-3-small": ModelSpec(
+        "Text Embedding 3 Small",
+        8191,
+        "openai",
+        "OpenAI text embedding model",
+        cost_per_1k_tokens={
+            "input": OPERATION_PRICES["openai/text-embedding-3-small"].unit_price,
+            "output": Decimal("0"),
+            "cached": None,
+            "cache_write": None,
+        },
+        released_at="2024-01-25",
+    ),
+    "openai/text-embedding-3-large": ModelSpec(
+        "Text Embedding 3 Large",
+        8191,
+        "openai",
+        "OpenAI text embedding model",
+        cost_per_1k_tokens={
+            "input": OPERATION_PRICES["openai/text-embedding-3-large"].unit_price,
+            "output": Decimal("0"),
+            "cached": None,
+            "cache_write": None,
+        },
+        released_at="2024-01-25",
+    ),
+    "openai/text-embedding-ada-002": ModelSpec(
+        "Text Embedding Ada 002",
+        8191,
+        "openai",
+        "OpenAI text embedding model",
+        cost_per_1k_tokens={
+            "input": OPERATION_PRICES["openai/text-embedding-ada-002"].unit_price,
+            "output": Decimal("0"),
+            "cached": None,
+            "cache_write": None,
+        },
+        released_at="2022-12-15",
+    ),
+    "bedrock/amazon.titan-embed-text-v2:0": ModelSpec(
+        "Amazon Titan Text Embeddings V2",
+        8192,
+        "bedrock",
+        "Amazon Bedrock text embedding model",
+        released_at="2024-05-30",
+    ),
+    "openrouter/openai/text-embedding-3-small": ModelSpec(
+        "Text Embedding 3 Small (OpenRouter)",
+        8191,
+        OPENROUTER_PROVIDER_ID,
+        "OpenAI text embedding model routed through OpenRouter",
+        released_at="2024-01-25",
+    ),
+}
+
 _SUPPORTED_MODEL_ID_VALUES: tuple[str, ...] = tuple(_CANONICAL_REGISTRY.keys())
 _PROVIDER_DISPLAY_ORDER: tuple[str, ...] = ("openai", "anthropic", "bedrock", "xai", "google", "openrouter")
 _PROVIDER_DISPLAY_ORDER_INDEX = {provider: index for index, provider in enumerate(_PROVIDER_DISPLAY_ORDER)}
@@ -1089,6 +1182,15 @@ def _platform_model_replacements() -> dict[str, str]:
     from framework.extensions.contributions import extension_contribution_registry
 
     return extension_contribution_registry.platform_model_replacements()
+
+
+def get_extension_model_pricing_provenance(
+    model_id: str,
+) -> "ExtensionModelPricingProvenance | None":
+    """Return explicit production ModelSpec pricing authority for an exact model ID."""
+    from framework.extensions.contributions import extension_contribution_registry
+
+    return extension_contribution_registry.production_model_pricing_for_model(model_id)
 
 
 def _code_model_specs() -> dict[str, ModelSpec]:
@@ -1334,6 +1436,11 @@ def get_supported_model_ids() -> list[str]:
     return [*_SUPPORTED_MODEL_ID_VALUES, *sorted(_extension_model_specs())]
 
 
+def get_supported_embedding_model_ids() -> tuple[str, ...]:
+    """Return the exact embedding model IDs supported by knowledge bases."""
+    return tuple(_EMBEDDING_MODEL_SPECS)
+
+
 def get_catalog_model_ids() -> list[str]:
     """Return live-catalog discovered model IDs, excluding the static allowlist."""
     return list(_CATALOG_REGISTRY.keys())
@@ -1493,7 +1600,9 @@ def get_canonical_model_id(model: str) -> str | None:
     """
     if model in _CANONICAL_REGISTRY:
         return model
-    if model in _extension_model_specs():
+    from framework.extensions.contributions import extension_contribution_registry
+
+    if extension_contribution_registry.platform_model_spec(model) is not None:
         return model
     alias = _MODEL_ID_ALIASES.get(model)
     if alias is not None:
@@ -1779,6 +1888,9 @@ def get_model_spec(model: str) -> ModelSpec | None:
     Returns:
         ModelSpec object or None if model not found
     """
+    embedding_spec = _EMBEDDING_MODEL_SPECS.get(model)
+    if embedding_spec is not None:
+        return embedding_spec
     # Resolve canonical/bare/snapshot-alias forms to the canonical id, then
     # serve the catalog override when one is installed for that model.
     canonical_model = get_canonical_model_id(model)
@@ -1790,7 +1902,12 @@ def get_model_spec(model: str) -> ModelSpec | None:
     discovered = _CATALOG_REGISTRY.get(canonical_model)
     if discovered is not None:
         return discovered
-    return _code_model_specs()[canonical_model]
+    from framework.extensions.contributions import extension_contribution_registry
+
+    contributed = extension_contribution_registry.platform_model_spec(canonical_model)
+    if contributed is not None:
+        return contributed
+    return _CANONICAL_REGISTRY.get(canonical_model)
 
 
 def normalize_temperature_for_model(model: str, temperature: float | None) -> float:

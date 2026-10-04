@@ -7,7 +7,7 @@ from typing import Any
 
 import sqlalchemy as sa
 
-from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
+from framework.billing.llm_usage_outbox import CURRENT_ACCOUNTING_CONTRACT_VERSION, LlmUsageOutboxPayload
 from framework.logging.enhanced_logger import get_logger
 from framework.services.outbox_service import TerminalOutboxError
 
@@ -29,12 +29,23 @@ async def insert_llm_usage_event_in_session(
 ) -> bool:
     """Insert one immutable event, returning false for an identical retry."""
 
+    # Decoding old queued payloads preserves their evidence; it does not make
+    # them admissible to the post-cutover ledger. Park them through the existing
+    # terminal-outbox policy instead of retrying a permanent CHECK violation.
+    # Never manufacture the missing charge envelope or release reservations.
+    if usage_event.accounting_contract_version != CURRENT_ACCOUNTING_CONTRACT_VERSION:
+        raise TerminalOutboxError(
+            "Legacy LLM usage requires operator reconciliation; "
+            "the current ledger requires accounting_contract_version=1. Original payload retained."
+        )
+
     params = usage_event.sql_bind_projection()
     columns = list(params)
     json_columns = {
         "metadata",
         "pricing_basis",
         "billable_line_items",
+        "price_snapshot",
         "budget_reporting_lineage",
         "budget_context_snapshot",
     }

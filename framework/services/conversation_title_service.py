@@ -11,12 +11,22 @@ from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_current_tenant
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.litellm_service import LiteLLMService
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.model_registry import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import LLMUsageContext
 from framework.services.service_registry import ServiceRegistry
 
 logger = get_logger()
+
+_WRAPPING_QUOTE_PAIRS = {'"': '"', "'": "'", "\u201c": "\u201d", "\u2018": "\u2019"}
+
+
+def _strip_wrapping_quotes(title: str) -> str:
+    """Remove one pair of quotes wrapping the whole title, if present."""
+    if len(title) >= 2 and _WRAPPING_QUOTE_PAIRS.get(title[0]) == title[-1]:
+        return title[1:-1].strip()
+    return title
+
 
 _TITLE_CACHE_MAX_ENTRIES = 512
 _TITLE_CACHE_TTL_SECONDS = 300
@@ -179,11 +189,12 @@ class ConversationTitleService:
                 stream=False,
                 tools=None,
                 tool_choice="auto",
-                # Pin low reasoning explicitly: titles should
-                # always use the cheapest/fastest reasoning path, and
-                # pinning here protects against future global-default
-                # changes bleeding into the title latency budget.
-                reasoning=ReasoningConfig(mode="effort", effort="low"),
+                # Pin background reasoning explicitly: titles should always use
+                # the cheapest/fastest reasoning path and never inherit a
+                # chat-path default. Computed against the resolved helper model
+                # so models without reasoning controls (e.g. Xplor's Bedrock
+                # profiles) get no reasoning control instead of a rejection.
+                reasoning=background_reasoning_for_model(resolved_model.model),
                 tenant_id=tenant_id,
                 service_tier=get_background_service_tier(),
                 # The conversation owns by-agent rollup; the synthetic call id
@@ -209,6 +220,10 @@ class ConversationTitleService:
             else:
                 # Handle different response formats
                 title = str(response).strip()
+
+            # Some models (e.g. Amazon Nova) wrap the title in quotes despite
+            # the prompt; drop one wrapping pair so it is not shown verbatim.
+            title = _strip_wrapping_quotes(title)
 
             # Ensure the title isn't too long
             if len(title) > max_length:

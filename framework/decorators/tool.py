@@ -240,6 +240,7 @@ def tool(
     auth: ToolAuth | None = None,
     supports_async: bool = False,
     runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
+    requires_sub_agents: bool = False,
     require_approval: ApprovalConfigInput = False,
     client_dependencies: ClientDependenciesInput = None,
     integration_dependencies: tuple[ToolIntegrationDependencyInput, ...] | list[ToolIntegrationDependencyInput] = (),
@@ -272,6 +273,7 @@ def tool(
     auth: ToolAuth | None = None,
     supports_async: bool = False,
     runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
+    requires_sub_agents: bool = False,
     require_approval: ApprovalConfigInput = False,
     client_dependencies: ClientDependenciesInput = None,
     integration_dependencies: tuple[ToolIntegrationDependencyInput, ...] | list[ToolIntegrationDependencyInput] = (),
@@ -309,6 +311,8 @@ def tool(
         auth: Optional execution auth contract ("user", "service", or "internal").
         supports_async: Whether to expose the framework-owned blocking control for background execution.
         runtime_visibility: Whether the tool is always visible, goal-mode only, or direct-run only.
+        requires_sub_agents: Whether the tool only acts on sub-agents the calling agent delegates to, so
+            an agent with no sub-agents is never offered it.
         require_approval: Whether tool requires user approval before execution.
         client_dependencies: Registered client singleton names this tool depends on.
         integration_dependencies: First-party provider integrations this tool can use.
@@ -450,6 +454,7 @@ def tool(
             tool_instance.integration_dependencies = declared_integration_dependencies
             tool_instance.configure_execution_policy(auth=auth, supports_async=supports_async)
             tool_instance.configure_runtime_visibility(runtime_visibility)
+            tool_instance.requires_sub_agents = requires_sub_agents
             if progress_updates:
                 normalized_progress_updates = normalize_progress_phrases(
                     progress_updates, owner_label=f"Tool {func_name!r}"
@@ -490,6 +495,7 @@ def tool(
                 auth=auth,
                 supports_async=supports_async,
                 runtime_visibility=runtime_visibility,
+                requires_sub_agents=requires_sub_agents,
                 progress_updates=progress_updates,
                 progress_update_interval_seconds=progress_update_interval_seconds,
                 randomize_progress=randomize_progress,

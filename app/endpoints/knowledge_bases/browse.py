@@ -1,6 +1,6 @@
 from typing import Any
 
-from fastapi import Depends, HTTPException, Path, Query  # type: ignore
+from fastapi import Depends, HTTPException, Path, Query, Request  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
@@ -14,6 +14,7 @@ from framework.execution.scoped_runtime import (
 
 @router.get("/{id}/content")
 async def browse_kb_content(
+    request: Request,
     id: str = Path(...),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
@@ -21,7 +22,7 @@ async def browse_kb_content(
     flatten: bool = Query(False),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
-    kb = await get_authorized_kb_from_database(id, current_user)
+    kb = await get_authorized_kb_from_database(id, current_user, request=request)
 
     # Only pgvector KBs are creatable or loadable; a different persisted type
     # is a corrupt row and must fail loudly instead of returning an empty page.

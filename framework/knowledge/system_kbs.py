@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 from framework.content_layout import validate_agent_names
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
@@ -187,6 +188,13 @@ def _validate_system_kb_tags(tags: list[str] | None) -> list[str]:
 # DB sync
 # ---------------------------------------------------------------------------
 
+_SYSTEM_KB_CATALOG_LOCK_KEY = "agentflow:system-kb-catalog-sync:v1"
+_SYSTEM_KB_CATALOG_LOCK_TIMEOUT_SECONDS = 5.0
+
+
+class SystemKBCatalogBusy(RuntimeError):
+    """Raised when catalog convergence cannot safely run yet."""
+
 
 async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec] | None = None) -> dict[str, int]:
     """Sync system KB specs into ``knowledge_bases`` and ``agent_knowledge_bases``.
@@ -200,6 +208,10 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec] | None = Non
     own snapshot (taken under a lock). This catalog operation is deploy-safe:
     it performs database metadata/assignment writes only and never constructs a
     KnowledgeBase, crawler, embedder, or vector index.
+
+    ``skipped_locked`` is one when another converger held the transaction lock
+    for the bounded acquisition window. Callers must treat that result as
+    incomplete rather than caching bootstrap success.
     """
     if specs is None:
         specs = list(SYSTEM_KB_SPECS.values())
@@ -212,6 +224,32 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec] | None = Non
     name_collisions: list[str] = []
 
     async with db.async_session_factory() as session:
+        lock_timeout_ms = max(1, int(_SYSTEM_KB_CATALOG_LOCK_TIMEOUT_SECONDS * 1000))
+        try:
+            await session.execute(
+                text("SELECT set_config('lock_timeout', :lock_timeout, true)"),
+                {"lock_timeout": f"{lock_timeout_ms}ms"},
+            )
+            await session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
+                {"lock_key": _SYSTEM_KB_CATALOG_LOCK_KEY},
+            )
+            await session.execute(text("SELECT set_config('lock_timeout', '0', true)"))
+        except DBAPIError as error:
+            await session.rollback()
+            if getattr(error.orig, "sqlstate", None) != "55P03":
+                raise
+            logger.warning(
+                "System KB catalog sync skipped because another converger held the tenant lock for "
+                f"{_SYSTEM_KB_CATALOG_LOCK_TIMEOUT_SECONDS:.1f}s"
+            )
+            return {
+                "kbs_upserted": 0,
+                "kbs_deactivated": 0,
+                "kb_assignments_created": 0,
+                "kb_assignments_pruned": 0,
+                "skipped_locked": 1,
+            }
         for spec in specs:
             collision = await session.execute(
                 text("""
@@ -370,6 +408,7 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec] | None = Non
         "kbs_deactivated": kbs_deactivated,
         "kb_assignments_created": assignments_created,
         "kb_assignments_pruned": assignments_pruned,
+        "skipped_locked": 0,
     }
 
 
@@ -393,7 +432,9 @@ async def reindex_system_kb_sources(
     if specs is None:
         specs = list(SYSTEM_KB_SPECS.values())
 
-    await sync_system_kb_catalog(db, specs=specs)
+    catalog_stats = await sync_system_kb_catalog(db, specs=specs)
+    if catalog_stats.get("skipped_locked"):
+        raise SystemKBCatalogBusy("System KB catalog sync is already running; retry reindexing after it completes")
 
     specs_with_sources = [s for s in specs if s.source_path]
     stats = {

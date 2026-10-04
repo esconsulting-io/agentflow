@@ -12,6 +12,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import get_database
+from framework.integrations.custom_api_references import validate_custom_api_references
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import validate_approval_timeout_seconds
 from framework.services.execution_guard import acquire_locks, tool_lock_key
@@ -532,6 +533,7 @@ class ToolService:
             configuration=configuration,
             source=source,
         )
+        await validate_custom_api_references(configuration.get("integration_dependencies", []), session=session)
 
         metadata_payload = {
             "ui_created": True,
@@ -663,6 +665,7 @@ class ToolService:
             configuration=configuration,
             source=source,
         )
+        await validate_custom_api_references(configuration.get("integration_dependencies", []), session=session)
 
         current_version = int((existing.metadata or {}).get("version") or 1)
         metadata_payload = {**(existing.metadata or {}), **(metadata or {})}
@@ -992,6 +995,19 @@ class ToolService:
             return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
 
     @staticmethod
+    async def list_tools_by_names(tool_names: list[str]) -> list[ToolData]:
+        """Return active catalog tools in requested order using one tenant session."""
+        if not tool_names:
+            return []
+        async with (await get_database()).async_session_factory() as session:
+            result = await session.execute(
+                sa.text("SELECT * FROM tools WHERE name = ANY(CAST(:tool_names AS text[])) AND is_active = true"),
+                {"tool_names": tool_names},
+            )
+            tools_by_name = {tool.name: tool for tool in map(ToolService._row_to_tool_data, result.fetchall())}
+        return [tools_by_name[name] for name in tool_names if name in tools_by_name]
+
+    @staticmethod
     async def list_tools_by_ids(tool_ids: list[str]) -> list[ToolData]:
         """Return active tools for an exact, ordered ID selection."""
         if not tool_ids:
@@ -1148,6 +1164,7 @@ class ToolService:
             configuration=updated_configuration,
             source=tool.source,
         )
+        await validate_custom_api_references(updated_configuration.get("integration_dependencies", []), session=session)
         set_parts = [
             "configuration = CAST(:configuration AS jsonb)",
             "extra_metadata = CAST(:metadata AS jsonb)",

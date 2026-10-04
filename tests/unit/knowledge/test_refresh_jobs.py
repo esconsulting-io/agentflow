@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 import pytest
 
 from app.endpoints.knowledge_bases import refresh as refresh_endpoint
@@ -412,6 +412,7 @@ async def test_refresh_submit_route_returns_accepted_durable_job(monkeypatch: py
 
     response = await refresh_endpoint.refresh_knowledge_base(
         id=UUID(kb.id),
+        request=Request({"type": "http", "headers": []}),
         current_user=current_user,
     )
 
@@ -424,7 +425,8 @@ async def test_refresh_submit_route_returns_accepted_durable_job(monkeypatch: py
 
 @pytest.mark.asyncio
 async def test_refresh_status_route_rejects_unauthorized_knowledge_base(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def deny(_kb_id: str, _current_user: object, *, write: bool) -> None:
+    async def deny(_kb_id: str, _current_user: object, *, request: Request, write: bool) -> None:
+        assert request.scope["type"] == "http"
         assert write is False
         raise HTTPException(status_code=403, detail="forbidden")
 
@@ -434,6 +436,7 @@ async def test_refresh_status_route_rejects_unauthorized_knowledge_base(monkeypa
         await refresh_endpoint.get_knowledge_base_refresh_status(
             id=uuid4(),
             job_id=uuid4(),
+            request=Request({"type": "http", "headers": []}),
             current_user=_auth_user("tenant-a"),
         )
 

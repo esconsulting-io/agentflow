@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 import pytest
 
 from app.endpoints.knowledge_bases import refresh as refresh_endpoint, router
@@ -451,6 +451,7 @@ async def test_reindex_submit_route_returns_accepted_durable_job(monkeypatch: py
 
     response = await refresh_endpoint.reindex_knowledge_base(
         id=UUID(kb.id),
+        request=Request({"type": "http", "headers": []}),
         current_user=_auth_user("tenant-a"),
     )
 
@@ -472,6 +473,7 @@ async def test_reindex_submit_route_rejects_website_kb_pointing_at_refresh(
     with pytest.raises(HTTPException) as exc_info:
         await refresh_endpoint.reindex_knowledge_base(
             id=UUID(kb.id),
+            request=Request({"type": "http", "headers": []}),
             current_user=_auth_user("tenant-a"),
         )
 
@@ -493,6 +495,7 @@ async def test_reindex_submit_route_maps_conflict_to_409(monkeypatch: pytest.Mon
     with pytest.raises(HTTPException) as exc_info:
         await refresh_endpoint.reindex_knowledge_base(
             id=UUID(kb.id),
+            request=Request({"type": "http", "headers": []}),
             current_user=_auth_user("tenant-a"),
         )
 
@@ -502,7 +505,8 @@ async def test_reindex_submit_route_maps_conflict_to_409(monkeypatch: pytest.Mon
 
 @pytest.mark.asyncio
 async def test_reindex_submit_route_preserves_authorization_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def deny(_kb_id: str, _current_user: object, *, write: bool) -> None:
+    async def deny(_kb_id: str, _current_user: object, *, request: Request, write: bool) -> None:
+        assert request.scope["type"] == "http"
         assert write is True
         raise HTTPException(status_code=403, detail="forbidden")
 
@@ -511,6 +515,7 @@ async def test_reindex_submit_route_preserves_authorization_error(monkeypatch: p
     with pytest.raises(HTTPException) as exc_info:
         await refresh_endpoint.reindex_knowledge_base(
             id=uuid4(),
+            request=Request({"type": "http", "headers": []}),
             current_user=_auth_user("tenant-a"),
         )
 
@@ -529,6 +534,7 @@ async def test_reindex_status_route_rejects_refresh_job_id(monkeypatch: pytest.M
         await refresh_endpoint.get_knowledge_base_reindex_status(
             id=UUID(kb_id),
             job_id=uuid4(),
+            request=Request({"type": "http", "headers": []}),
             current_user=_auth_user("tenant-a"),
         )
 

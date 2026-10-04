@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.knowledge import system_kb_reindex_job as reindex_job
+from framework.knowledge.system_kbs import SystemKBCatalogBusy
 from framework.workers.batch_worker import BatchJobWorker
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -140,6 +141,72 @@ async def test_process_system_kb_reindex_marks_source_failure_durably(monkeypatc
         )
 
     mark_failed.assert_awaited_once_with(ownership, "provider failed")
+
+
+@pytest.mark.parametrize("deferred", [True, False])
+async def test_process_system_kb_reindex_defers_catalog_lock_contention_without_failure_budget(
+    monkeypatch: pytest.MonkeyPatch,
+    deferred: bool,
+) -> None:
+    ownership = SimpleNamespace(generation=1)
+
+    async def run_with_lease(awaitable, _ownership):  # noqa: ANN001, ANN202
+        return await awaitable
+
+    monkeypatch.setattr(reindex_job, "mark_processing", AsyncMock(return_value=ownership))
+    monkeypatch.setattr(reindex_job, "run_with_processing_lease", run_with_lease)
+    monkeypatch.setattr(
+        reindex_job,
+        "_run_reindex",
+        AsyncMock(side_effect=SystemKBCatalogBusy("catalog convergence is active")),
+    )
+    defer = AsyncMock(return_value=deferred)
+    mark_failed = AsyncMock()
+    monkeypatch.setattr(reindex_job, "defer_processing_job", defer)
+    monkeypatch.setattr(reindex_job, "mark_failed", mark_failed)
+
+    await reindex_job.process_system_kb_reindex_job(
+        job_id="system_kb_reindex_123",
+        request_payload={},
+        tenant_id=TENANT_ID,
+    )
+
+    defer.assert_awaited_once_with(
+        ownership,
+        "catalog convergence is active",
+        delay_seconds=reindex_job.SYSTEM_KB_REINDEX_LOCK_RETRY_BACKOFF_SECONDS,
+    )
+    mark_failed.assert_not_awaited()
+
+
+async def test_process_system_kb_reindex_fails_after_catalog_lock_deferral_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ownership = SimpleNamespace(generation=reindex_job.SYSTEM_KB_REINDEX_LOCK_MAX_DEFERRALS)
+
+    async def run_with_lease(awaitable, _ownership):  # noqa: ANN001, ANN202
+        return await awaitable
+
+    monkeypatch.setattr(reindex_job, "mark_processing", AsyncMock(return_value=ownership))
+    monkeypatch.setattr(reindex_job, "run_with_processing_lease", run_with_lease)
+    monkeypatch.setattr(
+        reindex_job,
+        "_run_reindex",
+        AsyncMock(side_effect=SystemKBCatalogBusy("catalog convergence is active")),
+    )
+    defer = AsyncMock()
+    mark_failed = AsyncMock()
+    monkeypatch.setattr(reindex_job, "defer_processing_job", defer)
+    monkeypatch.setattr(reindex_job, "mark_failed", mark_failed)
+
+    await reindex_job.process_system_kb_reindex_job(
+        job_id="system_kb_reindex_123",
+        request_payload={"force_rebuild": False},
+        tenant_id=TENANT_ID,
+    )
+
+    mark_failed.assert_awaited_once_with(ownership, "catalog convergence is active")
+    defer.assert_not_awaited()
 
 
 async def test_process_system_kb_reindex_terminalizes_malformed_persisted_config(
@@ -290,11 +357,17 @@ async def test_batch_worker_terminalizes_malformed_system_kb_reindex_payload(
     monkeypatch.setattr(reindex_job, "mark_processing", AsyncMock(return_value=ownership))
     mark_failed = AsyncMock()
     monkeypatch.setattr(reindex_job, "mark_failed", mark_failed)
+    fail_queued_job = AsyncMock(return_value=False)
+    monkeypatch.setattr(
+        "framework.workers.batch_worker.fail_queued_job_if_generation",
+        fail_queued_job,
+    )
     worker = BatchJobWorker(tenant=TENANT_ID)
 
     await worker._process_job(  # noqa: SLF001 - verifies malformed durable worker dispatch.
         {
             "id": "system_kb_reindex_invalid",
+            "claim_generation": 3,
             "metadata": {
                 "operation": reindex_job.SYSTEM_KB_REINDEX_OPERATION,
                 "tenant_id": TENANT_ID,
@@ -302,9 +375,13 @@ async def test_batch_worker_terminalizes_malformed_system_kb_reindex_payload(
             },
         }
     )
-    with pytest.raises(ValueError, match="force_rebuild must be a boolean"):
-        await worker._async_job_tasks["system_kb_reindex_invalid"]  # noqa: SLF001
+    await worker._async_job_tasks["system_kb_reindex_invalid"]  # noqa: SLF001
 
+    fail_queued_job.assert_awaited_once_with(
+        job_id="system_kb_reindex_invalid",
+        claim_generation=3,
+        error="force_rebuild must be a boolean, got 'true'",
+    )
     mark_failed.assert_awaited_once_with(ownership, "force_rebuild must be a boolean, got 'true'")
 
 

@@ -665,6 +665,7 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(t
                     "source_file": "kb.txt",
                     "chunk_index": 0,
                     "content": "Knowledge base body",
+                    "metadata": {"file_name": "kb.txt"},
                 },
             }
         ],
@@ -1878,7 +1879,7 @@ async def test_tool_run_rejects_tool_disabled_after_cached_lookup(test_registry,
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("runtime_visibility", ["always", "direct_only"])
-async def test_tool_run_direct_rejects_signed_runtime_scope_denial(test_registry, monkeypatch, runtime_visibility):
+async def test_tool_run_direct_rejects_signed_runtime_scope_denial(test_registry, runtime_visibility):
     from framework.tools.tool import Tool
 
     ran = False
@@ -1893,11 +1894,14 @@ async def test_tool_run_direct_rejects_signed_runtime_scope_denial(test_registry
         Tool(name="scoped_off_tool", description="scoped", func=scoped_off_tool, runtime_visibility=runtime_visibility)
     )
     agent_id = test_registry.register(master)
-    monkeypatch.setattr(
-        direct_run_endpoints,
-        "executable_is_enabled_by_runtime_decisions",
-        lambda *_args, **_kwargs: False,
+    principal = _runtime_scoped_principal(
+        resource_decisions=[_runtime_denial("tool", "scoped_off_tool")],
     )
+
+    async def _scoped_user():
+        return principal
+
+    app.dependency_overrides[get_current_principal] = _scoped_user
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -1944,8 +1948,8 @@ async def test_tool_run_direct_rejects_signed_parent_agent_denial_before_executi
             headers={"Authorization": "Bearer test-token"},
         )
 
-    assert resp.status_code == 403
-    assert resp.json()["detail"] == "Agent is not available in this execution scope"
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == f"Agent with ID '{agent_id}' not found"
     assert ran is False
     resolve_conversation.assert_not_awaited()
 
@@ -2019,14 +2023,20 @@ async def test_subagent_run_direct_rejects_signed_runtime_scope_denial(test_regi
 
 
 @pytest.mark.asyncio
-async def test_subagent_run_direct_applies_signed_settings_and_effective_resource_maximum(test_registry, monkeypatch):
+@pytest.mark.parametrize("configured_skills", [None, ["skill-scoped"]])
+async def test_subagent_run_direct_applies_signed_settings_and_effective_resource_maximum(
+    test_registry, monkeypatch, configured_skills
+):
     master = Agent(name="MainAgent", description="scoped direct sub-agent context")
     sub_agent = MinimalSubAgent()
     sub_agent._db_agent_id = "db-sub-agent-scoped-context"
     master.register_sub_agent(sub_agent)
     agent_id = test_registry.register(master)
     principal = _runtime_scoped_principal(
-        effective_config={"settings": {"capabilities": {"memoryEnabled": False}}},
+        effective_config={
+            "settings": {"capabilities": {"memoryEnabled": False}},
+            "resources": {"skills": configured_skills} if configured_skills is not None else {},
+        },
         effective_resource_bindings=[
             {"resource_type": "knowledge_base", "resource_id": "kb-scoped"},
             {"resource_type": "skill", "resource_id": "skill-scoped"},
@@ -2095,9 +2105,13 @@ async def test_subagent_run_direct_applies_signed_settings_and_effective_resourc
 
     assert resp.status_code == 200
     assert captured["settings"]["capabilities"]["memoryEnabled"] is False
-    assert captured["request_resources"] == (["kb-scoped"], ["skill-scoped"], ["artifact-scoped"])
-    assert captured["knowledge_bases"] == ["kb-scoped"]
-    assert captured["skills"] == ["skill-scoped"]
+    assert captured["request_resources"] == (["kb-scoped"], configured_skills, ["artifact-scoped"])
+    # The signed binding is a maximum, not an implicit selection. Omitted KBs
+    # still resolve from the sub-agent's own assignments and are intersected
+    # with the runtime scope by the resolver.
+    assert captured["knowledge_bases"] is None
+    # Sparse skill bindings do not replace the sub-agent's assigned catalog.
+    assert captured.get("skills") == configured_skills
     assert captured["artifacts"] == ["artifact-scoped"]
 
 
@@ -2122,6 +2136,7 @@ async def test_subagent_run_direct_rejects_resource_requests_that_broaden_signed
     master.register_sub_agent(sub_agent)
     agent_id = test_registry.register(master)
     principal = _runtime_scoped_principal(
+        effective_config={"resources": {request_field: [allowed_binding["resource_id"]]}},
         effective_resource_bindings=[allowed_binding],
         governed_resource_types=[allowed_binding["resource_type"]],
     )
@@ -3870,3 +3885,41 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
         assert first_task.get("mode") == "non_blocking"
         assert isinstance(first_task.get("task_id"), str) and first_task.get("task_id").startswith("sub_agent_")
         assert isinstance(first_task.get("tool_call_id"), str) and first_task.get("tool_call_id")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_direct_tool_http_rejects_installation_policy_before_side_effect(test_registry, stream):
+    from framework.extensions import register_tool_runtime_policy
+    from framework.extensions.contributions import extension_contribution_registry
+    from framework.tools.tool import Tool
+
+    calls = []
+
+    def restricted_tool() -> dict:
+        calls.append("executed")
+        return {"ok": True}
+
+    master = Agent(name="MainAgent", description="installation restriction")
+    master.register_tool(Tool(name="restricted_tool", description="fixture", func=restricted_tool))
+    agent_id = test_registry.register(master)
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_tool_runtime_policy("test.http", disabled_tools={"restricted_tool"})
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                f"/api/v1/agent/{agent_id}/tools/restricted_tool/run",
+                json={"arguments": {}, "conversation_id": "c-policy", "message_id": "m-policy", "stream": stream},
+                headers={"Authorization": "Bearer test-token"},
+            )
+        assert calls == []
+        assert response.status_code == 403
+        assert response.json() == {
+            "detail": {
+                "error_type": "TOOL_DISABLED_BY_POLICY",
+                "message": "Tool 'restricted_tool' is disabled by installation policy.",
+                "retryable": False,
+            }
+        }
+    finally:
+        extension_contribution_registry.restore(snapshot)

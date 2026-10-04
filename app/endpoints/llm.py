@@ -46,7 +46,6 @@ from config.settings import (
     DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
 )
 from framework.billing.provider_billing_identity import byo_billing_scope_id
-from framework.billing.provider_receipts import requires_exact_provider_cost_receipt
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_catalog import get_model_catalog_provenance
 from framework.llm.model_registry import (
@@ -104,14 +103,13 @@ from framework.services.tenant_external_api_key_service import (
 )
 from framework.services.tenant_llm_service import (
     SUPPORTED_EMBEDDING_MODEL_IDS,
-    ResolvedModelPricing,
     TenantLLMService,
     TenantModelPolicyError,
     get_supported_byo_model_ids,
     get_supported_provider_ids,
     get_tenant_llm_service,
     is_supported_provider_id,
-    resolve_model_dispatch_availability,
+    resolve_model_access_availability,
     resolve_reflection_model_from_policy,
 )
 from framework.utils.kwargs_utils import build_call_id
@@ -917,10 +915,7 @@ class SaveLLMConfigRequest(BaseModel):
     aws_session_token: str | None = Field(None, description="Optional AWS session token for Bedrock")
     model_preferences: dict | None = Field(None, description="Model preferences for LLM providers")
     allowed_models: list[str] | None = Field(None, description="Provider models allowed for this BYO key")
-    pricing_authorization: Literal["standard_list", "scope_bound"] | None = Field(
-        None,
-        description="Published provider list pricing or an imported account-specific rate card",
-    )
+    pricing_authorization: Literal["standard_list"] | None = None
 
 
 class LLMConfigResponse(BaseModel):
@@ -934,7 +929,7 @@ class LLMConfigResponse(BaseModel):
     allowed_models: list[str]
     key_last_four: str | None = None
     billing_scope_id: str
-    pricing_authorization: Literal["unconfigured", "standard_list", "scope_bound"]
+    pricing_authorization: Literal["standard_list"] = "standard_list"
     auth_mode: str | None = None
     aws_region: str | None = None
     is_active: bool
@@ -1157,9 +1152,6 @@ def _api_key_provider_options() -> list[APIKeyProviderOption]:
 
 def _configuration_response(config: Any, *, tenant_id: str) -> LLMConfigResponse:
     provider = str(config.provider).strip().lower()
-    pricing_authorization = getattr(config, "pricing_authorization", None)
-    if pricing_authorization not in {"unconfigured", "standard_list", "scope_bound"}:
-        raise ValueError("Stored LLM configuration has an invalid pricing authorization.")
     model_preferences = getattr(config, "model_preferences", None)
     auth_mode: str | None = None
     aws_region: str | None = None
@@ -1184,7 +1176,6 @@ def _configuration_response(config: Any, *, tenant_id: str) -> LLMConfigResponse
             configuration_id=str(config.uuid),
             provider=provider,
         ),
-        pricing_authorization=pricing_authorization,
         auth_mode=auth_mode,
         aws_region=aws_region,
         is_active=config.is_active,
@@ -1209,34 +1200,24 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
     ]
     credential_mode: Literal["platform", "byo"] = policy.mode
     candidate_model_ids = [option.id for option in candidate_options]
-    provider_access_by_model, pricing_by_model = await asyncio.gather(
-        _resolve_scope_provider_access(
-            tenant_service,
-            tenant_id=tenant_id,
-            model_ids=candidate_model_ids,
-            credential_mode=credential_mode,
-        ),
-        tenant_service.resolve_model_pricing_details(
-            tenant_id,
-            candidate_model_ids,
-            credential_mode=credential_mode,
-        ),
+    provider_access_by_model = await _resolve_scope_provider_access(
+        tenant_service,
+        tenant_id=tenant_id,
+        model_ids=candidate_model_ids,
+        credential_mode=credential_mode,
     )
     invocable_chat_model_ids = {
         option.id
         for candidate in candidate_options
         if (
-            option := _annotate_scope_pricing(
+            option := _annotate_model_access(
                 candidate,
-                pricing=pricing_by_model.get(candidate.id),
-                credential_mode=credential_mode,
                 provider_access=provider_access_by_model.get(candidate.id),
                 require_provider_access=True,
             )
         ).category
         == "chat"
         and option.available
-        and option.pricing_mode != "unavailable"
         and policy.is_model_enabled(option.id)
     }
     visible_helper_models = {
@@ -1280,17 +1261,13 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
 def _model_option_from_id(
     model_id: str,
     *,
-    pricing: ResolvedModelPricing | None = None,
-    credential_mode: Literal["platform", "byo"] = "platform",
     provider_access: ProviderModelAccess | None = None,
 ) -> LLMModelOption:
     provider = get_model_provider(model_id, default="unknown")
     spec = get_model_spec(model_id)
     name = spec.name if spec else model_id.split("/", 1)[-1]
-    availability = resolve_model_dispatch_availability(
+    availability = resolve_model_access_availability(
         model_id,
-        pricing=pricing,
-        credential_mode=credential_mode,
         provider_access=provider_access,
     )
     return LLMModelOption(
@@ -1324,19 +1301,15 @@ def _model_option_from_id(
     )
 
 
-def _annotate_scope_pricing(
+def _annotate_model_access(
     option: LLMModelOption,
     *,
-    pricing: ResolvedModelPricing | None,
-    credential_mode: Literal["platform", "byo"],
     provider_access: ProviderModelAccess | None = None,
     require_provider_access: bool = False,
 ) -> LLMModelOption:
-    """Re-decide availability against the exact rate card the dispatch gate will use."""
-    availability = resolve_model_dispatch_availability(
+    """Annotate credential access without querying or overriding catalog prices."""
+    availability = resolve_model_access_availability(
         option.id,
-        pricing=pricing,
-        credential_mode=credential_mode,
         provider_access=provider_access,
         require_provider_access=require_provider_access,
     )
@@ -1347,30 +1320,6 @@ def _annotate_scope_pricing(
         "provider_accessible": provider_access.accessible if provider_access is not None else None,
         "provider_access_reason": provider_access.reason if provider_access is not None else None,
     }
-    if requires_exact_provider_cost_receipt(option.id):
-        return option.model_copy(update=updates)
-    # Rate-card identity describes the pricing mode that can actually settle a
-    # dispatch.  A model denied by the resolved provider credentials is kept
-    # visible, but its folded mode is ``unavailable``; pairing that verdict
-    # with a rate-card id creates a contradictory wire record for clients.
-    if availability.pricing_mode == "rate_card" and pricing is not None and pricing.priceable:
-        updates.update(
-            rate_card_id=pricing.rate_card_id,
-            rate_card_source=pricing.rate_card_source,
-            rate_card_source_version=pricing.rate_card_source_version,
-            rate_card_effective_from=pricing.rate_card_effective_from,
-            rate_card_entries=[entry.canonical_payload() for entry in pricing.rate_card_entries] or None,
-        )
-        if pricing.rate_card_id is not None:
-            # The credential scope's immutable card is the pricing authority.
-            # Never pair its identity with catalog-global flattened prices.
-            updates.update(
-                cost_per_1k_tokens=None,
-                cost_per_1k_tokens_exact=None,
-                long_context_token_threshold=None,
-                long_context_cost_per_1k_tokens=None,
-                long_context_cost_per_1k_tokens_exact=None,
-            )
     return option.model_copy(update=updates)
 
 
@@ -1418,8 +1367,6 @@ async def _model_options_for_tenant(
     (
         platform_access_by_model,
         byo_access_by_model,
-        platform_pricing_by_model,
-        byo_pricing_by_model,
     ) = await asyncio.gather(
         _resolve_scope_provider_access(
             service,
@@ -1433,32 +1380,18 @@ async def _model_options_for_tenant(
             model_ids=byo_model_ids,
             credential_mode="byo",
         ),
-        service.resolve_model_pricing_details(
-            tenant_id,
-            platform_model_ids,
-            credential_mode="platform",
-        ),
-        service.resolve_model_pricing_details(
-            tenant_id,
-            byo_model_ids,
-            credential_mode="byo",
-        ),
     )
     return (
         [
-            _annotate_scope_pricing(
+            _annotate_model_access(
                 option,
-                pricing=platform_pricing_by_model.get(option.id),
-                credential_mode="platform",
                 provider_access=platform_access_by_model.get(option.id),
             )
             for option in agentflow_catalog_models
         ],
         [
-            _annotate_scope_pricing(
+            _annotate_model_access(
                 option,
-                pricing=byo_pricing_by_model.get(option.id),
-                credential_mode="byo",
                 provider_access=byo_access_by_model.get(option.id),
             )
             for option in byo_credential_models
@@ -1675,7 +1608,6 @@ async def save_llm_configuration(
                 user_id=current_user.user_id,
                 model_preferences=request.model_preferences,
                 allowed_models=request.allowed_models,
-                pricing_authorization=request.pricing_authorization,
             )
         elif request_provider == BEDROCK_PROVIDER_ID and existing:
             config = await tenant_service.update_model_preferences(
@@ -1694,7 +1626,6 @@ async def save_llm_configuration(
                 user_id=current_user.user_id,
                 model_preferences=request.model_preferences,
                 allowed_models=request.allowed_models,
-                pricing_authorization=request.pricing_authorization,
             )
         elif existing:
             # Update model preferences only (no API key change)

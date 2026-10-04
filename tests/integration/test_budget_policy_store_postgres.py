@@ -16,8 +16,15 @@ from framework.budget.policy_store import (
     ensure_budget_policy_in_session,
     get_active_budget_policy_in_session,
 )
+from framework.database.connection import tenant_context
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+
+@pytest.fixture(autouse=True)
+async def budget_tenant_context():
+    async with tenant_context("budget-policy-test"):
+        yield
 
 
 async def test_policy_versions_are_immutable_and_stale_writers_are_rejected() -> None:

@@ -819,7 +819,11 @@ async def test_consume_agent_chat_stream_finalizes_root_max_turns_as_failed(monk
     monkeypatch.setattr(
         agent_chat_runtime,
         "start_llmobs_span",
-        lambda *_args, **_kwargs: SimpleNamespace(annotate=lambda **_kw: None, close=lambda: None),
+        lambda *_args, **_kwargs: SimpleNamespace(
+            span=SimpleNamespace(error=0),
+            annotate=lambda **_kw: None,
+            close=lambda: None,
+        ),
     )
 
     marker = Event(
@@ -864,6 +868,10 @@ async def test_consume_agent_chat_stream_finalizes_root_max_turns_as_failed(monk
 @pytest.mark.asyncio
 async def test_consume_agent_chat_stream_finalizes_root_cancelled_without_error_info(monkeypatch) -> None:
     finalized: dict[str, Any] = {}
+    span = SimpleNamespace(error=0)
+    close_error_flags: list[int] = []
+    close = Mock(side_effect=lambda: close_error_flags.append(span.error))
+    llmobs_handle = SimpleNamespace(span=span, annotate=Mock(), close=close)
 
     async def finish_run(**kwargs: Any) -> None:
         finalized.update(kwargs)
@@ -877,10 +885,12 @@ async def test_consume_agent_chat_stream_finalizes_root_cancelled_without_error_
             execution_status="cancelled",
         ),
     )
+    monkeypatch.setattr(agent_chat_runtime, "start_llmobs_span", lambda *_args, **_kwargs: llmobs_handle)
 
+    sink = CollectingSink()
     result = await agent_chat_runtime.consume_agent_chat_stream(
         event_generator=_events(cancelled_end),
-        sink=CollectingSink(),
+        sink=sink,
         conversation_id="conv_123",
         user_id="auth0|u",
         tenant_name="tenant-a",
@@ -895,14 +905,34 @@ async def test_consume_agent_chat_stream_finalizes_root_cancelled_without_error_
     )
 
     assert result.status == "cancelled"
+    assert sink.events[0]["type"] == "run_cancelled"
+    assert sink.events[0]["content"] == {
+        "conversation_id": "conv_123",
+        "run_id": "run_123",
+        "status": "cancelled",
+        "terminal": True,
+        "terminal_reason": "cancelled",
+    }
+    assert sink.events[1] is cancelled_end
     assert result.error_info is None
     assert finalized["status"] == "cancelled"
     assert finalized["error_info"] is None
+    assert span.error == 0
+    llmobs_handle.annotate.assert_called_once_with(
+        output_data={"final_status": "cancelled"},
+        tags={"root_call_id": "root", "final_status": "cancelled"},
+    )
+    llmobs_handle.close.assert_called_once_with()
+    assert close_error_flags == [0]
 
 
 @pytest.mark.asyncio
 async def test_consume_agent_chat_stream_finalizes_failed_terminal_end(monkeypatch) -> None:
     finalized: dict[str, Any] = {}
+    span = SimpleNamespace(error=0)
+    close_error_flags: list[int] = []
+    close = Mock(side_effect=lambda: close_error_flags.append(span.error))
+    llmobs_handle = SimpleNamespace(span=span, annotate=Mock(), close=close)
 
     async def finish_run(**kwargs: Any) -> None:
         finalized.update(kwargs)
@@ -916,6 +946,7 @@ async def test_consume_agent_chat_stream_finalizes_failed_terminal_end(monkeypat
             execution_status="failed",
         ),
     )
+    monkeypatch.setattr(agent_chat_runtime, "start_llmobs_span", lambda *_args, **_kwargs: llmobs_handle)
 
     result = await agent_chat_runtime.consume_agent_chat_stream(
         event_generator=_events(failed_end),
@@ -938,6 +969,63 @@ async def test_consume_agent_chat_stream_finalizes_failed_terminal_end(monkeypat
     assert result.error_info["terminal_outcome"] == TERMINAL_OUTCOME_INCOMPLETE
     assert finalized["status"] == "failed"
     assert finalized["error_info"]["terminal_outcome"] == TERMINAL_OUTCOME_INCOMPLETE
+    assert span.error == 1
+    llmobs_handle.annotate.assert_called_once_with(
+        output_data={"final_status": "failed"},
+        tags={"root_call_id": "root", "final_status": "failed"},
+    )
+    llmobs_handle.close.assert_called_once_with()
+    assert close_error_flags == [1]
+
+
+@pytest.mark.asyncio
+async def test_consume_agent_chat_stream_marks_finalization_failure_and_preserves_exception(monkeypatch) -> None:
+    span = SimpleNamespace(error=0, tags={})
+    span.set_tags = lambda tags: span.tags.update(tags)
+    close_error_flags: list[int] = []
+
+    def close_with_failure() -> None:
+        close_error_flags.append(span.error)
+        raise RuntimeError("LLMObs close failed")
+
+    close = Mock(side_effect=close_with_failure)
+    llmobs_handle = SimpleNamespace(
+        span=span,
+        annotate=Mock(),
+        close=close,
+    )
+
+    async def finish_run(**_kwargs: Any) -> None:
+        raise RuntimeError("cleanup failed Authorization: Bearer sk-live-cleanup-secret")
+
+    monkeypatch.setattr(agent_chat_runtime, "start_llmobs_span", lambda *_args, **_kwargs: llmobs_handle)
+
+    with pytest.raises(RuntimeError, match="cleanup failed"):
+        await agent_chat_runtime.consume_agent_chat_stream(
+            event_generator=_events(Event(EventType.END, call_id="root", content={"result": "ok"})),
+            sink=CollectingSink(),
+            conversation_id="conv_123",
+            user_id="auth0|u",
+            tenant_name="tenant-a",
+            agent_id="agent_123",
+            root_call_id="root",
+            lock_lease=None,
+            conversation_run_id="run_123",
+            finish_run_func=finish_run,
+            schedule_memory_func=lambda *_args, **_kwargs: None,
+            record_markers_func=AsyncMock(return_value=None),
+            review_goal_after_run_func=AsyncMock(return_value=None),
+        )
+
+    assert span.error == 1
+    assert "sk-live-cleanup-secret" not in span.tags["error.message"]
+    assert "[REDACTED]" in span.tags["error.message"]
+    llmobs_handle.annotate.assert_called_once_with(
+        output_data={"final_status": "completed"},
+        tags={"root_call_id": "root", "final_status": "completed"},
+    )
+    llmobs_handle.close.assert_called_once_with()
+    assert close_error_flags == [1]
 
 
 @pytest.mark.asyncio

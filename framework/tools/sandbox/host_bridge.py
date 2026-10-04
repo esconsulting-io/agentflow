@@ -9,6 +9,7 @@ from typing import Any
 
 from framework.exceptions import ToolError
 from framework.integrations.availability import get_integration_availability
+from framework.integrations.custom_api_identity import is_custom_api_reference
 from framework.integrations.tool_dependencies import (
     IntegrationDependencyMode,
     IntegrationToolDependency,
@@ -100,6 +101,8 @@ class SandboxHostBridge:
             )
         integration_id = integration_id.strip()
         self._assert_declared_dependency(integration_id)
+        if integration_id not in INTEGRATION_SPECS and is_custom_api_reference(integration_id):
+            return await self._custom_api_credentials(integration_id, tenant_id)
         if integration_id not in INTEGRATION_SPECS:
             raise ToolError(
                 f"Unknown integration id {integration_id!r}",
@@ -132,6 +135,36 @@ class SandboxHostBridge:
                 error_type="INTEGRATION_NOT_CONFIGURED",
             )
         return {field.field_id: credentials[field.field_id] for field in spec.fields if field.field_id in credentials}
+
+    async def _custom_api_credentials(self, integration_id: str, tenant_id: str) -> dict[str, str]:
+        from framework.integrations.custom_api_connection import resolve_custom_api_key
+        from framework.integrations.custom_api_service import get_custom_api_integration_service
+
+        definition = await get_custom_api_integration_service().get_runtime_definition(tenant_id, integration_id)
+        if definition is None or not definition.is_active:
+            raise ToolError(
+                "Custom API integration is not available in this tenant.",
+                tool_name=self._context.tool_name,
+                is_retryable=False,
+                error_type="INTEGRATION_NOT_CONFIGURED",
+            )
+        credentials = {"base_url": definition.base_url, "auth_type": definition.auth_type}
+        try:
+            key = await resolve_custom_api_key(definition, tenant_id)
+        except ValueError:
+            raise ToolError(
+                "Custom API credential is not configured.",
+                tool_name=self._context.tool_name,
+                is_retryable=False,
+                error_type="INTEGRATION_NOT_CONFIGURED",
+            ) from None
+        if key:
+            credentials["api_key"] = key
+        if definition.auth_header_name:
+            credentials["auth_header_name"] = definition.auth_header_name
+        if definition.auth_query_param:
+            credentials["auth_query_param"] = definition.auth_query_param
+        return credentials
 
     def _assert_declared_dependency(self, integration_id: str) -> None:
         declared = {dependency.integration_id for dependency in self._dependencies}

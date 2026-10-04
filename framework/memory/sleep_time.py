@@ -2,6 +2,7 @@
 
 import asyncio
 from collections import OrderedDict
+from collections.abc import Callable
 import contextlib
 from datetime import datetime
 import json
@@ -10,6 +11,7 @@ from typing import Any
 
 import redis.exceptions
 
+from config import settings
 from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework.context.tool_context import get_tenant_id
 from framework.database.base import (
@@ -19,12 +21,25 @@ from framework.database.base import (
     TRACE_PHASE_PART_TYPES,
     MemoryData,
 )
+from framework.llm.litellm_service import ModelPricingMissingError
 from framework.llm.model_registry import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
-from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation, Scope
+from framework.memory.embedding import validate_memory_embedding_pricing
+from framework.memory.maintenance_progress import (
+    MaintenanceClaim,
+    abandon_maintenance_safely,
+    claim_maintenance,
+    current_maintenance_claim,
+    finish_maintenance,
+    has_claimable_maintenance,
+    maintenance_usage_context,
+    prepare_maintenance,
+    record_maintenance_application,
+)
+from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation, MemoryScopePartition, Scope
 from framework.observability.metrics import safe_increment
-from framework.observability.usage_context import LLMUsageContext, main_agent_usage_attribution
+from framework.observability.usage_context import agent_usage_attribution, main_agent_usage_attribution
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none
 
@@ -47,31 +62,33 @@ _MAX_TRACKED_CONVERSATIONS = 5000
 
 # Monotonic counter per conversation to debounce rapid scheduling (LRU-bounded).
 _schedule_counter: OrderedDict[str, int] = OrderedDict()
-# Highest conversation-part sequence included in the last completed review,
-# per conversation (LRU-bounded).
-_last_creation_seq: OrderedDict[str, int] = OrderedDict()
 # Conversations where the agent explicitly wrote Core/Archival memory via the save_memory tool.
 _suppressed_conversations: OrderedDict[str, bool] = OrderedDict()
 
+# A deterministic pricing failure requires operator repair and process restart.
+# Tenant IDs only: never cache credentials, conversation contents or user IDs.
+_pricing_blocked_tenants: set[str] = set()
+
+
+def sleep_time_enabled(tenant_id: str) -> bool:
+    """Shared admission check for event, recovery and queued maintenance work."""
+    return settings.AGENTFLOW_SLEEP_TIME_ENABLED and tenant_id not in _pricing_blocked_tenants
+
+
+def _block_missing_pricing(tenant_id: str, error: ModelPricingMissingError) -> None:
+    if tenant_id not in _pricing_blocked_tenants:
+        _pricing_blocked_tenants.add(tenant_id)
+        logger.error(
+            "Sleep-time maintenance blocked: repair model pricing and restart this process to resume",
+            event="sleep_time.pricing_blocked",
+            data={"tenant": tenant_id, "model": error.model_name},
+        )
+
+
 _REDIS_GEN_KEY_PREFIX = "agentflow_sleep_gen:"
 _REDIS_GEN_TTL_SEC = 300
-_REDIS_LAST_SEQ_PREFIX = "agentflow_sleep_lastseq:"
-_REDIS_LAST_SEQ_TTL_SEC = 3600
 _REDIS_SUPPRESSION_PREFIX = "agentflow_sleep_suppressed:"
 _REDIS_SUPPRESSION_TTL_SEC = 3600
-_REDIS_MAX_SEQ_SCRIPT = """
-local current = redis.call('GET', KEYS[1])
-if not current or tonumber(ARGV[1]) > tonumber(current) then
-    redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
-    return 1
-end
-return 0
-"""
-
-# Transient Redis failures degrade to the local LRU fallback. ValueError /
-# TypeError from int() / str() conversions indicate corrupted Redis values
-# (real bugs) and must propagate. OSError covers ConnectionError and
-# asyncio.TimeoutError (both OSError subclasses in Python 3.11+).
 _REDIS_TRANSIENT_ERRORS = (redis.exceptions.RedisError, OSError)
 
 
@@ -388,43 +405,6 @@ async def _read_generation(conversation_id: str) -> int:
     return _schedule_counter.get(conversation_id, 0)
 
 
-async def _get_last_creation_seq(conversation_id: str) -> int:
-    local_seq = _last_creation_seq.get(conversation_id, -1)
-    redis = await _get_redis()
-    if redis is not None:
-        try:
-            val = await redis.get(f"{_REDIS_LAST_SEQ_PREFIX}{conversation_id}")
-            if val is not None:
-                return max(local_seq, int(val))
-        except _REDIS_TRANSIENT_ERRORS as e:
-            logger.debug(f"sleep_time last-seq read via Redis failed, using local fallback: {e}")
-    return local_seq
-
-
-async def _set_last_creation_seq(conversation_id: str, seq: int) -> None:
-    current = await _get_last_creation_seq(conversation_id)
-    if seq <= current:
-        return
-    redis = await _get_redis()
-    if redis is not None:
-        try:
-            updated = await redis.eval(
-                _REDIS_MAX_SEQ_SCRIPT,
-                1,
-                f"{_REDIS_LAST_SEQ_PREFIX}{conversation_id}",
-                str(seq),
-                str(_REDIS_LAST_SEQ_TTL_SEC),
-            )
-            if updated:
-                _lru_touch(_last_creation_seq, conversation_id, seq)
-            else:
-                _lru_touch(_last_creation_seq, conversation_id, current)
-            return
-        except _REDIS_TRANSIENT_ERRORS as e:
-            logger.debug(f"sleep_time last-seq max write via Redis failed, using local fallback: {e}")
-    _lru_touch(_last_creation_seq, conversation_id, seq)
-
-
 async def _resolve_agent_label(db: Any, agent_id: str) -> str:
     """Look up an agent's human-readable name. Falls back to the id on failure.
 
@@ -468,6 +448,8 @@ def schedule_memory_creation(
     tenant_id: str,
     agent_id: str | None = None,
 ) -> None:
+    if not sleep_time_enabled(tenant_id):
+        return
     # Increment the local counter synchronously so rapid back-to-back calls
     # always see an updated value before the background task starts.
     local_gen = _schedule_counter.get(conversation_id, 0) + 1
@@ -504,126 +486,203 @@ def schedule_memory_creation(
         my_generation = await _sync_generation_to_redis(conversation_id, local_gen)
         await asyncio.sleep(CREATION_DELAY_SECONDS)
 
+        if not sleep_time_enabled(tenant_id):
+            return
+
         if await _read_generation(conversation_id) != my_generation:
             _memory_outcome("skipped_superseded")
             _wiki_outcome("wiki_skipped_superseded")
             return
 
-        memory_suppressed: bool | None = None
-        memory_preparation_error: Exception | None = None
-        memory_preparation_phase: str | None = None
+        from framework.context.tool_context import build_internal_proxy_principal, set_full_context
+        from framework.database.connection import get_database, set_current_tenant
+
+        set_full_context(
+            bearer_token=None,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            auth_principal=build_internal_proxy_principal(tenant_id=tenant_id, user_id=user_id),
+        )
+        set_current_tenant(tenant_id)
         try:
-            memory_suppressed = await _consume_memory_suppression(conversation_id)
-        except Exception as e:  # noqa: BLE001 — this operation must not suppress independent Wiki curation
-            memory_preparation_error = e
-            memory_preparation_phase = "suppression"
-
-        try:
-            from framework.context.tool_context import build_internal_proxy_principal, set_full_context
-            from framework.database.connection import get_database, set_current_tenant
-
-            set_full_context(
-                bearer_token=None,
-                tenant_id=tenant_id,
-                user_id=user_id,
-                auth_principal=build_internal_proxy_principal(tenant_id=tenant_id, user_id=user_id),
-            )
-            set_current_tenant(tenant_id)
-
             db = await get_database()
-            last_seq = await _get_last_creation_seq(conversation_id)
-            parts = await db.get_conversation_parts(
-                conversation_id,
-                parent_call_id=None,
-                limit=SLEEP_TIME_PART_FETCH_LIMIT,
-                min_seq=last_seq if last_seq >= 0 else None,
-            )
-            if not parts:
-                _memory_outcome("skipped_no_parts")
-                _wiki_outcome("wiki_skipped_no_parts")
+        except Exception as error:  # noqa: BLE001 — report shared preparation failure
+            _memory_outcome("error", level=logging.WARNING, error=repr(str(error)))
+            _wiki_outcome("wiki_error", level=logging.WARNING, error=repr(str(error)))
+            return
+        made_progress = False
+        has_more = False
+        for operation in ("memory", "wiki"):
+            if not sleep_time_enabled(tenant_id):
                 return
+            claim = await claim_maintenance(conversation_id, user_id, operation)
+            if claim is None:
+                continue
+            claim_context = current_maintenance_claim.set(claim)
+            observed_outcome = None
+            provider_dispatch_started = False
+            emit = _memory_outcome if operation == "memory" else _wiki_outcome
 
-            review_parts, processed_seq = _select_review_parts(parts)
-            substantive_count = sum(_format_part_line(part) is not None for part in review_parts)
-            conversation_text = _format_parts(review_parts)
-            more_parts = bool(parts and (len(parts) == SLEEP_TIME_PART_FETCH_LIMIT or processed_seq != parts[-1].seq))
-        except Exception as e:  # noqa: BLE001 — shared transcript preparation must report both operation outcomes
-            error = repr(str(e))
-            _memory_outcome("error", level=logging.WARNING, phase="transcript_preparation", error=error)
-            _wiki_outcome("wiki_error", level=logging.WARNING, phase="transcript_preparation", error=error)
-            return
+            def record(name, *, emit=emit, **fields):
+                nonlocal observed_outcome
+                observed_outcome = name
+                emit(name, **fields)
 
-        has_min_parts = substantive_count >= MIN_NEW_PARTS
-        if not has_min_parts and substantive_count == 0 and processed_seq is not None:
+            def mark_provider_dispatch_started(*, operation: str = operation) -> None:
+                nonlocal provider_dispatch_started
+                if not provider_dispatch_started:
+                    tags = [f"operation:{operation}"]
+                    if tenant_id:
+                        tags.append(f"tenant:{tenant_id}")
+                    safe_increment("sleep_time_provider_dispatch", tags=tags)
+                provider_dispatch_started = True
+
             try:
-                await _set_last_creation_seq(conversation_id, processed_seq)
-            except Exception as e:  # noqa: BLE001 — checkpoint failure must not suppress Wiki curation
-                if memory_preparation_error is None:
-                    memory_preparation_error = e
-                    memory_preparation_phase = "checkpoint"
-
-        if memory_preparation_error is not None:
-            _memory_outcome(
-                "error",
-                level=logging.WARNING,
-                phase=memory_preparation_phase,
-                error=repr(str(memory_preparation_error)),
-            )
-        elif not has_min_parts:
-            _memory_outcome("skipped_min_parts", new_parts=substantive_count)
-
-        if not has_min_parts:
-            _wiki_outcome("wiki_skipped_min_parts", new_parts=substantive_count)
-            if more_parts and processed_seq is not None:
-                schedule_memory_creation(conversation_id, user_id, tenant_id, agent_id)
-            return
-
-        if memory_preparation_error is None:
-            try:
-                if not await _memory_enabled(user_id):
-                    _memory_outcome("skipped_disabled")
-                elif memory_suppressed:
-                    if await _read_generation(conversation_id) != my_generation:
-                        _memory_outcome("skipped_superseded")
-                    else:
-                        if processed_seq is not None:
-                            await _set_last_creation_seq(conversation_id, processed_seq)
-                        _memory_outcome("skipped_suppressed")
-                elif agent_id:
-                    await _create_with_agent_scope(
-                        conversation_id=conversation_id,
-                        user_id=user_id,
-                        agent_id=agent_id,
-                        db=db,
-                        conversation_text=conversation_text,
-                        processed_seq=processed_seq,
-                        expected_generation=my_generation,
-                        outcome=_memory_outcome,
+                parts = await db.get_conversation_parts(
+                    conversation_id,
+                    parent_call_id=None,
+                    limit=SLEEP_TIME_PART_FETCH_LIMIT,
+                    min_seq=claim.after_seq if claim.after_seq >= 0 else None,
+                )
+                # Parts appended after the claim belong to the next run.
+                parts = [part for part in parts if part.seq <= claim.through_seq]
+                if not parts:
+                    await finish_maintenance(claim, completed_seq=None, outcome="no_parts")
+                    continue
+                review_parts, processed_seq = _select_review_parts(parts)
+                has_more |= len(parts) == SLEEP_TIME_PART_FETCH_LIMIT or processed_seq != parts[-1].seq
+                substantive_count = sum(_format_part_line(part) is not None for part in review_parts)
+                conversation_text = _format_parts(review_parts)
+                if substantive_count < MIN_NEW_PARTS:
+                    # Only content-free rows can be retired without a review.
+                    cursor = processed_seq if substantive_count == 0 else None
+                    if cursor is not None:
+                        claim = await prepare_maintenance(claim, reviewed_parts=review_parts)
+                        if not await record_maintenance_application(claim, outcome="insufficient_content"):
+                            emit("needs_reconciliation", level=logging.WARNING)
+                            continue
+                    await finish_maintenance(claim, completed_seq=cursor, outcome="insufficient_content")
+                    made_progress |= cursor is not None
+                    continue
+                if not sleep_time_enabled(tenant_id):
+                    await finish_maintenance(claim, completed_seq=None, outcome="paused")
+                    return
+                await validate_memory_embedding_pricing(tenant_id)
+                if not sleep_time_enabled(tenant_id):
+                    await finish_maintenance(claim, completed_seq=None, outcome="paused")
+                    return
+                claim = await prepare_maintenance(claim, reviewed_parts=review_parts)
+                if operation == "memory":
+                    attribution = (
+                        agent_usage_attribution(agent_id=agent_id) if agent_id else main_agent_usage_attribution()
                     )
+                    # Cover archival-query and memory-write embeddings as well as
+                    # the review chat call; all are part of the same off-turn job.
+                    with attribution:
+                        if not await _memory_enabled(user_id):
+                            record("skipped_disabled")
+                        elif await _consume_memory_suppression(conversation_id):
+                            record("skipped_suppressed")
+                        elif agent_id:
+                            await _create_with_agent_scope(
+                                conversation_id=conversation_id,
+                                user_id=user_id,
+                                agent_id=agent_id,
+                                db=db,
+                                conversation_text=conversation_text,
+                                processed_seq=processed_seq,
+                                outcome=record,
+                                on_provider_dispatch=mark_provider_dispatch_started,
+                                maintenance_claim=claim,
+                                partition=MemoryScopePartition(claim.scope_partition_key),
+                            )
+                        else:
+                            await _create_user_only(
+                                conversation_id=conversation_id,
+                                user_id=user_id,
+                                conversation_text=conversation_text,
+                                processed_seq=processed_seq,
+                                outcome=record,
+                                on_provider_dispatch=mark_provider_dispatch_started,
+                                maintenance_claim=claim,
+                                partition=MemoryScopePartition(claim.scope_partition_key),
+                            )
                 else:
-                    await _create_user_only(
+                    await _run_wiki_curation(
                         conversation_id=conversation_id,
                         user_id=user_id,
                         conversation_text=conversation_text,
-                        processed_seq=processed_seq,
-                        expected_generation=my_generation,
-                        outcome=_memory_outcome,
+                        # The claim owns this value; background work must not
+                        # reconstruct scope from ambient request context.
+                        scope_partition_key=claim.scope_partition_key,
+                        outcome=record,
+                        on_provider_dispatch=mark_provider_dispatch_started,
+                        maintenance_claim=claim,
                     )
-            except Exception as e:  # noqa: BLE001 — memory failure must not suppress independent Wiki curation
-                _memory_outcome("error", level=logging.WARNING, error=repr(str(e)))
+                if observed_outcome in {
+                    "updated",
+                    "unchanged",
+                    "skipped_suppressed",
+                    "wiki_updated",
+                    "wiki_unchanged",
+                    "wiki_skipped_low_confidence",
+                    "wiki_skipped_exists",
+                    "wiki_skipped_missing",
+                }:
+                    # Actual writes retain this proof in the same transaction as
+                    # the Memory/Wiki effect. Validated no-ops have no effect
+                    # transaction, so record their proof here before completion.
+                    if observed_outcome not in {
+                        "updated",
+                        "wiki_updated",
+                    } and not await record_maintenance_application(claim, outcome=observed_outcome):
+                        emit("needs_reconciliation", level=logging.WARNING)
+                        continue
+                    completed = await finish_maintenance(
+                        claim,
+                        completed_seq=processed_seq,
+                        outcome=observed_outcome,
+                    )
+                    made_progress |= completed
+                    if not completed:
+                        emit("needs_reconciliation", level=logging.WARNING)
+                elif observed_outcome == "skipped_disabled":
+                    if provider_dispatch_started:
+                        emit("needs_reconciliation", level=logging.WARNING)
+                    else:
+                        await abandon_maintenance_safely(claim, outcome=observed_outcome)
+                else:
+                    # A failed/partial provider or application outcome is not
+                    # completion. Retain its claim for explicit reconciliation.
+                    emit("needs_reconciliation", level=logging.WARNING)
+            except ModelPricingMissingError as error:
+                _block_missing_pricing(tenant_id, error)
+                if not provider_dispatch_started:
+                    await abandon_maintenance_safely(claim, outcome="pricing_missing")
+                # The runtime can raise this after starting the memory stage;
+                # preserve the claim because earlier effects may have committed.
+                return
+            except asyncio.CancelledError:
+                if not provider_dispatch_started:
+                    await abandon_maintenance_safely(claim, outcome="cancelled_before_dispatch")
+                raise
+            except Exception as error:  # noqa: BLE001 — independent operation progress must survive failure
+                if not provider_dispatch_started:
+                    await abandon_maintenance_safely(claim, outcome="preparation_error")
+                emit("error" if operation == "memory" else "wiki_error", level=logging.WARNING, error=repr(str(error)))
+            finally:
+                current_maintenance_claim.reset(claim_context)
 
-        try:
-            await _run_wiki_curation(
-                conversation_id=conversation_id,
-                user_id=user_id,
-                conversation_text=conversation_text,
-                outcome=_wiki_outcome,
-            )
-        except Exception as e:  # noqa: BLE001 — Wiki failure must not alter completed memory work
-            _wiki_outcome("wiki_error", level=logging.WARNING, error=repr(str(e)))
-
-        if more_parts and processed_seq is not None and await _read_generation(conversation_id) == my_generation:
-            schedule_memory_creation(conversation_id, user_id, tenant_id, agent_id)
+        if made_progress:
+            should_continue = has_more
+            if not should_continue:
+                try:
+                    should_continue = await has_claimable_maintenance(conversation_id, user_id)
+                except Exception as error:  # noqa: BLE001 — preserve the wake-up when its durable check is unavailable
+                    _memory_outcome("continuation_check_error", level=logging.WARNING, error=repr(str(error)))
+                    should_continue = True
+            if should_continue:
+                schedule_memory_creation(conversation_id, user_id, tenant_id, agent_id)
 
     fire_and_forget(_create(), description="sleep-time memory creation")
 
@@ -633,11 +692,13 @@ async def _run_sleep_time_creation(
     conversation_id: str,
     user_id: str,
     processed_seq: int | None,
-    expected_generation: int,
     outcome: Any,
     prompt: str,
     schema: dict,
     active_agent_id: str | None,
+    on_provider_dispatch: Callable[[], None] | None = None,
+    maintenance_claim: MaintenanceClaim | None = None,
+    partition: MemoryScopePartition,
 ) -> None:
     """Call the LLM and apply row-level memory operations."""
     from framework.memory.memory_service import apply_memory_operations
@@ -650,6 +711,16 @@ async def _run_sleep_time_creation(
     # "Unattributed". User-scope memory creation is MainAgent's work, so bind it
     # to the MainAgent bar; the agent-scope path keeps its id-based attribution.
     attribution = main_agent_usage_attribution() if active_agent_id is None else contextlib.nullcontext()
+    dispatch_reported = False
+
+    def report_provider_dispatch() -> None:
+        nonlocal dispatch_reported
+        if dispatch_reported:
+            return
+        dispatch_reported = True
+        if on_provider_dispatch is not None:
+            on_provider_dispatch()
+
     with attribution:
         response = await llm_service.create_chat_completion(
             messages=[{"role": "user", "content": prompt}],
@@ -663,8 +734,10 @@ async def _run_sleep_time_creation(
             max_tokens=3000,
             response_format=schema,
             tenant_id=get_tenant_id(),
-            context=LLMUsageContext(agent_id=active_agent_id),
+            context=maintenance_usage_context(agent_id=active_agent_id),
+            _on_provider_dispatch=report_provider_dispatch,
         )
+        report_provider_dispatch()
 
     raw_content = response.choices[0].message.content
     if not raw_content:
@@ -684,10 +757,6 @@ async def _run_sleep_time_creation(
         outcome("skipped_malformed", level=logging.WARNING, error=repr(str(e)))
         return
     if not operations:
-        if await _read_generation(conversation_id) != expected_generation:
-            outcome("skipped_superseded")
-            return
-        await _set_last_creation_seq(conversation_id, processed_seq)
         outcome("unchanged")
         return
 
@@ -699,23 +768,17 @@ async def _run_sleep_time_creation(
         if not await _memory_enabled(user_id):
             outcome("skipped_disabled")
             return
-        if await _read_generation(conversation_id) != expected_generation:
-            outcome("skipped_superseded")
-            return
         operation_results = await apply_memory_operations(
             user_id,
             operations,
             source_conversation_id=conversation_id,
+            maintenance_claim=maintenance_claim,
+            partition=partition,
         )
     except ValueError as e:
         outcome_name = "skipped_oversize" if "exceeds maximum size" in str(e) else "skipped_invariant"
         outcome(outcome_name, level=logging.WARNING, scope_tag=scope_tag, error=repr(str(e)))
         return
-    if await _read_generation(conversation_id) != expected_generation:
-        outcome("updated_superseded", scope_tag=scope_tag, operations=len(operations), rows=len(operation_results))
-        return
-    await _set_last_creation_seq(conversation_id, processed_seq)
-
     outcome("updated", scope_tag=scope_tag, operations=len(operations), rows=len(operation_results))
 
 
@@ -792,7 +855,10 @@ async def _run_wiki_curation(
     conversation_id: str,
     user_id: str,
     conversation_text: str,
+    scope_partition_key: str | None,
     outcome: Any,
+    on_provider_dispatch: Callable[[], None] | None = None,
+    maintenance_claim: MaintenanceClaim | None = None,
 ) -> None:
     from framework.wiki.sleep_time_curator import run_sleep_time_wiki_curation
 
@@ -800,7 +866,10 @@ async def _run_wiki_curation(
         conversation_id=conversation_id,
         user_id=user_id,
         conversation_text=conversation_text,
+        scope_partition_key=scope_partition_key,
         outcome=outcome,
+        on_provider_dispatch=on_provider_dispatch,
+        maintenance_claim=maintenance_claim,
     )
 
 
@@ -809,6 +878,8 @@ async def _select_archival_candidates(
     conversation_text: str,
     *,
     agent_id: str | None,
+    on_provider_dispatch: Callable[[], None] | None = None,
+    partition: MemoryScopePartition | None = None,
 ) -> tuple[list[MemoryData], list[MemoryData]]:
     """Embed the conversation slice once and pick its nearest archival rows per scope.
 
@@ -827,12 +898,33 @@ async def _select_archival_candidates(
     embedding_query = _truncate_transcript_line(slice_text, ARCHIVAL_QUERY_TOKEN_BUDGET)
     if not embedding_query:
         return [], []
-    embedding = await embed_memory_query(embedding_query)
-    user_candidates = await select_archival_candidates(user_id, embedding, scope="user", limit=ARCHIVAL_CANDIDATE_LIMIT)
+    dispatch_reported = False
+
+    def report_provider_dispatch() -> None:
+        nonlocal dispatch_reported
+        if dispatch_reported:
+            return
+        dispatch_reported = True
+        if on_provider_dispatch is not None:
+            on_provider_dispatch()
+
+    embedding = await embed_memory_query(embedding_query, on_provider_dispatch=report_provider_dispatch)
+    user_candidates = await select_archival_candidates(
+        user_id,
+        embedding,
+        scope="user",
+        limit=ARCHIVAL_CANDIDATE_LIMIT,
+        partition=partition,
+    )
     if agent_id is None:
         return user_candidates, []
     agent_candidates = await select_archival_candidates(
-        user_id, embedding, scope="agent", agent_id=agent_id, limit=ARCHIVAL_CANDIDATE_LIMIT
+        user_id,
+        embedding,
+        scope="agent",
+        agent_id=agent_id,
+        limit=ARCHIVAL_CANDIDATE_LIMIT,
+        partition=partition,
     )
     return user_candidates, agent_candidates
 
@@ -843,15 +935,21 @@ async def _create_user_only(
     user_id: str,
     conversation_text: str,
     processed_seq: int | None,
-    expected_generation: int,
     outcome: Any,
+    on_provider_dispatch: Callable[[], None] | None = None,
+    maintenance_claim: MaintenanceClaim | None = None,
+    partition: MemoryScopePartition,
 ) -> None:
     """User-scope-only sleep-time path (no agent_id captured)."""
     from framework.memory.memory_service import list_core_memories
 
-    core_memories, (archival_candidates, _) = await asyncio.gather(
-        list_core_memories(user_id, scope="user"),
-        _select_archival_candidates(user_id, conversation_text, agent_id=None),
+    core_memories = await list_core_memories(user_id, scope="user", partition=partition)
+    archival_candidates, _ = await _select_archival_candidates(
+        user_id,
+        conversation_text,
+        agent_id=None,
+        on_provider_dispatch=on_provider_dispatch,
+        partition=partition,
     )
     prompt = _CREATION_PROMPT.format(
         current_memories=_format_current_memories([*core_memories, *archival_candidates]),
@@ -863,11 +961,13 @@ async def _create_user_only(
         conversation_id=conversation_id,
         user_id=user_id,
         processed_seq=processed_seq,
-        expected_generation=expected_generation,
         outcome=outcome,
         prompt=prompt,
         schema=_MEMORY_OPERATION_SCHEMA,
         active_agent_id=None,
+        on_provider_dispatch=on_provider_dispatch,
+        maintenance_claim=maintenance_claim,
+        partition=partition,
     )
 
 
@@ -879,17 +979,25 @@ async def _create_with_agent_scope(
     db: Any,
     conversation_text: str,
     processed_seq: int | None,
-    expected_generation: int,
     outcome: Any,
+    on_provider_dispatch: Callable[[], None] | None = None,
+    maintenance_claim: MaintenanceClaim | None = None,
+    partition: MemoryScopePartition,
 ) -> None:
     """Agent-aware sleep-time path: routes facts across user + agent scopes."""
     from framework.memory.memory_service import list_core_memories
 
-    agent_label, user_core, agent_core, (user_archival, agent_archival) = await asyncio.gather(
+    agent_label, user_core, agent_core = await asyncio.gather(
         _resolve_agent_label(db, agent_id),
-        list_core_memories(user_id, scope="user"),
-        list_core_memories(user_id, scope="agent", agent_id=agent_id),
-        _select_archival_candidates(user_id, conversation_text, agent_id=agent_id),
+        list_core_memories(user_id, scope="user", partition=partition),
+        list_core_memories(user_id, scope="agent", agent_id=agent_id, partition=partition),
+    )
+    user_archival, agent_archival = await _select_archival_candidates(
+        user_id,
+        conversation_text,
+        agent_id=agent_id,
+        on_provider_dispatch=on_provider_dispatch,
+        partition=partition,
     )
 
     prompt = _CREATION_PROMPT_WITH_AGENT.format(
@@ -904,11 +1012,13 @@ async def _create_with_agent_scope(
         conversation_id=conversation_id,
         user_id=user_id,
         processed_seq=processed_seq,
-        expected_generation=expected_generation,
         outcome=outcome,
         prompt=prompt,
         schema=_MEMORY_OPERATION_SCHEMA,
         active_agent_id=agent_id,
+        on_provider_dispatch=on_provider_dispatch,
+        maintenance_claim=maintenance_claim,
+        partition=partition,
     )
 
 
@@ -965,6 +1075,8 @@ def _select_review_parts(parts: list[Any]) -> tuple[list[Any], int | None]:
     newline_tokens = _count_transcript_tokens("\n")
     has_line = False
     for part in parts:
+        if getattr(part, "status", None) == "streaming":
+            break
         line = _format_part_line(part)
         if line is None:
             selected.append(part)

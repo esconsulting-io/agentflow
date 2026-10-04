@@ -767,7 +767,7 @@ def test_imported_mcp_tool_index_round_trips_status_without_mutating_outer_confi
     tool = SimpleNamespace(id=str(uuid.uuid4()), name="mcp_retail_demo_return_policy", configuration=original)
 
     indexed = index_imported_mcp_tools([tool])
-    updated = indexed["return_policy"].configuration_with_catalog_status("needs_review")
+    updated = indexed["return_policy"].configuration_with_catalog_metadata("needs_review")
 
     assert parse_mcp_tool_configuration(updated).catalog_status == "needs_review"
     assert original["mcp"]["catalog_status"] == "active"
@@ -1187,6 +1187,11 @@ def test_mcp_rejects_unimplemented_auth_types() -> None:
 
 
 def test_mcp_oauth_payload_rejects_malformed_shapes() -> None:
+    for malformed_grants in ("refresh_token", [123], [""], {"refresh_token": True}):
+        with pytest.raises(ValueError, match="grant_types_supported must be a list"):
+            validate_mcp_credential_payload(
+                auth_type="oauth", payload=_oauth_payload(grant_types_supported=malformed_grants)
+            )
     with pytest.raises(ValueError, match="tokens is missing required keys"):
         validate_mcp_credential_payload(
             auth_type="oauth",
@@ -1978,7 +1983,7 @@ async def test_mcp_catalog_discovery_reconciles_active_needs_review_and_unavaila
 
     await McpService.update_server_catalog(server_id, discovery=discovery, session=cast(Any, session))
 
-    assert len(session.executions) == 4
+    assert len(session.executions) == 5
     bulk_params = next(params for sql, params in session.executions if "UPDATE tools AS tool" in sql)
     updates = json.loads(bulk_params["updates"])
     status_by_remote_name = {
@@ -2097,7 +2102,9 @@ async def test_mcp_batch_visible_credential_summaries_use_one_query_and_preserve
     assert "credential_scope = 'user' AND user_id = CAST(:user_id AS text)" in sql
     assert "encrypted_payload" not in sql
     assert "ORDER BY server_id ASC, credential_scope ASC, created_at DESC" in sql
-    assert params == {"server_ids": server_ids, "user_id": caller_user_id}
+    assert params["server_ids"] == server_ids
+    assert params["user_id"] == caller_user_id
+    assert params["now"] is not None
 
 
 @pytest.mark.asyncio

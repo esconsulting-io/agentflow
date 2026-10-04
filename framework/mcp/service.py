@@ -1053,7 +1053,7 @@ class McpService:
             updates = [
                 {
                     "tool_id": str(imported_tool.tool.id),
-                    "configuration": imported_tool.configuration_with_catalog_status(catalog_status),
+                    "configuration": imported_tool.configuration_with_catalog_metadata(catalog_status),
                 }
                 for imported_tool in indexed_tools.values()
                 if imported_tool.mcp.catalog_status != catalog_status
@@ -1271,7 +1271,11 @@ class McpService:
         async def fetch(read_session: AsyncSession) -> dict[str, list[McpCredentialSummaryRecord]]:
             result = await read_session.execute(
                 sa.text("""
-                    SELECT server_id, credential_scope, user_id, auth_type, status, background_safe, refreshable
+                    SELECT server_id, credential_scope, user_id, auth_type,
+                           CASE WHEN auth_type = 'oauth' AND status = 'active'
+                                     AND refreshable IS FALSE AND token_expires_at <= :now
+                                THEN 'needs_reauth' ELSE status END AS status,
+                           background_safe, refreshable
                     FROM mcp_credentials
                     WHERE server_id = ANY(CAST(:server_ids AS uuid[]))
                       AND (
@@ -1280,7 +1284,7 @@ class McpService:
                       )
                     ORDER BY server_id ASC, credential_scope ASC, created_at DESC
                 """),
-                {"server_ids": server_uuids, "user_id": user_id},
+                {"server_ids": server_uuids, "user_id": user_id, "now": utc_now_naive()},
             )
             summaries = {server_id: [] for server_id in server_uuids}
             for row in result.fetchall():
@@ -1559,11 +1563,11 @@ class McpService:
         within_seconds: int,
         session: AsyncSession | None = None,
     ) -> list[McpCredentialRecord]:
-        """Return active, refreshable oauth credentials expiring within the window.
+        """Return OAuth grants due for refresh or an expiry-state transition.
 
         Used by the background refresh worker. Filters to oauth rows that are
-        active, refreshable, have a recorded expiry, and whose expiry lands at or
-        before ``now + within_seconds`` (naive UTC comparison).
+        Active refreshable grants use the lead window; nonrefreshable grants
+        become candidates only at actual expiry (naive UTC comparison).
         """
         if not isinstance(within_seconds, int) or isinstance(within_seconds, bool) or within_seconds < 0:
             raise McpServiceError("within_seconds must be a non-negative integer")
@@ -1576,12 +1580,12 @@ class McpService:
                     FROM mcp_credentials
                     WHERE auth_type = 'oauth'
                       AND status = 'active'
-                      AND refreshable IS TRUE
                       AND token_expires_at IS NOT NULL
-                      AND token_expires_at <= :threshold
+                      AND ((refreshable IS TRUE AND token_expires_at <= :threshold)
+                           OR (refreshable IS FALSE AND token_expires_at <= :now))
                     ORDER BY token_expires_at ASC
                 """),
-                {"threshold": threshold},
+                {"threshold": threshold, "now": utc_now_naive()},
             )
             return [_row_to_credential(row) for row in result.fetchall()]
 
@@ -1795,6 +1799,7 @@ class McpService:
         server_uuid = _require_uuid(server_id, field_name="server_id")
         payload = discovery.catalog_payload()
         latest_tool_digests = {tool.remote_tool_name: tool.digest for tool in discovery.tools}
+        latest_titles = {tool.remote_tool_name: tool.title for tool in discovery.tools}
 
         async def update(write_session: AsyncSession) -> None:
             await write_session.execute(
@@ -1817,7 +1822,7 @@ class McpService:
             )
             rows = await write_session.execute(
                 sa.text("""
-                    SELECT id, name, configuration
+                    SELECT id, name
                     FROM tools
                     WHERE source = 'mcp_server'
                       AND configuration->'mcp'->>'server_id' = :server_id
@@ -1829,7 +1834,18 @@ class McpService:
                 write_session,
                 [tool_lock_key(str(row.name)) for row in catalog_rows],
             )
-            indexed_tools = _index_imported_tools(catalog_rows)
+            # Configuration read before the locks may predate a committed user edit.
+            rows = await write_session.execute(
+                sa.text("""
+                    SELECT id, name, configuration
+                    FROM tools
+                    WHERE id = ANY(CAST(:tool_ids AS uuid[]))
+                      AND source = 'mcp_server'
+                      AND configuration->'mcp'->>'server_id' = :server_id
+                """),
+                {"tool_ids": [str(row.id) for row in catalog_rows], "server_id": server_uuid},
+            )
+            indexed_tools = _index_imported_tools(rows.fetchall())
             updates: list[dict[str, Any]] = []
             for remote_tool_name, imported_tool in indexed_tools.items():
                 next_status = _catalog_status_for_imported_tool(
@@ -1837,12 +1853,15 @@ class McpService:
                     remote_tool_name=remote_tool_name,
                     imported_tool_digest=imported_tool.mcp.tool_digest,
                 )
-                if imported_tool.mcp.catalog_status == next_status:
+                configuration = imported_tool.configuration_with_catalog_metadata(
+                    next_status, title=latest_titles.get(remote_tool_name)
+                )
+                if imported_tool.configuration == configuration:
                     continue
                 updates.append(
                     {
                         "tool_id": str(imported_tool.tool.id),
-                        "configuration": imported_tool.configuration_with_catalog_status(next_status),
+                        "configuration": configuration,
                     }
                 )
             await _bulk_update_imported_tool_configurations(write_session, updates)
@@ -1865,6 +1884,7 @@ class McpService:
         """Merge one user's observations without treating absence as tenant-wide removal."""
         server_uuid = _require_uuid(server_id, field_name="server_id")
         observed_digests = {tool.remote_tool_name: tool.digest for tool in discovery.tools}
+        observed_titles = {tool.remote_tool_name: tool.title for tool in discovery.tools}
 
         async def merge(write_session: AsyncSession) -> None:
             current_result = await write_session.execute(
@@ -1916,7 +1936,7 @@ class McpService:
             )
             rows = await write_session.execute(
                 sa.text("""
-                    SELECT id, name, configuration
+                    SELECT id, name
                     FROM tools
                     WHERE source = 'mcp_server'
                       AND configuration->'mcp'->>'server_id' = :server_id
@@ -1928,7 +1948,18 @@ class McpService:
                 write_session,
                 [tool_lock_key(str(row.name)) for row in catalog_rows],
             )
-            indexed_tools = _index_imported_tools(catalog_rows)
+            # Configuration read before the locks may predate a committed user edit.
+            rows = await write_session.execute(
+                sa.text("""
+                    SELECT id, name, configuration
+                    FROM tools
+                    WHERE id = ANY(CAST(:tool_ids AS uuid[]))
+                      AND source = 'mcp_server'
+                      AND configuration->'mcp'->>'server_id' = :server_id
+                """),
+                {"tool_ids": [str(row.id) for row in catalog_rows], "server_id": server_uuid},
+            )
+            indexed_tools = _index_imported_tools(rows.fetchall())
             updates: list[dict[str, Any]] = []
             for remote_tool_name, imported_tool in indexed_tools.items():
                 observed_digest = observed_digests.get(remote_tool_name)
@@ -1937,12 +1968,15 @@ class McpService:
                 next_status: CatalogStatus = (
                     "active" if observed_digest == imported_tool.mcp.tool_digest else "needs_review"
                 )
-                if imported_tool.mcp.catalog_status == next_status:
+                configuration = imported_tool.configuration_with_catalog_metadata(
+                    next_status, title=observed_titles.get(remote_tool_name)
+                )
+                if imported_tool.configuration == configuration:
                     continue
                 updates.append(
                     {
                         "tool_id": str(imported_tool.tool.id),
-                        "configuration": imported_tool.configuration_with_catalog_status(next_status),
+                        "configuration": configuration,
                     }
                 )
             await _bulk_update_imported_tool_configurations(write_session, updates)

@@ -3,6 +3,7 @@ chunk_size (sent-as-null switches to auto sizing; omitted leaves the value uncha
 
 from pydantic import ValidationError
 import pytest
+from starlette.requests import Request
 
 from app.endpoints.knowledge_bases import list_get as list_get_endpoint, update as update_endpoint
 from app.endpoints.knowledge_bases.update import UpdateKnowledgeBaseRequest
@@ -42,7 +43,10 @@ class _FakeUpdateKB:
 
 
 async def _run_update(monkeypatch: pytest.MonkeyPatch, kb: _FakeUpdateKB, body: UpdateKnowledgeBaseRequest) -> dict:
-    async def fake_get_authorized_kb_from_database(_id: str, _current_user, *, write: bool = False) -> _FakeUpdateKB:
+    async def fake_get_authorized_kb_from_database(
+        _id: str, _current_user, *, request: Request, write: bool = False
+    ) -> _FakeUpdateKB:
+        assert request.url.path == "/api/v1/knowledge-bases/kb-id"
         assert write is True
         return kb
 
@@ -52,7 +56,8 @@ async def _run_update(monkeypatch: pytest.MonkeyPatch, kb: _FakeUpdateKB, body: 
     monkeypatch.setattr(update_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
     monkeypatch.setattr(update_endpoint, "assert_url_fetch_allowed", allow_url)
     monkeypatch.setattr(update_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
-    return await update_endpoint.update_knowledge_base(body, id="kb-id", current_user=_auth_user())
+    request = Request({"type": "http", "method": "PUT", "path": "/api/v1/knowledge-bases/kb-id", "headers": []})
+    return await update_endpoint.update_knowledge_base(request, body, id="kb-id", current_user=_auth_user())
 
 
 @pytest.mark.parametrize(

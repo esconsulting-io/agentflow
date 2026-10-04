@@ -228,7 +228,7 @@ async def _close_loop_bound_test_clients() -> None:
             await close_llm_counter_redis()
 
 
-if os.getenv("CI_TEST_SHARD") in {"all", "serial"}:
+if os.getenv("DATABASE_URL"):
 
     @pytest.fixture(scope="function", autouse=True)
     async def clean_test_environment(monkeypatch):
@@ -690,6 +690,8 @@ def admitted_budget_context(monkeypatch):
             _admit_without_reservation,
             raising=False,
         )
+        monkeypatch.setattr(f"{module}.arm_provider_dispatch_accounting", _admit_without_reservation)
+        monkeypatch.setattr(f"{module}.require_provider_execution_accounting", lambda **_kwargs: None)
 
     with budget_context_scope(tenant_budget_context("test-tenant")):
         yield

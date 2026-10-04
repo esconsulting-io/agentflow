@@ -59,6 +59,12 @@ async def get_conversation_info(conversation_id: str) -> ConversationInfo | None
                       WHERE landed.tenant_name = pending.usage_tenant_name
                         AND landed.usage_event_key = pending.usage_event_key
                   )
+            ), 0) + COALESCE((
+                SELECT SUM(adjustment.amount_usd)
+                FROM llm_usage_adjustments adjustment
+                JOIN llm_usage_events landed ON landed.id = adjustment.usage_event_id
+                WHERE landed.conversation_id = conversation.id
+                  AND landed.accounting_contract_version = :accounting_contract_version
             ), 0) AS total_cost_usd,
             part_counts.message_count,
             part_counts.tool_call_count,

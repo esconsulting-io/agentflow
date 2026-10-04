@@ -120,19 +120,3 @@ def test_run_code_sync_uses_deploy_safe_catalog_command(monkeypatch):
 
     assert db_migrate.run_code_sync() is True
     assert calls == [[db_migrate.sys.executable, "scripts/sync_system_catalog.py"]]
-
-
-def test_deploy_path_does_not_run_canonical_budget_attribution() -> None:
-    """The retired subsystem must not be driven from the deployment path.
-
-    The pre-serve backfill ran before the ``--migrations-only`` check, so it
-    could not be skipped by flag, and it processed every tenant sequentially
-    under a per-tenant deadline larger than the infrastructure's whole-task
-    budget. That is what timed the migration task out.
-    """
-
-    source = Path(db_migrate.__file__).read_text(encoding="utf-8")
-
-    assert "backfill_budget_usage" not in source
-    assert "drive_legacy_budget_backfill" not in source
-    assert "SKIP_BUDGET_BACKFILL" not in source

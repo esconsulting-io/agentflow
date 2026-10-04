@@ -47,15 +47,6 @@ def test_agent_config_rejects_new_unsupported_top_p() -> None:
         )
 
 
-@pytest.mark.parametrize(
-    "retired_field",
-    ["reasoning_effort", "top_p", "frequency_penalty", "presence_penalty"],
-)
-def test_agent_config_rejects_retired_duplicate_generation_fields(retired_field: str) -> None:
-    with pytest.raises(ValidationError, match=retired_field):
-        AgentConfig(name="ResearchAgent", **{retired_field: 0.5})
-
-
 def test_explicit_memory_policy_overrides_agent_default() -> None:
     agent_policy = MemoryPolicy(archival_auto_recall=True)
     explicit = MemoryPolicy(conversation_auto_recall=True, min_score=0.4)

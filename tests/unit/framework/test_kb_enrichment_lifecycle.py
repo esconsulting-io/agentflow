@@ -28,6 +28,7 @@ from framework.knowledge.knowledge_base import (
     _source_path_is_represented,
 )
 from framework.knowledge.metadata_extractor import DocumentMetadata, MetadataExtractor
+from framework.plugins.contracts import ScopeRef
 
 
 def _make_extractor_with_basic_metadata(monkeypatch: pytest.MonkeyPatch) -> MetadataExtractor:
@@ -50,6 +51,32 @@ def _make_extractor_with_basic_metadata(monkeypatch: pytest.MonkeyPatch) -> Meta
     monkeypatch.setattr(MetadataExtractor, "extraction_methods", {}, raising=False)
     extractor.extraction_methods = {}
     return extractor
+
+
+def test_control_plane_metadata_never_reaches_chunks_and_preserves_cache_fingerprint_compatibility() -> None:
+    from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
+
+    internal = KnowledgeBase(
+        name="internal-metadata",
+        description="test",
+        tenant="tenant-a",
+        kb_metadata={
+            "location": "downtown",
+            "managed_by": "system_kb",
+            "ownership_classification": {"reviewed_by": "security@example.test"},
+        },
+    )
+    public = KnowledgeBase(
+        name="public-metadata",
+        description="test",
+        tenant="tenant-a",
+        kb_metadata={"location": "downtown"},
+    )
+
+    assert internal._enrichment_source_kwargs()["kb_metadata"] == {"location": "downtown"}
+    # Existing system-KB chunks were stamped while ``managed_by`` participated
+    # in the fingerprint. Keep that input stable to avoid a fleet-wide reindex.
+    assert build_kb_cache_fingerprint(internal) != build_kb_cache_fingerprint(public)
 
 
 @pytest.mark.asyncio
@@ -708,18 +735,21 @@ async def test_build_or_load_rejects_transient_kb_before_indexing_documents(
 
 @pytest.mark.asyncio
 async def test_save_to_database_marks_kb_as_persisted_only_after_commit(monkeypatch: pytest.MonkeyPatch) -> None:
-    class EmptyResult:
-        @staticmethod
-        def scalar_one_or_none() -> None:
-            return None
+    class Result:
+        def __init__(self, existing: object | None) -> None:
+            self.existing = existing
+
+        def scalar_one_or_none(self) -> object | None:
+            return self.existing
 
     class Session:
-        def __init__(self, *, commit_error: Exception | None = None) -> None:
+        def __init__(self, *, existing: object | None = None, commit_error: Exception | None = None) -> None:
+            self.existing = existing
             self.commit_error = commit_error
             self.added: list[object] = []
 
-        async def execute(self, _statement: object) -> EmptyResult:
-            return EmptyResult()
+        async def execute(self, _statement: object) -> Result:
+            return Result(self.existing)
 
         def add(self, record: object) -> None:
             self.added.append(record)
@@ -751,13 +781,31 @@ async def test_save_to_database_marks_kb_as_persisted_only_after_commit(monkeypa
     monkeypatch.setattr(knowledge_base_module, "get_database", AsyncMock(return_value=Database(committed_session)))
     monkeypatch.setattr(knowledge_base_module, "get_tenant_s3_bucket_name", lambda tenant: f"bucket-{tenant}")
 
-    kb = KnowledgeBase(name="persisted", description="test", tenant="tenant-a")
+    owner = ScopeRef(provider="xplor", scope_type="account", scope_id="downtown")
+    kb = KnowledgeBase(name="persisted", description="test", tenant="tenant-a", owner_scope=owner)
     await kb.save_to_database()
 
     assert kb._db_backed is True
     assert kb._s3_bucket == "bucket-tenant-a"
     assert kb._s3_prefix == f"knowledge_bases/{kb.id}/"
     assert len(committed_session.added) == 1
+    added = committed_session.added[0]
+    assert (added.owner_provider, added.owner_scope_type, added.owner_scope_id) == (
+        "xplor",
+        "account",
+        "downtown",
+    )
+
+    existing = SimpleNamespace(
+        owner_provider="xplor",
+        owner_scope_type="account",
+        owner_scope_id="airport",
+    )
+    mismatch_session = Session(existing=existing)
+    monkeypatch.setattr(knowledge_base_module, "get_database", AsyncMock(return_value=Database(mismatch_session)))
+    with pytest.raises(ValueError, match="owner scope is immutable"):
+        await kb.save_to_database()
+    assert mismatch_session.added == []
 
     failed_session = Session(commit_error=RuntimeError("commit failed"))
     monkeypatch.setattr(knowledge_base_module, "get_database", AsyncMock(return_value=Database(failed_session)))

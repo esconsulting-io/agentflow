@@ -10,6 +10,7 @@ from typing import Any
 from framework.integrations.tool_dependencies import IntegrationDependencyMode
 from framework.tools.sandbox.deno_discover import (
     DenoDiscoverError,
+    DenoValidationUnavailable,
     discover_exported_tools_from_source,
     parse_unsupported_jsdoc_tag,
 )
@@ -102,6 +103,8 @@ def parse_sandbox_tools_from_source(source: str, *, filename: str = "module.ts")
         raise JSDocToolParserError(str(exc)) from exc
     try:
         discovered = discover_exported_tools_from_source(source, filename=filename)
+    except DenoValidationUnavailable:
+        raise
     except DenoDiscoverError as exc:
         raise JSDocToolParserError(str(exc)) from exc
     tools: list[ParsedSandboxTool] = []
@@ -322,6 +325,13 @@ def _parse_params_from_discovered(
     for raw in raw_params:
         if not isinstance(raw, dict):
             continue
+        # Deno represents defaulted parameters as assignments with the named
+        # parameter nested on the left, rather than as top-level identifiers.
+        defaulted = raw.get("kind") == "assign"
+        if defaulted:
+            raw = raw.get("left")
+            if not isinstance(raw, dict):
+                continue
         name = raw.get("name")
         if not isinstance(name, str) or not name:
             continue
@@ -333,7 +343,7 @@ def _parse_params_from_discovered(
                 name=name,
                 description=param_descriptions.get(name, ""),
                 ts_type=ts_type,
-                required=not bool(raw.get("optional")),
+                required=not defaulted and not bool(raw.get("optional")),
             )
         )
     return tuple(params)

@@ -28,6 +28,8 @@ class CIShardConfig:
     unit_shard_index: int
     unit_shard_total: int
     fail_on_skip: bool
+    serial_shard_index: int = 0
+    serial_shard_total: int = 1
 
     @classmethod
     def from_environment(cls, environment: Mapping[str, str] = os.environ) -> CIShardConfig:
@@ -48,6 +50,18 @@ class CIShardConfig:
                 f"CI_UNIT_SHARD_INDEX must be between 0 and {unit_shard_total - 1}, got {unit_shard_index}"
             )
 
+        try:
+            serial_shard_index = int(environment.get("CI_SERIAL_SHARD_INDEX", "0"))
+            serial_shard_total = int(environment.get("CI_SERIAL_SHARD_TOTAL", "1"))
+        except ValueError as exc:
+            raise ValueError("CI serial shard index and total must be integers") from exc
+        if serial_shard_total < 1:
+            raise ValueError("CI_SERIAL_SHARD_TOTAL must be at least 1")
+        if not 0 <= serial_shard_index < serial_shard_total:
+            raise ValueError(
+                f"CI_SERIAL_SHARD_INDEX must be between 0 and {serial_shard_total - 1}, got {serial_shard_index}"
+            )
+
         fail_on_skip_value = environment.get("CI_FAIL_ON_SKIP", "1").strip().lower()
         if fail_on_skip_value not in _TRUE_VALUES | {"0", "false", "no"}:
             raise ValueError("CI_FAIL_ON_SKIP must be a boolean value")
@@ -57,10 +71,14 @@ class CIShardConfig:
             unit_shard_index=unit_shard_index,
             unit_shard_total=unit_shard_total,
             fail_on_skip=fail_on_skip_value in _TRUE_VALUES,
+            serial_shard_index=serial_shard_index,
+            serial_shard_total=serial_shard_total,
         )
 
     @property
     def partition_name(self) -> str:
+        if self.mode == "serial" and self.serial_shard_total > 1:
+            return f"serial-{self.serial_shard_index + 1}-of-{self.serial_shard_total}"
         if self.mode != "unit":
             return self.mode
         return f"unit-{self.unit_shard_index + 1}-of-{self.unit_shard_total}"
@@ -127,6 +145,15 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             serial_paths=serial_paths,
             unit_shard_total=shard_config.unit_shard_total,
         )
+        # Split whole modules across isolated jobs, never concurrent workers
+        # sharing a database. The default still runs the entire serial suite.
+        if (
+            partition == "serial"
+            and shard_config.mode == "serial"
+            and unit_partition(item_paths[item], shard_config.serial_shard_total) != shard_config.serial_shard_index
+        ):
+            deselected.append(item)
+            continue
         (selected if partition == target_partition else deselected).append(item)
 
     items[:] = selected

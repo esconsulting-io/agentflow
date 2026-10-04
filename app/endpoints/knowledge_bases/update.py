@@ -4,7 +4,7 @@ from pathlib import Path as PathLib
 from typing import Literal, Self, cast
 from urllib.parse import urlparse
 
-from fastapi import Body, Depends, File, Form, HTTPException, Path, UploadFile  # type: ignore
+from fastapi import Body, Depends, File, Form, HTTPException, Path, Request, UploadFile  # type: ignore
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
 from app.endpoints.knowledge_bases import logger, router
@@ -140,9 +140,9 @@ def _parse_remove_filenames_form(value: str | None) -> list[str]:
     return names
 
 
-def _validate_kb_update_file_paths(paths_raw: list[str], *, kb_name: str) -> list[str]:
+def _validate_kb_update_file_paths(paths_raw: list[str], *, tenant: str, kb_id: str) -> list[str]:
     """Resolve append/replace paths and keep them inside this KB's upload directory."""
-    kb_root = resolve_kb_upload_dir(kb_name)
+    kb_root = resolve_kb_upload_dir(tenant=tenant, kb_id=kb_id)
 
     validated: list[str] = []
     for raw_path in paths_raw:
@@ -280,11 +280,12 @@ class UpdateKnowledgeBaseFilesJsonRequest(BaseModel):
 
 @router.put("/{id}", response_model=KnowledgeBaseUpdateResponse, response_model_exclude_none=True)
 async def update_knowledge_base(
+    request: Request,
     body: UpdateKnowledgeBaseRequest = Body(...),
     id: str = Path(...),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
-    kb = await get_authorized_kb_from_database(id, current_user, write=True)
+    kb = await get_authorized_kb_from_database(id, current_user, request=request, write=True)
 
     # ``model_fields_set`` lets us distinguish "field was sent" from
     # "field defaulted to None", so callers can intentionally clear a
@@ -411,13 +412,14 @@ async def update_knowledge_base(
 
 @router.post("/{id}/update-files")
 async def update_kb_files(
+    request: Request,
     id: str = Path(...),
     action: str = Form(...),  # append | replace | remove
     files: list[UploadFile] | None = File(None),
     remove_filenames: str | None = Form(None),  # JSON array of basenames
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
-    kb = await get_authorized_kb_from_database(id, current_user, write=True)
+    kb = await get_authorized_kb_from_database(id, current_user, request=request, write=True)
 
     new_paths: list[str] = []
     if action in ("append", "replace"):
@@ -426,7 +428,7 @@ async def update_kb_files(
         from framework.utils.file_utils import save_uploaded_files, validate_uploaded_files
 
         await validate_uploaded_files(files)
-        saved = await save_uploaded_files(files, kb.name)
+        saved = await save_uploaded_files(files, tenant=current_user.tenant_name, kb_id=kb.id)
         new_paths.extend(saved)
     elif action == "remove":
         if files:
@@ -480,6 +482,7 @@ async def update_kb_files(
 
 @router.post("/{id}/update-files-json")
 async def update_kb_files_json(
+    http_request: Request,
     request: UpdateKnowledgeBaseFilesJsonRequest = Body(...),
     id: str = Path(...),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
@@ -494,7 +497,7 @@ async def update_kb_files_json(
     - Replace:
       { "action": "replace", "file_paths": ["/abs/or/relative/path"] }
     """
-    kb = await get_authorized_kb_from_database(id, current_user, write=True)
+    kb = await get_authorized_kb_from_database(id, current_user, request=http_request, write=True)
 
     # Set updated_at BEFORE the lifecycle call so the internal
     # ``save_to_database`` inside add_content / replace_files /
@@ -515,7 +518,11 @@ async def update_kb_files_json(
 
     elif request.action in ("append", "replace"):
         file_paths = cast(list[str], request.file_paths)
-        validated_paths = _validate_kb_update_file_paths(file_paths, kb_name=kb.name)
+        validated_paths = _validate_kb_update_file_paths(
+            file_paths,
+            tenant=current_user.tenant_name,
+            kb_id=kb.id,
+        )
 
         if request.action == "append":
             for path in validated_paths:

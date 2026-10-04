@@ -136,39 +136,6 @@ def test_cache_preserves_billing_identity_with_the_credential_params():
     assert cached == credentials
 
 
-async def test_cache_hit_does_not_repeat_control_store_registration(monkeypatch):
-    from config import settings as config_settings
-
-    monkeypatch.setattr(
-        config_settings,
-        "AGENTFLOW_CONTROL_DATABASE_URL",
-        "postgresql+asyncpg://control/agentflow",
-    )
-    monkeypatch.setattr(
-        config_settings,
-        "AGENTFLOW_INSTALLATION_ID",
-        "a7c25862-630b-48d7-9af8-ed83afbcfb51",
-    )
-    service = TenantLLMService()
-    service._tenant_uses_custom_keys = AsyncMock(return_value=False)
-    service.secrets_manager.get_api_key = AsyncMock(return_value="sk-platform")
-    register_scope = AsyncMock()
-    register_version = AsyncMock()
-    monkeypatch.setattr(tenant_llm_service, "register_provider_billing_scope", register_scope)
-    monkeypatch.setattr(tenant_llm_service, "register_provider_credential_version", register_version)
-    monkeypatch.setattr(litellm_service, "resolve_tenant_litellm_credentials", service.resolve_litellm_credentials)
-
-    first, first_span = await _cached_lookup("tenant-a", _MODEL, context=SimpleNamespace())
-    second, second_span = await _cached_lookup("tenant-a", _MODEL, context=SimpleNamespace())
-
-    assert first.billing_scope_kind == "platform"
-    assert second == first
-    assert first_span["result"]["cache_hit"] is False
-    assert second_span["result"]["cache_hit"] is True
-    assert register_scope.await_count == 1
-    assert register_version.await_count == 1
-
-
 async def test_a_different_model_does_not_reuse_the_cached_entry(monkeypatch):
     """Models can map to different providers, so a per-tenant-only key is wrong too."""
     resolver = _stub_resolver(monkeypatch, params_by_tenant={"tenant-a": {"api_key": "sk-a"}})

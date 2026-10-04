@@ -1,5 +1,6 @@
 import asyncio
-from unittest.mock import AsyncMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -189,6 +190,76 @@ async def test_kb_search_applies_top_level_timeout(monkeypatch):
 
     with pytest.raises(SearchError, match="timed out"):
         await kb.search("slow", params=SearchParams())
+
+
+@pytest.mark.asyncio
+async def test_kb_search_marks_retrieval_span_on_failure_and_closes_without_traceback(monkeypatch):
+    kb = _kb_with_fake_vector()
+    span = SimpleNamespace(error=0, tags={})
+    operations: list[str] = []
+
+    def set_tags(tags):
+        operations.append("mark")
+        span.tags.update(tags)
+
+    span.set_tags = set_tags
+
+    def close():
+        operations.append("close")
+
+    llmobs_handle = SimpleNamespace(span=span, annotate=Mock(), close=close)
+
+    async def failed_search(*_args, **_kwargs):
+        raise RuntimeError("provider failed api_key=sk-live-kb-secret")
+
+    monkeypatch.setattr(
+        "framework.knowledge.knowledge_base.start_llmobs_span",
+        lambda *_args, **_kwargs: llmobs_handle,
+    )
+    monkeypatch.setattr("framework.knowledge.knowledge_base.SearchOrchestrator.search", failed_search)
+
+    with pytest.raises(RuntimeError, match="provider failed"):
+        await kb._search_impl("pricing", params=SearchParams())
+
+    assert span.error == 1
+    assert operations == ["mark", "close"]
+    assert "sk-live-kb-secret" not in span.tags["error.message"]
+    assert "Traceback" not in span.tags["error.message"]
+    llmobs_handle.annotate.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_kb_search_closes_retrieval_span_without_marking_cancellation(monkeypatch):
+    kb = _kb_with_fake_vector()
+    span = SimpleNamespace(error=0, tags={})
+    operations: list[str] = []
+
+    def set_tags(tags):
+        operations.append("mark")
+        span.tags.update(tags)
+
+    span.set_tags = set_tags
+
+    def close():
+        operations.append("close")
+
+    llmobs_handle = SimpleNamespace(span=span, annotate=Mock(), close=close)
+
+    async def cancelled_search(*_args, **_kwargs):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(
+        "framework.knowledge.knowledge_base.start_llmobs_span",
+        lambda *_args, **_kwargs: llmobs_handle,
+    )
+    monkeypatch.setattr("framework.knowledge.knowledge_base.SearchOrchestrator.search", cancelled_search)
+
+    with pytest.raises(asyncio.CancelledError):
+        await kb._search_impl("pricing", params=SearchParams())
+
+    assert span.error == 0
+    assert operations == ["close"]
+    llmobs_handle.annotate.assert_not_called()
 
 
 @pytest.mark.asyncio

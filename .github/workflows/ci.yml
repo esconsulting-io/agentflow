@@ -24,6 +24,101 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  migration-base-freshness:
+    if: github.event_name == 'pull_request'
+    name: migrations / base branch freshness
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          # Only commit and tree objects are needed to compare lineages.
+          # --no-renames below keeps every diff blob-free so nothing is
+          # lazily fetched from the promisor remote.
+          filter: blob:none
+
+      - name: Require the latest base migrations for migration changes
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+
+          # The webhook payload's base.sha is a snapshot from when the event
+          # fired, so it replays a stale answer on a re-run. fetch-depth: 0
+          # fetches every base-repo head, so read the live tip instead.
+          base_sha="$(git rev-parse "refs/remotes/origin/${BASE_REF}")"
+          merge_base="$(git merge-base "$base_sha" "$HEAD_SHA")"
+
+          # Each Alembic lineage is independent: a catalog migration landing on
+          # the base branch cannot collide with a tenant migration here.
+          lineages=('migrations/versions' 'catalog_migrations/versions')
+
+          touched_any=0
+          conflicting_lineages=()
+          pr_files=()
+          base_files=()
+
+          for lineage in "${lineages[@]}"; do
+            # Redirect to a file rather than a process substitution: set -e does
+            # not see a failure inside <(...), which would silently pass the job.
+            git diff --name-only --diff-filter=ACMRD --no-renames -z \
+              "$merge_base" "$HEAD_SHA" -- "$lineage" > "$RUNNER_TEMP/pr_migrations.nul"
+            lineage_pr_files=()
+            mapfile -d '' lineage_pr_files < "$RUNNER_TEMP/pr_migrations.nul"
+
+            if (( ${#lineage_pr_files[@]} == 0 )); then
+              continue
+            fi
+            touched_any=1
+
+            git diff --name-only --diff-filter=ACMRD --no-renames -z \
+              "$merge_base" "$base_sha" -- "$lineage" > "$RUNNER_TEMP/base_migrations.nul"
+            lineage_base_files=()
+            mapfile -d '' lineage_base_files < "$RUNNER_TEMP/base_migrations.nul"
+
+            if (( ${#lineage_base_files[@]} == 0 )); then
+              continue
+            fi
+
+            conflicting_lineages+=("$lineage")
+            pr_files+=("${lineage_pr_files[@]}")
+            base_files+=("${lineage_base_files[@]}")
+          done
+
+          if (( touched_any == 0 )); then
+            echo "No migration version files changed in this pull request."
+            exit 0
+          fi
+
+          if (( ${#conflicting_lineages[@]} == 0 )); then
+            echo "No migrations landed on ${BASE_REF} in the lineages this pull request changes."
+            exit 0
+          fi
+
+          {
+            echo "## Migration lineage conflicts with \`${BASE_REF}\`"
+            echo
+            echo "This pull request changes migration version files in a lineage that also gained"
+            echo "migrations on \`${BASE_REF}\` after the branch diverged. Merge or rebase onto"
+            echo "\`${BASE_REF}\` and resolve any migration numbering or Alembic head conflicts."
+            echo
+            echo "Affected lineages:"
+            printf -- "- \`%s\`\n" "${conflicting_lineages[@]}"
+            echo
+            echo "Migration files changed by this pull request:"
+            printf -- "- \`%s\`\n" "${pr_files[@]}"
+            echo
+            echo "Migration files added to or changed on \`${BASE_REF}\` since this pull request diverged:"
+            printf -- "- \`%s\`\n" "${base_files[@]}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "::error::Migrations landed on ${BASE_REF} in a lineage this pull request changes. Update the branch and resolve any migration conflicts."
+          exit 1
+
   protected-deploy-files:
     if: github.event_name == 'pull_request'
     runs-on: ubicloud-standard-2
@@ -148,7 +243,9 @@ jobs:
           PY
 
       - name: Dependency vulnerability scan
-        run: uv run safety check --full-report
+        run: |
+          uv export --locked --all-groups --no-emit-project --no-hashes --output-file "$RUNNER_TEMP/security-requirements.txt"
+          uv run pip-audit --strict --no-deps --disable-pip --desc --requirement "$RUNNER_TEMP/security-requirements.txt"
 
       - name: Static security scan
         run: uv run bandit -r . -x './tests,./migrations,./.venv' --severity-level high --confidence-level high
@@ -388,8 +485,18 @@ jobs:
 
   test-serial:
     needs: lockfiles
-    name: test / database-security
+    name: test / database-security ${{ matrix.shard_number }}
     runs-on: ubicloud-standard-2
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard_index: 0
+            shard_number: 1
+          - shard_index: 1
+            shard_number: 2
+          - shard_index: 2
+            shard_number: 3
     permissions:
       contents: read
     env:
@@ -454,6 +561,21 @@ jobs:
         run: |
           uv run alembic upgrade head
           uv run python scripts/sync_system_catalog.py
+          # Normal migrations must provision recovery; do not mask a missing grant
+          # with test-only setup or create the migrated role a second time.
+          uv run python - <<'PY'
+          import os
+          import psycopg
+          url = os.environ["DATABASE_URL"].replace("postgresql+asyncpg://", "postgresql://", 1)
+          with psycopg.connect(url) as connection:
+              row = connection.execute(
+                  "SELECT EXISTS(SELECT 1 FROM pg_roles "
+                  "WHERE rolname='agentflow_budget_recovery' "
+                  "AND pg_has_role(session_user, oid, 'MEMBER'))"
+              ).fetchone()
+              if row != (True,):
+                  raise RuntimeError("Normal migrations did not provision financial recovery membership")
+          PY
 
       - name: Check application import
         run: |
@@ -503,15 +625,17 @@ jobs:
           DEV_AUTH_BYPASS: "true"
           CI_TEST_SHARD: serial
           CI_UNIT_SHARD_TOTAL: 2
-          CI_REPORT_DIR: test-reports/serial
+          CI_SERIAL_SHARD_INDEX: ${{ matrix.shard_index }}
+          CI_SERIAL_SHARD_TOTAL: 3
+          CI_REPORT_DIR: test-reports/serial-${{ matrix.shard_number }}
         run: uv run bash scripts/run_ci_tests.sh
 
       - name: Upload serial shard reports
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ci-test-reports-serial
-          path: test-reports/serial
+          name: ci-test-reports-serial-${{ matrix.shard_number }}
+          path: test-reports/serial-${{ matrix.shard_number }}
           if-no-files-found: warn
           include-hidden-files: true
           retention-days: 14
@@ -598,8 +722,8 @@ jobs:
           set -euo pipefail
 
           mapfile -t junit_reports < <(find test-reports/shards -name pytest-junit.xml -type f | sort)
-          if (( ${#junit_reports[@]} != 3 )); then
-            echo "::error::Expected 3 JUnit reports, found ${#junit_reports[@]}."
+          if (( ${#junit_reports[@]} != 5 )); then
+            echo "::error::Expected 5 JUnit reports (2 unit, 3 database/security), found ${#junit_reports[@]}."
             exit 1
           fi
 

@@ -1,0 +1,273 @@
+"""Tenant-month user projection. Only the recovery worker publishes baselines.
+
+A complete baseline establishes zero for new users without a first-chat ledger
+scan. Missing projection keys are unavailable, never zero. Snapshot CAS uses an
+opaque revision changed on every mutation, including zero-charge outcomes.
+"""
+
+from contextlib import suppress
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+import hashlib
+import json
+from typing import Any
+import uuid
+
+from redis.exceptions import RedisError
+
+from framework.budget.funder_authority import AuthorityConflict, AuthorityUnavailable, ReservationDenied, usd_units
+from framework.budget.identity import TenantShardIdentity, require_sha256_digest
+
+
+@dataclass(frozen=True)
+class UserCounter:
+    shard: TenantShardIdentity
+    period_start: date
+    user_id: str
+
+    @property
+    def prefix(self) -> str:
+        if not self.user_id or self.period_start.day != 1:
+            raise ValueError("User counter requires identity and a calendar month")
+        identity = json.dumps([self.shard.environment, self.shard.tenant_shard_key, self.period_start.isoformat()])
+        return "agentflow:users:v1:{" + hashlib.sha256(identity.encode()).hexdigest() + "}"
+
+    @property
+    def user_key(self) -> str:
+        return hashlib.sha256(self.user_id.encode()).hexdigest()
+
+
+_OPERATE = r"""
+local MAX = 9007199254740991
+local function number(s)
+  if type(s) ~= 'string' or not string.match(s,'^%d+$') or #s > 16 then return nil end
+  if #s == 16 and s > '9007199254740991' then return nil end
+  return tonumber(s)
+end
+local function enc(n) return string.format('%.0f',n) end
+for i=1,3 do
+  if redis.call('TYPE',KEYS[i]).ok ~= 'hash' or redis.call('PTTL',KEYS[i]) ~= -1 then
+    return {'unavailable','user_projection_missing'}
+  end
+end
+local rev=redis.call('HGET',KEYS[1],'revision')
+if not rev then return {'unavailable','user_projection_corrupt'} end
+local raw=redis.call('HGET',KEYS[2],ARGV[2])
+local settled,reserved=0,0
+if raw then
+  local ok,u=pcall(cjson.decode,raw)
+  if not ok or type(u) ~= 'table' or #u ~= 2 then return {'unavailable','user_balance_corrupt'} end
+  settled,reserved=number(u[1]),number(u[2])
+  if not settled or not reserved or settled > MAX-reserved then return {'unavailable','user_balance_corrupt'} end
+end
+if ARGV[1] == 'read' then return {'state',rev,enc(settled),enc(reserved)} end
+local amount,cap,seq=number(ARGV[5]),number(ARGV[6]),number(ARGV[7])
+if not amount or not cap or not seq then return {'unavailable','user_operand_invalid'} end
+local a=nil
+raw=redis.call('HGET',KEYS[3],ARGV[3])
+if raw then
+  local ok,d=pcall(cjson.decode,raw)
+  if not ok or type(d) ~= 'table' or #d ~= 5 then return {'unavailable','user_attempt_corrupt'} end
+  a=d
+  if not number(a[3]) or not number(a[4]) or not number(a[5]) then return {'unavailable','user_attempt_corrupt'} end
+  if a[1] ~= ARGV[2] or a[2] ~= ARGV[4] then return {'conflict','user_attempt_digest'} end
+end
+if ARGV[1] == 'reserve' then
+  if a then
+    if a[3] ~= ARGV[5] then return {'conflict','user_attempt_ceiling'} end
+    if a[4] ~= '0' then return {'conflict','user_attempt_terminal'} end
+    if settled > cap or reserved > cap-settled then
+      if ARGV[8] ~= 'observe' then return {'denied','user_capacity'} end
+      return {'applied_over_cap'}
+    end
+    return {'existing'}
+  end
+  local over=settled > cap or reserved > cap-settled or amount > cap-settled-reserved
+    or (amount == 0 and cap-settled-reserved <= 0)
+  if over and ARGV[8] ~= 'observe' then return {'denied','user_capacity'} end
+  if amount > MAX-settled-reserved then return {'unavailable','user_overflow'} end
+  redis.call('HSET',KEYS[3],ARGV[3],cjson.encode({ARGV[2],ARGV[4],ARGV[5],'0','0'}))
+  redis.call('HSET',KEYS[2],ARGV[2],cjson.encode({enc(settled),enc(reserved+amount)}))
+  redis.call('HSET',KEYS[1],'revision',ARGV[9])
+  if over then return {'applied_over_cap'} end
+  return {'applied'}
+end
+if ARGV[1] ~= 'outcome' or seq == 0 then return {'unavailable','user_action_invalid'} end
+if not a then
+  if amount ~= 0 then return {'unavailable','user_reservation_missing'} end
+  a={ARGV[2],ARGV[4],'0','0','0'}
+end
+local prior=number(a[4])
+if prior > seq then return {'existing'} end
+if prior == seq then
+  if a[5] ~= ARGV[5] then return {'conflict','user_outcome_amount'} end
+  return {'existing'}
+end
+local old_charge,old_hold=number(a[5]),0
+if prior == 0 then old_hold=number(a[3]) end
+if old_charge > settled or old_hold > reserved then return {'unavailable','user_exposure_corrupt'} end
+local remaining=settled-old_charge
+if amount > MAX-remaining-(reserved-old_hold) then return {'unavailable','user_overflow'} end
+redis.call('HSET',KEYS[3],ARGV[3],cjson.encode({ARGV[2],ARGV[4],a[3],ARGV[7],ARGV[5]}))
+redis.call('HSET',KEYS[2],ARGV[2],cjson.encode({enc(remaining+amount),enc(reserved-old_hold)}))
+redis.call('HSET',KEYS[1],'revision',ARGV[9])
+return {'applied'}
+"""
+
+_PUBLISH = r"""
+local current=redis.call('HGET',KEYS[1],'revision') or ''
+if current ~= ARGV[1] then return 0 end
+for i=4,6 do
+  if redis.call('TYPE',KEYS[i]).ok ~= 'hash' then return 0 end
+end
+for i=1,3 do
+  redis.call('RENAME',KEYS[i+3],KEYS[i])
+  redis.call('PERSIST',KEYS[i])
+end
+redis.call('DEL',KEYS[7])
+return 1
+"""
+
+
+class UserRedisCounter:
+    def __init__(self, redis: Any):
+        self.redis = redis
+
+    async def _operate(self, counter: UserCounter, action: str, *args: str) -> list[str]:
+        try:
+            result = await self.redis.eval(
+                _OPERATE,
+                3,
+                counter.prefix + ":state",
+                counter.prefix + ":users",
+                counter.prefix + ":attempts",
+                action,
+                counter.user_key,
+                *args,
+            )
+        except RedisError as exc:
+            raise AuthorityUnavailable("User Redis operation unavailable") from exc
+        if result[0] == "unavailable":
+            # Ask the existing worker lane to recover promptly, not only at the
+            # hourly audit. This is not a request-path baseline or ledger read.
+            with suppress(RedisError):
+                await self.redis.hset(counter.prefix + ":recovery", "requested", "1")
+            raise AuthorityUnavailable(result[1])
+        if result[0] == "conflict":
+            raise AuthorityConflict(result[1])
+        if result[0] == "denied":
+            raise ReservationDenied(result[1])
+        return result
+
+    async def revision(self, counter: UserCounter) -> str | None:
+        return await self.redis.hget(counter.prefix + ":state", "revision")
+
+    async def read(self, counter: UserCounter) -> tuple[str, Decimal, Decimal]:
+        result = await self._operate(counter, "read")
+        return result[1], Decimal(result[2]) / 100000000, Decimal(result[3]) / 100000000
+
+    async def reserve(
+        self,
+        counter: UserCounter,
+        attempt_id: uuid.UUID,
+        digest: str,
+        ceiling: Decimal,
+        cap: Decimal,
+        *,
+        enforce: bool = True,
+    ) -> str:
+        require_sha256_digest(digest, field_name="attempt digest")
+        return (
+            await self._operate(
+                counter,
+                "reserve",
+                str(attempt_id),
+                digest,
+                str(usd_units(ceiling)),
+                str(usd_units(cap)),
+                "0",
+                "enforce" if enforce else "observe",
+                uuid.uuid4().hex,
+            )
+        )[0]
+
+    async def outcome(
+        self,
+        counter: UserCounter,
+        attempt_id: uuid.UUID,
+        digest: str,
+        sequence: int,
+        charge: Decimal,
+    ) -> str:
+        require_sha256_digest(digest, field_name="attempt digest")
+        if type(sequence) is not int or not 0 < sequence < 2**53:
+            raise ValueError("Outcome requires a positive exact durable sequence")
+        return (
+            await self._operate(
+                counter,
+                "outcome",
+                str(attempt_id),
+                digest,
+                str(usd_units(charge)),
+                "0",
+                str(sequence),
+                "enforce",
+                uuid.uuid4().hex,
+            )
+        )[0]
+
+    async def publish(
+        self,
+        counter: UserCounter,
+        *,
+        expected_revision: str | None,
+        balances: dict[str, tuple[Decimal, Decimal]],
+        attempts: dict[str, tuple[str, str, str, str, str]],
+    ) -> bool:
+        """Complete tenant-month CAS. Attempts: user hash,digest,ceiling,sequence,charge."""
+        users = {"_schema": "1"}
+        holds: dict[str, int] = {}
+        charges: dict[str, int] = {}
+        journal = {"_schema": "1"}
+        for key, values in attempts.items():
+            uuid.UUID(key)
+            user, digest, ceiling, sequence, charge = values
+            require_sha256_digest(user, field_name="user key")
+            require_sha256_digest(digest, field_name="attempt digest")
+            for value in (ceiling, sequence, charge):
+                if not value.isascii() or not value.isdigit() or not 0 <= int(value) < 2**53:
+                    raise ValueError("Invalid snapshot operand")
+            if int(sequence) == 0:
+                if int(charge):
+                    raise ValueError("Unsettled attempt has a charge")
+                holds[user] = holds.get(user, 0) + int(ceiling)
+            else:
+                charges[user] = charges.get(user, 0) + int(charge)
+            journal[key] = json.dumps(values)
+        for user, (settled, reserved) in balances.items():
+            require_sha256_digest(user, field_name="user key")
+            s, r = usd_units(settled), usd_units(reserved)
+            if s + r >= 2**53 or r != holds.pop(user, 0) or s < charges.pop(user, 0):
+                raise ValueError("Snapshot exposure disagrees with its journal")
+            users[user] = json.dumps([str(s), str(r)])
+        if holds or charges:
+            raise ValueError("Snapshot journal has no user balance")
+        token = uuid.uuid4().hex
+        live = [counter.prefix + suffix for suffix in (":state", ":users", ":attempts")]
+        staged = [key + ":stage:" + token for key in live]
+        try:
+            for key, mapping in zip(staged, ({"revision": token}, users, journal), strict=True):
+                items = list(mapping.items())
+                for start in range(0, len(items), 100):
+                    pipe = self.redis.pipeline(transaction=True)
+                    pipe.hset(key, mapping=dict(items[start : start + 100]))
+                    pipe.expire(key, 60)
+                    await pipe.execute()
+            return bool(
+                await self.redis.eval(
+                    _PUBLISH, 7, *live, *staged, counter.prefix + ":recovery", expected_revision or ""
+                )
+            )
+        except RedisError as exc:
+            raise AuthorityUnavailable("User snapshot publication unavailable") from exc

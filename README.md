@@ -87,6 +87,21 @@ and restarting the API returns it to AWS S3. A LocalStack image with licensed
 snapshot persistence can be selected through `LOCALSTACK_IMAGE` without an
 application-code change.
 
+### Attachment upload limits
+
+Chat attachments accept up to **100 MiB (104,857,600 bytes) per file** and
+25 files per message. `GET /api/v1/attachments/policy` is the authoritative
+client contract; the Python and TypeScript SDKs expose it as
+`client.attachments.get_policy()`. The UI labels binary sizes as MB.
+
+Keep `AGENTFLOW_MAX_REQUEST_BODY_BYTES` and any upstream proxy body limit
+above the per-file cap to allow multipart overhead; the API defaults to
+104 MiB. Upload requests include parsing time, so clients must allow enough
+time for both transfer and processing. Storage acceptance does not imply
+that an entire file fits in model context: inline text remains bounded at
+50,000 tokens per file, with paginated `read_file` access to the original.
+Image vision processing retains its separate 20 MiB limit.
+
 ## Architecture
 
 Read [`docs/architecture.md`](docs/architecture.md) to trace a request

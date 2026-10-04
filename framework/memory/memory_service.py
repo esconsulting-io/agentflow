@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
 from framework.database.base import (
@@ -14,12 +14,15 @@ from framework.database.base import (
 from framework.database.connection import get_database
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.logging.enhanced_logger import get_logger
-from framework.memory.embedding import embed_memory_contents, embed_memory_query
+from framework.memory.embedding import MEMORY_EMBEDDING_MODEL, embed_memory_contents, embed_memory_query
 from framework.memory.recall import ArchivalRecallMatch
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
 from framework.utils.datetime_utils import as_utc_naive
 
 logger = get_logger()
+
+if TYPE_CHECKING:
+    from framework.memory.maintenance_progress import MaintenanceClaim
 
 MemoryKind = Literal["core", "archival"]
 Scope = Literal["user", "agent"]
@@ -42,9 +45,27 @@ MAX_MEMORY_OPERATIONS = 20
 ARCHIVAL_DEDUP_COSINE_THRESHOLD = 0.92
 
 
-def _runtime_partition_kwargs() -> dict[str, str]:
+def _runtime_partition_kwargs() -> dict[str, str | None]:
     partition = current_runtime_scope_partition()
     return {"scope_partition_key": partition} if partition is not None else {}
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryScopePartition:
+    """An explicit Memory partition for work that outlives request context."""
+
+    scope_partition_key: str | None
+
+    def __post_init__(self) -> None:
+        value = self.scope_partition_key
+        if value is not None and (not isinstance(value, str) or not value or value != value.strip()):
+            raise ValueError("scope_partition_key must be a non-empty exact string or null")
+
+
+def _resolved_partition_kwargs(partition: MemoryScopePartition | None) -> dict[str, str | None]:
+    if partition is None:
+        return _runtime_partition_kwargs()
+    return {"scope_partition_key": partition.scope_partition_key}
 
 
 @dataclass(kw_only=True)
@@ -159,6 +180,7 @@ async def create_memory(
     agent_id: str | None = None,
     source_conversation_id: str | None = None,
     valid_until: datetime | None = None,
+    partition: MemoryScopePartition | None = None,
 ) -> MemoryData:
     """Create one memory row."""
     checked_kind = _validate_kind(kind)
@@ -167,8 +189,8 @@ async def create_memory(
     stored_valid_until = as_utc_naive(valid_until) if valid_until is not None else None
     if checked_kind == "core" and stored_valid_until is not None:
         raise ValueError("valid_until is only supported for archival memory")
-    content_embedding = await _embed_archival_content(content, checked_kind)
     db = await get_database()
+    content_embedding = await _embed_archival_content(content, checked_kind)
     result = await db.create_memory(
         user_id,
         checked_scope,
@@ -176,10 +198,11 @@ async def create_memory(
         checked_kind,
         content,
         content_embedding=content_embedding,
+        content_embedding_model=MEMORY_EMBEDDING_MODEL if content_embedding is not None else None,
         source_conversation_id=source_conversation_id,
         valid_until=stored_valid_until,
         archival_dedup_threshold=(ARCHIVAL_DEDUP_COSINE_THRESHOLD if checked_kind == "archival" else None),
-        **_runtime_partition_kwargs(),
+        **_resolved_partition_kwargs(partition),
     )
     _invalidate_memory_prompt_cache(user_id)
     return result
@@ -193,6 +216,7 @@ async def update_memory(
     kind: MemoryKind | None = None,
     valid_until: datetime | None = None,
     set_valid_until: bool = False,
+    partition: MemoryScopePartition | None = None,
 ) -> MemoryData | None:
     """Update one active memory row."""
     checked_memory_id = _validate_memory_id(memory_id)
@@ -202,9 +226,8 @@ async def update_memory(
     stored_valid_until = as_utc_naive(valid_until) if valid_until is not None else None
     db = await get_database()
     needs_existing = content is None or checked_kind is None
-    existing = (
-        await db.get_memory(user_id, checked_memory_id, **_runtime_partition_kwargs()) if needs_existing else None
-    )
+    partition_kwargs = _resolved_partition_kwargs(partition)
+    existing = await db.get_memory(user_id, checked_memory_id, **partition_kwargs) if needs_existing else None
     if needs_existing and existing is None:
         return None
     if content is not None:
@@ -234,29 +257,48 @@ async def update_memory(
         content=content,
         kind=checked_kind,
         content_embedding=content_embedding,
+        content_embedding_model=MEMORY_EMBEDDING_MODEL if content_embedding is not None else None,
         valid_until=stored_valid_until,
         set_valid_until=set_valid_until,
-        **_runtime_partition_kwargs(),
+        **partition_kwargs,
     )
     if result is not None:
         _invalidate_memory_prompt_cache(user_id)
     return result
 
 
-async def delete_memory(user_id: str, memory_id: str) -> bool:
+async def delete_memory(
+    user_id: str,
+    memory_id: str,
+    *,
+    requesting_agent_id: str | None = None,
+    enforce_agent_scope: bool = False,
+    partition: MemoryScopePartition | None = None,
+) -> bool:
     """Soft-delete one active memory row."""
     checked_memory_id = _validate_memory_id(memory_id)
     db = await get_database()
-    deleted = await db.delete_memory(user_id, checked_memory_id, **_runtime_partition_kwargs())
+    deleted = await db.delete_memory(
+        user_id,
+        checked_memory_id,
+        requesting_agent_id=requesting_agent_id,
+        enforce_agent_scope=enforce_agent_scope,
+        **_resolved_partition_kwargs(partition),
+    )
     if deleted:
         _invalidate_memory_prompt_cache(user_id)
     return deleted
 
 
-async def get_memory(user_id: str, memory_id: str) -> MemoryData | None:
+async def get_memory(
+    user_id: str,
+    memory_id: str,
+    *,
+    partition: MemoryScopePartition | None = None,
+) -> MemoryData | None:
     checked_memory_id = _validate_memory_id(memory_id)
     db = await get_database()
-    return await db.get_memory(user_id, checked_memory_id, **_runtime_partition_kwargs())
+    return await db.get_memory(user_id, checked_memory_id, **_resolved_partition_kwargs(partition))
 
 
 def _resolve_list_filters(
@@ -283,6 +325,7 @@ async def list_memories(
     kind: MemoryKind | None = None,
     limit: int | None = None,
     offset: int = 0,
+    partition: MemoryScopePartition | None = None,
 ) -> list[MemoryData]:
     """List active memories visible under a user, agent, or all owned scopes."""
     db_scope, checked_kind = _resolve_list_filters(scope=scope, agent_id=agent_id, kind=kind)
@@ -294,7 +337,7 @@ async def list_memories(
         kind=checked_kind,
         limit=limit,
         offset=offset,
-        **_runtime_partition_kwargs(),
+        **_resolved_partition_kwargs(partition),
     )
 
 
@@ -304,6 +347,7 @@ async def count_memories(
     scope: Scope | Literal["all"] = "user",
     agent_id: str | None = None,
     kind: MemoryKind | None = None,
+    partition: MemoryScopePartition | None = None,
 ) -> int:
     """Count active memories visible under a user, agent, or all owned scopes."""
     db_scope, checked_kind = _resolve_list_filters(scope=scope, agent_id=agent_id, kind=kind)
@@ -313,7 +357,7 @@ async def count_memories(
         scope=db_scope,
         agent_id=agent_id,
         kind=checked_kind,
-        **_runtime_partition_kwargs(),
+        **_resolved_partition_kwargs(partition),
     )
 
 
@@ -322,8 +366,9 @@ async def list_core_memories(
     *,
     scope: Scope = "user",
     agent_id: str | None = None,
+    partition: MemoryScopePartition | None = None,
 ) -> list[MemoryData]:
-    return await list_memories(user_id, scope=scope, agent_id=agent_id, kind="core")
+    return await list_memories(user_id, scope=scope, agent_id=agent_id, kind="core", partition=partition)
 
 
 async def select_archival_candidates(
@@ -333,6 +378,7 @@ async def select_archival_candidates(
     scope: Scope = "user",
     agent_id: str | None = None,
     limit: int,
+    partition: MemoryScopePartition | None = None,
 ) -> list[MemoryData]:
     """Return the ``limit`` archival rows in one scope nearest ``query_embedding``.
 
@@ -347,8 +393,9 @@ async def select_archival_candidates(
         scope=checked_scope,
         agent_id=agent_id,
         query_embedding=query_embedding,
+        query_embedding_model=MEMORY_EMBEDDING_MODEL,
         limit=limit,
-        **_runtime_partition_kwargs(),
+        **_resolved_partition_kwargs(partition),
     )
 
 
@@ -389,6 +436,8 @@ async def apply_memory_operations(
     operations: list[MemoryOperation],
     *,
     source_conversation_id: str | None = None,
+    maintenance_claim: "MaintenanceClaim | None" = None,
+    partition: MemoryScopePartition | None = None,
 ) -> list[MemoryData]:
     """Validate and atomically apply one bounded sleep-time memory batch."""
     if len(operations) > MAX_MEMORY_OPERATIONS:
@@ -410,9 +459,8 @@ async def apply_memory_operations(
         canonical_ids.append(checked_operation_id)
 
     db = await get_database()
-    existing_rows = (
-        await db.get_memories(user_id, sorted(touched_ids), **_runtime_partition_kwargs()) if touched_ids else []
-    )
+    partition_kwargs = _resolved_partition_kwargs(partition)
+    existing_rows = await db.get_memories(user_id, sorted(touched_ids), **partition_kwargs) if touched_ids else []
     existing_by_id = {memory.id: memory for memory in existing_rows}
 
     # Validate every target against the single bulk-loaded snapshot and collect
@@ -480,13 +528,15 @@ async def apply_memory_operations(
                 valid_until=operation.valid_until,
                 set_valid_until=operation.set_valid_until,
                 content_embedding=embeddings_by_index.get(index),
+                content_embedding_model=(MEMORY_EMBEDDING_MODEL if index in embeddings_by_index else None),
             )
         )
     operation_results = await db.apply_memory_operations(
         user_id,
         mutations,
         archival_dedup_threshold=ARCHIVAL_DEDUP_COSINE_THRESHOLD,
-        **_runtime_partition_kwargs(),
+        maintenance_claim=maintenance_claim,
+        **partition_kwargs,
     )
     _invalidate_memory_prompt_cache(user_id)
     return operation_results
@@ -499,6 +549,7 @@ async def recall_archival(
     agent_id: str | None = None,
     limit: int = 10,
     min_score: float = 0.0,
+    partition: MemoryScopePartition | None = None,
 ) -> list[str] | None:
     """Return matching archival memories ranked by hybrid (vector + FTS) recall.
 
@@ -511,6 +562,7 @@ async def recall_archival(
         agent_id=agent_id,
         limit=limit,
         min_score=min_score,
+        partition=partition,
     )
     if matches is None:
         return None
@@ -524,6 +576,7 @@ async def recall_archival_matches(
     agent_id: str | None = None,
     limit: int = 10,
     min_score: float = 0.0,
+    partition: MemoryScopePartition | None = None,
 ) -> list[ArchivalRecallMatch] | None:
     """Structured hybrid archival recall across user scope plus optional agent scope.
 
@@ -561,5 +614,6 @@ async def recall_archival_matches(
         limit=limit,
         min_score=min_score,
         query_embedding=query_embedding,
-        **_runtime_partition_kwargs(),
+        query_embedding_model=MEMORY_EMBEDDING_MODEL if query_embedding is not None else None,
+        **_resolved_partition_kwargs(partition),
     )

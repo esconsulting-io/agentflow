@@ -356,13 +356,12 @@ async def run_tool_directly(
 
         agent = await get_agent_by_id(id)
         resource_decisions = runtime_resource_decisions(current_user)
-        if not resource_is_enabled_by_runtime_decisions(
+        if not executable_is_enabled_by_runtime_decisions(
             resource_decisions,
-            resource_type="agent",
+            executable=agent,
             resource_name=agent.name,
-            resource_id=str(getattr(agent, "_db_agent_id", None) or id),
         ):
-            raise HTTPException(status_code=403, detail="Agent is not available in this execution scope")
+            raise HTTPException(status_code=404, detail=f"Agent with ID '{id}' not found")
         tool_owner = agent
         if tool_owner._db_agent_id:
             set_agent_id(tool_owner._db_agent_id)
@@ -424,6 +423,16 @@ async def run_tool_directly(
             resource_name=tool.name,
         ):
             raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")
+        from framework.exceptions import ToolExecutionError
+        from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
+
+        try:
+            require_tool_runtime_enabled(tool.name)
+        except ToolExecutionError as exc:
+            raise HTTPException(
+                status_code=403,
+                detail={"error_type": exc.error_type, "message": exc.message, "retryable": False},
+            ) from exc
         _reject_direct_tool_non_blocking(request)
         try:
             require_tool_runtime_policy(
@@ -696,6 +705,7 @@ async def run_sub_agent_directly(
             agent_id=id,
         )
         user_settings = merge_runtime_effective_settings(user_settings, current_user)
+        requested_kb_ids = request.knowledge_bases
         try:
             apply_runtime_effective_resources_to_request(request, current_user)
         except ValueError as exc:
@@ -879,7 +889,7 @@ async def run_sub_agent_directly(
         allowed_kb_ids = await resolve_requested_agent_knowledge_base_scope(
             agent_db_id=getattr(sub_agent, "_db_agent_id", None),
             agent_name=sub_agent.name,
-            requested_kb_ids=request.knowledge_bases,
+            requested_kb_ids=requested_kb_ids,
             current_user=current_user,
         )
         if allowed_kb_ids is not None:

@@ -130,3 +130,26 @@ def test_scoped_dependency_remove_denies_imported_tool_dispatch(dependency_type:
         set_auth_principal(None)
 
     tool.run.assert_not_called()
+
+
+def test_installation_policy_denies_dispatch_even_when_scope_and_assignment_allow_it():
+    from framework.exceptions import ToolExecutionError
+    from framework.extensions import register_tool_runtime_policy
+    from framework.extensions.contributions import extension_contribution_registry
+
+    tool = Tool(name="restricted_action", description="fixture", func=lambda: "unexpected")
+    manager = ToolManager("MainAgent")
+    manager.register_tool(tool)
+    executor = ToolExecutor(tool_manager=manager, memory_manager=SimpleNamespace(), agent_name="MainAgent")
+    snapshot = extension_contribution_registry.snapshot()
+    set_auth_principal(_scoped_principal(resource_type="tool", resource_id=tool.id, enabled=True))
+    try:
+        assert executor._resolve_tool_call_for_execution(tool_name=tool.name, raw_args="{}")[0] is tool
+        register_tool_runtime_policy("test.runtime", disabled_tools={tool.name})
+        with pytest.raises(ToolExecutionError) as caught:
+            executor._resolve_tool_call_for_execution(tool_name=tool.name, raw_args="{}")
+        assert caught.value.error_type == "TOOL_DISABLED_BY_POLICY"
+        assert caught.value.is_retryable is False
+    finally:
+        extension_contribution_registry.restore(snapshot)
+        set_auth_principal(None)

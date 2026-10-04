@@ -701,3 +701,23 @@ async def test_resolve_required_integration_api_key_returns_resolved_key_when_co
 
     assert api_key == "platform-pplx"
     resolver.assert_awaited_once_with("perplexity", tenant_id="tenant-a")
+
+
+@pytest.mark.parametrize(
+    "configured,active,exists", [(True, True, True), (False, True, True), (True, False, True), (False, False, False)]
+)
+async def test_custom_api_tool_catalog_uses_tenant_availability(monkeypatch, configured, active, exists):
+    integration_id = "3612cdfe-9e6c-4396-97ef-499012fc1974"
+    service = SimpleNamespace(
+        get_integration=AsyncMock(
+            return_value=SimpleNamespace(configured=configured, is_active=active) if exists else None
+        )
+    )
+    monkeypatch.setattr("framework.integrations.custom_api_service.get_custom_api_integration_service", lambda: service)
+    tool = SimpleNamespace(name="call_api", integration_dependencies=[{"provider_id": integration_id}])
+    result = await get_tool_integration_availability(tool, tenant_id="tenant-custom")
+    assert result.dependencies[0].configured is (configured and active and exists)
+    service.get_integration.assert_awaited_once_with("tenant-custom", integration_id)
+    snapshot = await build_tool_integration_availability_snapshot([tool], tenant_id="tenant-custom")
+    assert not snapshot.errors_by_tool_name
+    assert not snapshot.errors_by_dependency

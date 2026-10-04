@@ -5,7 +5,6 @@ This test suite validates tool registration functionality while using standardiz
 testing patterns from the unified utilities and correct Tool/Registry APIs.
 """
 
-import asyncio
 import copy
 
 from pydantic import BaseModel
@@ -19,7 +18,7 @@ from framework.models.approval_models import ApprovalConfig
 from framework.models.core_models import RetryConfig
 from framework.models.enums import ExecutionType, RetryStrategy
 from framework.models.executable import EventType, Executable, ExecutionContext
-from framework.registry import GlobalToolRegistry, tool_registry  # Fix: Import instance, not class
+from framework.registry import GlobalToolRegistry, tool_registry
 from framework.services.approval_manager import ApprovalManager
 from framework.services.execution_contract import TERMINAL_OUTCOME_APPROVAL_TIMEOUT
 from framework.tools.integration_dependencies import (
@@ -166,25 +165,15 @@ class TestToolDecorator:
         tool_instance = parameterized_function.get()
 
         assert tool_instance.name == "parameterized_tool"
-        # Fix: Use args_schema instead of schema and check for field names properly
         assert tool_instance.args_schema is not None
 
-        # Check if parameters are in the schema by inspecting the model fields
-        schema_model = (
-            tool_instance.args_schema
-            if isinstance(tool_instance.args_schema, type)
-            else tool_instance.args_schema.__class__
-        )
-        if hasattr(schema_model, "model_fields"):
-            fields = schema_model.model_fields
-            assert "text" in fields
-            assert "count" in fields
-            assert "flag" in fields
-        else:
-            # Alternative: Check the schema representation
-            schema_str = str(tool_instance.args_schema)
-            # Should contain parameter information
-            assert "text" in schema_str.lower() or "parameterized" in schema_str
+        schema = tool_instance.get_tool_definition()["function"]["parameters"]
+        assert {name: field["type"] for name, field in schema["properties"].items()} == {
+            "text": "string",
+            "count": "integer",
+            "flag": "boolean",
+        }
+        assert schema["required"] == ["text"]
 
     def test_tool_decorator_registers_a_definition_without_consumers(self, isolated_service_registry):  # noqa: ARG002
         @tool(name="decorator_global_tool")
@@ -364,37 +353,15 @@ class TestToolDecorator:
             }
         ]
 
-    def test_tool_integration_dependencies_reject_unknown_provider(self, isolated_service_registry):  # noqa: ARG002
+    def test_tool_integration_dependencies_reject_malformed_reference(self, isolated_service_registry):  # noqa: ARG002
         with pytest.raises(ValueError, match="Unsupported integration dependency provider_id"):
 
             @tool(
                 name="invalid_integration_dependency_tool",
-                integration_dependencies=({"provider_id": "not_a_provider"},),
+                integration_dependencies=({"provider_id": "not/a/provider"},),
             )
             async def invalid_integration_dependency_tool() -> str:
                 return "ok"
-
-    def test_tool_execution(self, full_test_environment):  # noqa: ARG002
-        """Test tool execution."""
-
-        @tool(name="executable_tool")
-        async def executable_function(value: int):
-            """An executable test tool."""
-            return {"result": value * 2}
-
-        tool_instance = executable_function.get()
-
-        @pytest.mark.asyncio
-        async def test_run():
-            events = []
-            async for event in tool_instance.run(
-                runtime=build_tool_runtime_context(call_id="test_tool_run_396"), input='{"value": 5}', stream=True
-            ):
-                events.append(event)
-            return events
-
-        events = asyncio.run(test_run())
-        assert len(events) > 0
 
     def test_duplicate_decorator_name_with_different_function_raises(self, isolated_service_registry):  # noqa: ARG002
         """Duplicate decorator names must not silently keep stale behavior."""
@@ -456,7 +423,6 @@ class TestToolDecorator:
         tool_instance = complex_function.get()
 
         assert tool_instance.name == "complex_tool"
-        # Fix: Use args_schema instead of schema
         assert tool_instance.args_schema is not None
 
     def test_tool_retry_config_is_applied(self, isolated_service_registry):  # noqa: ARG002
@@ -756,7 +722,6 @@ class TestGlobalToolRegistry:
 
     def test_tool_auto_registration(self, isolated_service_registry):  # noqa: ARG002
         """Test that tools are automatically registered."""
-        # Fix: Use instance method instead of class method
         initial_count = len(tool_registry.list_all_tools())
 
         @tool(name="auto_registered_tool")
@@ -1368,7 +1333,6 @@ class TestGlobalToolRegistry:
             """A retrievable tool."""
             return "retrieved"
 
-        # Fix: Use instance method instead of class method
         retrieved_tool = tool_registry.get_tool("retrievable_tool")
 
         assert retrieved_tool is not None
@@ -1385,7 +1349,6 @@ class TestGlobalToolRegistry:
             async def list_function():
                 return "listed"
 
-        # Fix: Use instance method instead of class method
         all_tools = tool_registry.list_all_tools()
         existing_names = [t.name for t in all_tools]
 
@@ -1464,14 +1427,14 @@ class TestAgentToolRegistration:
         agent.register_tool(tool_1)
         agent.register_tool(tool_2)
 
-        # List tools - Fix: Use correct method return format
         agent_tools = agent.list_tools()
 
         # The list_tools method returns tool names
         assert tool_1.name in agent_tools
         assert tool_2.name in agent_tools
 
-    def test_agent_tool_execution(self, full_test_environment):  # noqa: ARG002
+    @pytest.mark.asyncio
+    async def test_agent_tool_execution(self, full_test_environment):  # noqa: ARG002
         """Test executing tools through an agent."""
 
         @tool(name="executable_agent_tool")
@@ -1483,16 +1446,10 @@ class TestAgentToolRegistration:
         tool_instance = create_unique_tool_copy(executable_agent_function)
         agent.register_tool(tool_instance)
 
-        # Test tool execution through agent
-        @pytest.mark.asyncio
-        async def test_agent_execution():
-            events = []
-            async for event in execute_agent_tool(agent, tool_instance.name, {"input_value": "test"}):
-                events.append(event)
-            return events
+        events = [event async for event in execute_agent_tool(agent, tool_instance.name, {"input_value": "test"})]
 
-        events = asyncio.run(test_agent_execution())
-        assert len(events) > 0
+        assert not any(event.type == EventType.ERROR for event in events)
+        assert [event.content["result"] for event in events if event.type == EventType.END] == ["Agent processed: test"]
 
     def test_agent_tool_access_methods(self, full_test_environment):  # noqa: ARG002
         """Test different ways to access agent tools."""
@@ -1530,93 +1487,3 @@ class TestToolIntegration:
         tool_instance.register_with_agent(agent)
 
         assert agent.tool_manager.has_tool_id(tool_instance.id)
-
-    def test_tool_with_agent_integration(self, full_test_environment):  # noqa: ARG002
-        """Test complete tool integration with agent."""
-
-        @tool(name="integration_tool")
-        async def integration_function(operation: str, value: int):
-            """Integration test tool."""
-            if operation == "double":
-                return {"result": value * 2}
-            elif operation == "square":
-                return {"result": value**2}
-            else:
-                return {"error": "Unknown operation"}
-
-        agent = Agent(name="IntegrationTestAgent")
-        tool_instance = create_unique_tool_copy(integration_function)
-        agent.register_tool(tool_instance)
-
-        # Test different operations
-        @pytest.mark.asyncio
-        async def test_double():
-            events = []
-            async for event in execute_agent_tool(agent, "integration_tool", {"operation": "double", "value": 5}):
-                events.append(event)
-            return events
-
-        @pytest.mark.asyncio
-        async def test_square():
-            events = []
-            async for event in execute_agent_tool(agent, "integration_tool", {"operation": "square", "value": 4}):
-                events.append(event)
-            return events
-
-        double_events = asyncio.run(test_double())
-        square_events = asyncio.run(test_square())
-
-        assert len(double_events) > 0
-        assert len(square_events) > 0
-
-    def test_tool_parameter_validation(self, full_test_environment):  # noqa: ARG002
-        """Test tool parameter validation."""
-
-        @tool(name="validated_tool")
-        async def validated_function(required_string: str, required_int: int, optional_bool: bool = True):
-            """Tool with parameter validation."""
-            return {
-                "string": required_string,
-                "int": required_int,
-                "bool": optional_bool,
-            }
-
-        agent = Agent(name="ValidationAgent")
-        tool_instance = create_unique_tool_copy(validated_function)
-        agent.register_tool(tool_instance)
-
-        # Test with valid parameters
-        @pytest.mark.asyncio
-        async def test_valid():
-            events = []
-            async for event in execute_agent_tool(
-                agent,
-                "validated_tool",
-                {"required_string": "test", "required_int": 42, "optional_bool": False},
-            ):
-                events.append(event)
-            return events
-
-        # Test with missing required parameter
-        @pytest.mark.asyncio
-        async def test_missing():
-            events = []
-            try:
-                async for event in execute_agent_tool(
-                    agent,
-                    "validated_tool",
-                    {
-                        "required_string": "test"
-                        # Missing required_int
-                    },
-                ):
-                    events.append(event)
-            except (RuntimeError, OSError, ValueError) as e:
-                events.append(f"Exception: {e}")
-            return events
-
-        valid_events = asyncio.run(test_valid())
-        missing_events = asyncio.run(test_missing())
-
-        assert len(valid_events) > 0
-        assert len(missing_events) > 0  # Should handle the error

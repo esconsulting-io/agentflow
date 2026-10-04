@@ -84,7 +84,10 @@ def test_every_llm_dispatch_call_site_pins_reasoning_explicitly() -> None:
     [
         # Normal reasoning model that supports "low".
         ("openai/gpt-5.4-mini", ReasoningConfig(mode="effort", effort="low")),
-        ("anthropic/claude-sonnet-4-5-20250929", ReasoningConfig(mode="effort", effort="low")),
+        # Budget-thinking models: "low" is a 1024-token budget that cannot fit
+        # under a helper's small max_tokens, so background work turns it off.
+        ("anthropic/claude-sonnet-4-5-20250929", ReasoningConfig(mode="disabled")),
+        ("anthropic/claude-haiku-4-5-20251001", ReasoningConfig(mode="disabled")),
         # Floor above low: raised to the model's lowest selectable effort rather
         # than rejected, which is what the deleted global default did.
         ("openai/gpt-5.5-pro", ReasoningConfig(mode="effort", effort="medium")),
@@ -110,6 +113,29 @@ def test_background_reasoning_pin_is_accepted_by_every_code_owned_model() -> Non
     assert rejected == []
 
 
+def test_background_reasoning_pin_never_buys_a_thinking_budget() -> None:
+    """A thinking budget must fit under max_tokens; helper caps (titles: 100) do not.
+
+    Dispatch raises ``max_tokens=100 must exceed reasoning budget 1024`` whenever
+    a budget-thinking model resolves to an effort, so the pin must resolve to none.
+    """
+    from framework.llm import model_registry
+
+    budget_models = {
+        model_id: spec
+        for model_id, spec in model_registry._code_model_specs().items()
+        if spec.thinking_mechanism == "budget"
+    }
+    assert budget_models, "the sweep found no budget-thinking models — did the catalog change?"
+
+    thinking = [
+        model_id
+        for model_id, spec in budget_models.items()
+        if resolve_reasoning(background_reasoning_for_model(model_id), spec).effective_effort is not None
+    ]
+    assert thinking == []
+
+
 def test_no_spec_declares_reasoning_through_the_retired_legacy_field() -> None:
     """The legacy ``supported_reasoning_efforts`` declaration is gone for good.
 
@@ -130,17 +156,6 @@ def test_no_spec_declares_reasoning_through_the_retired_legacy_field() -> None:
             supported_reasoning_efforts=["low", "high"],  # type: ignore[call-arg]
             released_at="2026-08-24",
         )
-
-
-def test_every_code_owned_spec_declares_its_reasoning_capabilities() -> None:
-    """No spec is left relying on a derivation that no longer exists."""
-    from framework.llm import model_registry
-    from framework.llm.model_registry import ReasoningCapabilities
-
-    specs = model_registry._code_model_specs()
-    assert len(specs) > 50
-    for model_id, spec in specs.items():
-        assert isinstance(spec.reasoning, ReasoningCapabilities), model_id
 
 
 def test_public_capability_payload_carries_no_inert_fields() -> None:

@@ -64,6 +64,7 @@ from framework.billing.provider_dispatch_attempt import (
     HANDLER_PROVIDER_DISPATCH_ATTEMPT,
     release_stale_provider_dispatch_attempt,
 )
+from framework.billing.rejected_admission_usage import archive_rejected_admission_usage
 from framework.database._sqlstate import PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.connection import get_current_tenant, get_database
 from framework.logging.enhanced_logger import get_logger
@@ -304,7 +305,23 @@ async def _insert_llm_usage_event_exactly(session: Any, usage_event: LlmUsageOut
     await insert_llm_usage_event_in_session(session, usage_event)
 
 
-async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = None) -> None:
+def _rejected_admission_archive_ack(usage_event: LlmUsageOutboxPayload) -> OutboxPostCommit:
+    async def report_ack() -> None:
+        logger.info(
+            "Rejected-admission usage archived and outbox acknowledgement committed",
+            event="outbox.llm_usage.rejected_admission_archived",
+            data={
+                "tenant_name": usage_event.tenant_name,
+                "usage_event_key": usage_event.usage_event_key,
+                "usage_event_digest": usage_event.usage_event_digest,
+                "error_type": usage_event.error_type,
+            },
+        )
+
+    return OutboxPostCommit(callback=report_ack, description="Rejected-admission archive acknowledgement")
+
+
+async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = None) -> OutboxPostCommit | None:
     """Insert one row into ``llm_usage_events`` for the current tenant.
 
     The producer and this handler decode through ``LlmUsageOutboxPayload``;
@@ -322,15 +339,22 @@ async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = No
       matching ``persistence_outbox.payload`` in ``outbox_service.py``.
     """
     usage_event = LlmUsageOutboxPayload.decode(payload)
+    if get_current_tenant() != usage_event.tenant_name:
+        raise ValueError("LLM usage payload tenant must match the active worker tenant")
     release_payload = budget_reservation_release_payload(usage_event)
 
     if session is not None:
+        if await archive_rejected_admission_usage(session, usage_event, payload):
+            return _rejected_admission_archive_ack(usage_event)
         await _insert_llm_usage_event_exactly(session, usage_event)
         if release_payload is not None:
             await enqueue_outbox_in_session(session, HANDLER_RELEASE_LLM_BUDGET_RESERVATIONS, release_payload)
     else:
         db = await get_database()
         async with db.async_session_factory() as db_session:
+            if await archive_rejected_admission_usage(db_session, usage_event, payload):
+                await db_session.commit()
+                return _rejected_admission_archive_ack(usage_event)
             await _insert_llm_usage_event_exactly(db_session, usage_event)
             if release_payload is not None:
                 await enqueue_outbox_in_session(

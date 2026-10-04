@@ -3,7 +3,7 @@
 from pathlib import Path as PathLib
 import uuid as _uuid
 
-from fastapi import Depends, File, HTTPException, Path, UploadFile
+from fastapi import Depends, File, HTTPException, Path, Request, UploadFile
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
@@ -41,11 +41,12 @@ def _remove_deleted_document_source_path(
 
 @router.get("/{id}/documents")
 async def list_kb_documents(
+    request: Request,
     id: str = Path(..., description="Knowledge base ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """List all documents in a knowledge base with their metadata."""
-    kb = await get_authorized_kb_from_database(id, current_user)
+    kb = await get_authorized_kb_from_database(id, current_user, request=request)
 
     if kb.vector_db_type != "pgvector":
         return {
@@ -84,6 +85,7 @@ async def list_kb_documents(
 
 @router.delete("/{id}/documents/{document_id}")
 async def delete_kb_document(
+    request: Request,
     id: str = Path(..., description="Knowledge base ID"),
     document_id: str = Path(..., description="Document ID to delete"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
@@ -94,7 +96,7 @@ async def delete_kb_document(
     Removes all chunks for the document. For PGVector KBs, also deletes
     from S3 if possible.
     """
-    kb = await get_authorized_kb_from_database(id, current_user, write=True)
+    kb = await get_authorized_kb_from_database(id, current_user, request=request, write=True)
 
     if kb.vector_db_type != "pgvector":
         raise HTTPException(status_code=400, detail="Document deletion only supported for PGVector knowledge bases")
@@ -143,6 +145,7 @@ async def delete_kb_document(
 
 @router.post("/{id}/documents", status_code=202, response_model=KnowledgeBaseDocumentUploadResponse)
 async def upload_kb_documents(
+    request: Request,
     id: str = Path(..., description="Knowledge base ID"),
     files: list[UploadFile] = File(...),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
@@ -152,12 +155,12 @@ async def upload_kb_documents(
     Files are saved to S3 and a background ingestion job is created.
     Poll GET /api/v1/batches/{job_id} for progress.
     """
-    kb = await get_authorized_kb_from_database(id, current_user, write=True)
+    kb = await get_authorized_kb_from_database(id, current_user, request=request, write=True)
 
     from framework.utils.file_utils import save_uploaded_files, validate_uploaded_files
 
     await validate_uploaded_files(files)
-    saved_files = await save_uploaded_files(files, kb.name)
+    saved_files = await save_uploaded_files(files, tenant=current_user.tenant_name, kb_id=kb.id)
 
     s3_service = get_s3_service(current_user.tenant_name)
     s3_keys: list[str] = []

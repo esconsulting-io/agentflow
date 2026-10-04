@@ -272,6 +272,7 @@ class _DiscoveredAuthorizationServer:
     registration_endpoint: str | None
     token_endpoint_auth_methods_supported: tuple[str, ...]
     scopes_supported: tuple[str, ...]
+    grant_types_supported: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -350,6 +351,7 @@ async def discover_authorization_server(
     server: McpServerRecord,
     *,
     client: httpx.AsyncClient | None = None,
+    authorization_server_url: str | None = None,
 ) -> _DiscoveredAuthorizationServer:
     """Discover the authorization-server endpoints for an MCP server.
 
@@ -360,7 +362,7 @@ async def discover_authorization_server(
     owns_client = client is None
     http = client or _http_client()
     try:
-        authorization_server_url = await _discover_authorization_server_url(http, server)
+        authorization_server_url = authorization_server_url or await _discover_authorization_server_url(http, server)
         metadata: OAuthMetadata | None = None
         for candidate in build_oauth_authorization_server_metadata_discovery_urls(
             authorization_server_url, server.endpoint_url
@@ -389,10 +391,24 @@ async def discover_authorization_server(
             registration_endpoint=registration_endpoint,
             token_endpoint_auth_methods_supported=auth_methods,
             scopes_supported=scopes_supported,
+            grant_types_supported=(
+                tuple(metadata.grant_types_supported) if metadata.grant_types_supported is not None else None
+            ),
         )
     finally:
         if owns_client:
             await http.aclose()
+
+
+def _client_grant_types(discovered: _DiscoveredAuthorizationServer) -> list[str]:
+    supported = discovered.grant_types_supported
+    if supported is not None and "authorization_code" not in supported:
+        raise _redacted("OAuth authorization server does not support authorization_code")
+    return (
+        ["authorization_code", "refresh_token"]
+        if supported is None or "refresh_token" in supported
+        else ["authorization_code"]
+    )
 
 
 def select_token_endpoint_auth_method(
@@ -442,7 +458,7 @@ async def resolve_client(
                 client_secret=client_secret,
                 redirect_uris=[redirect_uri],
                 token_endpoint_auth_method=auth_method,
-                grant_types=["authorization_code", "refresh_token"],
+                grant_types=_client_grant_types(discovered),
                 response_types=["code"],
                 scope=server.oauth_scopes,
             )
@@ -464,7 +480,7 @@ async def resolve_client(
         client_metadata = OAuthClientMetadata(
             redirect_uris=[redirect_uri],
             token_endpoint_auth_method=auth_method,
-            grant_types=["authorization_code", "refresh_token"],
+            grant_types=_client_grant_types(discovered),
             response_types=["code"],
             scope=server.oauth_scopes,
             client_name=_CLIENT_NAME,
@@ -567,6 +583,9 @@ async def start_authorization(
             "authorization_server": discovered.authorization_server,
             "resource": resource,
             "scopes": scope,
+            "grant_types_supported": list(discovered.grant_types_supported)
+            if discovered.grant_types_supported is not None
+            else None,
         }
     )
     if encrypted_payload is None:  # pragma: no cover - payload is never None here
@@ -716,6 +735,7 @@ class _ConsumedState:
     resource: str | None
     scopes: str | None
     state_row: Any
+    grant_types_supported: list[str] | None = None
 
 
 async def _consume_state(
@@ -771,6 +791,7 @@ async def _consume_state(
         resource=resource if isinstance(resource, str) else None,
         scopes=scopes if isinstance(scopes, str) else None,
         state_row=row,
+        grant_types_supported=payload.get("grant_types_supported"),
     )
 
 
@@ -836,6 +857,7 @@ def _credential_payload_from_token(
     authorization_server: str | None,
     resource: str | None,
     token_endpoint: str | None,
+    grant_types_supported: list[str] | None = None,
 ) -> dict[str, Any]:
     tokens: dict[str, Any] = {
         "access_token": token.access_token,
@@ -854,6 +876,7 @@ def _credential_payload_from_token(
         "authorization_server": authorization_server,
         "resource": resource,
         "token_endpoint": token_endpoint,
+        "grant_types_supported": grant_types_supported,
     }
     return payload
 
@@ -926,6 +949,7 @@ async def _exchange_authorization(
             authorization_server=consumed.authorization_server,
             resource=consumed.resource,
             token_endpoint=consumed.token_endpoint,
+            grant_types_supported=consumed.grant_types_supported,
         )
         # Validate ISO expiry parses before write (defensive: McpService re-parses).
         if "expires_at" in payload["tokens"]:
@@ -940,7 +964,8 @@ async def _exchange_authorization(
                 auth_type="oauth",
                 payload=payload,
                 background_safe=False,
-                refreshable=bool(token.refresh_token),
+                refreshable=bool(token.refresh_token)
+                and (consumed.grant_types_supported is None or "refresh_token" in consumed.grant_types_supported),
                 status="pending_projection",
                 session=active_session,
             )
@@ -963,7 +988,7 @@ async def _exchange_authorization(
         data={
             "server_id": server.id,
             "credential_scope": credential_scope,
-            "refreshable": bool(token.refresh_token),
+            "refreshable": credential.refreshable,
             "background_safe": resolved_background_safe,
         },
     )

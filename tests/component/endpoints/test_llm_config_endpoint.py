@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -13,7 +12,6 @@ from app.endpoints import llm
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
 from app.middleware import auth0_middleware
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.billing.provider_rate_cards import ProviderRateEntry
 from framework.budget.providers import tenant_budget_context
 from framework.identity.principal import PrincipalRef
 from framework.llm.helper_models import default_agentflow_helper_models
@@ -331,7 +329,6 @@ def test_save_llm_configuration_allows_machine_principal(monkeypatch):
         user_id=_MACHINE_USER_ID,
         model_preferences=None,
         allowed_models=["openai/gpt-5.4-mini"],
-        pricing_authorization="standard_list",
     )
 
 
@@ -445,7 +442,7 @@ def test_get_llm_configuration_excludes_provider_denied_model_from_executable_se
     assert response.json()["available_chat_models"] == []
 
 
-def test_rotated_byo_scope_keeps_retained_model_visible_but_not_invocable_without_a_card(monkeypatch):
+def test_rotated_byo_scope_keeps_accessible_model_selectable_without_a_card(monkeypatch):
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -489,7 +486,8 @@ def test_rotated_byo_scope_keeps_retained_model_visible_but_not_invocable_withou
     body = response.json()
     assert body["allowed_models"] == [model_id]
     assert body["enabled_models"] == [model_id]
-    assert body["available_chat_models"] == []
+    assert body["available_chat_models"] == [model_id]
+    tenant_service.resolve_model_pricing_details.assert_not_awaited()
     assert body["configurations"][0]["allowed_models"] == [model_id]
     assert body["configurations"][0]["pricing_authorization"] == "standard_list"
     assert body["configurations"][0]["billing_scope_id"] == llm.byo_billing_scope_id(
@@ -734,7 +732,6 @@ def test_save_llm_configuration_creates_config_for_user_principal(monkeypatch):
         user_id=canonical_test_user_id("auth0|user_123"),
         model_preferences={"chat": "balanced"},
         allowed_models=["openai/gpt-5.4-mini"],
-        pricing_authorization="standard_list",
     )
 
 
@@ -809,7 +806,6 @@ def test_save_llm_configuration_creates_bedrock_api_key_config(monkeypatch):
         user_id=canonical_test_user_id("auth0|user_123"),
         model_preferences=None,
         allowed_models=["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
-        pricing_authorization="standard_list",
     )
 
 
@@ -1457,15 +1453,13 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
     unpriced_direct_model = next(
         model for model in body["agentflow_catalog_models"] if model["id"] == "openai/example-unpriced"
     )
-    assert unpriced_direct_model["available"] is False
-    assert unpriced_direct_model["availability_reason"] == (
-        "Exact pricing metadata is unavailable; this model is retained for visibility."
-    )
+    assert unpriced_direct_model["available"] is True
+    assert unpriced_direct_model["availability_reason"] is None
     unpriced_byo_model = next(
         model for model in body["byo_credential_models"] if model["id"] == "openai/example-unpriced"
     )
-    assert unpriced_byo_model["available"] is False
-    assert unpriced_byo_model["pricing_mode"] == "unavailable"
+    assert unpriced_byo_model["available"] is True
+    assert unpriced_byo_model["pricing_mode"] == "rate_card"
     actual_agentflow_ids = [model["id"] for model in body["agentflow_catalog_models"]]
     assert set(actual_agentflow_ids) == expected_model_access_ids
     assert actual_agentflow_ids == expected_model_access_order
@@ -1568,10 +1562,8 @@ def test_model_options_keeps_unpriced_models_visible_with_provider_verdict(monke
     assert catalog_models["xai/example-receipt-settled"]["availability_reason"] is None
     assert catalog_models["xai/example-receipt-settled"]["provider_accessible"] is True
     assert catalog_models["xai/example-receipt-settled"]["provider_access_reason"] is None
-    assert catalog_models["openai/example-unpriced"]["available"] is False
-    assert catalog_models["openai/example-unpriced"]["availability_reason"] == (
-        "Exact pricing metadata is unavailable; this model is retained for visibility."
-    )
+    assert catalog_models["openai/example-unpriced"]["available"] is True
+    assert catalog_models["openai/example-unpriced"]["availability_reason"] is None
     assert catalog_models["openai/example-unpriced"]["provider_accessible"] is True
     assert catalog_models["openai/example-unpriced"]["provider_access_reason"] is None
     credential_model_ids = {model["id"] for model in body["byo_credential_models"]}
@@ -1579,49 +1571,38 @@ def test_model_options_keeps_unpriced_models_visible_with_provider_verdict(monke
     assert "openai/example-unpriced" in credential_model_ids
 
 
-def test_model_options_apply_platform_and_byo_credential_scope_pricing_independently(monkeypatch):
+@pytest.mark.parametrize("model_count", [1, 10])
+def test_model_options_check_access_per_scope_without_billing_reads(monkeypatch, model_count):
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
     tenant_service = MagicMock()
     tenant_service.get_tenant_bedrock_discovered_model_ids = AsyncMock(return_value=frozenset())
+    tenant_service.resolve_model_pricing_details = AsyncMock(
+        side_effect=AssertionError("Model access must not read billing prices")
+    )
+    model_ids = [f"openai/example-access-{index}" for index in range(model_count)]
 
-    scope_priced_model = "openai/example-scope-priced"
-
-    async def scoped_pricing(_tenant_id, model_ids, *, credential_mode):
+    async def access(*, model_ids, credential_mode, **_kwargs):
         return {
-            model_id: ResolvedModelPricing(
-                priceable=(
-                    model_id.startswith("openrouter/") or (credential_mode == "byo" and model_id == scope_priced_model)
-                ),
-                rate_card_id=(
-                    "rate-card:byo:scope-priced"
-                    if credential_mode == "byo" and model_id == scope_priced_model
-                    else None
-                ),
+            model_id: llm.ProviderModelAccess(
+                accessible=credential_mode == "platform",
+                reason=None if credential_mode == "platform" else "Credential does not include this model.",
             )
             for model_id in model_ids
         }
 
-    tenant_service.resolve_model_pricing_details = AsyncMock(side_effect=scoped_pricing)
+    access_probe = AsyncMock(side_effect=access)
+    monkeypatch.setattr(llm, "resolve_provider_model_access", access_probe)
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
-    monkeypatch.setattr(
-        llm,
-        "get_model_access_catalog_ids",
-        lambda: [scope_priced_model],
-    )
-    monkeypatch.setattr(
-        llm,
-        "get_supported_byo_model_ids",
-        lambda: (scope_priced_model,),
-    )
-
+    monkeypatch.setattr(llm, "get_model_access_catalog_ids", lambda: model_ids)
+    monkeypatch.setattr(llm, "get_supported_byo_model_ids", lambda: tuple(model_ids))
     set_catalog_model_specs(
         overrides={},
         discovered={
-            scope_priced_model: ModelSpec(
+            model_id: ModelSpec(
                 provider="openai",
-                name="Scope-priced model",
+                name="Access model",
                 context_window=128000,
                 max_tokens=8192,
                 supported_sampling_params=frozenset(),
@@ -1629,9 +1610,10 @@ def test_model_options_apply_platform_and_byo_credential_scope_pricing_independe
                 catalog_source="openai_inventory",
                 supports_tools=True,
             )
+            for model_id in model_ids
         },
-        available_model_ids={scope_priced_model},
-        snapshot_id="catalog:scope-priced",
+        available_model_ids=set(model_ids),
+        snapshot_id="catalog:access",
     )
     response = client.get("/llm/config/model-options")
 
@@ -1639,97 +1621,38 @@ def test_model_options_apply_platform_and_byo_credential_scope_pricing_independe
     body = response.json()
     platform = {model["id"]: model for model in body["agentflow_catalog_models"]}
     byo = {model["id"]: model for model in body["byo_credential_models"]}
-    assert platform[scope_priced_model]["available"] is False
-    assert platform[scope_priced_model]["pricing_mode"] == "unavailable"
-    assert platform[scope_priced_model]["availability_reason"] == (
-        "Exact pricing metadata is unavailable; this model is retained for visibility."
-    )
-    assert byo[scope_priced_model]["available"] is True
-    assert byo[scope_priced_model]["pricing_mode"] == "rate_card"
-    assert byo[scope_priced_model]["rate_card_id"] == "rate-card:byo:scope-priced"
-    assert byo[scope_priced_model]["availability_reason"] is None
-    assert tenant_service.resolve_model_pricing_details.await_count == 2
-    pricing_calls = {
-        call.kwargs["credential_mode"]: call.args[1]
-        for call in tenant_service.resolve_model_pricing_details.await_args_list
-    }
-    assert set(pricing_calls) == {"platform", "byo"}
-    assert set(pricing_calls["platform"]) == set(platform)
-    assert set(pricing_calls["byo"]) == set(byo)
+    assert set(platform) == set(byo) == set(model_ids)
+    for model_id in model_ids:
+        assert platform[model_id]["available"] is True
+        assert platform[model_id]["availability_reason"] is None
+        assert platform[model_id]["pricing_mode"] == "rate_card"
+        assert platform[model_id]["rate_card_id"] is None
+        assert byo[model_id]["available"] is False
+        assert byo[model_id]["availability_reason"] == "Credential does not include this model."
+        assert byo[model_id]["pricing_mode"] == "unavailable"
+    tenant_service.resolve_model_pricing_details.assert_not_awaited()
+    assert access_probe.await_count == 2
+    assert {call.kwargs["credential_mode"] for call in access_probe.await_args_list} == {"platform", "byo"}
+    assert all(set(call.kwargs["model_ids"]) == set(model_ids) for call in access_probe.await_args_list)
 
 
-def test_scope_rate_card_never_reuses_catalog_global_flattened_prices() -> None:
+@pytest.mark.parametrize("accessible", [True, False])
+def test_access_annotations_preserve_catalog_prices_without_claiming_a_captured_card(accessible):
     option = llm._model_option_from_id("openai/gpt-5.5")
-    scope_entry = ProviderRateEntry(
-        model="openai/gpt-5.5",
-        operation="chat_completion",
-        meter="input_tokens",
-        unit="token",
-        unit_size=Decimal("1000"),
-        unit_price=Decimal("0.00425"),
-        dimensions={"service_tier": "default", "long_context_tier": "standard"},
-    )
-
-    annotated = llm._annotate_scope_pricing(
+    annotated = llm._annotate_model_access(
         option,
-        pricing=ResolvedModelPricing(
-            priceable=True,
-            rate_card_id="rate-card:byo:custom",
-            rate_card_source="tenant-contract",
-            rate_card_source_version="contract-2026-08-23",
-            rate_card_effective_from=datetime(2026, 8, 23, tzinfo=UTC),
-            rate_card_entries=(scope_entry,),
-        ),
-        credential_mode="byo",
-    )
-
-    assert annotated.rate_card_id == "rate-card:byo:custom"
-    assert annotated.rate_card_source == "tenant-contract"
-    assert annotated.rate_card_source_version == "contract-2026-08-23"
-    assert annotated.rate_card_entries == [scope_entry.canonical_payload()]
-    assert annotated.cost_per_1k_tokens is None
-    assert annotated.cost_per_1k_tokens_exact is None
-    assert annotated.long_context_token_threshold is None
-    assert annotated.long_context_cost_per_1k_tokens is None
-    assert annotated.long_context_cost_per_1k_tokens_exact is None
-
-
-def test_provider_denial_does_not_publish_inactive_rate_card_identity() -> None:
-    option = llm._model_option_from_id("openai/gpt-5.5")
-    scope_entry = ProviderRateEntry(
-        model="openai/gpt-5.5",
-        operation="chat_completion",
-        meter="input_tokens",
-        unit="token",
-        unit_size=Decimal("1000"),
-        unit_price=Decimal("0.00425"),
-        dimensions={"service_tier": "default", "long_context_tier": "standard"},
-    )
-
-    annotated = llm._annotate_scope_pricing(
-        option,
-        pricing=ResolvedModelPricing(
-            priceable=True,
-            rate_card_id="rate-card:platform:custom",
-            rate_card_source="platform-contract",
-            rate_card_source_version="contract-2026-09-01",
-            rate_card_effective_from=datetime(2026, 9, 1, tzinfo=UTC),
-            rate_card_entries=(scope_entry,),
-        ),
-        credential_mode="platform",
         provider_access=llm.ProviderModelAccess(
-            accessible=False,
-            reason="The resolved provider credentials do not include this model.",
+            accessible=accessible,
+            reason=None if accessible else "Credential does not include this model.",
         ),
         require_provider_access=True,
     )
 
-    assert annotated.available is False
-    assert annotated.pricing_mode == "unavailable"
+    assert annotated.available is accessible
+    assert annotated.pricing_mode == ("rate_card" if accessible else "unavailable")
+    assert annotated.cost_per_1k_tokens_exact == option.cost_per_1k_tokens_exact
+    assert annotated.cost_per_1k_tokens_exact is not None
     assert annotated.rate_card_id is None
-    assert annotated.rate_card_source is None
-    assert annotated.rate_card_source_version is None
-    assert annotated.rate_card_effective_from is None
     assert annotated.rate_card_entries is None
 
 

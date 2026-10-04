@@ -163,10 +163,10 @@ def test_runtime_scoped_config_applies_settings_and_resource_bindings() -> None:
         "general": {"followUpEnabled": True, "showReasoning": False},
     }
     assert resources.knowledge_bases == ["kb-bound"]
-    assert resources.skills == ["skill-bound"]
+    assert resources.skills == ["skill-from-config"]
     assert resources.artifacts == ["artifact-bound"]
     assert request.knowledge_bases == ["kb-bound"]
-    assert request.skills == ["skill-bound"]
+    assert request.skills == ["skill-from-config"]
     assert request.artifacts == ["artifact-bound"]
 
 
@@ -235,6 +235,65 @@ def test_runtime_sparse_catalog_remove_does_not_replace_omitted_baseline_with_em
 
     assert resources.skills is None
     assert request.skills is None
+
+
+@pytest.mark.parametrize("action, enabled", [("add", True), ("override", False), ("remove", False)])
+@pytest.mark.parametrize("requested", [None, [], ["tenant-default-skill"]])
+def test_hq_skill_binding_preserves_tenant_defaults_and_explicit_selection(action, enabled, requested) -> None:
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "hq_account", "scopeId": "hq-1"}],
+        effective_resource_bindings=(
+            [{"resource_type": "skill", "resource_id": "hq-skill"}] if action != "remove" else []
+        ),
+        governed_resource_types=["skill"],
+        resource_decisions=[
+            {
+                "version": "v1",
+                "resource_type": "skill",
+                "resource_id": "hq-skill",
+                "strategy": "catalog",
+                "binding_action": action,
+                "enabled": enabled,
+                "scope_type": "hq_account",
+                "scope_id": "hq-1",
+                "registered": True,
+            }
+        ],
+    )
+    request = SimpleNamespace(knowledge_bases=None, skills=requested, artifacts=None)
+
+    apply_runtime_effective_resources_to_request(request, principal)
+
+    assert request.skills == requested
+    assert runtime_resource_is_enabled(
+        principal, resource_type="skill", resource_name="tenant-default", resource_id="tenant-default-skill"
+    )
+    assert (
+        runtime_resource_is_enabled(principal, resource_type="skill", resource_name="hq-custom", resource_id="hq-skill")
+        is enabled
+    )
+    if not enabled:
+        denied = SimpleNamespace(knowledge_bases=None, skills=["hq-skill"], artifacts=None)
+        with pytest.raises(ValueError, match="hq-skill"):
+            apply_runtime_effective_resources_to_request(denied, principal)
+
+
+@pytest.mark.parametrize("configured", [[], ["tenant-default-skill"]])
+def test_hq_skill_addition_cannot_widen_explicit_configured_skill_maximum(configured) -> None:
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "hq_account", "scopeId": "hq-1"}],
+        effective_config={"resources": {"skills": configured}},
+        effective_resource_bindings=[{"resource_type": "skill", "resource_id": "hq-skill"}],
+        governed_resource_types=["skill"],
+    )
+    request = SimpleNamespace(knowledge_bases=None, skills=None, artifacts=None)
+
+    apply_runtime_effective_resources_to_request(request, principal)
+
+    assert request.skills == configured
+    denied = SimpleNamespace(knowledge_bases=None, skills=["hq-skill"], artifacts=None)
+    with pytest.raises(ValueError, match="hq-skill"):
+        apply_runtime_effective_resources_to_request(denied, principal)
 
 
 def test_runtime_memory_policy_can_narrow_but_never_widen_request_policy() -> None:
@@ -766,6 +825,37 @@ def test_runtime_effective_config_rejects_legacy_top_level_settings() -> None:
         validate_runtime_effective_config({"model": {"selectedChatAgentId": None}})
 
 
+def test_runtime_effective_config_migrates_legacy_root_show_reasoning_override() -> None:
+    effective_config = {
+        "features": {"runtimeScoped": True},
+        "general": {"show_reasoning": False},
+        "settings": {"general": {"followUpEnabled": False}},
+    }
+
+    assert validate_runtime_effective_config(effective_config) == {
+        "features": {"runtimeScoped": True},
+        "settings": {
+            "general": {
+                "followUpEnabled": False,
+                "showReasoning": False,
+            },
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "effective_config",
+    [
+        {"general": {"showReasoning": False}},
+        {"general": {"show_reasoning": "false"}},
+        {"general": {"show_reasoning": False, "streaming_enabled": True}},
+    ],
+)
+def test_runtime_effective_config_rejects_unrecognized_root_general_shapes(effective_config: dict) -> None:
+    with pytest.raises(ValueError, match="must be nested under settings: general"):
+        validate_runtime_effective_config(effective_config)
+
+
 def test_runtime_scoped_config_applies_model_policy_availability() -> None:
     principal = _principal(
         scope_path=[{"provider": "external", "scopeType": "product", "scopeId": "product-1"}],
@@ -864,7 +954,7 @@ def test_runtime_scoped_resources_preserve_empty_policy_by_type_and_leave_other_
     resources = runtime_effective_resources(principal)
 
     assert resources.knowledge_bases == []
-    assert resources.skills == ["skill-bound"]
+    assert resources.skills == ["skill-from-config"]
     assert resources.artifacts == ["artifact-from-config"]
 
 

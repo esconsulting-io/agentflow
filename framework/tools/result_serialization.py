@@ -15,6 +15,11 @@ import re
 from typing import Any
 
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
+from framework.knowledge.kb_search_model_view import (
+    KB_SEARCH_TOOL_NAME,
+    build_kb_search_model_view,
+    is_kb_search_result,
+)
 from framework.llm.litellm_service import _litellm_token_counter
 from framework.llm.model_registry import get_model_context_window
 from framework.logging.enhanced_logger import get_logger
@@ -124,6 +129,38 @@ def tool_result_to_jsonable(result: Any) -> Any:
     return safe_json_serialize(result)
 
 
+def model_visible_tool_result(result: Any, *, tool_name: str | None) -> Any:
+    """Return the part of a successful tool result the model reads.
+
+    The streamed and persisted tool output stays the full result for the UI.
+    A knowledge-base search is projected onto its model view; every other tool
+    result is already what the model reads. A retrieval outcome that is not a
+    search result -- the completed-without-output marker, a cancellation, a
+    denial, a size-capped preview -- passes through unchanged, as does a search
+    result the view cannot project, so the model reads the raw bounded result
+    it read before the view existed rather than a serialization failure. Both
+    decisions depend only on the result, so a live turn and its replay render
+    the same bytes. Callers pass only successful results: a failed call's error
+    payload reaches the model as the error it is.
+    """
+    if tool_name != KB_SEARCH_TOOL_NAME:
+        return result
+    # The JSON form is what persists and replays; rendering from it keeps the
+    # live message and the rebuilt one on the same path.
+    jsonable = tool_result_to_jsonable(result)
+    if not is_kb_search_result(jsonable):
+        return jsonable
+    try:
+        return build_kb_search_model_view(jsonable)
+    except Exception as exc:  # noqa: BLE001 - the raw result is always a valid rendering
+        logger.warning(
+            f"KB search model view failed; rendering the raw result: {exc}",
+            event="tool_result.kb_model_view_failed",
+            data={"tool_name": tool_name, "error_type": type(exc).__name__},
+        )
+        return jsonable
+
+
 def _truncate_for_history(text: str, budget: _HistoryBudget) -> str:
     if len(text) <= HISTORY_RESULT_PREVIEW_CHARS and budget.consume(len(text)):
         return text
@@ -147,7 +184,11 @@ def _bound_value_for_history(value: Any, budget: _HistoryBudget, *, depth: int =
 
     if isinstance(value, dict):
         output: dict[str, Any] = {}
-        items = list(value.items())
+        # Key order is not part of a result: a persisted result comes back from
+        # JSONB in a different order than the tool produced it. Walking keys in
+        # a fixed order keeps a truncated preview's surviving keys identical
+        # for the live result and its replay.
+        items = sorted(value.items(), key=lambda item: str(item[0]))
         scalar_items = [(key, item) for key, item in items if not isinstance(item, (dict, list, tuple, set))]
         container_items = [(key, item) for key, item in items if isinstance(item, (dict, list, tuple, set))]
         ordered_items = scalar_items + container_items
@@ -380,6 +421,16 @@ def sub_agent_result_for_parent(result: Any) -> Any:
     return parent_result
 
 
+def _dumps_history_payload(payload: Any) -> str:
+    """Render a bounded tool-result payload for conversation history.
+
+    Keys are sorted so the live tool message and its later rebuild from the
+    persisted JSONB ``output_data`` are the same bytes; otherwise the replayed
+    result stops the provider prompt-cache read at that tool message.
+    """
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+
 def tool_result_to_json_string(
     result: Any,
     *,
@@ -444,19 +495,21 @@ def tool_result_to_json_string(
                 include_retrieval_hint=include_retrieval_hint,
                 retrieval_source=retrieval_source,
             )
-            return json.dumps(payload, ensure_ascii=False)
+            return _dumps_history_payload(payload)
 
         if isinstance(content_to_serialize, _ContextBoundToolResult):
             payload = content_to_serialize.value
         else:
             payload = _bound_payload_for_history(
-                content_to_serialize,
+                content_to_serialize
+                if error_result
+                else model_visible_tool_result(content_to_serialize, tool_name=tool_name),
                 tool_name=tool_name,
                 tool_call_id=tool_call_id,
                 include_retrieval_hint=include_retrieval_hint,
                 retrieval_source=retrieval_source,
             )
-        return json.dumps(payload, ensure_ascii=False)
+        return _dumps_history_payload(payload)
 
     except ToolResultContractError:
         raise

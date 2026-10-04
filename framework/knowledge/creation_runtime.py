@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from typing import Any
+import uuid
 
 from framework.budget.context import BudgetContext
 from framework.knowledge import kb_registry
@@ -103,10 +104,11 @@ def create_kb_instance(
     created_by_user_id: str | None = None,
     tenant: str | None = None,
     embedding_model: str | None = None,
+    kb_id: str | None = None,
     **kwargs: Any,
 ) -> KnowledgeBase:
     """Build an unpersisted knowledge base from validated creation settings."""
-    return KnowledgeBase(
+    kb = KnowledgeBase(
         name=name,
         description=description,
         source_paths=source_paths,
@@ -135,6 +137,12 @@ def create_kb_instance(
         reranker_model=reranker_model,
         **kwargs,
     )
+    if kb_id is not None:
+        canonical_kb_id = str(uuid.UUID(kb_id))
+        if canonical_kb_id != kb_id:
+            raise ValueError("Knowledge-base ID must be a canonical UUID")
+        kb._id = canonical_kb_id
+    return kb
 
 
 async def process_and_index_kb(

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager
-from datetime import datetime
+from datetime import date, datetime
 import json
 from typing import TYPE_CHECKING, Any, cast as typing_cast
 import uuid
@@ -23,6 +23,7 @@ from sqlalchemy import Integer, and_, case, cast, delete, desc, exists, func, or
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, InvalidRequestError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker as sessionmaker, create_async_engine
+from sqlalchemy.orm.attributes import set_committed_value
 
 from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.specs import normalize_artifact_state
@@ -86,6 +87,7 @@ from framework.database.base import (
     validate_conversation_origin_type_filter,
     with_pgbouncer_dialect_args,
 )
+from framework.database.connection_metrics import install_connection_metrics
 from framework.database.migration_models import (
     Agent,
     ArtifactInstance,
@@ -96,6 +98,7 @@ from framework.database.migration_models import (
     ConversationMarker,
     ConversationPart,
     ConversationRun,
+    ConversationTopicAssignment,
     ConversationUserState,
     ExecutionMetric,
     Memory,
@@ -197,6 +200,8 @@ class PostgreSQLDatabase(
             session_factory = sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
             self.engine = engine
             self._async_session_factory = session_factory
+
+            install_connection_metrics(engine.sync_engine)
 
             # Note: Tables are created by Alembic migrations, not auto-creation
             # This prevents conflicts between SQLAlchemy auto-creation and Alembic migrations
@@ -384,6 +389,9 @@ class PostgreSQLDatabase(
         owner_user_ids: Sequence[str] | None = None,
         agent_id: str | None = None,
         feedback: str | None = None,
+        topic_id: str | None = None,
+        created_from: date | None = None,
+        created_before: date | None = None,
         origin_type: str | None = None,
         metadata_key: str | None = None,
         metadata_contains: dict[str, Any] | None = None,
@@ -398,6 +406,10 @@ class PostgreSQLDatabase(
     ) -> list[Any]:
         """Shared filters for list/count conversation queries."""
         filters: list[Any] = [Conversation.is_active]
+        if created_from is not None:
+            filters.append(Conversation.created_at >= created_from)
+        if created_before is not None:
+            filters.append(Conversation.created_at < created_before)
         if scope_partition_key is not None:
             filters.append(Conversation.scope_partition_key == scope_partition_key)
         included_origin_types = validate_conversation_origin_type_filter(origin_type)
@@ -423,6 +435,14 @@ class PostgreSQLDatabase(
 
         if agent_id:
             filters.append(Conversation.agent_id == agent_id)
+
+        if topic_id is not None:
+            filters.append(
+                exists().where(
+                    ConversationTopicAssignment.conversation_id == Conversation.id,
+                    ConversationTopicAssignment.topic_id == topic_id,
+                )
+            )
 
         if feedback is not None:
             positive_feedback = exists().where(
@@ -1178,6 +1198,9 @@ class PostgreSQLDatabase(
         owner_user_id: str | None = None,
         owner_user_ids: Sequence[str] | None = None,
         feedback: str | None = None,
+        topic_id: str | None = None,
+        created_from: date | None = None,
+        created_before: date | None = None,
         scope_partition_key: str | None = None,
     ) -> list[ConversationData]:
         """List conversations with pagination, optionally filtered by grant-visible user."""
@@ -1190,6 +1213,9 @@ class PostgreSQLDatabase(
                         owner_user_ids=owner_user_ids,
                         agent_id=agent_id,
                         feedback=feedback,
+                        topic_id=topic_id,
+                        created_from=created_from,
+                        created_before=created_before,
                         origin_type=origin_type,
                         metadata_key=metadata_key,
                         metadata_contains=metadata_contains,
@@ -1235,6 +1261,9 @@ class PostgreSQLDatabase(
         owner_user_id: str | None = None,
         owner_user_ids: Sequence[str] | None = None,
         feedback: str | None = None,
+        topic_id: str | None = None,
+        created_from: date | None = None,
+        created_before: date | None = None,
         scope_partition_key: str | None = None,
     ) -> int:
         """Count conversations matching list_conversations filters."""
@@ -1250,6 +1279,9 @@ class PostgreSQLDatabase(
                             owner_user_ids=owner_user_ids,
                             agent_id=agent_id,
                             feedback=feedback,
+                            topic_id=topic_id,
+                            created_from=created_from,
+                            created_before=created_before,
                             origin_type=origin_type,
                             metadata_key=metadata_key,
                             metadata_contains=metadata_contains,
@@ -4736,7 +4768,7 @@ class PostgreSQLDatabase(
     async def _write_memory_embeddings(
         session: AsyncSession,
         owner_user_id: str,
-        writes: Sequence[tuple[uuid.UUID, list[float] | None]],
+        writes: Sequence[tuple[Memory, list[float] | None, str | None]],
     ) -> None:
         """Set or clear memory embeddings in one statement in the same session.
 
@@ -4748,32 +4780,41 @@ class PostgreSQLDatabase(
             return
         payload = [
             {
-                "memory_id": str(memory_id),
+                "memory_id": str(memory.id),
                 "embedding": vector_literal(embedding) if embedding is not None else None,
+                "embedding_model": embedding_model,
             }
-            for memory_id, embedding in writes
+            for memory, embedding, embedding_model in writes
         ]
         await session.execute(
             text("""
                 /* memory_embedding_batch */
                 WITH payload AS (
-                    SELECT memory_id, embedding
+                    SELECT memory_id, embedding, embedding_model
                     FROM jsonb_to_recordset(CAST(:payload AS jsonb)) AS item(
                         memory_id text,
-                        embedding text
+                        embedding text,
+                        embedding_model text
                     )
                 )
                 UPDATE memories AS memory
                 SET content_embedding = CASE
                     WHEN payload.embedding IS NULL THEN NULL
                     ELSE CAST(payload.embedding AS vector)
-                END
+                END,
+                    content_embedding_model = payload.embedding_model
                 FROM payload
                 WHERE memory.id = CAST(payload.memory_id AS uuid)
                   AND memory.owner_user_id = :owner_user_id
                 """),
             {"owner_user_id": owner_user_id, "payload": json.dumps(payload)},
         )
+        # The vector uses a raw pgvector cast, so SQLAlchemy does not synchronize
+        # the ORM row automatically. Keep returned MemoryData aligned with the
+        # value committed by the statement above (sessions do not expire on
+        # commit).
+        for memory, _embedding, embedding_model in writes:
+            set_committed_value(memory, "content_embedding_model", embedding_model)
 
     @staticmethod
     async def _lock_core_memory_budget(
@@ -4818,6 +4859,7 @@ class PostgreSQLDatabase(
                 "scope": probe.scope,
                 "agent_id": probe.agent_id,
                 "query_embedding": vector_literal(probe.query_embedding),
+                "query_embedding_model": probe.query_embedding_model,
             }
             for probe in probes
         ]
@@ -4915,12 +4957,17 @@ class PostgreSQLDatabase(
         content: str,
         *,
         content_embedding: list[float] | None = None,
+        content_embedding_model: str | None = None,
         source_conversation_id: str | None = None,
         valid_until: datetime | None = None,
         archival_dedup_threshold: float | None = None,
         scope_partition_key: str | None = None,
     ) -> MemoryData:
         """Create a memory row, optionally deduplicating archival content atomically."""
+        if (content_embedding is None) != (content_embedding_model is None):
+            raise ValueError("memory embedding and model must be written or cleared together")
+        if kind == "archival" and content_embedding is None:
+            raise ValueError("archival memory writes must carry embedding provenance")
         try:
             async with self.async_session_factory() as session:
                 if kind == "core":
@@ -4928,6 +4975,7 @@ class PostgreSQLDatabase(
                 now = utc_now_naive()
                 if kind == "archival" and archival_dedup_threshold is not None:
                     assert content_embedding is not None
+                    assert content_embedding_model is not None
                     await self._lock_archival_scopes(session, owner_user_id, [(scope, agent_id)], scope_partition_key)
                     nearest_by_index = await self._find_nearest_archival_batch_in_session(
                         session,
@@ -4938,6 +4986,7 @@ class PostgreSQLDatabase(
                                 scope=scope,
                                 agent_id=agent_id,
                                 query_embedding=content_embedding,
+                                query_embedding_model=content_embedding_model,
                             )
                         ],
                         scope_partition_key,
@@ -4977,7 +5026,9 @@ class PostgreSQLDatabase(
                                 target.updated_at = now
                                 await session.flush()
                                 await self._write_memory_embeddings(
-                                    session, owner_user_id, [(target.id, content_embedding)]
+                                    session,
+                                    owner_user_id,
+                                    [(target, content_embedding, content_embedding_model)],
                                 )
                                 await session.commit()
                                 return self._memory_to_data(target)
@@ -5020,8 +5071,13 @@ class PostgreSQLDatabase(
                 )
                 session.add(row)
                 if content_embedding is not None:
+                    assert content_embedding_model is not None
                     await session.flush()
-                    await self._write_memory_embeddings(session, owner_user_id, [(row.id, content_embedding)])
+                    await self._write_memory_embeddings(
+                        session,
+                        owner_user_id,
+                        [(row, content_embedding, content_embedding_model)],
+                    )
                 await session.commit()
                 return self._memory_to_data(row)
         except SQLAlchemyError as e:
@@ -5036,12 +5092,15 @@ class PostgreSQLDatabase(
         content: str | None = None,
         kind: str | None = None,
         content_embedding: list[float] | None = None,
+        content_embedding_model: str | None = None,
         source_conversation_id: str | None = None,
         valid_until: datetime | None = None,
         set_valid_until: bool = False,
         scope_partition_key: str | None = None,
     ) -> MemoryData | None:
         """Update an active memory by id, rewriting its ``content_embedding``."""
+        if (content_embedding is None) != (content_embedding_model is None):
+            raise ValueError("memory embedding and model must be written or cleared together")
         try:
             async with self.async_session_factory() as session:
                 memory_uuid = uuid.UUID(memory_id)
@@ -5081,6 +5140,13 @@ class PostgreSQLDatabase(
                     return None
 
                 now = utc_now_naive()
+                final_kind_for_write = kind if kind is not None else typing_cast(str, row.kind)
+                if (
+                    final_kind_for_write == "archival"
+                    and (content is not None or kind is not None)
+                    and content_embedding_model is None
+                ):
+                    raise ValueError("archival memory writes must carry embedding provenance")
                 row_kind = typing_cast(str, row.kind)
                 if row_kind == "core" or kind == "core":
                     final_kind = kind if kind is not None else row_kind
@@ -5121,7 +5187,11 @@ class PostgreSQLDatabase(
                 row.updated_at = now
                 await session.flush()
                 if content is not None or kind is not None:
-                    await self._write_memory_embeddings(session, owner_user_id, [(row.id, content_embedding)])
+                    await self._write_memory_embeddings(
+                        session,
+                        owner_user_id,
+                        [(row, content_embedding, content_embedding_model)],
+                    )
                 await session.commit()
                 return self._memory_to_data(row)
         except SQLAlchemyError as e:
@@ -5205,34 +5275,38 @@ class PostgreSQLDatabase(
             raise
 
     async def delete_memory(
-        self, owner_user_id: str, memory_id: str, *, scope_partition_key: str | None = None
+        self,
+        owner_user_id: str,
+        memory_id: str,
+        *,
+        requesting_agent_id: str | None = None,
+        enforce_agent_scope: bool = False,
+        scope_partition_key: str | None = None,
     ) -> bool:
         """Soft-delete an active memory."""
         try:
             async with self.async_session_factory() as session:
                 memory_uuid = uuid.UUID(memory_id)
-                probe = (
-                    await session.execute(
-                        select(Memory.scope, Memory.agent_id).where(
-                            Memory.owner_user_id == owner_user_id,
-                            Memory.id == memory_uuid,
-                            Memory.deleted_at.is_(None),
+                access_filters = [
+                    Memory.owner_user_id == owner_user_id,
+                    Memory.id == memory_uuid,
+                    Memory.scope_partition_key.is_not_distinct_from(scope_partition_key),
+                    Memory.deleted_at.is_(None),
+                ]
+                if enforce_agent_scope:
+                    access_filters.append(
+                        or_(
+                            Memory.scope == "user",
+                            and_(Memory.scope == "agent", Memory.agent_id == requesting_agent_id),
                         )
                     )
+                probe = (
+                    await session.execute(select(Memory.scope, Memory.agent_id).where(*access_filters))
                 ).one_or_none()
                 if probe is None:
                     return False
                 await self._lock_archival_scopes(session, owner_user_id, [probe], scope_partition_key)
-                stmt = (
-                    select(Memory)
-                    .where(
-                        Memory.owner_user_id == owner_user_id,
-                        Memory.id == memory_uuid,
-                        Memory.scope_partition_key.is_not_distinct_from(scope_partition_key),
-                        Memory.deleted_at.is_(None),
-                    )
-                    .with_for_update()
-                )
+                stmt = select(Memory).where(*access_filters).with_for_update()
                 result = await session.execute(stmt)
                 row = result.scalar_one_or_none()
                 if not row:
@@ -5253,6 +5327,7 @@ class PostgreSQLDatabase(
         *,
         archival_dedup_threshold: float | None = None,
         scope_partition_key: str | None = None,
+        maintenance_claim: Any | None = None,
     ) -> list[MemoryData]:
         """Apply memory row mutations in one transaction."""
         try:
@@ -5261,6 +5336,25 @@ class PostgreSQLDatabase(
                 # archival mutation in a scope takes the same advisory lock so
                 # a stale dedup probe cannot recreate a row deleted meanwhile.
                 effective_operations = list(operations)
+                if any(
+                    (operation.content_embedding is None) != (operation.content_embedding_model is None)
+                    for operation in operations
+                ):
+                    raise ValueError("memory embedding and model must be written or cleared together")
+                if any(
+                    operation.action == "add" and operation.kind == "archival" and operation.content_embedding is None
+                    for operation in operations
+                ):
+                    raise ValueError("archival memory writes must carry embedding provenance")
+                archival_write_models = {
+                    operation.content_embedding_model
+                    for operation in operations
+                    if operation.action in {"add", "update"}
+                    and operation.content_embedding is not None
+                    and operation.content_embedding_model is not None
+                }
+                if len(archival_write_models) > 1:
+                    raise ValueError("one memory batch cannot mix embedding models")
                 archival_write_scopes = [
                     (operation.scope, operation.agent_id)
                     for operation in operations
@@ -5280,6 +5374,7 @@ class PostgreSQLDatabase(
                         scope=operation.scope,
                         agent_id=operation.agent_id,
                         query_embedding=operation.content_embedding,
+                        query_embedding_model=operation.content_embedding_model,
                     )
                     for index, operation in enumerate(operations)
                     if (
@@ -5389,6 +5484,10 @@ class PostgreSQLDatabase(
                     if final_kind == "core":
                         final_content = operation.content if operation.content is not None else row.content
                         core_updates.append((row.scope, row.agent_id, final_content))
+                    elif (operation.content is not None or operation.kind is not None) and (
+                        operation.content_embedding is None or operation.content_embedding_model is None
+                    ):
+                        raise ValueError("archival memory writes must carry embedding provenance")
                 if len(core_updates) != len(set(core_updates)):
                     raise ValueError("multiple core updates would produce identical memory rows")
                 if set(core_adds).intersection(core_updates):
@@ -5407,7 +5506,7 @@ class PostgreSQLDatabase(
                 # Adds only enqueue when they carry a vector (archival); updates
                 # always enqueue so the stored vector tracks the new state
                 # (set for archival, cleared for core / archival→core).
-                embedding_writes: list[tuple[Memory, list[float] | None]] = []
+                embedding_writes: list[tuple[Memory, list[float] | None, str | None]] = []
                 for operation in operations:
                     if operation.action == "add":
                         if operation.kind is None or operation.content is None:
@@ -5438,7 +5537,9 @@ class PostgreSQLDatabase(
                         if operation.kind == "core":
                             new_core_rows[(operation.scope, operation.agent_id, operation.content)] = row
                         if operation.content_embedding is not None:
-                            embedding_writes.append((row, operation.content_embedding))
+                            embedding_writes.append(
+                                (row, operation.content_embedding, operation.content_embedding_model)
+                            )
                     elif operation.action == "update":
                         if operation.id is None:
                             raise ValueError("update memory operation requires id")
@@ -5464,7 +5565,9 @@ class PostgreSQLDatabase(
                             session.add(row)
                             result_rows.append(row)
                             if operation.content_embedding is not None:
-                                embedding_writes.append((row, operation.content_embedding))
+                                embedding_writes.append(
+                                    (row, operation.content_embedding, operation.content_embedding_model)
+                                )
                             continue
                         final_kind = operation.kind if operation.kind is not None else typing_cast(str, row.kind)
                         if final_kind == "core":
@@ -5485,7 +5588,9 @@ class PostgreSQLDatabase(
                         row.updated_at = now
                         result_rows.append(row)
                         if operation.content is not None or operation.kind is not None:
-                            embedding_writes.append((row, operation.content_embedding))
+                            embedding_writes.append(
+                                (row, operation.content_embedding, operation.content_embedding_model)
+                            )
                     elif operation.action == "delete":
                         if operation.id is None:
                             raise ValueError("delete memory operation requires id")
@@ -5525,8 +5630,12 @@ class PostgreSQLDatabase(
                 await self._write_memory_embeddings(
                     session,
                     owner_user_id,
-                    [(row.id, embedding) for row, embedding in embedding_writes],
+                    embedding_writes,
                 )
+                if maintenance_claim is not None:
+                    from framework.memory.maintenance_progress import record_maintenance_application_in_session
+
+                    await record_maintenance_application_in_session(session, maintenance_claim, outcome="updated")
                 return [self._memory_to_data(row) for row in result_rows]
         except ValueError:
             raise
@@ -5545,6 +5654,7 @@ class PostgreSQLDatabase(
             source_conversation_id=row.source_conversation_id,
             scope_partition_key=row.scope_partition_key,
             valid_until=row.valid_until,
+            content_embedding_model=row.content_embedding_model,
             created_at=row.created_at,
             updated_at=row.updated_at,
             deleted_at=row.deleted_at,
@@ -5559,6 +5669,7 @@ class PostgreSQLDatabase(
         limit: int,
         min_score: float = 0.0,
         query_embedding: list[float] | None = None,
+        query_embedding_model: str | None = None,
         scope_partition_key: str | None = None,
     ) -> list[ArchivalRecallMatch] | None:
         """Rank archival memories for ``user_id`` by hybrid (vector + FTS) recall.
@@ -5566,10 +5677,10 @@ class PostgreSQLDatabase(
         ``limit`` is required and must be a positive integer; callers own their
         public caps at the API/tool boundary.
 
-        With a non-empty ``query`` and a ``query_embedding`` the semantic (cosine,
-        ``min_score``-floored) and keyword (FTS) branches are fused via RRF. An
-        empty/whitespace query (or absent embedding) returns the keyword "view
-        all" ordering alone.
+        With a non-empty ``query`` and an embedding plus its exact model, the
+        semantic (cosine, ``min_score``-floored) and keyword (FTS) branches are
+        fused via RRF. An empty/whitespace query (or absent embedding provenance)
+        returns the keyword "view all" ordering alone.
 
         Returns ``None`` only when the user has zero archival memories stored;
         an empty list means "memories exist but nothing cleared the floor" so
@@ -5607,7 +5718,7 @@ class PostgreSQLDatabase(
                     return None
 
                 search_text = query.strip()
-                hybrid = bool(search_text) and query_embedding is not None
+                hybrid = bool(search_text) and query_embedding is not None and query_embedding_model is not None
                 candidate_limit = limit * candidate_multiplier if hybrid else limit
 
                 def _rows_to_matches(rows) -> list[ArchivalRecallMatch]:
@@ -5670,6 +5781,7 @@ class PostgreSQLDatabase(
                             "user_id": user_id,
                             "agent_id": agent_id,
                             "query_embedding": vector_literal(query_embedding),
+                            "embedding_model": query_embedding_model,
                             "scope_partition_key": scope_partition_key,
                             "min_score": min_score,
                             "limit": candidate_limit,
@@ -5695,6 +5807,7 @@ class PostgreSQLDatabase(
         scope: str,
         agent_id: str | None,
         query_embedding: list[float],
+        query_embedding_model: str,
         limit: int,
         scope_partition_key: str | None = None,
     ) -> list[MemoryData]:
@@ -5719,6 +5832,7 @@ class PostgreSQLDatabase(
                         "scope": scope,
                         "agent_id": agent_id,
                         "query_embedding": vector_literal(query_embedding),
+                        "embedding_model": query_embedding_model,
                         "scope_partition_key": scope_partition_key,
                         "limit": limit,
                     },
@@ -5734,6 +5848,7 @@ class PostgreSQLDatabase(
                         source_conversation_id=row["source_conversation_id"],
                         scope_partition_key=row["scope_partition_key"],
                         valid_until=row["valid_until"],
+                        content_embedding_model=row["content_embedding_model"],
                         created_at=row["created_at"],
                         updated_at=row["updated_at"],
                         deleted_at=row["deleted_at"],

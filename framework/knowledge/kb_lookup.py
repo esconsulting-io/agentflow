@@ -23,6 +23,7 @@ from framework.database.migration_models import KnowledgeBaseModel
 from framework.knowledge import kb_registry
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
+from framework.plugins.contracts import ScopeRef
 
 logger = get_logger()
 
@@ -265,12 +266,14 @@ async def load_knowledge_base_by_name(
     name: str,
     *,
     include_unavailable: bool = False,
+    owner_scope: ScopeRef | None = None,
 ) -> KnowledgeBase | None:
-    """Load a knowledge base by name and initialize its configured sources."""
+    """Load one unambiguous KB name within its immutable owner boundary."""
     return await _load_knowledge_base_by_name(
         name,
         include_unavailable=include_unavailable,
         load_source=True,
+        owner_scope=owner_scope,
     )
 
 
@@ -279,6 +282,7 @@ async def _load_knowledge_base_by_name(
     *,
     include_unavailable: bool,
     load_source: bool,
+    owner_scope: ScopeRef | None = None,
 ) -> KnowledgeBase | None:
     from framework.database.connection import get_database
 
@@ -288,6 +292,18 @@ async def _load_knowledge_base_by_name(
             KnowledgeBaseModel.name == name,
             KnowledgeBaseModel.is_active.is_(True),
         )
+        if owner_scope is None:
+            query = query.where(
+                KnowledgeBaseModel.owner_provider.is_(None),
+                KnowledgeBaseModel.owner_scope_type.is_(None),
+                KnowledgeBaseModel.owner_scope_id.is_(None),
+            )
+        else:
+            query = query.where(
+                KnowledgeBaseModel.owner_provider == owner_scope.provider,
+                KnowledgeBaseModel.owner_scope_type == owner_scope.scope_type,
+                KnowledgeBaseModel.owner_scope_id == owner_scope.scope_id,
+            )
         if not include_unavailable:
             query = query.where(KnowledgeBaseModel.available.is_(True))
         result = await session.execute(query)

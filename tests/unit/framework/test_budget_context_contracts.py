@@ -102,6 +102,10 @@ def test_budget_context_round_trips_aliases_and_restores_nested_binding() -> Non
         }
     )
 
+    payload = context.model_dump(mode="json", by_alias=True, exclude_none=True)
+    assert payload["funderSubject"]["subjectId"] == "account-a"
+    assert "primarySubject" not in payload
+
     assert get_current_budget_context() is None
     with budget_context_scope(context):
         assert get_current_budget_context() is context
@@ -109,6 +113,17 @@ def test_budget_context_round_trips_aliases_and_restores_nested_binding() -> Non
             assert get_current_budget_context() is None
         assert get_current_budget_context() is context
     assert get_current_budget_context() is None
+
+
+def test_budget_context_rejects_ambiguous_funders() -> None:
+    with pytest.raises(ValidationError, match="cannot contain multiple funder subjects"):
+        BudgetContext.model_validate(
+            {
+                "provider": "customer",
+                "funderSubject": _subject("account-a").model_dump(mode="json", by_alias=True),
+                "primarySubject": _subject("account-b").model_dump(mode="json", by_alias=True),
+            }
+        )
 
 
 def test_budget_context_requires_complete_allowance_override_provenance() -> None:
@@ -146,6 +161,11 @@ async def test_budget_context_defaults_to_tenant_and_composes_subject_local_user
 
     assert context.primary_subject.subject_type == "tenant"
     assert context.primary_subject.subject_id == "tenant-a"
+    assert context.funder_subject == context.primary_subject
+    assert context.actor_subject is not None
+    assert context.actor_subject.subject_type == "user"
+    assert context.actor_subject.subject_id == "user-1"
+    assert context.effective_attribution_subject == context.funder_subject
     assert context.guardrail_identity is not None
     assert context.guardrail_identity.user_id == "user-1"
     assert context.guardrail_identity.primary_subject.identity_key == context.primary_subject.identity_key
@@ -173,6 +193,23 @@ async def test_budget_contributions_are_single_owner_and_primary_bound() -> None
 
     register_budget_guardrail_identity_contributor(wrong_identity)
     with pytest.raises(ExtensionContributionError, match="different primary subject"):
+        await resolve_budget_context(principal=principal, tenant_name="tenant-a", scope_path=None)
+
+
+@pytest.mark.asyncio
+async def test_budget_context_actor_is_bound_to_the_authenticated_principal() -> None:
+    principal = AuthPrincipal(provider="customer-auth", issuer="customer", subject="user-1", user_id="user-1")
+
+    async def primary_provider(*, principal, tenant_name, scope_path):
+        _ = (principal, tenant_name, scope_path)
+        return BudgetContext(
+            provider="customer",
+            funderSubject=_subject(),
+            actorSubject=BudgetSubject(provider="customer", subjectType="user", subjectId="different-user"),
+        )
+
+    register_budget_primary_context_provider(primary_provider)
+    with pytest.raises(ExtensionContributionError, match="actor does not match the authenticated principal"):
         await resolve_budget_context(principal=principal, tenant_name="tenant-a", scope_path=None)
 
 

@@ -6,6 +6,7 @@ Uses @tool decorator for clean tool integration.
 
 import asyncio
 from collections.abc import AsyncGenerator
+import json
 import re
 import time
 from typing import Annotated, Any, Literal, cast
@@ -20,12 +21,14 @@ from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.knowledge.internals.timeout_utils import timeout_manager
 from framework.knowledge.kb_lookup import list_knowledge_bases as list_registered_knowledge_bases
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.multi_kb_search import search_multiple_kbs
+from framework.knowledge.multi_kb_search import nest_context_chunks, search_multiple_kbs
 from framework.knowledge.search_contract import build_search_contract_metadata
 from framework.knowledge.search_models import SearchParams
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import RetrievalResult
 from framework.security.redaction import redact_text
+from framework.tools.result_serialization import tool_result_to_jsonable
+from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS
 
 # Type alias for search type enum - generates proper OpenAI schema enum
 SearchType = Literal["semantic", "keyword", "hybrid"]
@@ -33,13 +36,24 @@ _SEARCH_TYPES = frozenset({"semantic", "keyword", "hybrid"})
 _DEFAULT_RETRIEVAL_LIMIT = 5
 _MIN_RETRIEVAL_LIMIT = 1
 _MAX_RETRIEVAL_LIMIT = 20
+# Each hit is returned with the chunk before and after it in its document, so
+# the model reads a hit in context instead of fetching the whole document.
+_NEIGHBORING_CHUNKS_PER_SIDE = 1
+# Headroom under the tool-event cap so the persisted output is always the full
+# result: an output over the cap is streamed and persisted as a preview stub the
+# model view cannot read, on the live turn and on every replay.
+_TOOL_EVENT_HEADROOM_CHARS = 4096
+SIZE_LIMITED_NOTE = (
+    "Some neighbouring chunks or lower-ranked results were left out to fit the tool output size limit; "
+    "narrow the query or lower the limit, or read a passage's source with read_kb_document()."
+)
 RetrievalLimit = Annotated[
     int,
     Field(
         ge=_MIN_RETRIEVAL_LIMIT,
         le=_MAX_RETRIEVAL_LIMIT,
         description=(
-            "Maximum evidence budget. If search_metadata.truncated=true and the omitted tail may matter, "
+            "Maximum evidence budget. If truncated=true and the omitted tail may matter, "
             "search again with a higher limit."
         ),
     ),
@@ -165,6 +179,9 @@ async def _get_available_kbs(
         is_tenant_admin=get_is_tenant_admin(),
     )
     principal = get_auth_principal()
+    from framework.knowledge.scope_policy import runtime_principal_can_read_owner
+
+    all_kbs = [kb for kb in all_kbs if runtime_principal_can_read_owner(principal, getattr(kb, "owner_scope", None))]
     all_kbs = [
         kb
         for kb in all_kbs
@@ -228,6 +245,59 @@ async def _get_kb_counts_from_database(kb_ids: list[str]) -> dict[str, dict[str,
     return counts_by_kb
 
 
+def _encoded_chars(value: Any) -> int:
+    """Length of ``value`` as the tool-event cap measures it."""
+    return len(json.dumps(tool_result_to_jsonable(value), ensure_ascii=False, separators=(",", ":"), default=str))
+
+
+def _fit_to_tool_event_cap(result: dict[str, Any], *, max_chars: int) -> RetrievalResult:
+    """Return the search result, trimmed so its streamed and persisted output is complete.
+
+    A search that overflows the tool-event cap is dropped to a preview stub for
+    the UI, the history and every replay. Neighbouring chunks are the cheapest
+    evidence, so they go first, lowest-ranked hit first; only then are the
+    lowest-ranked hits dropped. The trimming depends only on the result, so it
+    is the same on every run of the same search.
+    """
+    hits: list[dict[str, Any]] = [{**hit, "chunk": {**hit["chunk"]}} for hit in result["results"]]
+    metadata: dict[str, Any] = dict(result["search_metadata"])
+
+    def build() -> RetrievalResult:
+        return RetrievalResult(results=hits, total_results=len(hits), search_metadata=metadata)
+
+    size = _encoded_chars(build())
+    if size <= max_chars:
+        return RetrievalResult(**result)
+
+    dropped_context_chunks = 0
+    for hit in reversed(hits):
+        if size <= max_chars:
+            break
+        context = hit["chunk"].pop("context_chunks", None)
+        if context:
+            dropped_context_chunks += len(context)
+            size -= _encoded_chars({"context_chunks": context}) - 1
+    dropped_hits = 0
+    while hits and size > max_chars:
+        size -= _encoded_chars(hits.pop()) + 1
+        dropped_hits += 1
+    # The running size is an estimate; the exact measure decides.
+    while hits and _encoded_chars(build()) > max_chars:
+        hits.pop()
+        dropped_hits += 1
+
+    metadata["omitted_for_size"] = {"results": dropped_hits, "context_chunks": dropped_context_chunks}
+    metadata["size_note"] = SIZE_LIMITED_NOTE
+    if dropped_hits:
+        metadata["truncated"] = True
+    logger.warning(
+        "[Retrieval] Trimmed search result to fit the tool output size limit",
+        event="retrieval.result_trimmed_for_size",
+        data={"dropped_results": dropped_hits, "dropped_context_chunks": dropped_context_chunks},
+    )
+    return build()
+
+
 @tool(
     label="Search Knowledge Base",
     tags=["retrieval", "capability"],
@@ -237,11 +307,13 @@ async def _get_kb_counts_from_database(kb_ids: list[str]) -> dict[str, dict[str,
         "Search knowledge bases for relevant information. "
         "Your available KBs are listed in your context with IDs and descriptions. "
         "Pass relevant KB IDs or names to the knowledge_bases parameter to narrow search scope. "
-        "Each result chunk includes a percent-encoded 'source' field like "
-        "'kb://<kb_id>/<document_id>' — "
-        "if a chunk doesn't have enough context, pass that source URI to read_kb_document() "
-        "to fetch the full document. Treat limit as a maximum evidence budget; when "
-        "search_metadata.truncated=true and omitted results could affect the answer, search again with a higher limit."
+        "Each result is a passage of consecutive chunks from one document: every matching chunk arrives with "
+        "the chunk before and after it (matched=true marks the matches). Each chunk carries its content, "
+        "citation_id, chunk_index and heading section; the passage carries a percent-encoded source like "
+        "'kb://<kb_id>/<document_id>', and documents describes each source once (kb_name, file_name, title, "
+        "date, outline). If a passage still lacks context, pass its source URI to read_kb_document() to fetch "
+        "the full document. Treat limit as a maximum number of matching chunks; when truncated=true and "
+        "omitted results could affect the answer, search again with a higher limit."
     ),
     timeline_source="knowledge",
     evictable=True,
@@ -258,8 +330,8 @@ async def retrieval(
     Args:
         query: Natural language search query.
         knowledge_bases: KB IDs or names to search. Use your context to pick the most relevant KBs.
-        limit: Maximum evidence budget (default: 5). If search_metadata.truncated=true and the omitted tail may
-            matter, search again with a higher limit (up to 20).
+        limit: Maximum evidence budget (default: 5). If truncated=true and the omitted tail may matter,
+            search again with a higher limit (up to 20).
         search_type: "semantic", "keyword", or "hybrid" (default: "hybrid").
 
     Returns:
@@ -318,6 +390,7 @@ async def retrieval(
             query=content_query,
             top_k=limit,
             search_type=search_type,
+            neighboring_chunks_count=_NEIGHBORING_CHUNKS_PER_SIDE,
         )
         result = await timeout_manager.execute_with_timeout(
             search_multiple_kbs,
@@ -331,7 +404,10 @@ async def retrieval(
         result_count = result.get("total_results", 0)
         logger.info(f"[Retrieval] Completed in {execution_time:.2f}s, found {result_count} results")
 
-        yield RetrievalResult(**result)
+        yield _fit_to_tool_event_cap(
+            nest_context_chunks(result, window=_NEIGHBORING_CHUNKS_PER_SIDE),
+            max_chars=MAX_TOOL_EVENT_CONTENT_CHARS - _TOOL_EVENT_HEADROOM_CHARS,
+        )
 
     except asyncio.TimeoutError as e:
         execution_time = time.time() - start_time

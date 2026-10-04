@@ -289,26 +289,6 @@ def test_sub_agent_update_rejects_ambiguous_null_fields(field_name: str) -> None
         subagents.SubAgentUpdateRequest(**{field_name: None})
 
 
-def test_sub_agent_update_accepts_null_reflection_model_as_inherit() -> None:
-    # reflection_model is exempt from the ambiguous-null guard: null is a real
-    # value that switches the agent to inherit the tenant/global judge.
-    request = subagents.SubAgentUpdateRequest(reflection_model=None)
-    assert request.reflection_model is None
-    assert "reflection_model" in request.model_fields_set
-
-
-def test_sub_agent_update_accepts_null_reflection_criteria_as_clear() -> None:
-    # reflection_criteria is exempt from the ambiguous-null guard: null is a real
-    # value that clears the rubric addendum. Empty string clears it too.
-    request = subagents.SubAgentUpdateRequest(reflection_criteria=None)
-    assert request.reflection_criteria is None
-    assert "reflection_criteria" in request.model_fields_set
-
-    empty = subagents.SubAgentUpdateRequest(reflection_criteria="")
-    assert empty.reflection_criteria == ""
-    assert "reflection_criteria" in empty.model_fields_set
-
-
 def test_sub_agent_update_openapi_advertises_null_only_for_reset_fields() -> None:
     properties = subagents.SubAgentUpdateRequest.model_json_schema()["properties"]
 
@@ -321,13 +301,20 @@ def test_sub_agent_update_openapi_advertises_null_only_for_reset_fields() -> Non
 
 
 @pytest.mark.parametrize("request_model", [subagents.SubAgentCreateRequest, subagents.SubAgentUpdateRequest])
-def test_sub_agent_mutation_requests_require_at_least_one_parent(request_model) -> None:
+def test_sub_agent_mutation_requests_accept_empty_parent_set(request_model) -> None:
     kwargs = {"parent_ids": []}
     if request_model is subagents.SubAgentCreateRequest:
-        kwargs.update(name="Research helper", description="Researches an account")
+        kwargs.update(
+            name="Research helper",
+            description="Researches an account",
+            tool_ids=[],
+            kb_ids=[],
+            skill_ids=[],
+            artifact_ids=[],
+            guardrail_ids=[],
+        )
 
-    with pytest.raises(ValidationError, match="at least one parent"):
-        request_model(**kwargs)
+    assert request_model(**kwargs).parent_ids == []
 
 
 @pytest.mark.parametrize("request_model", [subagents.SubAgentCreateRequest, subagents.SubAgentUpdateRequest])

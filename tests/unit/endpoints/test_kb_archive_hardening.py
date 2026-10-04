@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -16,6 +18,19 @@ from framework.utils.file_utils import ZipExtractionError, safe_extract_zip
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit]
+
+
+@pytest.fixture(autouse=True)
+def _stub_storage_retention_preflight(monkeypatch: pytest.MonkeyPatch):
+    """Endpoint tests isolate request behavior from the separately tested S3 policy read."""
+
+    async def _validate(_service, *, retention_days: int | None = None) -> None:
+        del retention_days
+
+    monkeypatch.setattr(
+        "framework.services.s3_service.S3Service.validate_temporary_object_retention",
+        _validate,
+    )
 
 
 def _empty_request() -> Request:
@@ -54,9 +69,348 @@ def test_durable_source_manifest_uses_canonical_s3_key_normalization(tmp_path: P
     )
 
     try:
-        assert manifests[0].object_key == f"temp/kb_creation_operations/{operation_id}/sources/0000-file.txt"
+        digest = hashlib.sha256(b"enterprise readiness").hexdigest()
+        assert manifests[0].object_key == (
+            f"temp/kb_creation_operations/{operation_id}/sources/0000-{digest[:16]}-file.txt"
+        )
     finally:
         create_from_files.shutil.rmtree(staging_dir.parent, ignore_errors=True)
+
+
+def test_durable_replays_derive_the_same_manifest_key_from_content_identity(tmp_path: Path) -> None:
+    operation_id = uuid.uuid4()
+    sources = [tmp_path / "random-a_notes.txt", tmp_path / "random-b_notes.txt"]
+    for source in sources:
+        source.write_text("identical replay content")
+
+    prepared = [
+        create_from_files._prepare_durable_source_manifests(
+            [str(source)],
+            source_type="file",
+            operation_id=operation_id,
+            original_filenames=["notes.txt"],
+            staging_root=tmp_path / f"staging-{index}",
+        )
+        for index, source in enumerate(sources)
+    ]
+    try:
+        assert prepared[0][2][0].object_key == prepared[1][2][0].object_key
+    finally:
+        for staging_dir, _paths, _manifests in prepared:
+            create_from_files.shutil.rmtree(staging_dir.parent, ignore_errors=True)
+
+
+def test_durable_source_manifest_truncates_long_names_without_losing_extension(tmp_path: Path) -> None:
+    source = tmp_path / "source.txt"
+    source.write_text("durable source")
+    original_name = f"{'é' * 150}.txt"
+
+    staging_dir, staged_paths, manifests = create_from_files._prepare_durable_source_manifests(
+        [str(source)],
+        source_type="file",
+        operation_id=uuid.uuid4(),
+        original_filenames=[original_name],
+        staging_root=tmp_path / "staging",
+    )
+
+    try:
+        assert len(staged_paths[0].name.encode()) <= 255
+        assert staged_paths[0].suffix == ".txt"
+        assert manifests[0].source_definition["filename"] == original_name
+    finally:
+        create_from_files.shutil.rmtree(staging_dir.parent, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_durable_upload_claims_and_settles_around_external_write(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from framework.knowledge import creation
+
+    staged_path = tmp_path / "source.txt"
+    staged_path.write_text("durable source")
+    object_key = "temp/kb_creation_operations/operation-1/sources/source.txt"
+    events: list[str] = []
+
+    async def claim(*_args):
+        events.append("claim")
+        return "lease-1"
+
+    async def finish(*_args, **_kwargs):
+        events.append("finish")
+        return True
+
+    class _S3:
+        async def upload_file(self, _path: str, *parts: str, **_kwargs) -> str:
+            events.append("upload")
+            return "/".join(parts)
+
+    monkeypatch.setattr(creation, "claim_retained_input_upload", claim)
+    monkeypatch.setattr(creation, "finish_retained_input_upload", finish)
+
+    accepted = await create_from_files._upload_durable_source_manifests(
+        s3_service=_S3(),
+        operation_id="operation-1",
+        tenant_id="tenant-1",
+        staged_paths=[staged_path],
+        manifests=[SimpleNamespace(object_key=object_key)],
+    )
+
+    assert accepted is True
+    assert not staged_path.exists()
+    assert events == ["claim", "upload", "finish"]
+
+
+@pytest.mark.asyncio
+async def test_durable_upload_uses_observable_s3_completion_path(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from framework.knowledge import creation
+
+    staged_path = tmp_path / "source.txt"
+    staged_path.write_text("durable source")
+    object_key = "temp/kb_creation_operations/operation-1/sources/source.txt"
+    completion = asyncio.get_running_loop().create_future()
+    completion.set_result(None)
+    await_upload = AsyncMock(return_value=object_key)
+
+    class _S3:
+        def start_file_upload(self, *_args, **_kwargs) -> SimpleNamespace:
+            return SimpleNamespace(completion=completion)
+
+        await_file_upload = await_upload
+
+    monkeypatch.setattr(creation, "claim_retained_input_upload", AsyncMock(return_value="lease-1"))
+    finish = AsyncMock(return_value=True)
+    monkeypatch.setattr(creation, "finish_retained_input_upload", finish)
+
+    assert await create_from_files._upload_durable_source_manifests(
+        s3_service=_S3(),
+        operation_id="operation-1",
+        tenant_id="tenant-1",
+        staged_paths=[staged_path],
+        manifests=[SimpleNamespace(object_key=object_key)],
+    )
+    await_upload.assert_awaited_once()
+    assert finish.await_args.kwargs == {"succeeded": True}
+
+
+@pytest.mark.asyncio
+async def test_durable_upload_skips_manifest_already_in_custody(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from framework.knowledge import creation
+
+    staged_path = tmp_path / "source.txt"
+    staged_path.write_text("durable source")
+    upload = AsyncMock()
+    finish = AsyncMock()
+    monkeypatch.setattr(
+        creation,
+        "claim_retained_input_upload",
+        AsyncMock(return_value=creation.RETAINED_INPUT_ALREADY_PRESENT),
+    )
+    monkeypatch.setattr(creation, "finish_retained_input_upload", finish)
+
+    accepted = await create_from_files._upload_durable_source_manifests(
+        s3_service=SimpleNamespace(upload_file=upload),
+        operation_id="operation-1",
+        tenant_id="tenant-1",
+        staged_paths=[staged_path],
+        manifests=[SimpleNamespace(object_key="temp/kb_creation_operations/operation-1/sources/source.txt")],
+    )
+
+    assert accepted is True
+    assert not staged_path.exists()
+    upload.assert_not_awaited()
+    finish.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_durable_upload_stops_when_live_custody_cannot_be_claimed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from framework.knowledge import creation
+
+    staged_path = tmp_path / "source.txt"
+    staged_path.write_text("durable source")
+    upload = AsyncMock()
+    monkeypatch.setattr(creation, "claim_retained_input_upload", AsyncMock(return_value=None))
+
+    accepted = await create_from_files._upload_durable_source_manifests(
+        s3_service=SimpleNamespace(upload_file=upload),
+        operation_id="operation-1",
+        tenant_id="tenant-1",
+        staged_paths=[staged_path],
+        manifests=[SimpleNamespace(object_key="temp/kb_creation_operations/operation-1/sources/source.txt")],
+    )
+
+    assert accepted is False
+    upload.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_durable_upload_deletes_unexpected_object_key(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from framework.knowledge import creation
+
+    staged_path = tmp_path / "source.txt"
+    staged_path.write_text("durable source")
+    delete = AsyncMock()
+    finish = AsyncMock(return_value=False)
+
+    class _S3:
+        async def upload_file(self, *_args, **_kwargs) -> str:
+            return "temp/unexpected.txt"
+
+        delete_file = delete
+
+    monkeypatch.setattr(creation, "claim_retained_input_upload", AsyncMock(return_value="lease-1"))
+    monkeypatch.setattr(creation, "finish_retained_input_upload", finish)
+
+    with pytest.raises(RuntimeError, match="unexpected object key"):
+        await create_from_files._upload_durable_source_manifests(
+            s3_service=_S3(),
+            operation_id="operation-1",
+            tenant_id="tenant-1",
+            staged_paths=[staged_path],
+            manifests=[SimpleNamespace(object_key="temp/expected.txt")],
+        )
+
+    delete.assert_awaited_once_with("temp/unexpected.txt")
+    assert finish.await_args.kwargs == {"succeeded": False, "executor_settled": True}
+
+
+@pytest.mark.asyncio
+async def test_late_timed_out_upload_is_deleted_when_custody_rejects_it(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from framework.knowledge import creation
+
+    staged_path = tmp_path / "source.txt"
+    staged_path.write_text("durable source")
+    object_key = "temp/kb_creation_operations/operation-1/sources/source.txt"
+    completion = asyncio.get_running_loop().create_future()
+    delete = AsyncMock()
+    background_tasks: list[asyncio.Task[object]] = []
+
+    class _S3:
+        def start_file_upload(self, *_args, **_kwargs) -> SimpleNamespace:
+            return SimpleNamespace(completion=completion)
+
+        async def await_file_upload(self, _pending: object) -> str:
+            raise TimeoutError("upload deadline")
+
+        delete_file = delete
+
+    def capture_background(coro, **_kwargs):
+        task = asyncio.create_task(coro)
+        background_tasks.append(task)
+        return task
+
+    monkeypatch.setattr(creation, "claim_retained_input_upload", AsyncMock(return_value="lease-1"))
+    finish = AsyncMock(return_value=False)
+    monkeypatch.setattr(creation, "finish_retained_input_upload", finish)
+    monkeypatch.setattr(create_from_files, "fire_and_forget", capture_background)
+
+    with pytest.raises(TimeoutError, match="upload deadline"):
+        await create_from_files._upload_durable_source_manifests(
+            s3_service=_S3(),
+            operation_id="operation-1",
+            tenant_id="tenant-1",
+            staged_paths=[staged_path],
+            manifests=[SimpleNamespace(object_key=object_key)],
+        )
+
+    assert len(background_tasks) == 1
+    completion.set_result(None)
+    await background_tasks[0]
+    assert finish.await_args.kwargs == {"succeeded": True, "executor_settled": True}
+    delete.assert_awaited_once_with(object_key)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_observable_upload_is_settled_after_executor_finishes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from framework.knowledge import creation
+
+    staged_path = tmp_path / "source.txt"
+    staged_path.write_text("durable source")
+    object_key = "temp/kb_creation_operations/operation-1/sources/source.txt"
+    completion = asyncio.get_running_loop().create_future()
+    waiting = asyncio.Event()
+    background_tasks: list[asyncio.Task[object]] = []
+
+    class _S3:
+        def start_file_upload(self, *_args, **_kwargs) -> SimpleNamespace:
+            return SimpleNamespace(completion=completion)
+
+        async def await_file_upload(self, _pending: object) -> str:
+            waiting.set()
+            await asyncio.shield(completion)
+            return object_key
+
+        delete_file = AsyncMock()
+
+    def capture_background(coro, **_kwargs):
+        task = asyncio.create_task(coro)
+        background_tasks.append(task)
+        return task
+
+    monkeypatch.setattr(creation, "claim_retained_input_upload", AsyncMock(return_value="lease-1"))
+    finish = AsyncMock(return_value=True)
+    monkeypatch.setattr(creation, "finish_retained_input_upload", finish)
+    monkeypatch.setattr(create_from_files, "fire_and_forget", capture_background)
+
+    upload = asyncio.create_task(
+        create_from_files._upload_durable_source_manifests(
+            s3_service=_S3(),
+            operation_id="operation-1",
+            tenant_id="tenant-1",
+            staged_paths=[staged_path],
+            manifests=[SimpleNamespace(object_key=object_key)],
+        )
+    )
+    await waiting.wait()
+    upload.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await upload
+
+    completion.set_result(None)
+    await background_tasks[0]
+    assert finish.await_args.kwargs == {"succeeded": True, "executor_settled": True}
+
+
+@pytest.mark.asyncio
+async def test_failed_staging_transition_does_not_compensate_an_advanced_replay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.knowledge import creation
+
+    queued = {"id": str(uuid.uuid4()), "status": "queued"}
+    fail = AsyncMock(return_value=queued)
+    compensate = AsyncMock()
+    monkeypatch.setattr(creation, "fail_operation", fail)
+    monkeypatch.setattr(creation, "compensate_operation", compensate)
+
+    result = await create_from_files._transition_failed_staging_operation(
+        queued,
+        tenant_id="tenant-1",
+        diagnostic_ref="late-creator-failure",
+    )
+
+    assert result == queued
+    assert fail.await_args.kwargs["expected_status"] == "staging"
+    compensate.assert_not_awaited()
 
 
 def test_safe_zip_extraction_rejects_path_traversal(tmp_path: Path) -> None:
@@ -361,13 +715,13 @@ async def test_flag_on_create_is_open_to_non_admin_users(
     async def _noop_async(*_args, **_kwargs) -> None:
         return None
 
-    async def _save_uploaded_files(_files: list[UploadFile], _name: str) -> list[str]:
+    async def _save_uploaded_files(_files: list[UploadFile], **_kwargs) -> list[str]:
         source = tmp_path / "saved.txt"
         source.write_text("durable source")
         return [str(source)]
 
-    async def _begin_operation(**kwargs) -> dict[str, object]:
-        return _queued_operation(kwargs["operation_id"])
+    async def _begin_operation(**kwargs) -> tuple[dict[str, object], bool]:
+        return _queued_operation(kwargs["operation_id"]), True
 
     # No admin-guard patching: the default fixture principal carries no
     # tenant-admin scope, so this proves the durable regime accepts any
@@ -378,11 +732,188 @@ async def test_flag_on_create_is_open_to_non_admin_users(
     monkeypatch.setattr(create_from_files, "validate_kb_embedding_model", _noop_async)
     monkeypatch.setattr(create_from_files, "validate_uploaded_files", _noop_async)
     monkeypatch.setattr(create_from_files, "save_uploaded_files", _save_uploaded_files)
-    monkeypatch.setattr(creation, "begin_operation", _begin_operation)
+    monkeypatch.setattr(creation, "begin_operation_with_status", _begin_operation)
 
     response = await _call_create_kb_from_files(idempotency_key="open-create")
 
     assert response.status_code == 202
+
+
+@pytest.mark.asyncio
+async def test_flag_on_create_fails_closed_when_storage_retention_is_unverified(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from framework.knowledge import creation
+    from framework.services.s3_service import S3Service, TenantStorageUnavailable
+
+    async def _noop_async(*_args, **_kwargs) -> None:
+        return None
+
+    async def _save_uploaded_files(_files: list[UploadFile], **_kwargs) -> list[str]:
+        source = tmp_path / "saved.txt"
+        source.write_text("durable source")
+        return [str(source)]
+
+    async def _reject_retention(_service: S3Service, *, retention_days: int | None = None) -> None:
+        del retention_days
+        raise TenantStorageUnavailable(
+            "test",
+            "agentflow-test-test-pipeline",
+            "is missing the durable creation retention rule.",
+            retryable=False,
+        )
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
+    monkeypatch.setattr(create_from_files, "validate_kb_config", _noop_async)
+    monkeypatch.setattr(create_from_files, "validate_kb_embedding_model", _noop_async)
+    monkeypatch.setattr(create_from_files, "validate_uploaded_files", _noop_async)
+    monkeypatch.setattr(create_from_files, "save_uploaded_files", _save_uploaded_files)
+    monkeypatch.setattr(S3Service, "validate_temporary_object_retention", _reject_retention)
+
+    with pytest.raises(TenantStorageUnavailable, match="missing the durable creation retention rule"):
+        await _call_create_kb_from_files(idempotency_key="retention-unverified")
+
+
+@pytest.mark.asyncio
+async def test_replay_with_live_upload_custody_returns_retry_after(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from framework.knowledge import creation
+
+    async def noop(*_args, **_kwargs) -> None:
+        return None
+
+    async def save_uploaded_files(_files: list[UploadFile], **_kwargs) -> list[str]:
+        source = tmp_path / "saved.txt"
+        source.write_text("durable source")
+        return [str(source)]
+
+    operation_id = uuid.uuid5(uuid.NAMESPACE_URL, "test:kb-create:live-custody")
+    staging = _queued_operation(operation_id)
+    staging["status"] = "staging"
+    staging["attempt"]["stage"] = "staging"
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
+    monkeypatch.setattr(create_from_files, "validate_kb_config", noop)
+    monkeypatch.setattr(create_from_files, "validate_kb_embedding_model", noop)
+    monkeypatch.setattr(create_from_files, "validate_uploaded_files", noop)
+    monkeypatch.setattr(create_from_files, "save_uploaded_files", save_uploaded_files)
+    monkeypatch.setattr(
+        creation,
+        "begin_operation_with_status",
+        AsyncMock(return_value=(staging, False)),
+    )
+    monkeypatch.setattr(creation, "claim_retained_input_upload", AsyncMock(return_value=None))
+    monkeypatch.setattr(creation, "get_operation", AsyncMock(return_value=staging))
+
+    response = await _call_create_kb_from_files(idempotency_key="live-custody")
+
+    assert response.status_code == 202
+    assert response.headers["retry-after"] == "2"
+    assert json.loads(response.body)["status"] == "staging"
+
+
+@pytest.mark.asyncio
+async def test_failed_replay_never_fails_or_compensates_shared_operation(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from framework.knowledge import creation
+
+    async def noop(*_args, **_kwargs) -> None:
+        return None
+
+    async def save_uploaded_files(_files: list[UploadFile], **_kwargs) -> list[str]:
+        source = tmp_path / "saved.txt"
+        source.write_text("durable source")
+        return [str(source)]
+
+    async def fail_upload(**_kwargs) -> bool:
+        raise RuntimeError("transient replay upload failure")
+
+    operation_id = uuid.uuid5(uuid.NAMESPACE_URL, "test:kb-create:failed-replay")
+    staging = _queued_operation(operation_id)
+    staging["status"] = "staging"
+    staging["attempt"]["stage"] = "staging"
+    fail_operation = AsyncMock()
+    compensate_operation = AsyncMock()
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
+    monkeypatch.setattr(create_from_files, "validate_kb_config", noop)
+    monkeypatch.setattr(create_from_files, "validate_kb_embedding_model", noop)
+    monkeypatch.setattr(create_from_files, "validate_uploaded_files", noop)
+    monkeypatch.setattr(create_from_files, "save_uploaded_files", save_uploaded_files)
+    monkeypatch.setattr(
+        creation,
+        "begin_operation_with_status",
+        AsyncMock(return_value=(staging, False)),
+    )
+    monkeypatch.setattr(create_from_files, "_upload_durable_source_manifests", fail_upload)
+    monkeypatch.setattr(creation, "get_operation", AsyncMock(return_value=staging))
+    monkeypatch.setattr(creation, "fail_operation", fail_operation)
+    monkeypatch.setattr(creation, "compensate_operation", compensate_operation)
+
+    response = await _call_create_kb_from_files(idempotency_key="failed-replay")
+
+    assert response.status_code == 202
+    assert response.headers["retry-after"] == "2"
+    assert json.loads(response.body)["status"] == "staging"
+    fail_operation.assert_not_awaited()
+    compensate_operation.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_durable_replays_use_private_local_staging(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from framework.knowledge import creation
+
+    async def noop(*_args, **_kwargs) -> None:
+        return None
+
+    staging_ids: list[str] = []
+    manifest_keys: list[tuple[str, ...]] = []
+
+    async def save_uploaded_files(_files: list[UploadFile], **kwargs) -> list[str]:
+        staging_id = kwargs["kb_id"]
+        staging_ids.append(staging_id)
+        upload_dir = create_from_files.resolve_kb_upload_dir(tenant=kwargs["tenant"], kb_id=staging_id)
+        upload_dir.mkdir(parents=True)
+        source = upload_dir / "randomized-notes.txt"
+        source.write_text("identical replay content")
+        await asyncio.sleep(0)
+        return [str(source)]
+
+    async def begin_operation(**kwargs) -> tuple[dict[str, object], bool]:
+        manifest_keys.append(tuple(manifest.object_key for manifest in kwargs["manifests"]))
+        return _queued_operation(kwargs["operation_id"]), len(manifest_keys) == 1
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
+    monkeypatch.setattr(create_from_files, "validate_kb_config", noop)
+    monkeypatch.setattr(create_from_files, "validate_kb_embedding_model", noop)
+    monkeypatch.setattr(create_from_files, "validate_uploaded_files", noop)
+    monkeypatch.setattr(create_from_files, "save_uploaded_files", save_uploaded_files)
+    monkeypatch.setattr(creation, "begin_operation_with_status", begin_operation)
+
+    responses = await asyncio.gather(
+        _call_create_kb_from_files(idempotency_key="same-key"),
+        _call_create_kb_from_files(idempotency_key="same-key"),
+    )
+
+    assert [response.status_code for response in responses] == [202, 202]
+    assert len(set(staging_ids)) == 2
+    assert manifest_keys[0] == manifest_keys[1]
+    assert all(
+        not create_from_files.resolve_kb_upload_dir(tenant="test", kb_id=staging_id).exists()
+        for staging_id in staging_ids
+    )
 
 
 @pytest.mark.asyncio
@@ -417,16 +948,16 @@ async def test_durable_settings_carry_enable_llm_enrichment(
     async def _noop_async(*_args, **_kwargs) -> None:
         return None
 
-    async def _save_uploaded_files(_files: list[UploadFile], _name: str) -> list[str]:
+    async def _save_uploaded_files(_files: list[UploadFile], **_kwargs) -> list[str]:
         source = tmp_path / "saved.txt"
         source.write_text("durable source")
         return [str(source)]
 
     captured: dict[str, object] = {}
 
-    async def _begin_operation(**kwargs) -> dict[str, object]:
+    async def _begin_operation(**kwargs) -> tuple[dict[str, object], bool]:
         captured.update(kwargs)
-        return _queued_operation(kwargs["operation_id"])
+        return _queued_operation(kwargs["operation_id"]), True
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
@@ -434,7 +965,7 @@ async def test_durable_settings_carry_enable_llm_enrichment(
     monkeypatch.setattr(create_from_files, "validate_kb_embedding_model", _noop_async)
     monkeypatch.setattr(create_from_files, "validate_uploaded_files", _noop_async)
     monkeypatch.setattr(create_from_files, "save_uploaded_files", _save_uploaded_files)
-    monkeypatch.setattr(creation, "begin_operation", _begin_operation)
+    monkeypatch.setattr(creation, "begin_operation_with_status", _begin_operation)
 
     response = await _call_create_kb_from_files(
         enable_llm_enrichment=False,
@@ -462,7 +993,7 @@ async def test_create_from_files_releases_archive_resources_after_save(
     async def _validate_kb_config(**_kwargs) -> None:
         return None
 
-    async def _save_uploaded_files(all_files: list[UploadFile], _name: str) -> list[str]:
+    async def _save_uploaded_files(all_files: list[UploadFile], **_kwargs) -> list[str]:
         assert len(all_files) == 1
         archive_upload = all_files[0]
         archive_file = archive_upload.file
@@ -603,7 +1134,11 @@ async def test_create_from_files_attempts_cleanup_and_preserves_indexing_failure
         )
 
     assert exc_info.value.status_code == 500
-    cleanup.assert_awaited_once_with(kb_id=_FakeKb.id, kb_name=_FakeKb.name)
+    cleanup.assert_awaited_once_with(
+        kb_id=_FakeKb.id,
+        kb_name=_FakeKb.name,
+        include_legacy_uploads=False,
+    )
 
 
 @pytest.mark.asyncio
@@ -649,19 +1184,23 @@ async def test_create_from_files_returns_pollable_failure_after_durable_staging_
     async def _noop_async(*_args, **_kwargs) -> None:
         return None
 
-    async def _save_uploaded_files(_files: list[UploadFile], _name: str) -> list[str]:
+    async def _save_uploaded_files(_files: list[UploadFile], **_kwargs) -> list[str]:
         source = tmp_path / "saved.txt"
         source.write_text("durable source")
         return [str(source)]
 
+    upload = AsyncMock(side_effect=RuntimeError("raw storage failure must not reach the response"))
+
     class _FailingS3Service:
-        async def upload_file(self, *_args, **_kwargs) -> str:
-            raise RuntimeError("raw storage failure must not reach the response")
+        upload_file = upload
+
+        async def validate_temporary_object_retention(self) -> None:
+            return None
 
     captured: dict[str, object] = {}
 
-    async def _begin_operation(**_kwargs) -> dict[str, object]:
-        return _operation("staging")
+    async def _begin_operation(**_kwargs) -> tuple[dict[str, object], bool]:
+        return _operation("staging"), True
 
     async def _fail_operation(
         operation_id_arg: str,
@@ -703,7 +1242,9 @@ async def test_create_from_files_returns_pollable_failure_after_durable_staging_
         ),
     )
     monkeypatch.setattr(s3_service, "get_s3_service", lambda _tenant: _FailingS3Service())
-    monkeypatch.setattr(creation, "begin_operation", _begin_operation)
+    monkeypatch.setattr(creation, "begin_operation_with_status", _begin_operation)
+    monkeypatch.setattr(creation, "claim_retained_input_upload", AsyncMock(return_value="lease-1"))
+    monkeypatch.setattr(creation, "finish_retained_input_upload", AsyncMock(return_value=False))
     monkeypatch.setattr(creation, "fail_operation", _fail_operation)
     monkeypatch.setattr(creation, "compensate_operation", _compensate_operation)
 
@@ -749,6 +1290,7 @@ async def test_create_from_files_returns_pollable_failure_after_durable_staging_
     assert payload["status"] == "failed_clean"
     assert payload["safe_error"]["category"] == "source_unavailable"
     assert "raw storage failure" not in response.body.decode()
+    upload.assert_awaited_once()
     assert captured == {
         "operation_id": str(operation_id),
         "tenant_id": "test",
@@ -793,15 +1335,22 @@ async def test_create_from_files_compensates_after_cancelled_staging_finalizes(
     async def _noop_async(*_args, **_kwargs) -> None:
         return None
 
-    async def _save_uploaded_files(_files: list[UploadFile], _name: str) -> list[str]:
+    async def _save_uploaded_files(_files: list[UploadFile], **_kwargs) -> list[str]:
         source = tmp_path / "saved.txt"
         source.write_text("durable source")
         return [str(source)]
 
     class _SuccessfulS3Service:
+        def __init__(self) -> None:
+            self.retention_validated = False
+
+        async def validate_temporary_object_retention(self) -> None:
+            self.retention_validated = True
+
         async def upload_file(self, local_file_path: str, *parts: str, **_kwargs) -> str:
             return "/".join(parts)
 
+    storage = _SuccessfulS3Service()
     compensate = AsyncMock(return_value=_operation("failed_clean"))
     original_prepare = create_from_files._prepare_durable_source_manifests
     monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
@@ -819,8 +1368,14 @@ async def test_create_from_files_compensates_after_cancelled_staging_finalizes(
             staging_root=tmp_path / "staging",
         ),
     )
-    monkeypatch.setattr(s3_service, "get_s3_service", lambda _tenant: _SuccessfulS3Service())
-    monkeypatch.setattr(creation, "begin_operation", AsyncMock(return_value=_operation("staging")))
+    monkeypatch.setattr(s3_service, "get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr(
+        creation,
+        "begin_operation_with_status",
+        AsyncMock(return_value=(_operation("staging"), True)),
+    )
+    monkeypatch.setattr(creation, "claim_retained_input_upload", AsyncMock(return_value="lease-1"))
+    monkeypatch.setattr(creation, "finish_retained_input_upload", AsyncMock(return_value=True))
     monkeypatch.setattr(
         creation,
         "finalize_staging_operation",
@@ -864,6 +1419,8 @@ async def test_create_from_files_compensates_after_cancelled_staging_finalizes(
         idempotency_key="cancel-during-staging",
     )
 
+    assert storage.retention_validated
+
     payload = json.loads(response.body)
     assert payload["status"] == "failed_clean"
     compensate.assert_awaited_once_with(str(operation_id), "test")
@@ -886,7 +1443,7 @@ async def test_replay_after_publish_returns_name_conflict_not_operation_envelope
     monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
     monkeypatch.setattr(create_from_files, "validate_kb_config", _name_taken)
     begin = AsyncMock()
-    monkeypatch.setattr(creation, "begin_operation", begin)
+    monkeypatch.setattr(creation, "begin_operation_with_status", begin)
 
     with pytest.raises(HTTPException) as exc_info:
         await _call_create_kb_from_files(idempotency_key="replay-after-publish")

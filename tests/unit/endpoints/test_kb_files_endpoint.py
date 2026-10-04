@@ -191,7 +191,7 @@ async def test_filter_kb_documents_preserves_filter_pagination_and_response_cont
 
     kb = _FilterKB()
 
-    async def fake_get_authorized_kb_from_database(_id: str, _current_user):
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user, **_kwargs):
         return kb
 
     monkeypatch.setattr(filter_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
@@ -204,6 +204,7 @@ async def test_filter_kb_documents_preserves_filter_pagination_and_response_cont
         sort_order="desc",
     )
     response = await filter_endpoint.filter_kb_documents(
+        http_request=SimpleNamespace(),
         request=request,
         id="d4e5f6a7-b8c9-0123-defa-345678901234",
         current_user=_auth_user(),
@@ -241,13 +242,14 @@ async def test_filter_kb_documents_preserves_filter_pagination_and_response_cont
 
 @pytest.mark.asyncio
 async def test_list_kb_files_tolerates_missing_s3_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_get_authorized_kb_from_database(_id: str, _current_user) -> _FakeKB:
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user, **_kwargs) -> _FakeKB:
         return _FakeKB()
 
     monkeypatch.setattr(files_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
     monkeypatch.setattr(files_endpoint, "get_s3_service", lambda _tenant: _MissingS3())
 
     response = await files_endpoint.list_kb_files(
+        request=SimpleNamespace(),
         id="d4e5f6a7-b8c9-0123-defa-345678901234",
         current_user=_auth_user(),
     )
@@ -286,7 +288,7 @@ async def test_list_kb_files_connects_uninitialized_kb_without_loading_sources(
     kb._initialized = False
     kb.initialize = AsyncMock()
 
-    async def fake_get_authorized_kb_from_database(_id: str, _current_user):
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user, **_kwargs):
         return kb
 
     monkeypatch.setattr(files_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
@@ -294,6 +296,7 @@ async def test_list_kb_files_connects_uninitialized_kb_without_loading_sources(
 
     assert (
         await files_endpoint.list_kb_files(
+            request=SimpleNamespace(),
             id="d4e5f6a7-b8c9-0123-defa-345678901234",
             current_user=_auth_user(),
         )
@@ -321,13 +324,14 @@ async def test_list_kb_files_uses_authoritative_persisted_size_without_s3_lookup
     ]
     kb, vector_db = _pgvector_kb(documents)
 
-    async def fake_get_authorized_kb_from_database(_id: str, _current_user):
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user, **_kwargs):
         return kb
 
     monkeypatch.setattr(files_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
     monkeypatch.setattr(files_endpoint, "get_s3_service", lambda _tenant: _UnexpectedS3Lookup())
 
     response = await files_endpoint.list_kb_files(
+        request=SimpleNamespace(),
         id="d4e5f6a7-b8c9-0123-defa-345678901234",
         current_user=_auth_user(),
     )
@@ -389,7 +393,7 @@ async def test_list_kb_files_bounds_parallel_s3_metadata_and_preserves_order_and
     kb, vector_db = _pgvector_kb(documents)
     s3_service = _TrackingS3(document_count)
 
-    async def fake_get_authorized_kb_from_database(_id: str, _current_user):
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user, **_kwargs):
         return kb
 
     monkeypatch.setattr(files_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
@@ -397,6 +401,7 @@ async def test_list_kb_files_bounds_parallel_s3_metadata_and_preserves_order_and
 
     response_task = asyncio.create_task(
         files_endpoint.list_kb_files(
+            request=SimpleNamespace(),
             id="d4e5f6a7-b8c9-0123-defa-345678901234",
             current_user=_auth_user(),
         )
@@ -440,13 +445,14 @@ async def test_list_kb_files_bounds_parallel_s3_metadata_and_preserves_order_and
 async def test_list_kb_files_does_not_query_s3_when_document_has_no_s3_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_get_authorized_kb_from_database(_id: str, _current_user) -> _FakeKBWithoutS3Key:
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user, **_kwargs) -> _FakeKBWithoutS3Key:
         return _FakeKBWithoutS3Key()
 
     monkeypatch.setattr(files_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
     monkeypatch.setattr(files_endpoint, "get_s3_service", lambda _tenant: _UnexpectedS3Lookup())
 
     response = await files_endpoint.list_kb_files(
+        request=SimpleNamespace(),
         id="d4e5f6a7-b8c9-0123-defa-345678901234",
         current_user=_auth_user(),
     )
@@ -476,13 +482,14 @@ async def test_list_kb_files_does_not_query_s3_when_document_has_no_s3_key(
 async def test_list_kb_files_uses_indexed_website_metadata_when_s3_is_not_applicable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_get_authorized_kb_from_database(_id: str, _current_user) -> _FakeWebsiteKB:
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user, **_kwargs) -> _FakeWebsiteKB:
         return _FakeWebsiteKB()
 
     monkeypatch.setattr(files_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
     monkeypatch.setattr(files_endpoint, "get_s3_service", lambda _tenant: _UnexpectedS3Lookup())
 
     response = await files_endpoint.list_kb_files(
+        request=SimpleNamespace(),
         id="d4e5f6a7-b8c9-0123-defa-345678901234",
         current_user=_auth_user(),
     )
@@ -518,13 +525,16 @@ async def test_list_kb_files_uses_indexed_website_metadata_when_s3_is_not_applic
 async def test_list_kb_files_normalizes_url_only_document_before_deriving_metadata(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_get_authorized_kb_from_database(_id: str, _current_user) -> _FakeWebsiteKBWithoutSourceFile:
+    async def fake_get_authorized_kb_from_database(
+        _id: str, _current_user, **_kwargs
+    ) -> _FakeWebsiteKBWithoutSourceFile:
         return _FakeWebsiteKBWithoutSourceFile()
 
     monkeypatch.setattr(files_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
     monkeypatch.setattr(files_endpoint, "get_s3_service", lambda _tenant: _UnexpectedS3Lookup())
 
     response = await files_endpoint.list_kb_files(
+        request=SimpleNamespace(),
         id="d4e5f6a7-b8c9-0123-defa-345678901234",
         current_user=_auth_user(),
     )
@@ -539,13 +549,14 @@ async def test_list_kb_files_normalizes_url_only_document_before_deriving_metada
 async def test_list_kb_files_rejects_non_pgvector_row(monkeypatch: pytest.MonkeyPatch) -> None:
     kb = SimpleNamespace(vector_db_type="faiss", source_paths=["uploads/own.txt"])
 
-    async def fake_get_authorized_kb_from_database(_id: str, _current_user) -> SimpleNamespace:
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user, **_kwargs) -> SimpleNamespace:
         return kb
 
     monkeypatch.setattr(files_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
 
     with pytest.raises(HTTPException) as exc:
         await files_endpoint.list_kb_files(
+            request=SimpleNamespace(),
             id="d4e5f6a7-b8c9-0123-defa-345678901234",
             current_user=_auth_user(),
         )

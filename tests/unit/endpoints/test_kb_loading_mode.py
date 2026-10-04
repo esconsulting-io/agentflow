@@ -7,6 +7,8 @@ from fastapi import HTTPException
 import pytest
 
 from app.endpoints.knowledge_bases import helpers
+from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE
+from framework.plugins.contracts import ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
@@ -41,7 +43,7 @@ async def test_authorized_kb_loading_never_loads_sources(
     monkeypatch.setattr(helpers, "_is_tenant_admin", AsyncMock(return_value=False))
     monkeypatch.setattr(helpers, "get_kb_from_database", load)
 
-    result = await helpers.get_authorized_kb_from_database("kb-id", principal, write=write)
+    result = await helpers.get_authorized_kb_from_database("kb-id", principal, request=None, write=write)
 
     assert result is kb
     assert load.await_args == call(
@@ -59,7 +61,8 @@ async def test_scoped_off_kb_is_denied_before_direct_file_or_document_access(
     principal = authenticated_principal_fixture(user_id=user_id, tenant_name="tenant-a").model_copy(
         update={
             "runtime_provider": "external",
-            "runtime_scope_path": ({"scopeType": "account", "scopeId": "athens"},),
+            "token_use": RUNTIME_SESSION_TOKEN_USE,
+            "runtime_scope_path": ({"provider": "external", "scopeType": "account", "scopeId": "athens"},),
             "runtime_context": {
                 "effectiveConfigDetail": {
                     "resourceDecisions": [
@@ -85,11 +88,12 @@ async def test_scoped_off_kb_is_denied_before_direct_file_or_document_access(
         created_by_user_id=user_id,
         is_public=False,
         available=True,
+        owner_scope=ScopeRef(provider="external", scope_type="account", scope_id="athens"),
     )
     monkeypatch.setattr(helpers, "_is_tenant_admin", AsyncMock(return_value=False))
     monkeypatch.setattr(helpers, "get_kb_from_database", AsyncMock(return_value=kb))
 
     with pytest.raises(HTTPException) as exc_info:
-        await helpers.get_authorized_kb_from_database("kb-id", principal)
+        await helpers.get_authorized_kb_from_database("kb-id", principal, request=None)
 
     assert exc_info.value.status_code == 404
