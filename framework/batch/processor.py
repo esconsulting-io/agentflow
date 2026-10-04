@@ -1688,6 +1688,16 @@ async def process_async_job(
         return
 
     operation = require_non_empty_str(request_payload.get("operation"), "operation")
+    if operation == "background_completion_follow_up":
+        from framework.services.background_follow_up_jobs import process_background_follow_up_job
+
+        await process_background_follow_up_job(
+            job_id=job_id,
+            request_payload=request_payload,
+            tenant_id=tenant_id,
+            user_id=user_id,
+        )
+        return
     if operation in {
         "child_message_wake",
         "goal_check_now",
@@ -2733,6 +2743,8 @@ async def _trigger_agent_background_follow_up(
     trigger_type: str = "background_follow_up",
     trigger_display: str = "Background task completed",
     follow_up_prompt: str | None = None,
+    request_context: RuntimeContext | None = None,
+    expected_agent_id: str | None = None,
 ) -> None:
     """
     Trigger a root-level agent turn when a background task finishes.
@@ -2763,8 +2775,12 @@ async def _trigger_agent_background_follow_up(
     try:
         from framework.services.goal_follow_up_context import load_goal_follow_up_context
 
-        goal_context = await load_goal_follow_up_context(conversation_id=conversation_id)
+        goal_context = await load_goal_follow_up_context(
+            conversation_id=conversation_id, request_context=request_context
+        )
     except Exception as exc:  # noqa: BLE001 - background follow-up should still report the async result.
+        if request_context is not None:
+            raise
         logger.warning(
             "Failed to load active goal context for background follow-up",
             data={"job_id": job_id, "conversation_id": conversation_id, "error_type": type(exc).__name__},
@@ -2774,6 +2790,8 @@ async def _trigger_agent_background_follow_up(
     run_kwargs: dict[str, Any] = {
         "enable_reflection": False,
     }
+    if request_context is not None:
+        run_kwargs["request_context"] = request_context
     if goal_context is not None:
         run_kwargs["request_context"] = goal_context.request_context
 
@@ -2788,6 +2806,7 @@ async def _trigger_agent_background_follow_up(
         run_on_duplicate_seed=False,
         run_on_incomplete_duplicate_seed=True,
         run_kwargs=run_kwargs,
+        expected_agent_id=expected_agent_id,
     )
     if follow_up.failed:
         error_payload = follow_up.error or {}

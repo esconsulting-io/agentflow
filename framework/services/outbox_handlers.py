@@ -71,7 +71,12 @@ from framework.logging.enhanced_logger import get_logger
 from framework.services.access_control_service import conversation_exists
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.services.execution_service import ExecutionService
-from framework.services.outbox_service import OutboxPostCommit, enqueue_outbox_in_session, register_outbox_handler
+from framework.services.outbox_service import (
+    OutboxPostCommit,
+    TerminalOutboxError,
+    enqueue_outbox_in_session,
+    register_outbox_handler,
+)
 from framework.services.run_callback_delivery import RUN_CALLBACK_HANDLER, deliver_run_callback
 from framework.utils.datetime_utils import as_utc_aware, as_utc_naive
 from framework.utils.validation import require_non_empty_str
@@ -577,24 +582,25 @@ async def _goal_progress_after_artifact_action(payload: dict[str, Any]) -> None:
     )
 
 
-async def _trigger_background_follow_up(payload: dict[str, Any]) -> None:
-    from framework.batch.processor import _trigger_agent_background_follow_up
+async def _trigger_background_follow_up(payload: dict[str, Any], *, session: Any) -> OutboxPostCommit:
+    from framework.services.background_follow_up_jobs import enqueue_background_follow_up_job
 
-    success = payload.get("success")
-    if not isinstance(success, bool):
-        raise ValueError("Background follow-up payload success must be a bool")
+    tenant_id = require_non_empty_str(get_current_tenant(), "tenant_id")
+    try:
+        job_id, request_payload, user_id = await enqueue_background_follow_up_job(
+            session=session,
+            tenant_id=tenant_id,
+            payload=payload,
+        )
+    except (ValueError, TypeError, KeyError) as exc:
+        raise TerminalOutboxError(f"Invalid background completion: {exc}") from exc
 
-    await _trigger_agent_background_follow_up(
-        job_id=require_non_empty_str(payload.get("job_id"), "job_id"),
-        conversation_id=require_non_empty_str(payload.get("conversation_id"), "conversation_id"),
-        role=require_non_empty_str(payload.get("role"), "role"),
-        tool_name=require_non_empty_str(payload.get("tool_name"), "tool_name"),
-        tool_call_id=require_non_empty_str(payload.get("tool_call_id"), "tool_call_id"),
-        success=success,
-        result=payload.get("result"),
-        trigger_type=require_non_empty_str(payload.get("trigger_type"), "trigger_type"),
-        trigger_display=require_non_empty_str(payload.get("trigger_display"), "trigger_display"),
-    )
+    async def _dispatch() -> None:
+        from framework.batch.processor import process_async_job
+
+        await process_async_job(job_id, request_payload=request_payload, tenant_id=tenant_id, user_id=user_id)
+
+    return OutboxPostCommit(callback=_dispatch, description="background_completion_follow_up.dispatch")
 
 
 async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) -> OutboxPostCommit:

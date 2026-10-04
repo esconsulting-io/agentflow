@@ -26,6 +26,7 @@ async def load_goal_follow_up_context(
     *,
     conversation_id: str,
     goal_id: str | None = None,
+    request_context: RuntimeContext | None = None,
 ) -> GoalFollowUpContext | None:
     """Load a fresh goal snapshot and the runtime context for a hidden turn.
 
@@ -48,11 +49,13 @@ async def load_goal_follow_up_context(
     budget_context = goal_budget_context_from_metadata(snapshot.goal.extra_metadata)
     if budget_context is None:
         raise RuntimeError("Unattended goal follow-up is missing its immutable budget context.")
-    request_context = RuntimeContext(
-        agent_invocation_mode=AgentInvocationMode.DIRECT,
-        eval_fixture_set=fixture_set,
-        budget_context=budget_context,
-    )
+    request_context = request_context.copy() if request_context is not None else RuntimeContext()
+    request_context.agent_invocation_mode = AgentInvocationMode.DIRECT
+    if fixture_set is not None:
+        request_context.eval_fixture_set = fixture_set
+    request_context.budget_context = budget_context
+    # The current goal owns unattended approval policy, even if the original dispatch was autonomous.
+    request_context.tool_approval_policies = None
     if fixture_set is not None:
         reminder = eval_fixture_operation_reminder(fixture_set)
         if reminder is not None:

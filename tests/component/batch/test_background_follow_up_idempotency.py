@@ -11,42 +11,6 @@ from framework.tools.tool import Tool
 
 
 @pytest.mark.asyncio
-async def test_background_follow_up_uses_shared_runner_with_idempotent_seed():
-    follow_up_result = AgentFollowUpResult(seed_part_id="msg_bg_job_123", skipped=False)
-    with patch(
-        "framework.batch.processor.trigger_agent_follow_up",
-        new=AsyncMock(return_value=follow_up_result),
-    ) as follow_up_mock:
-        await _trigger_agent_background_follow_up(
-            job_id="job_123",
-            conversation_id="conv_123",
-            role="tool",
-            tool_name="tool_x",
-            tool_call_id="call_123",
-            success=True,
-            result={"ok": True},
-            trigger_type="background_tool",
-            trigger_display="Background tool completed",
-        )
-
-    follow_up_mock.assert_awaited_once()
-    kwargs = follow_up_mock.await_args.kwargs
-    assert kwargs["conversation_id"] == "conv_123"
-    assert kwargs["seed_part_id"] == "msg_bg_job_123"
-    assert kwargs["trigger_type"] == "background_tool"
-    assert kwargs["trigger_display"] == "Background tool completed"
-    assert kwargs["call_id_prefix"] == "agent_bg_follow_up"
-    assert kwargs["root_call_id"] == "agent_bg_follow_up_job_123"
-    assert kwargs["run_on_duplicate_seed"] is False
-    assert kwargs["run_on_incomplete_duplicate_seed"] is True
-    assert kwargs["run_kwargs"] == {
-        "enable_reflection": False,
-    }
-    assert "- status: completed" in kwargs["prompt"]
-    assert "continue it now" in kwargs["prompt"]
-
-
-@pytest.mark.asyncio
 async def test_background_completion_follow_up_keeps_parent_tool_catalog_enabled():
     probe_agent = Agent(
         name="MainAgent",

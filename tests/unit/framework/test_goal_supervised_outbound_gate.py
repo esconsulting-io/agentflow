@@ -204,18 +204,29 @@ async def test_follow_up_context_scopes_supervised_and_autonomous_runs(
     )
     monkeypatch.setattr(goal_follow_up_context.GoalService, "reconcile_goal_state_event", AsyncMock())
 
-    supervised = await load_goal_follow_up_context(conversation_id="conv_1", goal_id="goal_1")
-    autonomous = await load_goal_follow_up_context(conversation_id="conv_1", goal_id="goal_1")
+    original = RuntimeContext(
+        skills=["report"],
+        knowledge_bases=["knowledge"],
+        artifacts=["document"],
+        budget_context=tenant_budget_context("different-tenant"),
+        tool_approval_policies={"never": ["send_email"]},
+    )
+    supervised = await load_goal_follow_up_context(conversation_id="conv_1", goal_id="goal_1", request_context=original)
+    autonomous = await load_goal_follow_up_context(conversation_id="conv_1", goal_id="goal_1", request_context=original)
 
     assert supervised is not None
     assert supervised.request_context.goal_unattended is True
     assert supervised.request_context.budget_context == tenant_budget_context("tenant-a")
     assert supervised.request_context.goal_autonomy == "supervised"
     assert supervised.request_context.tool_approval_policies is None
+    assert supervised.request_context.skills == ["report"]
+    assert supervised.request_context.knowledge_bases == ["knowledge"]
+    assert supervised.request_context.artifacts == ["document"]
     assert autonomous is not None
     assert autonomous.request_context.goal_unattended is True
     assert autonomous.request_context.goal_autonomy == "autonomous"
     assert "send_email" in autonomous.request_context.tool_approval_policies["never"]
+    assert original.budget_context == tenant_budget_context("different-tenant")
 
 
 async def test_follow_up_context_fails_closed_without_persisted_budget_context(

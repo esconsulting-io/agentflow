@@ -86,6 +86,8 @@ async def _seed_has_completed_root_text_response(conversation_id: str, seed_part
             continue
         if getattr(part, "part_type", None) != AGENT_TEXT_PART_TYPE:
             continue
+        if part.extra_metadata.get("final_response") is not True:
+            continue
         status = getattr(part, "status", None)
         if status == "completed" or (status is None and getattr(part, "completed_at", None) is not None):
             return True
@@ -107,6 +109,7 @@ async def trigger_agent_follow_up(
     run_kwargs: dict[str, Any] | None = None,
     conversation_run_id: str | None = None,
     run_user_id: str | None = None,
+    expected_agent_id: str | None = None,
 ) -> AgentFollowUpResult:
     """Persist a hidden user seed and run the conversation's root agent.
 
@@ -121,6 +124,8 @@ async def trigger_agent_follow_up(
     conversation = await ConversationService.get_conversation(conversation_id)
     if not conversation or not conversation.agent_id:
         raise ValueError(f"Conversation '{conversation_id}' is missing an agent_id required for follow-up.")
+    if expected_agent_id is not None and conversation.agent_id != expected_agent_id:
+        raise ValueError("Background follow-up root agent changed")
 
     tenant_id, context_user_id = get_tenant_context()
     effective_user_id = _optional_exact_user_id(run_user_id) or context_user_id
