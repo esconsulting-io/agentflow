@@ -314,6 +314,16 @@
   "catalog": {
     "eval_description": "More of the same mailbox, kept apart from `emails` because the account activity timeline and metric drilldown mocks read `emails` alone. Every message is in the eval user's mailbox unless owner_user_id names a teammate's.",
     "me": "user-alex-001",
+    "sends": {
+      "reply_all": ["em-acme-rollout-12"],
+      "new": [
+        {
+          "to": "dana.lee@acme-corp.example",
+          "message_id": "em-dana-meeting-001",
+          "thread_id": "thread-dana-meeting-001"
+        }
+      ]
+    },
     "users": {
       "user-alex-001": {
         "name": "Alex Morgan",

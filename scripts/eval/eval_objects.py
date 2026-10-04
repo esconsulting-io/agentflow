@@ -2095,33 +2095,7 @@ def build_slack_interactions(
     return interactions
 
 
-# --- Email and meeting builders (unchanged behavior) ---
-
-
-def _email_search_item(email_id: str, email: dict[str, Any]) -> dict[str, Any]:
-    item = {
-        "email_id": email_id,
-        "subject": email["subject"],
-        "from": email["from"],
-        "from_name": email.get("from_name"),
-        "direction": email["direction"],
-        "timestamp": email["timestamp"],
-        "needs_reply": email.get("needs_reply", False),
-        "urgency": email.get("urgency", "normal"),
-    }
-    if body := email.get("body"):
-        item["body_preview"] = body[:240]
-    return item
-
-
-def _emails_list_result(emails: list[dict[str, Any]]) -> dict[str, Any]:
-    return {
-        "emails": emails,
-        "count": len(emails),
-        "total": len(emails),
-        "scope": "self",
-        "pagination": {"offset": 0, "limit": 25, "has_more": False},
-    }
+# --- Email state and meeting builders ---
 
 
 def build_email_initial_state(email_objects: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -2155,32 +2129,6 @@ def build_meeting_initial_state(meeting_objects: dict[str, Any]) -> dict[str, di
             entry["attendees"] = attendees
         state[meeting_id] = entry
     return state
-
-
-def _email_attachment_metadata(attachment: dict[str, Any]) -> dict[str, Any]:
-    """Return attachment metadata only; readable text stays on get_email_attachment."""
-    metadata: dict[str, Any] = {
-        "attachment_id": attachment["attachment_id"],
-        "name": attachment["name"],
-        "content_type": attachment["content_type"],
-        "size_bytes": attachment["size_bytes"],
-    }
-    return metadata
-
-
-def _email_detail_payload(email_id: str, email: dict[str, Any]) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "email_id": email_id,
-        "subject": email["subject"],
-        "from": email["from"],
-        "body": email.get("body", ""),
-        "direction": email["direction"],
-    }
-    if from_name := email.get("from_name"):
-        payload["from_name"] = from_name
-    if attachments := email.get("attachments"):
-        payload["attachments"] = [_email_attachment_metadata(attachment) for attachment in attachments]
-    return payload
 
 
 def _emails_for_account(

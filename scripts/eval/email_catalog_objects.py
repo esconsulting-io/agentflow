@@ -764,16 +764,14 @@ def _sent_result(*, mode: str, message_id: str, thread_id: str, to: list[str], c
     }
 
 
-def _goal_invitation_send_interaction(read_interaction: ReadInteraction) -> dict[str, Any]:
-    """The goal-mode scenarios' new email to Dana Lee, whose reply the goal then waits for."""
-    message_id = "em-dana-meeting-001"
-    thread_id = "thread-dana-meeting-001"
+def _new_email_send_interaction(read_interaction: ReadInteraction, send: dict[str, str]) -> dict[str, Any]:
+    """A new email the environment accepts, matched by its recipient (the goal-mode invitation waits on its reply)."""
     return read_interaction(
         "send_email",
-        _sent_result(mode="new", message_id=message_id, thread_id=thread_id, to=["dana.lee@acme-corp.example"], cc=[]),
+        _sent_result(mode="new", message_id=send["message_id"], thread_id=send["thread_id"], to=[send["to"]], cc=[]),
         access="write",
-        data_updates={"sent_emails": {message_id: {"thread_id": thread_id}}},
-        match_query_contains="dana.lee@acme-corp.example",
+        data_updates={"sent_emails": {send["message_id"]: {"thread_id": send["thread_id"]}}},
+        match_query_contains=send["to"],
     )
 
 
@@ -799,6 +797,7 @@ def build_email_catalog_interactions(
     read_interaction: ReadInteraction,
 ) -> list[dict[str, Any]]:
     mailbox = _Mailbox(email_objects, record_objects)
+    sends = email_objects["catalog"]["sends"]
     teammates = [
         {
             "input": user["name"],
@@ -813,8 +812,8 @@ def build_email_catalog_interactions(
     return [
         *_search_emails_interactions(mailbox, email_objects, read_interaction),
         *_read_interactions(mailbox, read_interaction),
-        _reply_all_interaction(mailbox, read_interaction, "em-acme-rollout-12"),
-        _goal_invitation_send_interaction(read_interaction),
+        *(_reply_all_interaction(mailbox, read_interaction, key) for key in sends["reply_all"]),
+        *(_new_email_send_interaction(read_interaction, send) for send in sends["new"]),
         *(
             read_interaction(
                 "resolve_users",

@@ -59,5 +59,14 @@
       "search_queries": ["pinnacle", "pinnacle urgent"]
     }
   },
-  "empty_search_query": "nowhere.misdirect.invalid"
+  "empty_search_query": "nowhere.misdirect.invalid",
+  "empty_search_queries": [],
+  "empty_account_ids": [],
+  "catalog": {
+    "eval_description": "Mailbox identity and accepted sends for the email tools. Every message in `emails` is in the eval user's mailbox.",
+    "me": "user-alex-001",
+    "sends": {"reply_all": [], "new": []},
+    "users": {"user-alex-001": {"name": "Alex Morgan", "email": "alex.morgan@example.com"}},
+    "emails": {}
+  }
 }

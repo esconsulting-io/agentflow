@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from scripts.eval.email_catalog_objects import build_email_catalog_interactions
 from scripts.eval.eval_objects import (
     EMPTY_RECORD_SEARCH,
     WIKI_EMPTY_LIST,
@@ -14,10 +15,6 @@ from scripts.eval.eval_objects import (
     _account_information_payload,
     _account_record_payload,
     _contact_record_payload,
-    _email_detail_payload,
-    _email_search_item,
-    _emails_for_account,
-    _emails_list_result,
     _public_past_conversations,
     _search_contact,
     _search_record,
@@ -527,83 +524,6 @@ def build_knowledge_interactions(
     return interactions
 
 
-def build_email_interactions(
-    email_objects: dict[str, Any],
-    read_interaction: ReadInteraction,
-) -> list[dict[str, Any]]:
-    emails = email_objects["emails"]
-    interactions: list[dict[str, Any]] = []
-
-    interactions.append(
-        read_interaction(
-            "emails",
-            _emails_list_result([]),
-            match_query_contains=email_objects["empty_search_query"],
-        )
-    )
-
-    emails_by_query: dict[str, list[tuple[str, dict[str, Any]]]] = {}
-    for email_id, email in emails.items():
-        for query in email.get("search_queries", []):
-            emails_by_query.setdefault(query, []).append((email_id, email))
-    for query, matches in emails_by_query.items():
-        matches.sort(key=lambda item: item[1]["timestamp"], reverse=True)
-        interactions.append(
-            read_interaction(
-                "emails",
-                _emails_list_result([_email_search_item(email_id, email) for email_id, email in matches]),
-                match_query_contains=query,
-            )
-        )
-
-    account_ids = sorted({email.get("account_id") for email in emails.values() if email.get("account_id")})
-    for account_id in account_ids:
-        account_emails = _emails_for_account(account_id, emails)
-        if not account_emails:
-            continue
-        account_result = _emails_list_result(
-            [_email_search_item(email_id, email) for email_id, email in account_emails]
-        )
-        interactions.append(
-            read_interaction(
-                "emails",
-                account_result,
-                match_arguments={"account_id": account_id},
-            )
-        )
-
-    default_email = next(
-        (email_id for email_id, email in emails.items() if email.get("is_default_search_result")),
-        next(iter(emails)),
-    )
-    interactions.append(
-        read_interaction(
-            "emails",
-            _emails_list_result([_email_search_item(default_email, emails[default_email])]),
-            is_default=True,
-        )
-    )
-
-    for email_id, email in emails.items():
-        interactions.append(
-            read_interaction(
-                "get_email",
-                {"email": _email_detail_payload(email_id, email)},
-                match_arguments={"email_id": email_id},
-            )
-        )
-
-    interactions.append(
-        read_interaction(
-            "get_email",
-            {"email": _email_detail_payload(default_email, emails[default_email])},
-            is_default=True,
-        )
-    )
-
-    return interactions
-
-
 def build_slack_interactions(
     slack: dict[str, Any],
     read_interaction: ReadInteraction,
@@ -732,7 +652,7 @@ def build_misc_tool_interactions(read_interaction: ReadInteraction) -> list[dict
 def build_misdirection_interactions(read_interaction: ReadInteraction) -> list[dict[str, Any]]:
     return [
         *build_record_interactions(load_record_objects(), read_interaction),
-        *build_email_interactions(load_email_objects(), read_interaction),
+        *build_email_catalog_interactions(load_email_objects(), load_record_objects(), read_interaction),
         *build_research_interactions(load_research_objects(), read_interaction),
         *build_knowledge_interactions(load_knowledge_objects(), read_interaction),
         *build_slack_interactions(load_slack_objects(), read_interaction),
