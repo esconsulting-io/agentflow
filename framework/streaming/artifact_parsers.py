@@ -549,9 +549,7 @@ _DRAFT_EMAIL_FIELD_KEYS = (
     "bcc",
     "attachments",
     "reply_to_email_id",
-    "thread_id",
-    "in_reply_to",
-    "references",
+    "reply_all",
 )
 
 _DRAFT_EMAIL_ATTR_ALIASES = {
@@ -560,10 +558,12 @@ _DRAFT_EMAIL_ATTR_ALIASES = {
     "@cc": "cc",
     "@bcc": "bcc",
     "@reply_to_email_id": "reply_to_email_id",
-    "@thread_id": "thread_id",
-    "@in_reply_to": "in_reply_to",
-    "@references": "references",
+    "@reply_all": "reply_all",
 }
+
+# XML carries every field as text; only the exact boolean literals become a bool,
+# so any other ``reply_all`` text still fails the strict content schema.
+_DRAFT_EMAIL_BOOL_LITERALS = {"true": True, "false": False}
 
 
 def _normalize_draft_email_content(data: Any, xml_content: str) -> dict[str, Any]:
@@ -602,6 +602,9 @@ def _normalize_draft_email_content(data: Any, xml_content: str) -> dict[str, Any
         value = opening_attrs.get(key)
         if value not in (None, ""):
             result[key] = value
+    reply_all = result.get("reply_all")
+    if isinstance(reply_all, str) and reply_all in _DRAFT_EMAIL_BOOL_LITERALS:
+        result["reply_all"] = _DRAFT_EMAIL_BOOL_LITERALS[reply_all]
     return result
 
 
