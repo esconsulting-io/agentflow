@@ -648,8 +648,9 @@ def test_create_podcast_episode_exposes_voice_dropdown_enums_and_no_model_choice
     schema = podcast_module.create_podcast_episode.get().input_schema_openai
 
     assert "script_model" not in schema["properties"]
-    assert _schema_enum(schema, "voice_a_id") == ["eve", "ara", "rex", "sal", "leo"]
-    assert _schema_enum(schema, "voice_b_id") == ["eve", "ara", "rex", "sal", "leo"]
+    # Optional voices list null too, so a strict model can leave them unset.
+    assert _schema_enum(schema, "voice_a_id") == ["eve", "ara", "rex", "sal", "leo", "None"]
+    assert _schema_enum(schema, "voice_b_id") == ["eve", "ara", "rex", "sal", "leo", "None"]
 
 
 def test_podcast_skill_documents_only_parameters_the_tool_accepts():

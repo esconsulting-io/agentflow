@@ -127,6 +127,7 @@ class TestSubAgentCapabilityParameters:
             "efficient",
             "nerdy",
             "cynical",
+            None,
         ]
         assert sub.input_schema_openai["properties"]["voice"]["description"] == "Voice override."
         assert sub.input_schema_openai["properties"]["style"]["type"] == ["string", "null"]
@@ -136,10 +137,11 @@ class TestSubAgentCapabilityParameters:
             "bullet-pointed",
             "narrative",
             "step-by-step",
+            None,
         ]
         assert sub.input_schema_openai["properties"]["style"]["description"] == "Structure override."
         assert sub.input_schema_openai["properties"]["verbosity"]["type"] == ["string", "null"]
-        assert sub.input_schema_openai["properties"]["verbosity"]["enum"] == ["low", "medium", "high"]
+        assert sub.input_schema_openai["properties"]["verbosity"]["enum"] == ["low", "medium", "high", None]
         assert sub.input_schema_openai["properties"]["verbosity"]["description"] == "Detail level override."
         assert sub.input_schema_openai["properties"]["blocking"]["description"] == (
             "Wait for the result; false runs in background."
