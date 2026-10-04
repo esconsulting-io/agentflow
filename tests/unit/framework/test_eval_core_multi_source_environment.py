@@ -114,7 +114,7 @@ def test_core_packages_the_six_grounded_multi_source_questions():
 
     questions, excluded = load_answered_questions(DATASET)
 
-    assert (len(questions), excluded) == (135, 0)
+    assert (len(questions), excluded) == (148, 0)
     assert sorted(
         scenario["id"] for scenario in scenarios if {"multi-source", "hard"} <= set(scenario["tags"])
     ) == sorted(SOURCES)
