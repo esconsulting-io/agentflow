@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 from framework.evals.eval_accounts import eval_account_key_to_uuid
 from framework.evals.reference import CORE_EVAL_REFERENCE_DATETIME
+from scripts.eval.email_catalog_objects import build_email_catalog_interactions
 from tools.goals import GOAL_STATE_TOOL_NAMES
 
 OBJECTS_ROOT = Path(__file__).resolve().parents[2] / "eval_environments" / "core" / "objects"
@@ -2953,6 +2954,7 @@ def _core_interactions(read_interaction: ReadInteraction) -> list[dict[str, Any]
         *build_record_interactions(load_record_objects(), read_interaction),
         *build_mention_context_interactions(load_record_objects(), load_meeting_objects(), read_interaction),
         *build_email_interactions(load_email_objects(), read_interaction),
+        *build_email_catalog_interactions(load_email_objects(), load_record_objects(), read_interaction),
         *build_meeting_interactions(load_meeting_objects(), read_interaction),
         *build_task_interactions(load_task_objects(), read_interaction),
         *build_research_interactions(load_research_objects(), read_interaction),
