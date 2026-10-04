@@ -587,7 +587,7 @@ async def _trigger_background_follow_up(payload: dict[str, Any], *, session: Any
 
     tenant_id = require_non_empty_str(get_current_tenant(), "tenant_id")
     try:
-        job_id, request_payload, user_id = await enqueue_background_follow_up_job(
+        job_id, request_payload = await enqueue_background_follow_up_job(
             session=session,
             tenant_id=tenant_id,
             payload=payload,
@@ -598,7 +598,7 @@ async def _trigger_background_follow_up(payload: dict[str, Any], *, session: Any
     async def _dispatch() -> None:
         from framework.batch.processor import process_async_job
 
-        await process_async_job(job_id, request_payload=request_payload, tenant_id=tenant_id, user_id=user_id)
+        await process_async_job(job_id, request_payload=request_payload, tenant_id=tenant_id, user_id=None)
 
     return OutboxPostCommit(callback=_dispatch, description="background_completion_follow_up.dispatch")
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -107,6 +108,7 @@ async def trigger_agent_follow_up(
     run_on_duplicate_seed: bool = False,
     run_on_incomplete_duplicate_seed: bool = False,
     run_kwargs: dict[str, Any] | None = None,
+    prepare_run_kwargs: Callable[[], Awaitable[dict[str, Any]]] | None = None,
     conversation_run_id: str | None = None,
     run_user_id: str | None = None,
     expected_agent_id: str | None = None,
@@ -121,12 +123,6 @@ async def trigger_agent_follow_up(
     ``run_on_incomplete_duplicate_seed`` allows durable retries to reuse an
     existing hidden seed only until a completed root response exists under it.
     """
-    conversation = await ConversationService.get_conversation(conversation_id)
-    if not conversation or not conversation.agent_id:
-        raise ValueError(f"Conversation '{conversation_id}' is missing an agent_id required for follow-up.")
-    if expected_agent_id is not None and conversation.agent_id != expected_agent_id:
-        raise ValueError("Background follow-up root agent changed")
-
     tenant_id, context_user_id = get_tenant_context()
     effective_user_id = _optional_exact_user_id(run_user_id) or context_user_id
 
@@ -155,6 +151,15 @@ async def trigger_agent_follow_up(
                 },
             )
             return AgentFollowUpResult(seed_part_id=seed_part_id, skipped=True)
+
+        conversation = await ConversationService.get_conversation(conversation_id)
+        if not conversation or not conversation.agent_id:
+            raise ValueError(f"Conversation '{conversation_id}' is missing an agent_id required for follow-up.")
+        if expected_agent_id is not None and conversation.agent_id != expected_agent_id:
+            raise ValueError("Background follow-up root agent changed")
+        run_options = dict(run_kwargs or {})
+        if prepare_run_kwargs is not None:
+            run_options.update(await prepare_run_kwargs())
 
         from framework.agents.agent import Agent
 
@@ -219,7 +224,6 @@ async def trigger_agent_follow_up(
             await prime_tenant_artifact_types_best_effort(tenant_id)
 
         agent = await AgentFactory.create_from_db(conversation.agent_id)
-        run_options = dict(run_kwargs or {})
         if "user_id" in run_options:
             raise ValueError("run_kwargs cannot include user_id; pass run_user_id instead.")
         run_options["history_preloaded"] = True

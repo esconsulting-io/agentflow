@@ -1695,7 +1695,6 @@ async def process_async_job(
             job_id=job_id,
             request_payload=request_payload,
             tenant_id=tenant_id,
-            user_id=user_id,
         )
         return
     if operation in {
@@ -2771,29 +2770,30 @@ async def _trigger_agent_background_follow_up(
             "Do not dump raw JSON."
         )
 
-    goal_context = None
-    try:
-        from framework.services.goal_follow_up_context import load_goal_follow_up_context
+    from framework.services.goal_follow_up_context import GoalFollowUpContext, load_goal_follow_up_context
 
-        goal_context = await load_goal_follow_up_context(
-            conversation_id=conversation_id, request_context=request_context
-        )
-    except Exception as exc:  # noqa: BLE001 - background follow-up should still report the async result.
+    goal_context: GoalFollowUpContext | None = None
+
+    async def prepare_run_kwargs() -> dict[str, Any]:
+        nonlocal goal_context
+        try:
+            goal_context = await load_goal_follow_up_context(
+                conversation_id=conversation_id, request_context=request_context
+            )
+        except Exception as exc:  # noqa: BLE001 - legacy follow-ups still report the async result.
+            if request_context is not None:
+                raise
+            logger.warning(
+                "Failed to load active goal context for background follow-up",
+                data={"job_id": job_id, "conversation_id": conversation_id, "error_type": type(exc).__name__},
+                exc_info=True,
+            )
+        options: dict[str, Any] = {"enable_reflection": False}
         if request_context is not None:
-            raise
-        logger.warning(
-            "Failed to load active goal context for background follow-up",
-            data={"job_id": job_id, "conversation_id": conversation_id, "error_type": type(exc).__name__},
-            exc_info=True,
-        )
-
-    run_kwargs: dict[str, Any] = {
-        "enable_reflection": False,
-    }
-    if request_context is not None:
-        run_kwargs["request_context"] = request_context
-    if goal_context is not None:
-        run_kwargs["request_context"] = goal_context.request_context
+            options["request_context"] = request_context
+        if goal_context is not None:
+            options["request_context"] = goal_context.request_context
+        return options
 
     follow_up = await trigger_agent_follow_up(
         conversation_id=conversation_id,
@@ -2805,7 +2805,7 @@ async def _trigger_agent_background_follow_up(
         root_call_id=background_follow_up_call_id(job_id),
         run_on_duplicate_seed=False,
         run_on_incomplete_duplicate_seed=True,
-        run_kwargs=run_kwargs,
+        prepare_run_kwargs=prepare_run_kwargs,
         expected_agent_id=expected_agent_id,
     )
     if follow_up.failed:

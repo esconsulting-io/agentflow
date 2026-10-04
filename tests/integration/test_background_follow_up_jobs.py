@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
+from app.endpoints.batches import router as batch_router
+from app.endpoints.cancellation import router as cancellation_router
+from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from framework.agents.agent import Agent
 from framework.batch.job_store import JobMetadata, create_job, get_pending_jobs, get_status, recover_stale_async_jobs
 from framework.database.connection import get_database
@@ -19,7 +25,7 @@ from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW
 from framework.services.outbox_service import drain_outbox, enqueue_outbox
 from framework.tools.tool import Tool
 from framework.workers.batch_worker import BatchJobWorker
-from tests.fixtures.principals import canonical_test_user_id
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.mock_services import MockLLMService
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -167,7 +173,8 @@ async def test_lost_dispatch_is_polled_and_duplicate_completion_does_not_repeat_
     rows = await follow_up_rows(completion)
     assert len(rows) == 1
     assert rows[0]["status"] == "queued"
-    assert rows[0]["created_by_user_id"] == completion.user_id
+    assert rows[0]["created_by_user_id"] is None
+    assert rows[0]["metadata"]["config"]["user_id"] == completion.user_id
     assert rows[0]["metadata"]["config"]["agent_id"] == completion.agent_id
     async with completion.db.async_session_factory() as session:
         assert await session.scalar(sa.text("SELECT count(*) FROM persistence_outbox")) == 0
@@ -250,6 +257,87 @@ async def make_retry_due(completion, job):
         await session.commit()
 
 
+async def test_post_commit_dispatch_delivers_without_waiting_for_worker_poll(completion, monkeypatch):
+    from framework.utils.async_tasks import drain_background_tasks, fire_and_forget
+
+    monkeypatch.setattr(outbox_service, "fire_and_forget", fire_and_forget)
+    job = await make_delivery(completion)
+    await drain_background_tasks()
+    assert (await get_status(job["id"]))["status"] == "completed"
+    assert len(completion.runs) == 1
+    assert completion.runs[0]["user_id"] == completion.user_id
+    assert (await get_status(completion.child_id))["status"] == "completed"
+
+
+async def test_internal_delivery_cannot_be_listed_cancelled_or_deleted_by_its_execution_user(completion):
+    job = await make_delivery(completion)
+    app = FastAPI()
+    app.include_router(batch_router, prefix="/api/v1")
+    app.include_router(cancellation_router, prefix="/api/v1")
+    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=completion.user_id, tenant_name=completion.tenant, token_scopes=[]
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/v1/batches")
+        assert response.status_code == 200
+        assert [row["id"] for row in response.json()["jobs"]] == [completion.child_id]
+        assert response.json()["total"] == 1
+        for method, suffix in [("GET", ""), ("POST", "/cancel"), ("DELETE", "")]:
+            response = await client.request(method, f"/api/v1/batches/{job['id']}{suffix}")
+            assert response.status_code == 404
+            assert response.json() == {"detail": "Job not found"}
+        app.dependency_overrides[get_current_principal] = lambda: principal
+        for user_id in [completion.user_id, canonical_test_user_id("auth0|other_delivery_user")]:
+            principal = authenticated_principal_fixture(user_id=user_id, tenant_name=completion.tenant, token_scopes=[])
+            response = await client.post(f"/api/v1/cancel/background-task/{job['id']}")
+            assert response.status_code == 403
+            assert response.json() == {"detail": "Background task does not belong to the current user."}
+    assert (await get_status(job["id"]))["status"] == "queued"
+    await deliver(completion, job)
+    assert (await get_status(job["id"]))["status"] == "completed"
+    assert completion.runs[0]["user_id"] == completion.user_id
+    assert (await get_status(completion.child_id))["status"] == "completed"
+
+
+async def test_root_changed_while_delivery_waits_is_rejected_before_agent_execution(completion, monkeypatch):
+    from framework.services import root_agent_follow_up_service as follow_ups
+
+    serializer = follow_ups.serialize_conversation_follow_up
+    waiting = asyncio.Event()
+
+    @asynccontextmanager
+    async def observed_serializer(**kwargs):
+        waiting.set()
+        async with serializer(**kwargs):
+            yield
+
+    monkeypatch.setattr(follow_ups, "serialize_conversation_follow_up", observed_serializer)
+    job = await make_delivery(completion)
+    replacement_id = f"agent_{uuid4().hex}"
+    completion.agent_ids.append(replacement_id)
+    async with serializer(tenant_id=completion.tenant, conversation_id=completion.conversation_id):
+        task = asyncio.create_task(deliver(completion, job))
+        try:
+            await asyncio.wait_for(waiting.wait(), timeout=5)
+            async with completion.db.async_session_factory() as session:
+                session.add(AgentRow(id=replacement_id, name=replacement_id))
+                await session.flush()
+                await session.execute(
+                    sa.text("UPDATE conversations SET agent_id=:agent WHERE id=:id"),
+                    {"agent": replacement_id, "id": completion.conversation_id},
+                )
+                await session.commit()
+        except BaseException:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+    await asyncio.wait_for(task, timeout=5)
+    assert completion.runs == []
+    assert (await get_status(job["id"]))["status"] == "queued"
+    assert (await get_status(job["id"]))["error"] == "Background follow-up root agent changed"
+    assert (await get_status(completion.child_id))["status"] == "completed"
+
+
 async def test_retry_after_completed_root_output_reuses_seed_without_running_the_agent_again(completion, monkeypatch):
     from framework.services import background_follow_up_jobs as jobs
 
@@ -270,6 +358,10 @@ async def test_retry_after_completed_root_output_reuses_seed_without_running_the
     assert first["status"] == "queued"
     assert first["run_after"] is not None
     assert job["id"] not in {pending["id"] for pending in await get_pending_jobs(completion.tenant)}
+    monkeypatch.setattr(
+        "framework.services.goal_follow_up_context.GoalService.get_active_goal",
+        AsyncMock(side_effect=RuntimeError("goal state unavailable after delivery")),
+    )
     await make_retry_due(completion, job)
     await deliver(completion, job)
     assert (await get_status(job["id"]))["status"] == "completed"
@@ -334,6 +426,7 @@ async def test_retry_after_pre_tool_text_finishes_the_interrupted_root_turn(comp
     completion.execution.hook = fail_after_tool
     job = await make_delivery(completion)
     await deliver(completion, job)
+    assert tool_name in [tool["function"]["name"] for tool in completion.model.calls_made[0]["tools"]]
     failed_attempt = await get_status(job["id"])
     assert failed_attempt["status"] == "queued"
     assert failed_attempt["error"] == "provider interrupted after tool"

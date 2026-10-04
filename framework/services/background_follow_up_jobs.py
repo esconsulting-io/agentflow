@@ -58,6 +58,7 @@ class BackgroundFollowUpPayload(BaseModel):
     agent_id: ExactString
     conversation_id: ExactString
     child_job_id: ExactString
+    user_id: ExactString
     request_context: dict[str, Any]
     completion: BackgroundCompletion
     items: list[Any] = Field(default_factory=list, exclude=True)
@@ -68,7 +69,7 @@ async def enqueue_background_follow_up_job(
     session: Any,
     tenant_id: str,
     payload: dict[str, Any],
-) -> tuple[str, dict[str, Any], str]:
+) -> tuple[str, dict[str, Any]]:
     completion = BackgroundCompletion.model_validate(payload)
     # Recovery and inline apply use the same persisted caller, never ambient request credentials.
     row = (
@@ -110,6 +111,7 @@ async def enqueue_background_follow_up_job(
         agent_id=row["agent_id"],
         conversation_id=completion.conversation_id,
         child_job_id=completion.job_id,
+        user_id=user_id,
         request_context=context.to_payload(),
         completion=completion,
     ).model_dump()
@@ -118,15 +120,15 @@ async def enqueue_background_follow_up_job(
     existing = await create_job_in_session(
         session,
         job_id=job_id,
-        user_id=user_id,
+        user_id=None,
         items=[],
         metadata=JobMetadata(
             operation=BACKGROUND_FOLLOW_UP_OPERATION, tenant_id=tenant_id, idempotency_key=identity, config=request
         ),
     )
     if existing is not None:
-        return job_id, existing["metadata"]["config"], existing["created_by_user_id"]
-    return job_id, request, user_id
+        return job_id, existing["metadata"]["config"]
+    return job_id, request
 
 
 async def process_background_follow_up_job(
@@ -134,7 +136,6 @@ async def process_background_follow_up_job(
     job_id: str,
     request_payload: dict[str, Any],
     tenant_id: str | None,
-    user_id: str | None,
 ) -> None:
     ownership = await mark_processing(job_id)
     if ownership is None:
@@ -142,7 +143,6 @@ async def process_background_follow_up_job(
     try:
         request = BackgroundFollowUpPayload.model_validate(request_payload)
         tenant_id = require_non_empty_str(tenant_id, "tenant_id")
-        user_id = require_non_empty_str(user_id, "user_id")
         if (
             request.child_job_id != request.completion.job_id
             or request.conversation_id != request.completion.conversation_id
@@ -152,9 +152,9 @@ async def process_background_follow_up_job(
         set_full_context(
             bearer_token=None,
             tenant_id=tenant_id,
-            user_id=user_id,
+            user_id=request.user_id,
             agent_id=request.agent_id,
-            auth_principal=build_internal_proxy_principal(tenant_id=tenant_id, user_id=user_id),
+            auth_principal=build_internal_proxy_principal(tenant_id=tenant_id, user_id=request.user_id),
         )
         from framework.batch.processor import (
             ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS,

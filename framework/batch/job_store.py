@@ -402,7 +402,7 @@ def validate_async_job_access(
         raise ValueError(f"Background task is not a {required_operation!r} run (operation={operation!r}).")
 
     owner_id = job.get("created_by_user_id")
-    if current_user_id and owner_id and owner_id != current_user_id:
+    if not current_user_id or owner_id != current_user_id:
         raise PermissionError("Background task does not belong to the current user.")
     config = metadata.get("config") if isinstance(metadata.get("config"), dict) else {}
     for field_name in required_config_fields:
