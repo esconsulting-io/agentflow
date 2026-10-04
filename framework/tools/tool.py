@@ -2072,6 +2072,7 @@ class Tool(Executable):
 
             enforce_unattended_goal_outbound_policy(
                 tool_name=self.name,
+                tool_args=validated_args,
                 goal_mode_active=runtime.client.goal_mode_active,
                 goal_unattended=runtime.client.goal_unattended,
                 goal_autonomy_value=runtime.client.goal_autonomy,
