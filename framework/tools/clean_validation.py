@@ -687,7 +687,11 @@ def _collapse_nullable_any_of(branches: list[Any]) -> dict[str, Any] | None:
     only = others[0]
     if not isinstance(only, dict) or not isinstance(only.get("type"), str):
         return None
-    return {**only, "type": [only["type"], "null"]}
+    collapsed = {**only, "type": [only["type"], "null"]}
+    if isinstance(only.get("enum"), list) and None not in only["enum"]:
+        # An enum constrains every value, so a nullable enum must list null or strict models cannot omit it.
+        collapsed["enum"] = [*only["enum"], None]
+    return collapsed
 
 
 _NULLABLE_SCHEMA_ANNOTATIONS = frozenset(
