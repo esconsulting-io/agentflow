@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import dataclasses
 import re
 from types import SimpleNamespace
@@ -148,7 +149,7 @@ def redact_value(
         return "<recursive>"
     _seen.add(object_id)
     try:
-        if isinstance(value, dict):
+        if isinstance(value, Mapping):
             result: dict[Any, Any] = {}
             for index, (key, item) in enumerate(value.items()):
                 if index >= max_items:
@@ -183,8 +184,10 @@ def redact_value(
                 redacted.append(f"<truncated {len(items) - max_items} items>")
             return redacted
         if dataclasses.is_dataclass(value) and not isinstance(value, type):
+            # Walk fields directly: dataclasses.asdict deep-copies every value and raises on mappingproxy, Event and
+            # Future fields (as in ToolRuntimeContext), which would replace the error being reported.
             return redact_value(
-                dataclasses.asdict(value),
+                {field.name: getattr(value, field.name) for field in dataclasses.fields(value)},
                 max_depth=max_depth,
                 max_items=max_items,
                 max_string=max_string,
