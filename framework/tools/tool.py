@@ -515,7 +515,11 @@ class Tool(Executable):
 
         # Approval configuration
         self.approval_config = approval_config
-        self.pre_approval_check: Callable[[dict[str, Any], ToolRuntimeContext], Awaitable[None]] | None = None
+        # Runs before the approval wait. It may raise to refuse the call, and may return an
+        # ``approval_preview`` JSON object (e.g. resolved recipients) that the approval event carries.
+        self.pre_approval_check: (
+            Callable[[dict[str, Any], ToolRuntimeContext], Awaitable[dict[str, Any] | None]] | None
+        ) = None
 
         # Source type for UI sidebar derivation (e.g., "emails", "meetings", "web")
         self.timeline_source = timeline_source
@@ -1752,6 +1756,7 @@ class Tool(Executable):
         runtime: ToolRuntimeContext,
         approval_config_override: "ApprovalConfig | None | _Sentinel" = _UNSET,
         on_approved: "Callable[[], Awaitable[None]] | None" = None,
+        approval_preview: dict[str, Any] | None = None,
     ) -> AsyncIterator[Event]:
         """Handle approval request/response cycle if configured.
 
@@ -1765,6 +1770,7 @@ class Tool(Executable):
                 it takes priority over self.approval_config.
             on_approved: Optional post-approval execution-permission recheck; raising from
                 it aborts execution through the standard tool-error path.
+            approval_preview: JSON object from ``pre_approval_check`` for the approval card.
         """
         # Resolve policy under a short same-Context bind (request-cache policies).
         with tool_runtime_scope(runtime):
@@ -1793,6 +1799,7 @@ class Tool(Executable):
             display_metadata=self.get_display_metadata(),
             validate_modified_arguments=_validate_modified_arguments,
             on_approved=on_approved,
+            approval_preview=approval_preview,
         ):
             yield event
 
@@ -2077,12 +2084,13 @@ class Tool(Executable):
                 goal_autonomy_value=runtime.client.goal_autonomy,
             )
 
-            # Optional pre-approval gate (e.g. Linear OAuth). Runs under a short
-            # runtime bind, then exits before any approval wait.
+            # Optional pre-approval gate (e.g. Linear OAuth) and approval preview. Runs under a
+            # short runtime bind, then exits before any approval wait.
+            approval_preview = None
             pre_approval_check = self.pre_approval_check
             if callable(pre_approval_check) and runtime.client.eval_fixture_set is None:
                 with tool_runtime_scope(runtime):
-                    await pre_approval_check(validated_args, runtime)
+                    approval_preview = await pre_approval_check(validated_args, runtime)
 
             # 2. Handle approval if required (per-agent override takes priority)
             approval_terminal_payload = None
@@ -2094,6 +2102,7 @@ class Tool(Executable):
                     runtime,
                     approval_config_override=approval_override,
                     on_approved=on_approved,
+                    approval_preview=approval_preview,
                 ):
                     yield event
                     approval_terminal_payload = approval_terminal_payload_from_event(event)
