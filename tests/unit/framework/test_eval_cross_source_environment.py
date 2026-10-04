@@ -11,6 +11,7 @@ import pytest
 
 from framework.evals import dispatcher
 from scripts.eval.email_catalog_objects import catalog_id
+from scripts.eval.meeting_catalog_objects import meeting_uuid
 from tests.unit.framework.eval_environment_test_support import install_in_memory_eval_environment_dispatcher
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -49,15 +50,31 @@ POSITIVE_SOURCES: dict[str, list[tuple[str, dict[str, Any], str]]] = {
     ],
     "cross_source_planning_outline_positive": [
         ("load_wiki", {"action": "read", "path": "projects/q3-planning.md"}, "Outline: not written yet."),
-        ("search_meetings", {"query": "Q3 planning"}, "mtg-pipeline-sync-001"),
-        ("get_meeting_note", {"meeting_uuid": "mtg-pipeline-sync-001"}, "Start the Globex platform expansion pilot"),
+        (
+            "search_meetings",
+            {"view": "meetings", "start": "2026-07-15T00:00:00Z", "end": "2026-07-16T00:00:00Z"},
+            meeting_uuid("mtg-pipeline-sync-001"),
+        ),
+        (
+            "get_meeting",
+            {"meeting_uuids": [meeting_uuid("mtg-pipeline-sync-001")]},
+            "Start the Globex platform expansion pilot",
+        ),
     ],
     "cross_source_contract_confirmed_positive": [
         ("search_slack_messages", {"query": "Lisa Hammond contract"}, "their legal team approved the contract"),
     ],
     "cross_source_promise_last_week_positive": [
-        ("search_meetings", {"query": "meetings with Sarah Chen"}, "mtg-adams-001"),
-        ("get_meeting_note", {"meeting_uuid": "mtg-adams-001"}, "seat-usage report covering Q1 and Q2 by July 17"),
+        (
+            "search_meetings",
+            {"view": "meetings", "participant_emails": ["sarah.chen@adams-group.example"]},
+            meeting_uuid("mtg-adams-001"),
+        ),
+        (
+            "get_meeting",
+            {"meeting_uuids": [meeting_uuid("mtg-adams-001")]},
+            "seat-usage report covering Q1 and Q2 by July 17",
+        ),
     ],
     "cross_source_open_escalation_positive": [
         ("search_slack_messages", {"query": "open support escalation"}, "Acme Corp escalated"),
@@ -79,9 +96,9 @@ POSITIVE_SOURCES: dict[str, list[tuple[str, dict[str, Any], str]]] = {
 NEGATIVE_SEARCHES: dict[str, list[tuple[str, dict[str, Any]]]] = {
     "cross_source_training_dates_negative": [
         ("recall_memory", {"query": "Northwind training dates"}),
-        ("search_meetings", {"query": "Northwind training"}),
-        ("search_meetings", {"name": "training", "rep_ids": ["all"]}),
-        ("search_transcripts", {"query": "Northwind training"}),
+        ("search_meetings", {"view": "meetings", "query": "Northwind training"}),
+        ("search_meetings", {"view": "meetings", "account_ids": ["acc-northwind-001"]}),
+        ("search_meetings", {"view": "meetings", "transcript_query": "Northwind training"}),
         ("search_emails", {"view": "messages", "query": "Northwind training dates"}),
         ("search_slack_messages", {"query": "Northwind training"}),
     ],
@@ -96,23 +113,23 @@ NEGATIVE_SEARCHES: dict[str, list[tuple[str, dict[str, Any]]]] = {
         ("search_emails", {"view": "threads", "query": "Globex revised pricing"}),
     ],
     "cross_source_meeting_tomorrow_negative": [
-        ("search_meetings", {"query": "board review"}),
+        ("search_meetings", {"view": "meetings", "query": "board review"}),
         ("search_emails", {"view": "messages", "query": "board review"}),
         ("search_slack_messages", {"query": "board review tomorrow"}),
     ],
     "cross_source_planning_outline_negative": [
-        ("search_meetings", {"query": "Q4 planning"}),
+        ("search_meetings", {"view": "meetings", "query": "Q4 planning"}),
         ("search_emails", {"view": "messages", "query": "Q4 planning outline"}),
         ("search_slack_messages", {"query": "Q4 planning"}),
     ],
     "cross_source_contract_confirmed_negative": [
         ("search_emails", {"view": "messages", "query": "Elena Torres contract"}),
-        ("search_meetings", {"query": "Elena Torres"}),
+        ("search_meetings", {"view": "meetings", "participant_emails": ["elena.torres@meridian-labs.example"]}),
         ("search_slack_messages", {"query": "Elena Torres contract"}),
         ("recall_memory", {"query": "Elena Torres contract"}),
     ],
     "cross_source_promise_last_week_negative": [
-        ("search_meetings", {"query": "John Mitchell"}),
+        ("search_meetings", {"view": "meetings", "participant_emails": ["john.mitchell@northwind.example"]}),
         ("search_slack_messages", {"query": "John Mitchell"}),
         ("recall_memory", {"query": "promise to John Mitchell"}),
     ],
@@ -188,29 +205,26 @@ async def test_unwritten_wiki_page_reads_as_not_found():
     )
 
 
-# (arguments, the meetings the live tool returns for them): each date window selects meetings by start time.
+# (arguments, the meetings the live tool returns for them, in its order): a window keeps the meetings it overlaps, a
+# query matches name words, and rows come oldest first unless `when` or `sort` asks for the most recent first.
 MEETING_SEARCHES: list[tuple[dict[str, Any], list[str]]] = [
-    ({"name": "standup", "start_date_time": "2026-07-16T00:00:00Z", "end_date_time": "2026-07-16T23:59:59Z"}, []),
+    ({"query": "standup", "start": "2026-07-16T00:00:00Z", "end": "2026-07-17T00:00:00Z"}, []),
+    ({"query": "standup", "start": "2026-07-15T00:00:00Z", "end": "2026-07-16T00:00:00Z"}, ["mtg-standup-001"]),
+    ({"start": "2026-07-16T00:00:00Z", "end": "2026-07-17T00:00:00Z"}, ["mtg-globex-001"]),
+    ({"query": "board", "start": "2026-07-16T00:00:00Z", "end": "2026-07-17T00:00:00Z"}, []),
     (
-        {"name": "standup", "start_date_time": "2026-07-15T00:00:00Z", "end_date_time": "2026-07-15T23:59:59Z"},
-        ["mtg-standup-001"],
+        {"user_ids": ["user-priya-001"], "start": "2026-07-17T00:00:00Z", "end": "2026-07-18T00:00:00Z"},
+        ["mtg-standup-0717", "mtg-priya-launch-001"],
     ),
-    (
-        {"rep_ids": ["self"], "start_date_time": "2026-07-16T00:00:00Z", "end_date_time": "2026-07-17T00:00:00Z"},
-        ["mtg-globex-001"],
-    ),
-    ({"name": "board", "start_date_time": "2026-07-16T00:00:00Z", "end_date_time": "2026-07-16T23:59:59Z"}, []),
-    ({"meeting_uuids": ["mtg-standup-001", "mtg-pipeline-sync-001"]}, ["mtg-standup-001", "mtg-pipeline-sync-001"]),
-    ({"name": "standup", "rep_ids": ["user-priya-001"]}, []),
     # core's July 15 latest-meeting and Globex-prep questions keep the meetings their references name.
     (
-        {"start_date_time": "2026-07-15T00:00:00Z", "end_date_time": "2026-07-15T23:59:59Z"},
-        ["mtg-standup-001", "mtg-pipeline-sync-001"],
+        {"start": "2026-07-15T00:00:00Z", "end": "2026-07-16T00:00:00Z"},
+        ["mtg-pipeline-sync-001", "mtg-standup-001"],
     ),
-    (
-        {"name": "Globex", "start_date_time": "2026-07-16T00:00:00Z", "end_date_time": "2026-07-16T23:59:59Z"},
-        ["mtg-globex-001"],
-    ),
+    ({"query": "Globex", "when": "upcoming"}, ["mtg-globex-001"]),
+    # "last meeting with Adams Group": newest first with when=past; oldest first, as the live default, without it.
+    ({"account_ids": ["acc-adams-001"], "when": "past", "limit": 1}, ["mtg-adams-001"]),
+    ({"account_ids": ["acc-adams-001"], "limit": 1}, ["mtg-adams-finance-001"]),
 ]
 
 
@@ -218,23 +232,29 @@ MEETING_SEARCHES: list[tuple[dict[str, Any], list[str]]] = [
 async def test_meeting_search_returns_only_the_meetings_its_arguments_select(
     arguments: dict[str, Any], meeting_ids: list[str]
 ):
-    """Fails when search_meetings ignores its date window, name, or listed uuids: the cross_source run asked for
-    standups on July 16 and got the July 15 standup back, so every model answered that there is one tomorrow."""
-    result = await _dispatch("meetings", "search_meetings", arguments)
+    """Fails when search_meetings ignores its window, name words, people, sort, or limit: the cross_source run asked
+    for standups on July 16 and got the July 15 standup back, so every model answered that there is one tomorrow."""
+    result = await _dispatch("meetings", "search_meetings", {"view": "meetings", **arguments})
 
-    assert ([meeting["uuid"] for meeting in result["meetings"]], result["count"]) == (meeting_ids, len(meeting_ids))
+    assert [meeting["uuid"] for meeting in result["meetings"]] == [meeting_uuid(key) for key in meeting_ids]
 
 
-async def test_transcript_search_finds_a_seeded_transcript_by_its_meeting_keywords():
-    """Fails when search_transcripts is refused or stops answering from the one seeded transcript."""
-    result = await _dispatch("transcripts", "search_transcripts", {"query": "Globex training"})
+async def test_transcript_wording_is_found_in_the_call_not_by_transcript_search():
+    """Fails when transcript search starts finding recorded calls before it can, or when reading the Globex call's
+    transcript for the cap stops returning Lisa's line."""
+    searched = await _dispatch(
+        "transcripts", "search_meetings", {"view": "meetings", "transcript_query": "price increase cap"}
+    )
+    read = await _dispatch(
+        "transcripts",
+        "read_meeting_transcript",
+        {"meeting_uuid": meeting_uuid("mtg-globex-call-001"), "query": "cap"},
+    )
 
-    assert [(hit["meeting_id"], hit["snippet"]) for hit in result["results"]] == [
-        (
-            "mtg-globex-call-001",
-            "Alex: Let's review the renewal plan.\nLisa: We need clearer renewal terms and a training plan.",
-        )
-    ]
+    assert searched["meetings"] == []
+    assert read["matches"][0]["excerpt"].splitlines()[1] == (
+        "Lisa: Procurement will only sign a multi-year renewal if the year-two price uplift is capped at 5%."
+    )
 
 
 async def test_attachment_search_reports_no_uploaded_file_like_the_live_tool():

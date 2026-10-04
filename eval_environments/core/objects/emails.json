@@ -332,6 +332,10 @@
       "user-priya-001": {
         "name": "Priya Shah",
         "email": "priya.shah@example.com"
+      },
+      "user-marcus-001": {
+        "name": "Marcus Lee",
+        "email": "marcus.lee@example.com"
       }
     },
     "emails": {

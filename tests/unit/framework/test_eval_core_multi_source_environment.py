@@ -12,12 +12,13 @@ import pytest
 from framework.evals import dispatcher
 from framework.evals.datasets import load_answered_questions
 from scripts.eval.email_catalog_objects import catalog_id
+from scripts.eval.meeting_catalog_objects import meeting_uuid
 from tests.unit.framework.eval_environment_test_support import install_in_memory_eval_environment_dispatcher
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 DATASET = Path(__file__).resolve().parents[3] / "eval_datasets" / "local" / "core.json"
-LAST_WEEK = {"start_date_time": "2026-07-08T00:00:00Z", "end_date_time": "2026-07-15T23:59:59Z"}
+LAST_WEEK = {"view": "meetings", "start": "2026-07-08T00:00:00Z", "end": "2026-07-15T23:59:59Z"}
 LAST_WEEK_MAIL = {"view": "messages", "start": "2026-07-08T00:00:00Z", "end": "2026-07-15T23:59:59Z"}
 
 # scenario id -> the calls a sweep of each source makes, each with a fact the reference needs from that source.
@@ -35,23 +36,29 @@ SOURCES: dict[str, list[tuple[str, dict[str, Any], str]]] = {
             "our contract renewal date is moving to October 30",
         ),
         ("read_email", {"email_id": catalog_id("em-adams-timeline-001")}, "capped at $90,000"),
-        ("search_meetings", {"query": "Adams Group QBR"}, "mtg-adams-001"),
-        ("get_meeting_note", {"meeting_uuid": "mtg-adams-001"}, "seat-usage report covering Q1 and Q2 by July 17"),
+        ("search_meetings", {"view": "meetings", "query": "Adams Group QBR"}, meeting_uuid("mtg-adams-001")),
+        ("get_meeting", {"meeting_uuids": [meeting_uuid("mtg-adams-001")]}, "seat-usage report covering Q1 and Q2"),
         ("search_slack_messages", {"query": "Adams Group"}, "Renewal discussion for Adams Group"),
         ("list_tasks", {"completed": False}, "Follow up on Adams Group renewal"),
     ],
     "core_multi_source_globex_latest_01": [
         ("search_slack_messages", {"query": "Globex"}, "their legal team approved the contract"),
         ("recall_memory", {"query": "Globex"}, "admin training on August 4, 2026"),
-        ("search_meetings", {"query": "Globex"}, "mtg-globex-call-001"),
-        ("get_meeting_note", {"meeting_uuid": "mtg-globex-call-001"}, "Lisa asked for revised renewal terms"),
+        ("search_meetings", {"view": "meetings", "query": "Globex"}, meeting_uuid("mtg-globex-call-001")),
+        (
+            "get_meeting",
+            {"meeting_uuids": [meeting_uuid("mtg-globex-call-001")]},
+            "Lisa asked for revised renewal terms",
+        ),
         ("get_account_information", {"account_id": "acc-globex-001"}, '"renewalDate": "2026-12-31"'),
     ],
     "core_multi_source_owed_this_week_01": [
         ("list_tasks", {"completed": False, "offset": 2}, "Escalate blocked SSO renewal"),
-        ("search_meetings", LAST_WEEK, "mtg-adams-finance-001"),
-        ("get_meeting_note", {"meeting_uuid": "mtg-adams-001"}, "Send Sarah Chen a seat-usage report"),
-        ("get_meeting_note", {"meeting_uuid": "mtg-adams-finance-001"}, "Send final payment terms by July 17"),
+        ("search_meetings", LAST_WEEK, meeting_uuid("mtg-adams-finance-001")),
+        ("get_meeting", {"meeting_uuids": [meeting_uuid("mtg-adams-001")]}, "send her a seat-usage report"),
+        ("get_meeting", {"meeting_uuids": [meeting_uuid("mtg-adams-finance-001")]}, "send the final payment terms"),
+        ("get_meeting", {"meeting_uuids": [meeting_uuid("mtg-standup-0714")]}, "SSO configuration guide by July 15"),
+        ("get_meeting", {"meeting_uuids": [meeting_uuid("mtg-globex-call-001")]}, "CFO reviews the renewal on July 22"),
         ("search_emails", {"view": "threads", "awaiting": "our_reply"}, "Can you confirm receipt?"),
         ("search_emails", {"view": "threads", "awaiting": "our_reply"}, "updated rollout checklist"),
     ],
@@ -66,7 +73,7 @@ SOURCES: dict[str, list[tuple[str, dict[str, Any], str]]] = {
     "core_multi_source_prep_tomorrow_01": [
         (
             "search_meetings",
-            {"start_date_time": "2026-07-16T00:00:00Z", "end_date_time": "2026-07-16T23:59:59Z"},
+            {"view": "meetings", "start": "2026-07-16T00:00:00Z", "end": "2026-07-17T00:00:00Z"},
             "Globex Q3 Review",
         ),
         ("search_slack_messages", {"query": "standup"}, "no standup tomorrow"),

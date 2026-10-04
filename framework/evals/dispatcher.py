@@ -64,6 +64,42 @@ class RowFilter:
     value_type: str = "string"
     # For ``overlaps``: the argument values whose scope holds every row (e.g. the calendar owner's rep ids).
     values: frozenset[str] = frozenset()
+    # For ``selects``: each (lowercased) argument value -> the ``row_key`` values it selects (e.g. an account id ->
+    # its meetings' uuids). A list argument selects the union; a value with no entry selects no row.
+    sets: Mapping[str, frozenset[str]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class RowOrder:
+    """The order the live tool returns rows in: the first ``by`` argument whose value names a direction wins."""
+
+    row_key: str
+    value_type: str
+    by: tuple[tuple[str, Mapping[str, str]], ...]
+    default: str
+
+
+@dataclass(frozen=True, slots=True)
+class RowPage:
+    """The live tool's page: at most ``limit`` rows from the ``cursor`` offset, with the next page's cursor."""
+
+    limit_argument: str
+    default_limit: int
+    returned_key: str
+    cursor_argument: str | None
+    next_cursor_key: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class RowClip:
+    """Time-span rows the live tool cuts to the requested window, dropping spans shorter than the minimum."""
+
+    start_argument: str
+    end_argument: str
+    start_row: str
+    end_row: str
+    minutes_argument: str
+    default_minutes: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +107,9 @@ class RowFilters:
     rows: str
     count: str
     arguments: dict[str, RowFilter]
+    order: RowOrder | None = None
+    page: RowPage | None = None
+    clip: RowClip | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,7 +242,112 @@ def _parse_interaction(index: int, item: dict[str, Any]) -> EvalInteraction:
     )
 
 
-_ROW_FILTER_OPERATORS = frozenset({"gte", "lte", "contains", "in", "overlaps"})
+_ROW_FILTER_OPERATORS = frozenset({"gt", "gte", "lt", "lte", "contains", "words", "in", "overlaps", "selects"})
+_ROW_FILTER_KEYS = frozenset({"rows", "count", "arguments", "order", "page", "clip"})
+_ORDER_DIRECTIONS = frozenset({"asc", "desc"})
+
+
+def _is_string_map(value: Any, *, item_check: Callable[[Any], bool]) -> bool:
+    return isinstance(value, dict) and all(
+        isinstance(key, str) and key and item_check(item) for key, item in value.items()
+    )
+
+
+def _parse_row_filter(index: int, argument: str, spec: Any) -> RowFilter:
+    operator = spec.get("operator") if isinstance(spec, dict) else None
+    expected_keys = {
+        "overlaps": {"operator", "values"},
+        "selects": {"operator", "row", "sets"},
+    }.get(operator, {"operator", "row", "type"})
+    if (
+        operator not in _ROW_FILTER_OPERATORS
+        or set(spec) != expected_keys
+        or (operator == "overlaps" and not _is_string_list(spec["values"]))
+        or (operator != "overlaps" and not isinstance(spec["row"], str))
+        or (operator not in {"overlaps", "selects"} and spec["type"] not in _FILTER_VALUE_TYPES)
+        or (operator == "words" and spec["type"] != "string")
+        or (
+            operator == "selects"
+            and not _is_string_map(
+                spec["sets"], item_check=lambda rows: isinstance(rows, list) and all(isinstance(r, str) for r in rows)
+            )
+        )
+    ):
+        raise ValueError(f"interactions[{index}] row_filters.arguments.{argument} has an invalid shape")
+    if operator == "overlaps":
+        return RowFilter(operator=operator, values=frozenset(spec["values"]))
+    if operator == "selects":
+        return RowFilter(
+            operator=operator,
+            row_key=spec["row"],
+            sets={value.lower(): frozenset(rows) for value, rows in spec["sets"].items()},
+        )
+    return RowFilter(operator=operator, row_key=spec["row"], value_type=spec["type"])
+
+
+def _parse_row_order(index: int, spec: Any) -> RowOrder:
+    if (
+        not isinstance(spec, dict)
+        or set(spec) != {"row", "type", "by", "default"}
+        or not isinstance(spec["row"], str)
+        or spec["type"] not in _FILTER_VALUE_TYPES
+        or spec["default"] not in _ORDER_DIRECTIONS
+        or not isinstance(spec["by"], list)
+        or not all(
+            isinstance(entry, dict)
+            and set(entry) == {"argument", "directions"}
+            and isinstance(entry["argument"], str)
+            and _is_string_map(entry["directions"], item_check=lambda direction: direction in _ORDER_DIRECTIONS)
+            for entry in spec["by"]
+        )
+    ):
+        raise ValueError(f"interactions[{index}] row_filters.order has an invalid shape")
+    return RowOrder(
+        row_key=spec["row"],
+        value_type=spec["type"],
+        by=tuple((entry["argument"], dict(entry["directions"])) for entry in spec["by"]),
+        default=spec["default"],
+    )
+
+
+def _parse_row_page(index: int, spec: Any) -> RowPage:
+    """A page needs its limit argument, default, and returned count; a cursor and next cursor come as a pair."""
+    keys = set(spec) if isinstance(spec, dict) else set()
+    if (
+        keys
+        not in ({"limit", "default_limit", "returned"}, {"limit", "default_limit", "returned", "cursor", "next_cursor"})
+        or not all(isinstance(spec[key], str) and spec[key] for key in keys - {"default_limit"})
+        or type(spec["default_limit"]) is not int
+        or spec["default_limit"] < 1
+    ):
+        raise ValueError(f"interactions[{index}] row_filters.page has an invalid shape")
+    return RowPage(
+        limit_argument=spec["limit"],
+        default_limit=spec["default_limit"],
+        returned_key=spec["returned"],
+        cursor_argument=spec.get("cursor"),
+        next_cursor_key=spec.get("next_cursor"),
+    )
+
+
+def _parse_row_clip(index: int, spec: Any) -> RowClip:
+    keys = {"start", "end", "start_row", "end_row", "minutes", "default_minutes"}
+    if (
+        not isinstance(spec, dict)
+        or set(spec) != keys
+        or not all(isinstance(spec[key], str) and spec[key] for key in keys - {"default_minutes"})
+        or type(spec["default_minutes"]) is not int
+        or spec["default_minutes"] < 1
+    ):
+        raise ValueError(f"interactions[{index}] row_filters.clip has an invalid shape")
+    return RowClip(
+        start_argument=spec["start"],
+        end_argument=spec["end"],
+        start_row=spec["start_row"],
+        end_row=spec["end_row"],
+        minutes_argument=spec["minutes"],
+        default_minutes=spec["default_minutes"],
+    )
 
 
 def _parse_row_filters(index: int, item: dict[str, Any]) -> RowFilters:
@@ -212,7 +356,7 @@ def _parse_row_filters(index: int, item: dict[str, Any]) -> RowFilters:
     if (
         item["access"] != "read"
         or not isinstance(declared, dict)
-        or set(declared) != {"rows", "count", "arguments"}
+        or not {"rows", "count", "arguments"} <= set(declared) <= _ROW_FILTER_KEYS
         or not isinstance(result, dict)
         or not isinstance(result.get(declared["rows"]), list)
         or type(result.get(declared["count"])) is not int
@@ -220,25 +364,18 @@ def _parse_row_filters(index: int, item: dict[str, Any]) -> RowFilters:
         or not declared["arguments"]
     ):
         raise ValueError(f"interactions[{index}] row_filters needs rows, count, and arguments over a read result")
-    arguments: dict[str, RowFilter] = {}
-    for argument, spec in declared["arguments"].items():
-        operator = spec.get("operator") if isinstance(spec, dict) else None
-        expected_keys = {"operator", "values"} if operator == "overlaps" else {"operator", "row", "type"}
-        if (
-            operator not in _ROW_FILTER_OPERATORS
-            or set(spec) != expected_keys
-            or (operator == "overlaps" and not _is_string_list(spec["values"]))
-            or (
-                operator != "overlaps" and (not isinstance(spec["row"], str) or spec["type"] not in _FILTER_VALUE_TYPES)
-            )
-        ):
-            raise ValueError(f"interactions[{index}] row_filters.arguments.{argument} has an invalid shape")
-        arguments[_exact_string(argument, f"interactions[{index}].row_filters argument")] = (
-            RowFilter(operator=operator, values=frozenset(spec["values"]))
-            if operator == "overlaps"
-            else RowFilter(operator=operator, row_key=spec["row"], value_type=spec["type"])
-        )
-    return RowFilters(rows=declared["rows"], count=declared["count"], arguments=arguments)
+    arguments = {
+        _exact_string(argument, f"interactions[{index}].row_filters argument"): _parse_row_filter(index, argument, spec)
+        for argument, spec in declared["arguments"].items()
+    }
+    return RowFilters(
+        rows=declared["rows"],
+        count=declared["count"],
+        arguments=arguments,
+        order=_parse_row_order(index, declared["order"]) if "order" in declared else None,
+        page=_parse_row_page(index, declared["page"]) if "page" in declared else None,
+        clip=_parse_row_clip(index, declared["clip"]) if "clip" in declared else None,
+    )
 
 
 def _is_string_list(value: Any) -> bool:
@@ -995,6 +1132,18 @@ def _apply_record_write_echo(
     return echoed, updated_data
 
 
+_MEETING_TIME_ECHO = {"name": "name", "start": "startDateTime", "end": "endDateTime"}
+_MEETING_UPDATE_FIELDS = (
+    "name",
+    "start",
+    "end",
+    "timezone",
+    "description",
+    "add_attendee_emails",
+    "remove_attendee_emails",
+)
+
+
 def _apply_meeting_write_echo(
     *,
     tool_name: str,
@@ -1002,15 +1151,30 @@ def _apply_meeting_write_echo(
     result: Any,
     data_updates: dict[str, Any],
 ) -> tuple[Any, dict[str, Any]]:
-    """Echo submitted attendees on create_meeting, matching the live tool contract."""
-    if tool_name != "create_meeting" or not isinstance(result, dict):
-        return result, data_updates
-    emails = arguments.get("attendee_emails")
-    if not isinstance(emails, list):
+    """Echo what a calendar write submitted (title, times, invitees, notify mode, purpose), as the live tools do."""
+    if not isinstance(result, dict) or tool_name not in {
+        "create_meeting",
+        "update_meeting",
+        "cancel_meeting",
+        "set_meeting_purpose",
+    }:
         return result, data_updates
     echoed = copy.deepcopy(result)
-    echoed["attendeeEmails"] = [email for email in emails if isinstance(email, str)]
-    echoed.setdefault("sendUpdates", "all")
+    if tool_name in {"create_meeting", "update_meeting"}:
+        echoed["meeting"].update(
+            {key: arguments[argument] for argument, key in _MEETING_TIME_ECHO.items() if arguments.get(argument)}
+        )
+    if tool_name == "create_meeting":
+        echoed["invited"] = list(arguments.get("attendee_emails") or [])
+        echoed["purpose_set"] = arguments.get("purpose")
+    if tool_name == "update_meeting":
+        echoed["changed"] = [field for field in _MEETING_UPDATE_FIELDS if arguments.get(field)]
+    if tool_name in {"create_meeting", "update_meeting", "cancel_meeting"}:
+        echoed["notified"] = arguments.get("notify")
+    if tool_name == "set_meeting_purpose":
+        # The interaction's single ``updated`` row carries the canonical label; each submitted meeting gets one.
+        (updated,) = echoed["updated"]
+        echoed["updated"] = [{**updated, "uuid": meeting_uuid} for meeting_uuid in arguments.get("meeting_uuids") or []]
     return echoed, data_updates
 
 
@@ -1259,6 +1423,14 @@ def _filter_records(expected: EvalInteraction, tool_name: str, arguments: dict[s
     return {**result, "records": records, "total": len(records)}
 
 
+def _words_match(needle: str, text: Any) -> bool:
+    """The live name search: every word, or most of three or more, prefixes a word of the text."""
+    words = _query_tokens(needle)
+    text_words = _query_tokens(text) if isinstance(text, str) else []
+    found = sum(1 for word in words if any(text_word.startswith(word) for text_word in text_words))
+    return found >= len(words) - len(words) // 3
+
+
 def _row_predicate(row_filter: RowFilter, value: Any) -> Callable[[dict[str, Any]], bool]:
     """Validate one row-filter argument and return the row predicate it means."""
     if row_filter.operator == "overlaps":
@@ -1267,6 +1439,17 @@ def _row_predicate(row_filter: RowFilter, value: Any) -> Callable[[dict[str, Any
         selected = bool(row_filter.values & set(value))
         return lambda _row: selected
     row_key = cast(str, row_filter.row_key)
+    if row_filter.operator == "selects":
+        if isinstance(value, str):
+            value = [value]
+        if not _is_string_list(value):
+            raise _FieldFilterMismatch("needs a string or a non-empty list of strings")
+        allowed = frozenset().union(*(row_filter.sets.get(item.lower(), frozenset()) for item in value))
+        return lambda row: row.get(row_key) in allowed
+    if row_filter.operator == "words":
+        if not isinstance(value, str) or not _query_tokens(value):
+            raise _FieldFilterMismatch("needs a string with at least one word")
+        return lambda row: _words_match(value, row.get(row_key))
     if row_filter.operator == "in":
         if not isinstance(value, list):
             raise _FieldFilterMismatch("needs a list value")
@@ -1294,6 +1477,13 @@ def _filter_rows(expected: EvalInteraction, tool_name: str, arguments: dict[str,
             if arguments.get(argument) is not None
         ]
         rows = [row for row in result[declared.rows] if all(predicate(row) for predicate in predicates)]
+        if declared.clip is not None:
+            rows = _clip_rows(declared.clip, arguments, rows)
+        if declared.order is not None:
+            rows = _order_rows(declared.order, arguments, rows)
+        page: dict[str, Any] = {}
+        if declared.page is not None:
+            rows, page = _page_rows(declared.page, arguments, rows)
     except _FieldFilterMismatch as exc:
         raise EvalEnvironmentDispatchError(
             f"Eval environment cannot apply the row filters of {tool_name!r}: {exc}.",
@@ -1301,7 +1491,61 @@ def _filter_rows(expected: EvalInteraction, tool_name: str, arguments: dict[str,
             error_type="EVAL_ENVIRONMENT_ARGUMENT_MISMATCH",
             details={"actual_arguments": arguments},
         ) from exc
-    return {**result, declared.rows: rows, declared.count: len(rows)}
+    total = page.pop("total", len(rows))
+    return {**result, declared.rows: rows, declared.count: total, **page}
+
+
+def _clip_rows(clip: RowClip, arguments: dict[str, Any], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Cut each span to the call's window and drop spans left shorter than the call's minimum duration."""
+    window_start = arguments.get(clip.start_argument)
+    window_end = arguments.get(clip.end_argument)
+    minutes = arguments.get(clip.minutes_argument)
+    if minutes is None:
+        minutes = clip.default_minutes
+    if type(minutes) is not int or minutes < 1:
+        raise _FieldFilterMismatch(f"{clip.minutes_argument} must be a positive integer")
+    lower = _filter_value("date", window_start) if window_start is not None else None
+    upper = _filter_value("date", window_end) if window_end is not None else None
+    clipped = []
+    for row in rows:
+        start = _filter_value("date", row[clip.start_row])
+        end = _filter_value("date", row[clip.end_row])
+        start = max(start, lower) if lower is not None else start
+        end = min(end, upper) if upper is not None else end
+        if (end - start).total_seconds() >= minutes * 60:
+            clipped.append({**row, clip.start_row: start.isoformat(), clip.end_row: end.isoformat()})
+    return clipped
+
+
+def _order_rows(order: RowOrder, arguments: dict[str, Any], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    direction = order.default
+    for argument, directions in order.by:
+        value = arguments.get(argument)
+        if isinstance(value, str) and value in directions:
+            direction = directions[value]
+            break
+    return sorted(
+        rows, key=lambda row: _filter_value(order.value_type, row[order.row_key]), reverse=direction == "desc"
+    )
+
+
+def _page_rows(
+    page: RowPage, arguments: dict[str, Any], rows: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    limit = arguments.get(page.limit_argument)
+    if limit is None:
+        limit = page.default_limit
+    cursor = arguments.get(page.cursor_argument) if page.cursor_argument is not None else None
+    if type(limit) is not int or limit < 1:
+        raise _FieldFilterMismatch(f"{page.limit_argument} must be a positive integer")
+    if cursor is not None and (not isinstance(cursor, str) or not cursor.isdigit()):
+        raise _FieldFilterMismatch(f"{page.cursor_argument} is not a cursor this search returned")
+    offset = int(cursor) if cursor is not None else 0
+    selected = rows[offset : offset + limit]
+    paging: dict[str, Any] = {"total": len(rows), page.returned_key: len(selected)}
+    if page.next_cursor_key is not None:
+        paging[page.next_cursor_key] = str(offset + limit) if offset + limit < len(rows) else None
+    return selected, paging
 
 
 def _maybe_raise_eval_environment_error(

@@ -11,6 +11,7 @@ from typing import Any, Callable
 from framework.evals.eval_accounts import eval_account_key_to_uuid
 from framework.evals.reference import CORE_EVAL_REFERENCE_DATETIME
 from scripts.eval.email_catalog_objects import build_email_catalog_interactions
+from scripts.eval.meeting_catalog_objects import build_meeting_catalog_interactions, meeting_uuid
 from tools.goals import GOAL_STATE_TOOL_NAMES
 
 OBJECTS_ROOT = Path(__file__).resolve().parents[2] / "eval_environments" / "core" / "objects"
@@ -294,47 +295,6 @@ def _contacts_for_account(account_id: str, contacts: dict[str, Any]) -> list[tup
     return [
         (contact_id, contact) for contact_id, contact in contacts.items() if contact.get("account_id") == account_id
     ]
-
-
-_EVAL_REFERENCE_ISO = CORE_EVAL_REFERENCE_DATETIME.isoformat()
-
-
-def _meeting_is_completed(meeting: dict[str, Any]) -> bool:
-    return meeting.get("end", "") < _EVAL_REFERENCE_ISO
-
-
-def _meeting_search_sort_key(item: tuple[str, dict[str, Any]]) -> tuple[bool, bool, bool, str]:
-    _meeting_id, meeting = item
-    return (
-        bool(meeting.get("transcript")),
-        _meeting_is_completed(meeting),
-        bool(meeting.get("is_customer_meeting")),
-        meeting["start"],
-    )
-
-
-def _prefers_completed_meeting_ranking(query: str) -> bool:
-    normalized = query.lower()
-    completed_terms = (
-        "completed",
-        "last call",
-        "last customer call",
-        "last completed customer call",
-        "completed customer call",
-        "most recent customer",
-        "most recent completed customer meeting",
-        "most recent completed",
-        "renewal call",
-        "transcript",
-    )
-    return any(term in normalized for term in completed_terms)
-
-
-def _sort_meeting_matches(query: str, matches: list[tuple[str, dict[str, Any]]]) -> None:
-    if _prefers_completed_meeting_ranking(query):
-        matches.sort(key=_meeting_search_sort_key, reverse=True)
-    else:
-        matches.sort(key=lambda item: item[1]["start"], reverse=True)
 
 
 def _environment_lookback_bounds(lookback_days: int) -> tuple[Any, Any]:
@@ -2140,342 +2100,6 @@ def _emails_for_account(
     return matches
 
 
-def _meeting_search_item(
-    meeting_id: str,
-    meeting: dict[str, Any],
-    *,
-    account_names: dict[str, str] | None = None,
-) -> dict[str, Any]:
-    item: dict[str, Any] = {
-        "uuid": meeting_id,
-        "name": meeting["name"],
-        "startDateTime": meeting["start"],
-        "endDateTime": meeting["end"],
-    }
-    if primary_contact_id := meeting.get("primary_contact_id"):
-        item["primaryContactId"] = primary_contact_id
-    if (account_id := meeting.get("account_id")) and account_names and (account_name := account_names.get(account_id)):
-        item["account"] = account_name
-    if meeting.get("transcript"):
-        item["hasTranscript"] = True
-    if _meeting_is_completed(meeting):
-        item["isCompleted"] = True
-    elif meeting.get("start", "") >= _EVAL_REFERENCE_ISO:
-        item["isUpcoming"] = True
-    if meeting.get("is_customer_meeting"):
-        item["isCustomerMeeting"] = True
-    if attendees := meeting.get("attendees"):
-        formatted_attendees = [
-            {
-                key: value
-                for key, value in {"name": attendee.get("name"), "email": attendee.get("email")}.items()
-                if value
-            }
-            for attendee in attendees
-            if isinstance(attendee, dict)
-        ]
-        if formatted_attendees:
-            item["attendees_count"] = len(formatted_attendees)
-            item["internalOnly"] = False
-            item["attendees"] = formatted_attendees
-    return item
-
-
-def _meeting_search_row_filters(meeting_objects: dict[str, Any], *, by_name: bool) -> dict[str, Any]:
-    """The search_meetings arguments the live tool applies to each meeting: its start inside the date window, the
-    listed uuids, the calendar's reps, and, where no query rule chose the meetings, a name contains match."""
-    arguments: dict[str, Any] = {
-        "start_date_time": {"operator": "gte", "row": "startDateTime", "type": "date"},
-        "end_date_time": {"operator": "lte", "row": "startDateTime", "type": "date"},
-        "meeting_uuids": {"operator": "in", "row": "uuid", "type": "string"},
-        "rep_ids": {"operator": "overlaps", "values": meeting_objects["calendar_rep_ids"]},
-    }
-    if by_name:
-        arguments["name"] = {"operator": "contains", "row": "name", "type": "string"}
-    return {"rows": "meetings", "count": "count", "arguments": arguments}
-
-
-def build_meeting_interactions(
-    meeting_objects: dict[str, Any],
-    read_interaction: ReadInteraction,
-    *,
-    account_names: dict[str, str] | None = None,
-) -> list[dict[str, Any]]:
-    meetings = meeting_objects["meetings"]
-    if account_names is None:
-        account_names = {
-            account_id: account["name"] for account_id, account in load_record_objects()["accounts"].items()
-        }
-    interactions: list[dict[str, Any]] = []
-    query_row_filters = _meeting_search_row_filters(meeting_objects, by_name=False)
-
-    for query in [meeting_objects["empty_search_query"], *meeting_objects.get("empty_search_queries", [])]:
-        interactions.append(
-            read_interaction(
-                "search_meetings",
-                {"meetings": [], "count": 0},
-                match_query_contains=query,
-                row_filters=query_row_filters,
-            )
-        )
-
-    meetings_by_query: dict[str, list[tuple[str, dict[str, Any]]]] = {}
-    for meeting_id, meeting in meetings.items():
-        for query in meeting.get("search_queries", []):
-            meetings_by_query.setdefault(query, []).append((meeting_id, meeting))
-    for query, matches in meetings_by_query.items():
-        _sort_meeting_matches(query, matches)
-        interactions.append(
-            read_interaction(
-                "search_meetings",
-                {
-                    "meetings": [
-                        _meeting_search_item(meeting_id, meeting, account_names=account_names)
-                        for meeting_id, meeting in matches
-                    ],
-                    "count": len(matches),
-                },
-                match_query_contains=query,
-                row_filters=query_row_filters,
-            )
-        )
-
-    default_meetings = sorted(meetings.items(), key=lambda item: item[1]["start"], reverse=True)
-    interactions.append(
-        read_interaction(
-            "search_meetings",
-            {
-                "meetings": [
-                    _meeting_search_item(meeting_id, meeting, account_names=account_names)
-                    for meeting_id, meeting in default_meetings
-                ],
-                "count": len(default_meetings),
-            },
-            is_default=True,
-            row_filters=_meeting_search_row_filters(meeting_objects, by_name=True),
-        )
-    )
-
-    for meeting_id, meeting in meetings.items():
-        if note := meeting.get("note"):
-            interactions.append(
-                read_interaction(
-                    "get_meeting_note",
-                    {
-                        "meeting_uuid": meeting_id,
-                        "note": note,
-                        "summary": meeting.get("summary"),
-                        "action_items": meeting.get("action_items", []),
-                    },
-                    match_query_contains=meeting_id,
-                )
-            )
-
-    transcript_meetings = [
-        (meeting_id, meeting) for meeting_id, meeting in meetings.items() if meeting.get("transcript")
-    ]
-    for meeting_id, meeting in transcript_meetings:
-        interactions.extend(
-            [
-                read_interaction(
-                    "get_transcript",
-                    {
-                        "meeting_uuid": meeting_id,
-                        "transcript": meeting["transcript"],
-                        "truncated": False,
-                    },
-                    match_query_contains=meeting_id,
-                ),
-                read_interaction(
-                    "get_transcript_summary",
-                    {
-                        "meeting_uuid": meeting_id,
-                        "summary": meeting["summary"],
-                        "action_items": meeting["action_items"],
-                    },
-                    match_query_contains=meeting_id,
-                ),
-            ]
-        )
-
-    # Transcript search matches each transcript's meeting keywords with its opening lines and each topic keyword
-    # with the lines that raise that topic; anything else finds no transcript text.
-    transcripts_by_query: dict[str, list[tuple[str, dict[str, Any], str]]] = {}
-    for meeting_id, meeting in transcript_meetings:
-        for query in meeting["search_queries"]:
-            transcripts_by_query.setdefault(query, []).append((meeting_id, meeting, meeting["transcript_snippet"]))
-        for query, snippet in meeting.get("transcript_topic_snippets", {}).items():
-            transcripts_by_query.setdefault(query, []).append((meeting_id, meeting, snippet))
-    interactions.extend(
-        read_interaction(
-            "search_transcripts",
-            {
-                "results": [
-                    {
-                        "meeting_id": meeting_id,
-                        "meeting_name": meeting["name"],
-                        "timestamp": meeting["start"],
-                        "snippet": snippet,
-                        "participants": [attendee["name"] for attendee in meeting["attendees"]],
-                    }
-                    for meeting_id, meeting, snippet in matches
-                ],
-                "total": len(matches),
-            },
-            match_query_contains=query,
-        )
-        for query, matches in transcripts_by_query.items()
-    )
-    interactions.append(read_interaction("search_transcripts", {"results": [], "total": 0}, no_match="empty"))
-
-    for meeting_id, meeting in meetings.items():
-        if meeting.get("transcript"):
-            continue
-        interactions.append(
-            read_interaction(
-                "get_transcript",
-                {
-                    "meeting_uuid": meeting_id,
-                    "transcript": None,
-                    "available": False,
-                },
-                match_query_contains=meeting_id,
-            )
-        )
-        if meeting.get("summary"):
-            interactions.append(
-                read_interaction(
-                    "get_transcript_summary",
-                    {
-                        "meeting_uuid": meeting_id,
-                        "summary": meeting["summary"],
-                        "action_items": meeting.get("action_items", []),
-                    },
-                    match_query_contains=meeting_id,
-                )
-            )
-        else:
-            interactions.append(
-                read_interaction(
-                    "get_transcript_summary",
-                    {
-                        "meeting_uuid": meeting_id,
-                        "summary": None,
-                        "action_items": [],
-                        "available": False,
-                    },
-                    match_query_contains=meeting_id,
-                )
-            )
-        if not meeting.get("note"):
-            interactions.append(
-                read_interaction(
-                    "get_meeting_note",
-                    {
-                        "meeting_uuid": meeting_id,
-                        "note": None,
-                        "available": False,
-                    },
-                    match_query_contains=meeting_id,
-                )
-            )
-
-    default_transcript = next(
-        ((meeting_id, meeting) for meeting_id, meeting in transcript_meetings if meeting.get("is_default_transcript")),
-        None,
-    )
-    if default_transcript is None:
-        customer_transcripts = [
-            (meeting_id, meeting) for meeting_id, meeting in transcript_meetings if meeting.get("is_customer_meeting")
-        ]
-        candidates = customer_transcripts or transcript_meetings
-        default_transcript = max(candidates, key=lambda item: item[1]["start"], default=None)
-    if default_transcript:
-        meeting_id, meeting = default_transcript
-        interactions.extend(
-            [
-                read_interaction(
-                    "get_transcript",
-                    {
-                        "meeting_uuid": meeting_id,
-                        "transcript": meeting["transcript"],
-                        "truncated": False,
-                    },
-                    is_default=True,
-                ),
-                read_interaction(
-                    "get_transcript_summary",
-                    {
-                        "meeting_uuid": meeting_id,
-                        "summary": meeting["summary"],
-                        "action_items": meeting["action_items"],
-                    },
-                    is_default=True,
-                ),
-                read_interaction(
-                    "get_meeting_note",
-                    {
-                        "meeting_uuid": meeting_id,
-                        "note": meeting.get("note", ""),
-                        "summary": meeting["summary"],
-                        "action_items": meeting["action_items"],
-                    },
-                    is_default=True,
-                ),
-            ]
-        )
-
-    interactions.extend(
-        [
-            read_interaction(
-                "check_availability",
-                {
-                    "free_slots": [
-                        {
-                            "start": "2026-07-16T14:00:00+00:00",
-                            "end": "2026-07-16T15:00:00+00:00",
-                            "duration_minutes": 60,
-                        }
-                    ]
-                },
-                is_default=True,
-            ),
-            read_interaction(
-                "create_meeting",
-                {
-                    "meeting": {
-                        "uuid": "mtg-new-001",
-                        "name": "Q3 Roadmap Discussion",
-                        "startDateTime": "2026-07-16T14:00:00+00:00",
-                        "meetingLink": "https://meet.example.com/abc-defg-hij",
-                    },
-                    "attendeeEmails": ["john.carter@example.com"],
-                    "sendUpdates": "all",
-                },
-                access="write",
-                data_updates={"meetings": {"mtg-new-001": {"name": "Q3 Roadmap Discussion"}}},
-                is_default=True,
-            ),
-            read_interaction(
-                "manage_recording_bot",
-                {"success": True, "action": "schedule", "meeting_uuid": "mtg-standup-001"},
-                access="write",
-                data_updates={"meetings": {"mtg-standup-001": {"recording_bot": "scheduled"}}},
-                match_query_contains="mtg-standup-001",
-            ),
-            read_interaction(
-                "manage_recording_bot",
-                {"success": True, "action": "schedule", "meeting_uuid": "mtg-standup-001"},
-                access="write",
-                data_updates={"meetings": {"mtg-standup-001": {"recording_bot": "scheduled"}}},
-                is_default=True,
-            ),
-        ]
-    )
-
-    return interactions
-
-
 def build_mention_context_interactions(
     records: dict[str, Any],
     meeting_objects: dict[str, Any],
@@ -2503,18 +2127,22 @@ def build_mention_context_interactions(
         ("opportunity", opp_id, _opportunity_record_payload(opp_id, opp))
         for opp_id, opp in records["opportunities"].items()
     )
-    meeting_fields = (
-        "name",
-        "start",
-        "account_id",
-        "primary_contact_id",
-        "attendees",
-        "summary",
-        "note",
-        "action_items",
-    )
+    meeting_fields = ("name", "start", "end", "account_id", "attendees", "description")
     payloads.extend(
-        ("meeting", meeting_id, {"id": meeting_id, **{key: meeting[key] for key in meeting_fields if key in meeting}})
+        (
+            "meeting",
+            meeting_uuid(meeting_id),
+            {
+                "id": meeting_id,
+                **{key: meeting[key] for key in meeting_fields if key in meeting},
+                **({"note": meeting["note"]["text"]} if meeting.get("note") else {}),
+                **(
+                    {"summary": meeting["summary"]["text"], "action_items": meeting["summary"]["action_items"]}
+                    if meeting.get("summary")
+                    else {}
+                ),
+            },
+        )
         for meeting_id, meeting in environment_meetings.items()
     )
     interactions = [
@@ -2554,12 +2182,14 @@ def _hand_out_account_uuids(value: Any, account_key: re.Pattern[str]) -> Any:
 
 
 def build_core_interactions(read_interaction: ReadInteraction) -> list[dict[str, Any]]:
-    """Build the core interactions; every account id they hand out is the account's canonical Syncly UUID.
+    """Build the core interactions; every account and meeting id they hand out is the record's canonical UUID.
 
-    Syncly account tools accept only UUID account ids, so results and written state carry the UUID while initial
-    state, collection keys, and match rules keep the readable key (the environment's key resolver maps UUIDs back).
+    Syncly account and meeting tools accept only UUID ids, so results and written state carry the UUID while initial
+    state, collection keys, and account match rules keep the readable key (the environment's key resolver maps account
+    UUIDs back; meeting rules match the meeting UUID itself).
     """
-    account_key = re.compile(r"\b(?:" + "|".join(re.escape(key) for key in load_record_objects()["accounts"]) + r")\b")
+    keys = sorted([*load_record_objects()["accounts"], *load_meeting_objects()["meetings"]], key=len, reverse=True)
+    account_key = re.compile(r"\b(?:" + "|".join(re.escape(key) for key in keys) + r")\b")
     return [
         {
             **interaction,
@@ -2578,7 +2208,9 @@ def _core_interactions(read_interaction: ReadInteraction) -> list[dict[str, Any]
         *build_record_interactions(load_record_objects(), read_interaction),
         *build_mention_context_interactions(load_record_objects(), load_meeting_objects(), read_interaction),
         *build_email_catalog_interactions(load_email_objects(), load_record_objects(), read_interaction),
-        *build_meeting_interactions(load_meeting_objects(), read_interaction),
+        *build_meeting_catalog_interactions(
+            load_meeting_objects(), load_email_objects(), load_record_objects(), read_interaction
+        ),
         *build_task_interactions(load_task_objects(), read_interaction),
         *build_research_interactions(load_research_objects(), read_interaction),
         *build_knowledge_interactions(load_knowledge_objects(), read_interaction),

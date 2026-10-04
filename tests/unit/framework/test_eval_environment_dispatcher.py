@@ -19,6 +19,7 @@ from framework.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.tools.tool import Tool
 from scripts.eval.email_catalog_objects import catalog_id
+from scripts.eval.meeting_catalog_objects import meeting_uuid
 from tests.unit.framework.eval_environment_test_support import (
     install_in_memory_eval_environment_dispatcher,
     register_test_eval_environment,
@@ -441,9 +442,13 @@ async def test_core_answers_mentions_and_past_conversations_from_environment_dat
         )
 
     meeting = json.loads(
-        await dispatch("get_mention_context", {"mention_type": "meeting", "mention_id": "mtg-globex-call-001"})
+        await dispatch(
+            "get_mention_context", {"mention_type": "meeting", "mention_id": meeting_uuid("mtg-globex-call-001")}
+        )
     )
-    note = await dispatch("get_meeting_note", {"meeting_uuid": "mtg-globex-call-001"})
+    (record_of_meeting,) = (await dispatch("get_meeting", {"meeting_uuids": [meeting_uuid("mtg-globex-call-001")]}))[
+        "meetings"
+    ]
     account = json.loads(
         await dispatch("get_mention_context", {"mention_type": "account", "mention_id": "acc-adams-001"})
     )
@@ -453,10 +458,11 @@ async def test_core_answers_mentions_and_past_conversations_from_environment_dat
     adams_conversations = await dispatch("search_past_conversations", {"query": "Adams Group outreach"})
     globex_conversations = await dispatch("search_past_conversations", {"query": "Globex training dates"})
 
-    assert (meeting["name"], meeting["note"], meeting["action_items"]) == (
+    assert (meeting["id"], meeting["name"], meeting["note"], meeting["summary"]) == (
+        meeting_uuid("mtg-globex-call-001"),
         "Globex Renewal Call",
-        note["note"],
-        note["action_items"],
+        record_of_meeting["note"]["text"],
+        record_of_meeting["summary"]["text"],
     )
     assert account == record["record"]
     assert conversation.splitlines()[-1] == "[end_of_conversation]"
@@ -1315,50 +1321,41 @@ async def test_core_environment_returns_empty_meeting_search_for_unknown_attende
         eval_environment="core",
         conversation_id="core-meeting-miss-attendee",
         tool_name="search_meetings",
-        arguments={"attendee_email": "nobody@nowhere.invalid"},
+        arguments={"view": "meetings", "participant_emails": ["nobody@unknown-domain.example"]},
     )
-    assert by_attendee["count"] == 0
-    assert by_attendee["meetings"] == []
+    assert (by_attendee["total"], by_attendee["meetings"]) == (0, [])
 
     by_query = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-meeting-miss-query",
         tool_name="search_meetings",
-        arguments={"query": "meetings with nobody@nowhere.invalid"},
+        arguments={"view": "meetings", "query": "meetings with nobody@unknown-domain.example"},
     )
-    assert by_query["count"] == 0
-    assert by_query["meetings"] == []
+    assert (by_query["total"], by_query["meetings"]) == (0, [])
 
 
 @pytest.mark.asyncio
 async def test_core_environment_empty_arguments_fall_through_to_default_not_first_rule():
+    """Fails when an unanchored search stops covering only the user's own calendar, stops returning the oldest
+    meetings first and capping the page at the default limit like the live tool, or carries status flags the live
+    rows do not have (isCompleted / isUpcoming answered "last completed meeting" for the model)."""
     meetings = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-meetings-today",
         tool_name="search_meetings",
-        arguments={},
+        arguments={"view": "meetings"},
     )
-    assert meetings["count"] == 6
-    assert {meeting["uuid"] for meeting in meetings["meetings"]} == {
-        "mtg-standup-001",
-        "mtg-pipeline-sync-001",
-        "mtg-globex-001",
-        "mtg-globex-call-001",
-        "mtg-adams-001",
-        "mtg-adams-finance-001",
-    }
-    assert [meeting["uuid"] for meeting in meetings["meetings"]] == [
-        "mtg-globex-001",
-        "mtg-standup-001",
-        "mtg-pipeline-sync-001",
-        "mtg-globex-call-001",
-        "mtg-adams-001",
-        "mtg-adams-finance-001",
+    assert (meetings["scope_applied"], meetings["total"], meetings["returned"]) == ("mine", 14, 10)
+    assert meetings["next_cursor"] == "10"
+    assert [meeting["uuid"] for meeting in meetings["meetings"]][:3] == [
+        meeting_uuid("mtg-acme-kickoff-001"),
+        meeting_uuid("mtg-adams-finance-001"),
+        meeting_uuid("mtg-adams-001"),
     ]
-    pipeline_sync = next(meeting for meeting in meetings["meetings"] if meeting["uuid"] == "mtg-pipeline-sync-001")
-    assert pipeline_sync["isCompleted"] is True
-    assert "isUpcoming" not in pipeline_sync
-    assert meetings["meetings"][0]["isUpcoming"] is True
+    assert meeting_uuid("mtg-priya-launch-001") not in {meeting["uuid"] for meeting in meetings["meetings"]}
+    assert not {"isCompleted", "isUpcoming", "hasTranscript", "isCustomerMeeting", "primaryContactId"} & {
+        key for meeting in meetings["meetings"] for key in meeting
+    }
 
 
 @pytest.mark.asyncio
@@ -1390,7 +1387,7 @@ async def test_core_environment_returns_bradley_contact_and_timeline():
     assert timeline["total"] == 2
     assert [item["id"] for item in timeline["items"]] == [
         "em-adams-finance-001",
-        "mtg-adams-finance-001",
+        meeting_uuid("mtg-adams-finance-001"),
     ]
     assert timeline["items"][0]["title"] == "Finance approval needed by Friday"
     assert timeline["items"][1]["title"] == "Adams Finance Review"
@@ -1410,7 +1407,7 @@ async def test_core_environment_lisa_contact_timeline_has_no_placeholder_emails(
     assert "email-placeholder" not in {item["id"] for item in timeline["items"]}
     assert "Pricing follow-up sent" not in {item.get("title") for item in timeline["items"]}
     assert [item["id"] for item in timeline["items"] if item["type"] == "meeting"] == [
-        "mtg-globex-call-001",
+        meeting_uuid("mtg-globex-call-001"),
     ]
 
     unknown = await dispatcher.dispatch_eval_environment_tool(
@@ -1426,43 +1423,37 @@ async def test_core_environment_lisa_contact_timeline_has_no_placeholder_emails(
 
 @pytest.mark.asyncio
 async def test_core_environment_returns_meeting_specific_search_results():
-    standup = await dispatcher.dispatch_eval_environment_tool(
-        eval_environment="core",
-        conversation_id="core-meeting-standup",
-        tool_name="search_meetings",
-        arguments={"name": "daily standup"},
-    )
-    assert standup["meetings"][0]["uuid"] == "mtg-standup-001"
+    async def search(conversation_id: str, **arguments: object) -> list[str]:
+        result = await dispatcher.dispatch_eval_environment_tool(
+            eval_environment="core",
+            conversation_id=conversation_id,
+            tool_name="search_meetings",
+            arguments={"view": "meetings", **arguments},
+        )
+        return [meeting["uuid"] for meeting in result["meetings"]]
 
-    globex = await dispatcher.dispatch_eval_environment_tool(
-        eval_environment="core",
-        conversation_id="core-meeting-globex",
-        tool_name="search_meetings",
-        arguments={"name": "Globex Q3 Review"},
-    )
-    assert globex["meetings"][0]["uuid"] == "mtg-globex-001"
-    assert globex["meetings"][0]["attendees"][0]["email"] == "lisa.hammond@globex.example"
-    assert globex["meetings"][0]["primaryContactId"] == "con-lisa-001"
-
-    adams = await dispatcher.dispatch_eval_environment_tool(
-        eval_environment="core",
-        conversation_id="core-meeting-adams",
-        tool_name="search_meetings",
-        arguments={"name": "Adams Group QBR"},
-    )
-    assert adams["meetings"][0]["attendees"][0]["name"] == "Sarah Chen"
-    assert [meeting["uuid"] for meeting in adams["meetings"]] == [
-        "mtg-adams-001",
-        "mtg-adams-finance-001",
+    assert await search("core-meeting-standup", query="daily standup") == [
+        meeting_uuid(key) for key in ("mtg-standup-0713", "mtg-standup-0714", "mtg-standup-001", "mtg-standup-0717")
     ]
+    assert await search("core-meeting-adams", query="Adams") == [
+        meeting_uuid("mtg-adams-finance-001"),
+        meeting_uuid("mtg-adams-001"),
+    ]
+    assert await search("core-meeting-globex", query="Globex Q3 Review") == [meeting_uuid("mtg-globex-001")]
 
-    adams_finance = await dispatcher.dispatch_eval_environment_tool(
+    record = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
-        conversation_id="core-meeting-adams-finance",
-        tool_name="search_meetings",
-        arguments={"name": "Adams Finance Review"},
+        conversation_id="core-meeting-globex-record",
+        tool_name="get_meeting",
+        arguments={"meeting_uuids": [meeting_uuid("mtg-globex-001")]},
     )
-    assert any(meeting["uuid"] == "mtg-adams-finance-001" for meeting in adams_finance["meetings"])
+    assert [(attendee["name"], attendee["rsvp"]) for attendee in record["meetings"][0]["attendees"]] == [
+        ("Alex Morgan", "accepted"),
+        ("Lisa Hammond", "accepted"),
+        ("Raj Patel", "needsAction"),
+        ("Marcus Lee", "tentative"),
+    ]
+    assert record["meetings"][0]["recording"]["state"] == "none"
 
 
 @pytest.mark.asyncio
@@ -1471,7 +1462,7 @@ async def test_core_environment_record_metric_drilldown_matches_adams_meetings()
         eval_environment="core",
         conversation_id="core-adams-meetings-search",
         tool_name="search_meetings",
-        arguments={"query": "adams"},
+        arguments={"view": "meetings", "account_ids": ["acc-adams-001"]},
     )
     drilldown = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
@@ -1489,8 +1480,8 @@ async def test_core_environment_record_metric_drilldown_matches_adams_meetings()
     assert drilldown["email_threads"] == []
     assert drilldown_uuids == search_uuids
     assert [meeting["uuid"] for meeting in drilldown["meetings"]] == [
-        "mtg-adams-001",
-        "mtg-adams-finance-001",
+        meeting_uuid("mtg-adams-001"),
+        meeting_uuid("mtg-adams-finance-001"),
     ]
     assert drilldown["meetings"][0]["name"] == "Adams Group QBR"
     assert drilldown["meetings"][0]["startDateTime"] == "2026-07-10T14:00:00+00:00"
@@ -1531,7 +1522,7 @@ async def test_core_environment_account_activity_timeline_returns_adams_meetings
     assert timeline["scope"] == "account"
     assert timeline["scope_id"] == eval_account_key_to_uuid("acc-adams-001")
     meeting_ids = [item["id"] for item in timeline["items"] if item["type"] == "meeting"]
-    assert meeting_ids == ["mtg-adams-001", "mtg-adams-finance-001"]
+    assert meeting_ids == [meeting_uuid("mtg-adams-001"), meeting_uuid("mtg-adams-finance-001")]
     assert "meeting" in timeline["types"]
 
     named = await dispatcher.dispatch_eval_environment_tool(
@@ -1561,110 +1552,96 @@ async def test_core_environment_record_metric_drilldown_accepts_account_id_alias
         arguments={"account_id": "acc-adams-001", "field_id": "meetings_60d"},
     )
     assert [meeting["uuid"] for meeting in drilldown["meetings"]] == [
-        "mtg-adams-001",
-        "mtg-adams-finance-001",
+        meeting_uuid("mtg-adams-001"),
+        meeting_uuid("mtg-adams-finance-001"),
     ]
 
 
 @pytest.mark.asyncio
 async def test_core_environment_create_meeting_echoes_attendee_emails():
+    """Fails when create_meeting stops echoing the title, times, invitees and notify mode it was given, so a booking at
+    the wrong time would read back as the one asked for."""
     result = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-create-meeting-invite",
         tool_name="create_meeting",
         arguments={
             "name": "Q3 Roadmap Discussion",
-            "start_date_time": "2026-07-16T14:00:00+00:00",
-            "end_date_time": "2026-07-16T14:30:00+00:00",
+            "start": "2026-07-16T14:00:00+00:00",
+            "end": "2026-07-16T14:30:00+00:00",
             "attendee_emails": ["john.carter@example.com"],
+            "notify": "all",
         },
     )
-    assert result["meeting"]["uuid"] == "mtg-new-001"
-    assert result["attendeeEmails"] == ["john.carter@example.com"]
-    assert result["sendUpdates"] == "all"
+    assert result["meeting"] == {
+        "uuid": meeting_uuid("mtg-new-001"),
+        "name": "Q3 Roadmap Discussion",
+        "startDateTime": "2026-07-16T14:00:00+00:00",
+        "endDateTime": "2026-07-16T14:30:00+00:00",
+        "meeting_link": "https://meet.example.com/mtg-new-001",
+        "series_id": None,
+    }
+    assert (result["invited"], result["notified"]) == (["john.carter@example.com"], "all")
 
 
 @pytest.mark.asyncio
 async def test_core_environment_distinguishes_upcoming_and_completed_globex_meetings():
-    globex = await dispatcher.dispatch_eval_environment_tool(
-        eval_environment="core",
-        conversation_id="core-meeting-globex-timeline",
-        tool_name="search_meetings",
-        arguments={"name": "Globex"},
+    async def call(conversation_id: str, tool_name: str, arguments: dict) -> dict:
+        return await dispatcher.dispatch_eval_environment_tool(
+            eval_environment="core", conversation_id=conversation_id, tool_name=tool_name, arguments=arguments
+        )
+
+    globex = await call("core-meeting-globex", "search_meetings", {"view": "meetings", "query": "Globex"})
+    past = await call(
+        "core-meeting-globex-past", "search_meetings", {"view": "meetings", "query": "Globex", "when": "past"}
+    )
+    upcoming = await call(
+        "core-meeting-globex-upcoming", "search_meetings", {"view": "meetings", "query": "Globex", "when": "upcoming"}
     )
     assert [meeting["uuid"] for meeting in globex["meetings"]] == [
-        "mtg-globex-001",
-        "mtg-globex-call-001",
+        meeting_uuid("mtg-globex-call-001"),
+        meeting_uuid("mtg-globex-001"),
+    ]
+    assert [meeting["uuid"] for meeting in past["meetings"]] == [meeting_uuid("mtg-globex-call-001")]
+    assert [meeting["uuid"] for meeting in upcoming["meetings"]] == [meeting_uuid("mtg-globex-001")]
+    assert [(meeting["recording"], meeting["has_summary"]) for meeting in globex["meetings"]] == [
+        ("ready", True),
+        ("none", False),
     ]
 
-    exact_name = await dispatcher.dispatch_eval_environment_tool(
-        eval_environment="core",
-        conversation_id="core-meeting-globex-renewal-call",
-        tool_name="search_meetings",
-        arguments={"name": "Globex Renewal Call"},
+    unrecorded = await call(
+        "core-meeting-globex-upcoming-transcript",
+        "read_meeting_transcript",
+        {"meeting_uuid": meeting_uuid("mtg-globex-001")},
     )
-    assert [meeting["uuid"] for meeting in exact_name["meetings"]] == ["mtg-globex-call-001"]
+    assert (unrecorded["status"], unrecorded["reason"], "text" in unrecorded) == ("none", "none", False)
 
-    last_meeting = await dispatcher.dispatch_eval_environment_tool(
-        eval_environment="core",
-        conversation_id="core-meeting-last-globex",
-        tool_name="search_meetings",
-        arguments={"query": "last meeting with Globex"},
-    )
-    assert [meeting["uuid"] for meeting in last_meeting["meetings"]] == ["mtg-globex-call-001"]
-
-    tomorrow = await dispatcher.dispatch_eval_environment_tool(
-        eval_environment="core",
-        conversation_id="core-meeting-globex-tomorrow",
-        tool_name="search_meetings",
-        arguments={"query": "meeting with Globex tomorrow"},
-    )
-    assert [meeting["uuid"] for meeting in tomorrow["meetings"]] == ["mtg-globex-001"]
-
-    unavailable = await dispatcher.dispatch_eval_environment_tool(
-        eval_environment="core",
-        conversation_id="core-meeting-globex-upcoming-transcript",
-        tool_name="get_transcript",
-        arguments={"meeting_uuid": "mtg-globex-001"},
-    )
-    assert unavailable == {
-        "meeting_uuid": "mtg-globex-001",
-        "transcript": None,
-        "available": False,
-    }
-
-    completed = await dispatcher.dispatch_eval_environment_tool(
-        eval_environment="core",
-        conversation_id="core-meeting-globex-completed-transcript",
-        tool_name="get_transcript",
-        arguments={"meeting_uuid": "mtg-globex-call-001"},
+    completed = await call(
+        "core-meeting-globex-completed-transcript",
+        "read_meeting_transcript",
+        {"meeting_uuid": meeting_uuid("mtg-globex-call-001")},
     )
     assert (
         "Lisa: Procurement will only sign a multi-year renewal if the year-two price uplift is capped at 5%."
-        in completed["transcript"]
+        in completed["text"]
     )
+    assert (completed["status"], completed["next_offset"]) == ("ready", None)
 
-    procurement_hits = await dispatcher.dispatch_eval_environment_tool(
-        eval_environment="core",
-        conversation_id="core-transcript-search-procurement",
-        tool_name="search_transcripts",
-        arguments={"query": "Globex procurement multi-year renewal"},
+    # Transcript search does not cover recorded calls yet, so it finds nothing even for words the call has.
+    searched = await call(
+        "core-transcript-search-procurement",
+        "search_meetings",
+        {"view": "meetings", "transcript_query": "Globex procurement multi-year renewal"},
     )
-    assert [(hit["meeting_id"], hit["snippet"]) for hit in procurement_hits["results"]] == [
-        (
-            "mtg-globex-call-001",
-            "Lisa: We would prefer multi-year, but procurement has one condition on a multi-year deal.\n"
-            "Alex: What's the condition?",
+    assert (searched["total"], searched["meetings"]) == (0, [])
+
+    with pytest.raises(dispatcher.EvalEnvironmentDispatchError) as unknown:
+        await call(
+            "core-meeting-unknown-transcript",
+            "read_meeting_transcript",
+            {"meeting_uuid": "00000000-0000-4000-8000-000000000000"},
         )
-    ]
-
-    default_transcript = await dispatcher.dispatch_eval_environment_tool(
-        eval_environment="core",
-        conversation_id="core-meeting-default-transcript",
-        tool_name="get_transcript",
-        arguments={},
-    )
-    assert default_transcript["meeting_uuid"] == "mtg-globex-call-001"
+    assert unknown.value.error_type == "MEETING_NOT_FOUND"
 
 
 @pytest.mark.asyncio
@@ -1714,17 +1691,17 @@ async def test_core_environment_returns_empty_history_for_accounts_without_activ
         eval_environment="core",
         conversation_id="core-meridian-meeting-history",
         tool_name="search_meetings",
-        arguments={"query": "meetings with Meridian Labs"},
+        arguments={"view": "meetings", "account_ids": ["acc-meridian-001"], "when": "past"},
     )
-    assert meridian_meetings["count"] == 0
+    assert meridian_meetings["total"] == 0
 
-    meridian_customer_call = await dispatcher.dispatch_eval_environment_tool(
+    meridian_by_name = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-meridian-customer-call-history",
         tool_name="search_meetings",
-        arguments={"query": "last customer call with Meridian Labs"},
+        arguments={"view": "meetings", "query": "Meridian Labs"},
     )
-    assert meridian_customer_call["count"] == 0
+    assert meridian_by_name["total"] == 0
 
 
 @pytest.mark.asyncio
@@ -2355,36 +2332,41 @@ async def test_core_environment_returns_rich_globex_task_templates():
         tool_name="create_task",
         arguments={"name": "Follow up with Globex Industries about their contract"},
     )
-    assert contract["task"]["meetingUuid"] == "mtg-globex-call-001"
+    assert contract["task"]["meetingUuid"] == meeting_uuid("mtg-globex-call-001")
     assert contract["task"]["record"]["name"] == "Globex Industries"
 
 
 @pytest.mark.asyncio
 async def test_core_environment_supports_standup_update_and_most_recent_meeting():
-    meetings = await dispatcher.dispatch_eval_environment_tool(
+    """Fails when "most recent past meeting" stops being reachable with when=past, or yesterday's standup note stops
+    carrying the three action items the Slack update posts (today's standup is still upcoming and has no note)."""
+    recent = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-most-recent-meeting",
         tool_name="search_meetings",
-        arguments={},
+        arguments={"view": "meetings", "when": "past", "limit": 1},
     )
-    assert meetings["meetings"][0]["uuid"] == "mtg-globex-001"
-    pipeline_sync = next(meeting for meeting in meetings["meetings"] if meeting["uuid"] == "mtg-pipeline-sync-001")
-    assert pipeline_sync["isCompleted"] is True
+    assert [meeting["uuid"] for meeting in recent["meetings"]] == [meeting_uuid("mtg-pipeline-sync-001")]
 
-    standup = await dispatcher.dispatch_eval_environment_tool(
+    standups = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-standup-search",
         tool_name="search_meetings",
-        arguments={"name": "daily standup"},
+        arguments={"view": "meetings", "query": "daily standup", "when": "past"},
     )
-    note = await dispatcher.dispatch_eval_environment_tool(
+    assert [(meeting["startDateTime"], meeting["has_note"]) for meeting in standups["meetings"]] == [
+        ("2026-07-14T13:00:00+00:00", True),
+        ("2026-07-13T13:00:00+00:00", False),
+    ]
+    record = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-standup-note",
-        tool_name="get_meeting_note",
-        arguments={"meeting_uuid": standup["meetings"][0]["uuid"]},
+        tool_name="get_meeting",
+        arguments={"meeting_uuids": [standups["meetings"][0]["uuid"]]},
     )
-    assert len(note["action_items"]) == 3
-    assert "SSO configuration guide" in note["note"]
+    note = record["meetings"][0]["note"]["text"]
+    assert note.count("\n- ") == 3
+    assert "SSO configuration guide by July 15" in note
 
 
 @pytest.mark.asyncio

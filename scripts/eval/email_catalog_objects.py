@@ -42,14 +42,14 @@ def catalog_id(key: str) -> str:
     return str(uuid.uuid5(EMAIL_ID_NAMESPACE, key))
 
 
-def _escape(value: Any) -> Any:
+def escape_untrusted(value: Any) -> Any:
     """The live envelope's escaping: sender-controlled text cannot open or close a prompt fence."""
     if isinstance(value, str):
         return value.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
     if isinstance(value, dict):
-        return {key: _escape(item) for key, item in value.items()}
+        return {key: escape_untrusted(item) for key, item in value.items()}
     if isinstance(value, list):
-        return [_escape(item) for item in value]
+        return [escape_untrusted(item) for item in value]
     return value
 
 
@@ -59,7 +59,7 @@ def _envelope(view: str | None, scope: str | None, payload: dict[str, Any]) -> d
         head["scope_applied"] = scope
     if view is not None:
         head["view"] = view
-    return {"content_trust": CONTENT_TRUST, **_escape({**head, **payload})}
+    return {"content_trust": CONTENT_TRUST, **escape_untrusted({**head, **payload})}
 
 
 def _label(person: dict[str, str]) -> str:
