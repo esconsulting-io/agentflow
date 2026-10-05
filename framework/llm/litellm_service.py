@@ -5485,7 +5485,42 @@ def normalize_llm_parameters(model_name: str, **params: Any) -> dict[str, Any]:
     that patch it) share one entry point for future parameter coercions.
     """
     normalized = dict(params)
-    normalized["temperature"] = normalize_temperature_for_model(model_name, normalized.get("temperature"))
+    normalized["temperature"] = _dispatch_temperature(model_name, normalized.get("temperature"))
+    return normalized
+
+
+_LOGGED_OUT_OF_RANGE_TEMPERATURES: set[tuple[str, float]] = set()
+
+
+def _dispatch_temperature(model_name: str, temperature: float | None) -> float:
+    """The temperature dispatched for ``model_name``, warning when a configured value is not honoured.
+
+    A temperature outside the model's allowed range is replaced by the nearest
+    allowed value; on a fixed-temperature model that means the configured value
+    is dropped entirely. The warning is logged once per model and value and
+    counted on every call.
+    """
+    normalized = normalize_temperature_for_model(model_name, temperature)
+    if temperature is not None and normalized != temperature:
+        spec = get_model_spec(model_name)
+        allowed_range = [spec.min_temperature, spec.max_temperature] if spec is not None else None
+        key = (model_name, float(temperature))
+        if key not in _LOGGED_OUT_OF_RANGE_TEMPERATURES:
+            _LOGGED_OUT_OF_RANGE_TEMPERATURES.add(key)
+            logger.warning(
+                f"Configured temperature {temperature} is outside the allowed range {allowed_range} for model "
+                f"'{model_name}'; it is not applied (dispatching {normalized}).",
+                event="llm.temperature_dropped",
+                data={
+                    "model": model_name,
+                    "configured_temperature": temperature,
+                    "dispatched_temperature": normalized,
+                    "allowed_range": allowed_range,
+                },
+            )
+        from framework.observability.metrics import safe_increment
+
+        safe_increment("llm.temperature_dropped", tags=[f"provider:{_provider_tag_for_model(model_name)}"])
     return normalized
 
 
@@ -10173,7 +10208,7 @@ class LiteLLMService:
                 ]
 
             if temperature is not None:
-                temperature = normalize_temperature_for_model(target_model, temperature)
+                temperature = _dispatch_temperature(target_model, temperature)
 
             spec = get_model_spec(target_model)
             supported_sampling_params = spec.supported_sampling_params if spec is not None else frozenset()
