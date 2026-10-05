@@ -9,7 +9,7 @@ Exposes:
 
 from __future__ import annotations
 
-from typing import Any, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -35,7 +35,9 @@ from framework.services.tenant_config_service import (
     GUARDRAIL_REPLACEMENT_MESSAGE_MAX_LENGTH,
     get_agent_display_name_overrides,
     get_brand_assets,
+    get_guardrail_setting,
     get_guardrail_settings,
+    get_guardrail_summaries,
     get_tenant_service_tier,
     set_agent_display_name_override,
     set_guardrail_available_in_catalog,
@@ -232,6 +234,39 @@ async def put_tenant_service_tier_setting(
     stored = await set_tenant_service_tier(request.service_tier, updated_by=current_user.user_id)
     bind_tenant_service_tier(stored)
     return TenantServiceTierResponse(service_tier=stored)
+
+
+class TenantGuardrailSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    label: str
+    description: str
+    stage: Literal["prompt", "response"]
+    execution_mode: Literal["blocking", "background"]
+    evaluator_type: Literal["llm", "deterministic"]
+    model: str | None
+    cadence: GuardrailCadence
+    available_in_catalog: bool
+    is_custom: bool
+
+
+@router.get(
+    "/tenant/guardrails/catalog", response_model=list[TenantGuardrailSummary], dependencies=[Depends(get_current_user)]
+)
+async def list_tenant_guardrail_summaries() -> list[TenantGuardrailSummary]:
+    return [TenantGuardrailSummary.model_validate(row) for row in await get_guardrail_summaries()]
+
+
+@router.get(
+    "/tenant/guardrails/{guardrail_id}", response_model=TenantGuardrailSetting, dependencies=[Depends(get_current_user)]
+)
+async def get_tenant_guardrail(
+    guardrail_id: Annotated[str, Path(min_length=1, max_length=64)],
+) -> TenantGuardrailSetting:
+    if guardrail_id not in {definition.slug for definition in load_guardrail_definitions()}:
+        raise HTTPException(status_code=404, detail="Guardrail not found")
+    return TenantGuardrailSetting.model_validate(await get_guardrail_setting(guardrail_id))
 
 
 @router.get(

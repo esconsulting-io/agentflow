@@ -714,6 +714,42 @@ async def get_guardrail_settings(*, session: AsyncSession | None = None) -> list
     return payloads
 
 
+async def get_guardrail_summaries() -> list[dict[str, object]]:
+    """List settings metadata without policies, editor config, or model discovery."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa_text("""
+            SELECT slug AS id, label, description, stage, execution_mode, evaluator_type,
+                   model, cadence, available_in_catalog, is_custom
+            FROM guardrails WHERE is_active = true
+        """)
+        )
+        rows = {row["id"]: dict(row) for row in result.mappings()}
+    definitions = _guardrail_definitions_by_slug()
+    missing = definitions.keys() - rows.keys()
+    unknown = rows.keys() - definitions.keys()
+    if missing:
+        raise RuntimeError(f"Missing guardrail catalog rows: {sorted(missing)}")
+    if unknown:
+        raise RuntimeError(f"Unknown guardrail catalog rows: {sorted(unknown)}")
+    return [rows[slug] for slug in definitions]
+
+
+async def get_guardrail_setting(guardrail_id: str) -> dict[str, object]:
+    """Load one editor row and resolve model choices only for an LLM evaluator."""
+    key = _validate_guardrail_id(guardrail_id)
+    db = await get_database()
+    row = await db.get_db_guardrail(slug=key)
+    if row is None:
+        raise RuntimeError(f"Missing guardrail catalog row: {key}")
+    tenant = get_current_tenant()
+    if not tenant:
+        raise RuntimeError("Tenant ContextVar is not set — cannot resolve available guardrail models")
+    models = await _get_available_guardrail_models(tenant) if row["evaluator_type"] == "llm" else ()
+    return _guardrail_setting_with_model_options(_guardrail_setting_payload(row), models)
+
+
 async def set_guardrail_setting(
     guardrail_id: str,
     *,
