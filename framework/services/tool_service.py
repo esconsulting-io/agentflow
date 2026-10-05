@@ -1062,7 +1062,8 @@ class ToolService:
         result = await session.execute(
             sa.text("""
             SELECT id::text AS id, name, description, source, created_by_user_id, is_active,
-                   (source = 'mcp_server' OR (source = 'custom' AND COALESCE(configuration::jsonb ? 'custom_api', false)))
+                   (source = 'mcp_server'
+                    OR (source = 'custom' AND COALESCE(configuration::jsonb ? 'custom_api', false)))
                        AS default_requires_approval,
                    (source = 'custom' AND COALESCE(configuration::jsonb ? 'custom_api', false)) AS is_custom_api,
                    CASE WHEN jsonb_typeof(configuration::jsonb) = 'object' THEN
