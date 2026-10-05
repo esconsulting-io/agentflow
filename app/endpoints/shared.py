@@ -1570,6 +1570,8 @@ class ToolRegistrationRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    assign_to_agent: StrictBool = Field(default=True, description="Assign the created tool to the target agent")
+
     name: str = Field(..., max_length=128)
     description: str = Field(..., max_length=TOOL_TEXT_MAX_CHARS)
     function_code: str = Field(

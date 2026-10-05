@@ -1516,7 +1516,12 @@ class ArtifactMiddleware:
                     logger.warning(
                         "Generated tool draft rejected before presentation",
                         event="artifact.tool_draft.validation_failed",
-                        data={"conversation_id": self.conversation_id, "message_id": self.message_id},
+                        data={
+                            "conversation_id": self.conversation_id,
+                            "message_id": self.message_id,
+                            "failure_code": exc.failure_code,
+                            "reason": str(exc),
+                        },
                     )
                     # A rejected draft must not escape through the agent's raw-content
                     # rescue path, nor be followed by the model's stale readiness claim.

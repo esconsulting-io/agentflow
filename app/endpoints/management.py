@@ -1904,6 +1904,19 @@ async def register_tool(
                 detail=f"A tool named '{request.name}' already exists in this tenant",
             ) from exc
 
+    if not request.assign_to_agent:
+        tool = tool_runtime_from_data(tool_data)
+        await _invalidate_runtime_caches(tools=True)
+        return {
+            "message": f"Tool '{request.name}' created without agent assignment",
+            "tool_id": tool.id,
+            "persisted_tool_id": tool_data.id,
+            "persisted": True,
+            "tool": (await _build_tool_info(tool, None, None, persisted_tool=tool_data, assigned_agents=[])).model_dump(
+                mode="json"
+            ),
+        }
+
     # Persist the assignment and runtime registration after the tool row exists.
     # Roll back all partial state if assignment or runtime registration fails.
     db = await get_database()

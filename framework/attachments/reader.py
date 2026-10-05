@@ -26,6 +26,8 @@ from framework.tools.result_serialization import largest_fitting_window
 
 logger = get_logger()
 
+ATTACHMENT_READER_TOOL_NAME = "read_attachment"
+
 # Text formats an agent can author and read back byte-for-byte, with the MIME type each is stored under.
 TEXT_FILE_CONTENT_TYPES: dict[str, str] = {
     ".csv": "text/csv",
@@ -176,6 +178,7 @@ async def read_attachment_page(metadata: dict[str, Any], *, cursor: str, tenant_
 
 
 __all__ = [
+    "ATTACHMENT_READER_TOOL_NAME",
     "TEXT_FILE_CONTENT_TYPES",
     "TEXT_FILE_EXTENSIONS",
     "UNTRUSTED_DOCUMENT_CONTENT",

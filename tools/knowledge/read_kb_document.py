@@ -8,14 +8,14 @@ from pydantic import Field
 
 from framework.decorators import tool
 from framework.exceptions import ToolError
-from framework.knowledge.kb_document_reader import read_kb_document_page
+from framework.knowledge.kb_document_reader import TOOL_NAME, read_kb_document_page
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
 
 @tool(
-    name="read_kb_document",
+    name=TOOL_NAME,
     label="Read Knowledge Base Document",
     description=(
         "Read the source text of one knowledge-base document. source is a kb://<kb_id>/<document_id> URI copied "

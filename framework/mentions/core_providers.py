@@ -88,7 +88,9 @@ class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
             ),
             None,
         )
-        return MentionHydrationResult(id=ref_id, name=match.name) if match else None
+        if match is None:
+            return None
+        return MentionHydrationResult(id=ref_id, name=match.name, fields={"description": match.description})
 
     async def search(
         self,

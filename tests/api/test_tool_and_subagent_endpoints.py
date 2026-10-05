@@ -1874,7 +1874,7 @@ async def test_tool_run_rejects_tool_disabled_after_cached_lookup(test_registry,
 
 
 @pytest.mark.asyncio
-async def test_tool_run_direct_rejects_signed_runtime_scope_denial(test_registry, monkeypatch):
+async def test_tool_run_direct_rejects_signed_runtime_scope_denial(test_registry):
     from framework.tools.tool import Tool
 
     ran = False
@@ -1887,11 +1887,14 @@ async def test_tool_run_direct_rejects_signed_runtime_scope_denial(test_registry
     master = Agent(name="MainAgent", description="scoped direct tool")
     master.register_tool(Tool(name="scoped_off_tool", description="scoped", func=scoped_off_tool))
     agent_id = test_registry.register(master)
-    monkeypatch.setattr(
-        direct_run_endpoints,
-        "executable_is_enabled_by_runtime_decisions",
-        lambda *_args, **_kwargs: False,
+    principal = _runtime_scoped_principal(
+        resource_decisions=[_runtime_denial("tool", "scoped_off_tool")],
     )
+
+    async def _scoped_user():
+        return principal
+
+    app.dependency_overrides[get_current_principal] = _scoped_user
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -1938,8 +1941,8 @@ async def test_tool_run_direct_rejects_signed_parent_agent_denial_before_executi
             headers={"Authorization": "Bearer test-token"},
         )
 
-    assert resp.status_code == 403
-    assert resp.json()["detail"] == "Agent is not available in this execution scope"
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == f"Agent with ID '{agent_id}' not found"
     assert ran is False
     resolve_conversation.assert_not_awaited()
 

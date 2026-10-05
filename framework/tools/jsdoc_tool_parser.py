@@ -325,6 +325,13 @@ def _parse_params_from_discovered(
     for raw in raw_params:
         if not isinstance(raw, dict):
             continue
+        # Deno represents defaulted parameters as assignments with the named
+        # parameter nested on the left, rather than as top-level identifiers.
+        defaulted = raw.get("kind") == "assign"
+        if defaulted:
+            raw = raw.get("left")
+            if not isinstance(raw, dict):
+                continue
         name = raw.get("name")
         if not isinstance(name, str) or not name:
             continue
@@ -336,7 +343,7 @@ def _parse_params_from_discovered(
                 name=name,
                 description=param_descriptions.get(name, ""),
                 ts_type=ts_type,
-                required=not bool(raw.get("optional")),
+                required=not defaulted and not bool(raw.get("optional")),
             )
         )
     return tuple(params)

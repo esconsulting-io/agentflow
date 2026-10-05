@@ -18,6 +18,7 @@ from framework.artifacts.attachment_formats import WORKSPACE_FILE_SOURCE_TAG
 from framework.attachments import get_attachment_metadata, ingest_bytes, search_attachment_page
 from framework.attachments.metadata import metadata_conversation_id
 from framework.attachments.reader import (
+    ATTACHMENT_READER_TOOL_NAME,
     TEXT_FILE_CONTENT_TYPES,
     TEXT_FILE_EXTENSIONS,
     fetch_text_attachment_bytes,
@@ -285,7 +286,7 @@ async def search_attachments(
 
 
 @tool(
-    name="read_attachment",
+    name=ATTACHMENT_READER_TOOL_NAME,
     label="Read Attachment",
     description=(
         "Read the extracted text of a file uploaded to, or generated in, a conversation you can access. file_id is "

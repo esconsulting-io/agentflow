@@ -1,4 +1,4 @@
-"""Where migration 0250 places the KB catalog block in a custom prompt composition."""
+"""Where migration 0251 places the KB catalog block in a custom prompt composition."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ from types import ModuleType
 
 
 def _revision() -> ModuleType:
-    path = Path("migrations/versions/0250_retire_workspace_file_tools.py")
-    spec = importlib.util.spec_from_file_location("revision_0250", path)
+    path = Path("migrations/versions/0251_retire_workspace_file_tools.py")
+    spec = importlib.util.spec_from_file_location("revision_0251", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

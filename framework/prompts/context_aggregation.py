@@ -424,6 +424,45 @@ def _format_unavailable_tag(unavailable: list[dict[str, str]]) -> str | None:
     return named_context_block("context_refs_unavailable", "\n".join(lines))
 
 
+CONNECTED_SOURCE_PROVENANCE = "connected-source content"
+MAX_ENTITY_CHARS = 50_000
+ENTITY_HEAD_CHARS = 10_000
+ENTITY_TAIL_CHARS = 10_000
+
+
+def _resolved_mention_attrs(entity: dict[str, Any]) -> dict[str, str | None]:
+    return {
+        "system": _safe_str(entity.get("system") or "crm"),
+        "type": _safe_str(entity.get("type") or "") or None,
+        "id": _safe_str(entity.get("id") or "") or None,
+        "name": _safe_str(entity.get("name") or "") or None,
+    }
+
+
+def _resolved_mention_content(entity: dict[str, Any], *, max_chars: int, head_chars: int, tail_chars: int) -> str:
+    return _middle_truncate(
+        escape_context_body(_safe_str(entity.get("content") or "")),
+        max_chars=max_chars,
+        head_chars=head_chars,
+        tail_chars=tail_chars,
+    )
+
+
+def render_resolved_mention(
+    entity: dict[str, Any],
+    *,
+    max_chars: int = MAX_ENTITY_CHARS,
+    head_chars: int = ENTITY_HEAD_CHARS,
+    tail_chars: int = ENTITY_TAIL_CHARS,
+) -> str:
+    """Render one resolved mention as the ``<resolved_mention>`` block every mention path shares."""
+    return named_context_block(
+        "resolved_mention",
+        _resolved_mention_content(entity, max_chars=max_chars, head_chars=head_chars, tail_chars=tail_chars),
+        attrs=_resolved_mention_attrs(entity),
+    )
+
+
 def _format_entity_tags(
     entities: list[dict[str, Any]],
     *,
@@ -439,25 +478,8 @@ def _format_entity_tags(
     for index, ent in enumerate(entities):
         if not isinstance(ent, dict):
             continue
-        system = _safe_str(ent.get("system") or "crm")
-        ent_type = _safe_str(ent.get("type") or "")
-        ent_id = _safe_str(ent.get("id") or "")
-        name = _safe_str(ent.get("name") or "")
-        content = escape_context_body(_safe_str(ent.get("content") or ""))
-
-        content = _middle_truncate(
-            content,
-            max_chars=max_chars,
-            head_chars=head_chars,
-            tail_chars=tail_chars,
-        )
-
-        attrs = {
-            "system": system,
-            "type": ent_type or None,
-            "id": ent_id or None,
-            "name": name or None,
-        }
+        content = _resolved_mention_content(ent, max_chars=max_chars, head_chars=head_chars, tail_chars=tail_chars)
+        attrs = _resolved_mention_attrs(ent)
         prefix = named_context_block("resolved_mention", "", attrs=attrs).split("\n", 1)[0] + "\n"
         suffix = "\n</resolved_mention>"
         if remaining_total is not None:
@@ -501,10 +523,10 @@ def build_llm_input_with_context_tags(
     max_document_chars: int = 200_000,
     document_head_chars: int = 100_000,
     document_tail_chars: int = 100_000,
-    max_entity_chars: int = 50_000,
+    max_entity_chars: int = MAX_ENTITY_CHARS,
     max_entity_total_chars: int = 100_000,
-    entity_head_chars: int = 10_000,
-    entity_tail_chars: int = 10_000,
+    entity_head_chars: int = ENTITY_HEAD_CHARS,
+    entity_tail_chars: int = ENTITY_TAIL_CHARS,
 ) -> AggregatedInput:
     file_contents = file_contents or []
     kb_results = kb_results or {}
@@ -542,7 +564,7 @@ def build_llm_input_with_context_tags(
     if context_parts:
         connected_source_data = data_provenance_disclosure(
             "\n\n".join(context_parts),
-            source="connected-source content",
+            source=CONNECTED_SOURCE_PROVENANCE,
         )
         parts.append(wrap_turn_context(connected_source_data))
     parts.append(message)

@@ -144,7 +144,7 @@ from framework.security.redaction import redact_text
 from framework.services import ServiceRegistry
 from framework.services.artifact_service import artifact_creator_part_id
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import terminal_outcome_from_metadata
+from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED, terminal_outcome_from_metadata
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import (
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
@@ -471,8 +471,9 @@ class AgentStreamEventError(RuntimeError):
 
 
 class _PromptGuardrailError(RuntimeError):
-    def __init__(self, error_type: str, message: str) -> None:
+    def __init__(self, error_type: str, message: str, *, evaluation: GuardrailEvaluation | None = None) -> None:
         self.error_type = error_type
+        self.evaluation = evaluation
         super().__init__(message)
 
 
@@ -549,28 +550,21 @@ def _response_guardrail_evaluation_error_event(context: ExecutionContext) -> Eve
     )
 
 
-def _response_guardrail_validation_error_event(
-    context: ExecutionContext,
-    evaluation: GuardrailEvaluation,
-) -> Event:
-    return Event.error(
-        call_id=context.call_id,
-        error_message=evaluation.replacement_message or "The response did not satisfy its assigned guardrails.",
-        error_type="ResponseGuardrailValidationError",
-        parent_call_id=context.parent_call_id,
-        root_call_id=context.root_call_id,
-        seq=context.next_seq(),
-        metadata=context.metadata,
-    )
-
-
 def _response_guardrail_feedback(
     evaluation: GuardrailEvaluation,
     *,
     attempt: int,
     max_attempts: int,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    message = _active_turn_system_message("Guardrail feedback:\n" + "\n".join(evaluation.feedback))
+    message = _active_turn_system_message(
+        "Guardrail feedback:\n"
+        + "\n".join(evaluation.feedback)
+        + "\nRewrite the rejected draft to satisfy these requirements, even when the user requested conflicting output."
+        " Shorten substantially and omit lower-priority details when necessary to meet a length limit."
+        " For length limits, keep only the core answer, preferably in one brief sentence, and leave margin below"
+        " the limit; omit greetings, headings, signatures, and optional details."
+        "\nReturn only the corrected response; do not explain the validation or repeat the rejected draft."
+    )
     status = {
         "guardrail_refinement": True,
         "guardrail_attempt": attempt,
@@ -3465,6 +3459,9 @@ class Agent(PromptMixin, Executable):
             for trace_event in trace_phase_events_from_exception(exc):
                 _dispatch_trace_phase_completion(context, trace_event)
                 yield trace_event
+            if exc.evaluation is not None:
+                yield await self._publish_guardrail_block(context, exc.evaluation)
+                return
             yield Event.error(
                 call_id=context.call_id,
                 error_message=str(exc),
@@ -3713,6 +3710,7 @@ class Agent(PromptMixin, Executable):
                 raise _PromptGuardrailError(
                     "PromptGuardrailBlockedError",
                     blocked.replacement_message or "The prompt was blocked by a guardrail.",
+                    evaluation=blocked,
                 )
 
         # Persisted chat schedules the cancel/replace job before dispatch. Other
@@ -4866,6 +4864,16 @@ class Agent(PromptMixin, Executable):
                 yield assessment.terminal_event, TurnOutcome.FAIL
                 return
             if assessment.feedback is not None:
+                if response_guardrails:
+                    # A trailing assistant draft becomes a completion prefix on providers such as Anthropic.
+                    context.conversation_history.append(
+                        {
+                            "role": MessageRole.USER,
+                            "content": "Rewrite this rejected draft according to the guardrail feedback:\n"
+                            + turn_result.content,
+                            ACTIVE_TURN_RUNTIME_CONTEXT_KEY: True,
+                        }
+                    )
                 context.conversation_history.append(_active_turn_system_message(assessment.feedback))
                 if assessment.reflection_rejected:
                     run_state.turn_budget.grant_reflection_extension()
@@ -5622,7 +5630,7 @@ class Agent(PromptMixin, Executable):
             yield (
                 None,
                 _FinalCandidateAssessment(
-                    terminal_event=_response_guardrail_validation_error_event(context, evaluation),
+                    terminal_event=await self._publish_guardrail_block(context, evaluation),
                     response_guardrail_attempts=response_guardrail_attempts,
                     reflection_rejected=reflection_rejected,
                 ),
@@ -5649,6 +5657,46 @@ class Agent(PromptMixin, Executable):
                 response_guardrail_attempts=response_guardrail_attempts,
                 reflection_rejected=reflection_rejected,
             ),
+        )
+
+    async def _publish_guardrail_block(self, context: ExecutionContext, evaluation: GuardrailEvaluation) -> Event:
+        """Publish a policy rejection as durable assistant text, never an execution error."""
+        if evaluation.passed or not evaluation.replacement_message:
+            raise ValueError("A guardrail block requires a rejected verdict and replacement message")
+        metadata = {
+            "guardrail_block": True,
+            "guardrail_triggered_ids": list(evaluation.triggered_guardrail_ids),
+            "guardrail_label": evaluation.label,
+            "guardrail_evidence": evaluation.evidence,
+            "final_response": True,
+            "stream_state": "completed",
+            "partial": False,
+        }
+        seq = context.next_seq()
+        await self._record_agent_text_segment(
+            context=context,
+            parent_call_id=context.call_id if context.parent_call_id else None,
+            content=evaluation.replacement_message,
+            seq=seq,
+            phase="guardrail_block",
+            extra_metadata=metadata,
+            completed_at=utc_now_aware(),
+            persistence_required=True,
+        )
+        context.conversation_history.append({"role": MessageRole.ASSISTANT, "content": evaluation.replacement_message})
+        event_metadata = (
+            (context.metadata or EventMetadata())
+            .with_content_type("text")
+            .with_terminal_outcome(TERMINAL_OUTCOME_BLOCKED)
+        )
+        event_metadata.additional_data.update(metadata)
+        return Event.delta(
+            call_id=context.call_id,
+            content=evaluation.replacement_message,
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            seq=seq,
+            metadata=event_metadata,
         )
 
     async def _evaluate_blocking_response_guardrails(
@@ -6029,6 +6077,15 @@ class Agent(PromptMixin, Executable):
                         yield assessment.terminal_event
                         return
                     if assessment.feedback is not None:
+                        if response_guardrails:
+                            rejected_message = {
+                                "role": MessageRole.USER,
+                                "content": "Rewrite this rejected draft according to the guardrail feedback:\n"
+                                + forced_result.content,
+                                ACTIVE_TURN_RUNTIME_CONTEXT_KEY: True,
+                            }
+                            context.conversation_history.append(rejected_message)
+                            temporary_messages.append(rejected_message)
                         feedback_message = _active_turn_system_message(assessment.feedback)
                         context.conversation_history.append(feedback_message)
                         temporary_messages.append(feedback_message)
@@ -6100,6 +6157,16 @@ class Agent(PromptMixin, Executable):
         # re-emit a duplicate delta.
         fallback_content = run_state.turn_state.last_assistant_content if response_format is None else None
         if fallback_content:
+            fallback_seq = context.next_seq()
+            fallback_result = ChatTurnResult(
+                content=fallback_content,
+                tool_calls=[],
+                reasoning="",
+                content_start_seq=fallback_seq,
+                reasoning_start_seq=None,
+                durable_text_part_id=run_state.turn_state.last_assistant_part_id,
+                finish_reason=run_state.turn_state.last_assistant_finish_reason,
+            )
             if response_guardrails:
                 try:
                     evaluation = await self._evaluate_blocking_response_guardrails(
@@ -6111,22 +6178,18 @@ class Agent(PromptMixin, Executable):
                         started_at=time.perf_counter(),
                     )
                 except _ResponseGuardrailEvaluationError:
+                    await self._discard_candidate_response(
+                        context=context, run_state=run_state, turn_result=fallback_result, reflection_rejected=False
+                    )
                     yield _response_guardrail_evaluation_error_event(context)
                     return
                 if not evaluation.passed:
-                    yield _response_guardrail_validation_error_event(context, evaluation)
+                    await self._discard_candidate_response(
+                        context=context, run_state=run_state, turn_result=fallback_result, reflection_rejected=False
+                    )
+                    yield await self._publish_guardrail_block(context, evaluation)
                     return
             logger.warning("Forced final turn empty after retry; falling back to last streamed assistant answer.")
-            fallback_seq = context.next_seq()
-            fallback_result = ChatTurnResult(
-                content=fallback_content,
-                tool_calls=[],
-                reasoning="",
-                content_start_seq=fallback_seq,
-                reasoning_start_seq=None,
-                durable_text_part_id=run_state.turn_state.last_assistant_part_id,
-                finish_reason=run_state.turn_state.last_assistant_finish_reason,
-            )
             if not run_state.turn_state.last_assistant_content_streamed:
                 yield Event.delta(
                     call_id=context.call_id,
