@@ -6,7 +6,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import json
 import os
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import event, text
@@ -334,3 +334,64 @@ async def test_cancelled_catalog_releases_lease_and_next_read_reuses_socket(monk
             assert opened == []
         finally:
             event.remove(db.engine.sync_engine, "connect", connect)
+
+
+@pytest.mark.parametrize("count", [1, 50])
+async def test_artifact_summaries_omit_renderer_payloads_and_preserve_editor_detail(monkeypatch, count):
+    import json
+
+    async with catalog_fixture(monkeypatch, count) as (db, ids, body, principal, _name):
+        source = "<p>" + "Renderer source " * 4096 + "</p>"
+        example = {"title": "Fixture", "content": "Example " * 4096}
+        async with db.async_session_factory() as session:
+            await session.execute(
+                text(
+                    "UPDATE artifacts SET mdx_source=:source, example_data=CAST(:data AS jsonb), "
+                    "supports_streaming=false, available=false WHERE id=ANY(:ids)"
+                ),
+                {
+                    "source": source,
+                    "data": json.dumps(example),
+                    "ids": [UUID(ident) for ident in ids],
+                },
+            )
+            await session.commit()
+        statements, checkouts = [], []
+
+        def query(_conn, _cursor, statement, *_args):
+            statements.append(statement)
+
+        def checkout(*_args):
+            checkouts.append(1)
+
+        engine = db.engine.sync_engine
+        event.listen(engine, "before_cursor_execute", query)
+        event.listen(engine, "checkout", checkout)
+        try:
+            summaries = await artifact_types.get_artifact_type_summaries(
+                include_unavailable=True, current_user=principal
+            )
+            assert len(statements) == 2
+            assert len(checkouts) == 1
+            assert engine.pool.checkedout() == 0
+            selected = [item.model_dump() for item in summaries if item.id in ids]
+            assert len(selected) == count
+            assert all(item["has_custom_renderer"] and not item["available"] for item in selected)
+            assert all(item["agents"] == [_name] for item in selected)
+            assert all(
+                not ({"body", "render_spec", "example_content", "mdx_source", "example_data"} & item.keys())
+                for item in selected
+            )
+            assert not any("example_data" in statement or "body" in statement for statement in statements)
+            detail = await artifact_types.get_artifact_type_details(
+                ids[0], include_unavailable=True, current_user=principal
+            )
+            assert detail["body"] == body
+            assert detail["mdx_source"] == source
+            assert detail["example_data"] == example
+            assert detail["has_custom_renderer"] is True
+            hidden = await artifact_types.get_artifact_type_summaries(current_user=principal)
+            assert not ({item.id for item in hidden} & set(ids))
+        finally:
+            event.remove(engine, "before_cursor_execute", query)
+            event.remove(engine, "checkout", checkout)

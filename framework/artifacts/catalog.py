@@ -177,6 +177,27 @@ async def list_artifacts(
     return catalog
 
 
+async def list_artifact_summaries(
+    *, db, include_unavailable: bool = False, session: AsyncSession | None = None
+) -> list[dict[str, Any]]:
+    """Settings rows without teaching prompts, renderer source, or example payloads."""
+    async with session_scope(db, session) as scoped:
+        result = await scoped.execute(
+            sa_text("""
+                SELECT id::text AS id, name, description, label, icon,
+                       default_status, in_progress_status, actions, requires_review,
+                       review_resolves_on, supports_streaming,
+                       display_mode, available, created_by_user_id, created_at, updated_at,
+                       (render_spec IS NOT NULL OR COALESCE(mdx_source <> '', false)) AS has_custom_renderer
+                FROM artifacts
+                WHERE is_active = true AND (:include_unavailable OR available = true)
+                ORDER BY name
+            """),
+            {"include_unavailable": include_unavailable},
+        )
+        return [dict(row) for row in result.mappings()]
+
+
 # Per-``(tenant_id, agent_id)`` cache of one agent's artifact catalog.
 #
 # ``resolve_runtime_artifact_types`` reads this during run preparation on

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import datetime
 import re
 from typing import Annotated, Any, Literal
 
@@ -46,6 +47,7 @@ from framework.artifacts import (
     list_artifacts,
 )
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
+from framework.artifacts.catalog import list_artifact_summaries
 from framework.artifacts.custom_renderer import (
     CUSTOM_ARTIFACT_DRAFT_TYPE,
     CustomArtifactAuthoringContext,
@@ -227,6 +229,7 @@ def _spec_to_dict(spec: Artifact, *, agents: list[str], include_body: bool = Fal
         "stream_progress": runtime_config["stream_progress"],
         "stream_result": runtime_config["stream_result"],
         "summarizer_name": spec.summarizer_name,
+        "has_custom_renderer": spec.render_spec is not None or bool(spec.mdx_source),
         "render_spec": spec.render_spec,
         "example_content": spec.example_content,
         "mdx_source": spec.mdx_source,
@@ -349,6 +352,61 @@ def _reject_incompatible_mdx_create_fields(request: ArtifactTypeCreateRequest) -
             status_code=409,
             detail=f"Custom MDX artifact fields are catalog-managed: {', '.join(sorted(incompatible))}.",
         )
+
+
+class ArtifactTypeSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    name: str
+    description: str
+    label: str
+    icon: str
+    default_status: str
+    in_progress_status: str
+    supports_streaming: bool
+    display_mode: Literal["panel", "inline"]
+    available: bool
+    has_custom_renderer: bool
+    actions: dict[str, str | None]
+    requires_review: bool
+    review_resolves_on: list[str]
+    origin: Literal["system", "user"]
+    editable: bool
+    managed: bool
+    created_by_user_id: str | None
+    created_at: datetime | None
+    updated_at: datetime | None
+    agents: list[str]
+    default_for_new_agent: bool
+
+
+@router.get("/artifact-types/catalog", response_model=list[ArtifactTypeSummary])
+async def get_artifact_type_summaries(
+    include_unavailable: Annotated[bool, Query(description="Include unavailable artifact types")] = False,
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+) -> list[ArtifactTypeSummary]:
+    if include_unavailable:
+        await _require_artifact_type_admin(current_user)
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        rows = await list_artifact_summaries(db=db, include_unavailable=include_unavailable, session=session)
+        rows = [row for row in rows if is_artifact_exposed_in_catalog(row["name"])]
+        agents = await db.get_agent_names_by_artifact([row["id"] for row in rows], session=session)
+    summaries = []
+    for row in rows:
+        custom = bool(row["created_by_user_id"])
+        summaries.append(
+            ArtifactTypeSummary(
+                **row,
+                origin="user" if custom else "system",
+                editable=custom,
+                managed=False,
+                agents=agents.get(row["id"], []),
+                default_for_new_agent=row["id"] in _DEFAULT_NEW_AGENT_ARTIFACT_IDS,
+            )
+        )
+    return summaries
 
 
 @router.get("/artifact-types", summary="List All Artifact Types")
