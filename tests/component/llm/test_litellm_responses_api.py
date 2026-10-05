@@ -3983,6 +3983,7 @@ class TestCreateResponseLLMObs:
                 "llm.model": "openai/gpt-5.4-mini",
                 "llm.stream": "True",
                 "llm.operation": "responses_api",
+                "llm.reasoning_mode": "omitted",
             }
             mock_finish_llmobs_span.assert_called_once_with(fake_llmobs_span)
 
