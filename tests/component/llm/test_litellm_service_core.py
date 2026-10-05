@@ -30,6 +30,7 @@ from framework.llm.model_registry import (
     ReasoningCapabilities,
     ReasoningConfig,
     ReasoningNotSupportedError,
+    background_reasoning_for_model,
     get_model_spec,
 )
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, USER_TURN_STARTED_AT_KEY
@@ -1868,6 +1869,31 @@ async def test_budget_mode_is_validated_against_max_tokens_like_the_effort_path(
             reasoning=ReasoningConfig(mode="budget", reasoning_budget_tokens=4096),
         )
     assert mock_litellm.acompletion.await_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model",
+    ["anthropic/claude-haiku-4-5-20251001", "anthropic/claude-sonnet-4-5-20250929"],
+)
+async def test_background_pin_dispatches_a_title_sized_call_on_budget_models(service, model):
+    """Helper caps sit far below the 1024-token "low" budget; the pin must still dispatch."""
+    assert get_model_spec(model).thinking_mechanism == "budget"
+
+    with _anthropic_dispatch(model) as mock_litellm:
+        await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model=model,
+            temperature=0.3,
+            stream=False,
+            max_tokens=100,
+            reasoning=background_reasoning_for_model(model),
+        )
+
+    call_kwargs = mock_litellm.acompletion.call_args.kwargs
+    assert call_kwargs["reasoning_effort"] == "none"
+    assert "thinking" not in call_kwargs
+    assert call_kwargs["max_tokens"] == 100
 
 
 @pytest.mark.asyncio

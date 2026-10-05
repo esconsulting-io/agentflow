@@ -926,6 +926,28 @@ class SlackThreadBinding(Base):
     )
 
 
+class ConversationRootTurnLease(Base):
+    """Tenant-local authority for protected root-turn transactions."""
+
+    __tablename__ = "conversation_root_turn_leases"
+
+    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
+    generation = Column(BigInteger, nullable=False, server_default="0")
+    owner_id = Column(postgresql.UUID(as_uuid=True), nullable=True)
+    attempt_id = Column(String(255), nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("generation >= 0", name="check_root_turn_generation_nonnegative"),
+        CheckConstraint(
+            "(owner_id IS NULL AND attempt_id IS NULL AND expires_at IS NULL) OR "
+            "(owner_id IS NOT NULL AND attempt_id IS NOT NULL AND expires_at IS NOT NULL AND generation >= 1)",
+            name="check_root_turn_owner_complete",
+        ),
+        CheckConstraint("attempt_id IS NULL OR btrim(attempt_id) <> ''", name="check_root_turn_attempt_nonempty"),
+    )
+
+
 class ConversationRun(Base):
     """Root execution lifecycle for a conversation turn."""
 
@@ -936,6 +958,8 @@ class ConversationRun(Base):
     conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
     message_id = Column(String(255), nullable=True)
     root_call_id = Column(String(255), nullable=True)
+    root_turn_generation = Column(BigInteger, nullable=True)
+    admission_expires_at = Column(DateTime(timezone=True), nullable=True)
     user_id = Column(String(255), nullable=True)
     status = Column(String(50), default="running", nullable=False)
     started_at = Column(DateTime, default=func.now(), nullable=False)
@@ -947,6 +971,10 @@ class ConversationRun(Base):
     conversation = orm_relationship("Conversation", back_populates="conversation_runs")
 
     __table_args__ = (
+        CheckConstraint(
+            "root_turn_generation IS NULL OR root_turn_generation >= 1",
+            name="check_conversation_run_root_turn_generation",
+        ),
         CheckConstraint(
             "jsonb_typeof(extra_metadata) = 'object'",
             name="check_conversation_runs_extra_metadata_object",

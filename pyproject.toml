@@ -44,7 +44,7 @@ dependencies = [
     "jiter>=0.14.0",
     "chonkie[semantic]==1.7.0",
     "langchain_text_splitters",
-    "litellm==1.84.10",
+    "litellm==1.88.6",
     "markdown>=3.5",
     "model2vec==0.8.2",
     "jsonschema[format-nongpl]>=4.23.0",
@@ -58,9 +58,9 @@ dependencies = [
     "pydub>=0.25.1",
     "pydantic>=2",
     "pydantic-settings>=2.0.0",
-    "pyjwt>=2.13.0",
+    "pyjwt>=2.15.0",
     "pymupdf>=1.23.0",
-    "pypdf>=6.15.0",
+    "pypdf>=6.19.0",
     "pyyaml",
     "python-docx",
     "python-dotenv>=1.2.2",
@@ -155,8 +155,7 @@ lint = [
 ]
 security = [
     "bandit>=1.7.0",
-    "nltk>=3.10.0",
-    "safety>=3.0.0",
+    "pip-audit>=2.10.1",
 ]
 test = [
     "psutil>=5.9.0",

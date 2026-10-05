@@ -10,10 +10,11 @@ follow the versioning scheme.
 from __future__ import annotations
 
 import asyncio
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import get_agent_registry
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.agents.agent_factory import AgentFactory
@@ -22,7 +23,11 @@ from framework.agents.identity import is_main_agent
 from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.agents.sub_agent import SubAgent
 from framework.database.connection import get_database
-from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
+from framework.execution.scoped_runtime import (
+    executable_is_enabled_by_runtime_decisions,
+    merge_runtime_effective_model_policy,
+    runtime_resource_decisions,
+)
 from framework.goals.feature_policy import is_goal_feature_enabled
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import (
@@ -97,7 +102,18 @@ async def get_agent_stats() -> dict:
     summary="List All Agents",
     dependencies=[Depends(get_current_user)],
 )
-async def list_agents() -> list[dict]:
+async def list_agents(
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    include_scope_disabled: Annotated[
+        bool, Query(description="Include scope-disabled agents for tenant-admin inspection")
+    ] = False,
+) -> list[dict]:
+    if include_scope_disabled:
+        await require_tenant_admin_principal(
+            current_user, detail="Tenant admin permission required to inspect scope-disabled agents."
+        )
+    resource_decisions = runtime_resource_decisions(current_user)
+    scope_disabled_ids: set[str] = set()
     registry = get_agent_registry()
     response_agents: list[dict] = []
 
@@ -129,6 +145,11 @@ async def list_agents() -> list[dict]:
         if agent is None:
             logger.warning(f"Skipping agent '{cfg.id}' in /agents listing: registry returned None")
             continue
+        if not include_scope_disabled and not executable_is_enabled_by_runtime_decisions(
+            resource_decisions, executable=agent, resource_name=agent.name
+        ):
+            scope_disabled_ids.add(cfg.id)
+            continue
         if cfg.is_system_agent and _is_hidden_sub_agent(agent):
             continue
         tool_count = batch.tool_counts_by_agent_id.get(cfg.id)
@@ -155,7 +176,11 @@ async def list_agents() -> list[dict]:
         agent_dict["default_prompt_chips"] = [chip.model_dump() for chip in DEFAULT_PROMPT_CHIPS]
         response_agents.append(agent_dict)
 
-    if main_agent_config is not None and not any(agent["id"] == main_agent_config.id for agent in response_agents):
+    if (
+        main_agent_config is not None
+        and main_agent_config.id not in scope_disabled_ids
+        and not any(agent["id"] == main_agent_config.id for agent in response_agents)
+    ):
         raise AgentRegistryUnavailable(
             "Required main agent could not be listed.",
             operation="list_agents",

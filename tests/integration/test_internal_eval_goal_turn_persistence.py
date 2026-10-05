@@ -17,7 +17,7 @@ seeded system catalog or on sibling test ordering.
 
 from __future__ import annotations
 
-import asyncio
+from datetime import datetime, timedelta
 import json
 import os
 from types import SimpleNamespace
@@ -26,6 +26,7 @@ from unittest.mock import AsyncMock
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
+from sqlalchemy import text
 
 from app.endpoints import conversations, execution, internal_evals
 from app.endpoints.principal_guards import (
@@ -36,6 +37,7 @@ from app.endpoints.principal_guards import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.internal_evals import EvalGoalTurnResponse
 from config import settings as config_settings
+from framework.batch import job_store
 from framework.batch.job_store import get_status, parse_metadata_dict
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
@@ -230,6 +232,21 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
     assert declaration.declared is True
     assert declaration.reason == "active_continuation"
 
+    async with db.async_session_factory() as session:
+        due_at = (
+            await session.execute(text("SELECT run_after FROM batch_jobs WHERE id = :id"), {"id": timer_job_id})
+        ).scalar_one()
+
+    class ClaimClock(datetime):
+        current = due_at - timedelta(seconds=1)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current.astimezone(tz) if tz is not None else cls.current.replace(tzinfo=None)
+
+    # Keep the real queued-to-processing SQL and durable wake path. Only time
+    # is controlled: request/DB latency must not turn the early claim into a due one.
+    monkeypatch.setattr(job_store, "datetime", ClaimClock)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         early_response = await client.post(
             f"/internal/evals/{agent.id}/goal-turn",
@@ -239,7 +256,7 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
         assert early_response.status_code == 409
         assert early_response.json()["detail"] == "Goal timer is not due or was claimed concurrently."
 
-        await asyncio.sleep(1.1)
+        ClaimClock.current = due_at
         resumed_response = await client.post(
             f"/internal/evals/{agent.id}/goal-turn",
             headers={"X-AgentFlow-Eval-Fixture-Set": "core"},

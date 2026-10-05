@@ -126,9 +126,11 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.execution.scoped_runtime import (
     apply_runtime_effective_resources_to_request,
     constrain_runtime_memory_policy,
+    executable_is_enabled_by_runtime_decisions,
+    has_runtime_scope_context,
     merge_runtime_effective_settings,
     runtime_model_policy_overlay,
-    runtime_resource_is_enabled,
+    runtime_resource_decisions,
 )
 from framework.guardrails.prompt_guardrails import prepare_prompt_guardrails
 from framework.llm.model_registry import cheapest_supported_reasoning, configured_llm_reasoning, get_model_spec
@@ -294,13 +296,12 @@ async def _init_authenticated_request(
         timed_dependency("auth_agent_load", get_agent_by_id(agent_id)),
         timed_dependency("auth_admin_resolution", _resolve_request_tool_context_admin(current_user)),
     )
-    if not runtime_resource_is_enabled(
-        current_user,
-        resource_type="agent",
-        resource_name=getattr(agent, "name", None) or agent_id,
-        resource_id=getattr(agent, "_db_agent_id", None) or agent_id,
+    if not executable_is_enabled_by_runtime_decisions(
+        runtime_resource_decisions(current_user),
+        executable=agent,
+        resource_name=agent.name,
     ):
-        raise HTTPException(status_code=403, detail="Agent is not available in this execution scope")
+        raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
     set_is_tenant_admin(is_tenant_admin)
     return user_settings, agent
 
@@ -679,14 +680,14 @@ def _conversation_allows_root_agent_switch(
     *,
     allow_root_agent_switch: bool,
 ) -> bool:
-    """Allow switching for the public chat surface and legacy user-chat rows.
+    """Allow switching for interactive user/embedded chats and legacy rows.
 
     Older user-chat conversations predate ``origin_type`` and therefore have
     ``None`` here. Explicit non-user origins remain pinned to their stored
     agent through the normal scope check.
     """
     origin_type = getattr(conversation, "origin_type", None)
-    return allow_root_agent_switch and origin_type in (None, "user_chat")
+    return allow_root_agent_switch and origin_type in (None, "user_chat", "embedded_chat")
 
 
 async def _require_existing_origin_conversation_access(
@@ -2630,7 +2631,20 @@ async def _chat_with_agent_impl(
             required_scopes=accepted_machine_scopes,
             detail="Machine token is missing required scope for agent chat execution.",
         )
-        # Dedup lock first — reject duplicates before any expensive DB work.
+        authenticated_request = None
+        if has_runtime_scope_context(current_user):
+            # Scoped availability is admission, not execution: reject an unknown
+            # or denied UUID before reserving a request lock or stream slot.
+            step_at = time.perf_counter()
+            with fixture_eval_tool_catalog_scope(eval_fixture_set):
+                authenticated_request = await _init_authenticated_request(
+                    current_user=current_user,
+                    credentials=credentials,
+                    agent_id=id,
+                    timings_ms=preflight_timings_ms,
+                )
+            stamp_preflight("auth_and_agent", step_at)
+        # Unscoped callers retain dedup-first admission before dependency loads.
         # ``message_id`` is always client-supplied, so even a first message (no
         # continuation token) is deduped: continuations key on their real
         # conversation id, first messages key on the new-thread namespace per
@@ -2658,15 +2672,17 @@ async def _chat_with_agent_impl(
             duplicate_error_code=ERROR_CODE_DUPLICATE_IN_FLIGHT,
         )
         stamp_preflight("request_lock", step_at)
-        step_at = time.perf_counter()
-        with fixture_eval_tool_catalog_scope(eval_fixture_set):
-            user_settings, agent = await _init_authenticated_request(
-                current_user=current_user,
-                credentials=credentials,
-                agent_id=id,
-                timings_ms=preflight_timings_ms,
-            )
-        stamp_preflight("auth_and_agent", step_at)
+        if authenticated_request is None:
+            step_at = time.perf_counter()
+            with fixture_eval_tool_catalog_scope(eval_fixture_set):
+                authenticated_request = await _init_authenticated_request(
+                    current_user=current_user,
+                    credentials=credentials,
+                    agent_id=id,
+                    timings_ms=preflight_timings_ms,
+                )
+            stamp_preflight("auth_and_agent", step_at)
+        user_settings, agent = authenticated_request
         user_settings = merge_runtime_effective_settings(user_settings, current_user)
         requested_kb_ids = request.knowledge_bases
         apply_runtime_effective_resources_to_request(request, current_user)

@@ -356,13 +356,12 @@ async def run_tool_directly(
 
         agent = await get_agent_by_id(id)
         resource_decisions = runtime_resource_decisions(current_user)
-        if not resource_is_enabled_by_runtime_decisions(
+        if not executable_is_enabled_by_runtime_decisions(
             resource_decisions,
-            resource_type="agent",
+            executable=agent,
             resource_name=agent.name,
-            resource_id=str(getattr(agent, "_db_agent_id", None) or id),
         ):
-            raise HTTPException(status_code=403, detail="Agent is not available in this execution scope")
+            raise HTTPException(status_code=404, detail=f"Agent with ID '{id}' not found")
         tool_owner = agent
         if tool_owner._db_agent_id:
             set_agent_id(tool_owner._db_agent_id)

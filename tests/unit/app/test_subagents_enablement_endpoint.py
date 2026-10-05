@@ -667,8 +667,10 @@ async def test_get_sub_agent_config_exposes_dispatch_approval(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("relationship_enabled", [True, False, None], ids=["enabled", "disabled", "parentless"])
 async def test_update_sub_agent_response_uses_relationship_enabled_state(
     monkeypatch: pytest.MonkeyPatch,
+    relationship_enabled: bool | None,
 ) -> None:
     captured_kwargs: dict = {}
     tool_id, knowledge_base_id, skill_id, artifact_id = (str(uuid.uuid4()) for _ in range(4))
@@ -678,13 +680,15 @@ async def test_update_sub_agent_response_uses_relationship_enabled_state(
 
     async def fake_update_sub_agent(**kwargs):
         captured_kwargs.update(kwargs)
-        return _agent_with_timestamps({"require_approval": True})
+        return _agent_with_timestamps({"require_approval": True}).model_copy(
+            update={"description": kwargs["updates"]["description"]}
+        )
 
     async def fake_relationship_enabled(_parent_id: str, _child_id: str):
-        return False
+        return relationship_enabled
 
     async def fake_list_parent_agent_ids(_child_id: str):
-        return ["parent"]
+        return [] if relationship_enabled is None else ["parent"]
 
     async def fake_get_database():
         return _FakeDB()
@@ -717,7 +721,10 @@ async def test_update_sub_agent_response_uses_relationship_enabled_state(
         current_user=SimpleNamespace(),
     )
 
-    assert result.enabled is False
+    assert result.id == "child"
+    assert result.description == "Updated"
+    assert result.enabled is (relationship_enabled is True)
+    assert captured_kwargs["allow_unassigned"] is True
     assert result.require_approval is True
     assert captured_kwargs["updates"] == {
         "label": "",

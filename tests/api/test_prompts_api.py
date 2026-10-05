@@ -38,6 +38,7 @@ from framework.prompts.configuration import (
 from framework.prompts.runtime_blocks import RuntimePromptBlockGroups, compose_user_content_with_runtime_context
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.settings_service import DEFAULT_SETTINGS, SettingsService
+import framework.services.subagent_service as subagent_service
 from framework.services.tool_service import ToolData
 from framework.skills import Skill
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -402,6 +403,8 @@ def prompt_api_harness(monkeypatch):
         )
 
     async def _get_agent_by_id(agent_id: str) -> FakeAgent:
+        if agent_id == PRIMARY_SUBAGENT_ID:
+            return sub_agent
         if agent_id == PRIMARY_AGENT_ID:
             return primary_agent
         raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
@@ -876,6 +879,11 @@ def prompt_api_harness(monkeypatch):
     monkeypatch.setattr(prompts_endpoints, "get_agent_by_id", _get_agent_by_id)
     monkeypatch.setattr(prompts_endpoints, "get_database", AsyncMock(return_value=object()))
     monkeypatch.setattr(prompts_endpoints, "require_sub_agent", _require_sub_agent)
+    monkeypatch.setattr(
+        subagent_service,
+        "get_database",
+        AsyncMock(return_value=SimpleNamespace(get_agent=AsyncMock(return_value=None))),
+    )
     monkeypatch.setattr(prompts_endpoints, "get_prompt_config_service", _get_prompt_config_service)
     monkeypatch.setattr(prompts_endpoints, "build_prompt_block_catalog", _build_prompt_block_catalog)
     monkeypatch.setattr(
@@ -1279,7 +1287,87 @@ async def test_agent_prompt_preview_receives_static_overrides(prompt_api_harness
     assert captures["preview_calls"][-1]["prompt_block_overrides"] == {"role": override_rows[0]}
 
 
-async def test_subagent_prompt_routes_and_missing_paths(prompt_api_harness, monkeypatch):
+@pytest.fixture
+def parentless_prompt_agent(prompt_api_harness, monkeypatch):
+    harness = prompt_api_harness
+    harness["primary_agent"].sub_agents.clear()
+    agents = {
+        harness["agent_id"]: SimpleNamespace(name=MAIN_AGENT_NAME),
+        harness["subagent_id"]: SimpleNamespace(name="PromptSubAgent"),
+    }
+    monkeypatch.setattr(
+        subagent_service,
+        "get_database",
+        AsyncMock(return_value=SimpleNamespace(get_agent=AsyncMock(side_effect=agents.get))),
+    )
+    # Relationship storage is the boundary; keep the real service's ownership decision.
+    monkeypatch.setattr(subagent_service.SubAgentService, "relationship_exists", AsyncMock(return_value=False))
+    parents = AsyncMock(return_value=[])
+    monkeypatch.setattr(subagent_service.SubAgentService, "list_parent_agent_ids", parents)
+    return harness, parents
+
+
+@pytest.mark.parametrize("invocation_mode", ["direct", "delegated"])
+async def test_parentless_agent_full_preview_uses_its_saved_prompt(parentless_prompt_agent, invocation_mode):
+    harness, _ = parentless_prompt_agent
+    response = await _request(
+        "POST",
+        f"/api/v1/agent/{harness['agent_id']}/subagents/{harness['subagent_id']}/prompts/full-preview",
+        json={"message": "", "invocation_mode": invocation_mode},
+    )
+    assert response.status_code == 200, response.text
+    assert "PromptSubAgent base prompt" in response.json()["system_prompt"]
+    assert "blocks=role,communication,catalog_context,optional_context" in response.json()["system_prompt"]
+
+
+async def test_parentless_prompt_access_rejects_an_agent_owned_by_another_parent(parentless_prompt_agent):
+    harness, parents = parentless_prompt_agent
+    parents.return_value = ["another-parent"]
+    response = await _request(
+        "GET", f"/api/v1/agent/{harness['agent_id']}/subagents/{harness['subagent_id']}/prompts/config"
+    )
+    assert response.status_code == 404
+    assert harness["prompt_config_service"].publish_calls == []
+
+
+@pytest.mark.parametrize(
+    ("method", "suffix"),
+    [
+        ("GET", "blocks"),
+        ("GET", "blocks/role"),
+        ("GET", "config"),
+        ("PUT", "config"),
+        ("DELETE", "config?expected_revision=1"),
+        ("POST", "preview"),
+        ("POST", "full-preview"),
+    ],
+)
+async def test_parentless_prompt_routes_require_tenant_admin(parentless_prompt_agent, method, suffix):
+    harness, _ = parentless_prompt_agent
+
+    async def ordinary_user():
+        return authenticated_principal_fixture(
+            user_id=canonical_test_user_id("auth0|ordinary-user"),
+            email="ordinary@example.com",
+            tenant_name="test-tenant",
+            name="Ordinary User",
+            token_scopes=(),
+        )
+
+    app.dependency_overrides[get_current_user] = ordinary_user
+    response = await _request(
+        method,
+        f"/api/v1/agent/{harness['agent_id']}/subagents/{harness['subagent_id']}/prompts/{suffix}",
+        **({"json": {}} if method in {"PUT", "POST"} else {}),
+    )
+    assert response.status_code == 403
+    assert harness["prompt_config_service"].publish_calls == []
+
+
+@pytest.mark.parametrize("parentless", [False, True])
+async def test_subagent_prompt_routes_and_missing_paths(prompt_api_harness, monkeypatch, request, parentless):
+    if parentless:
+        request.getfixturevalue("parentless_prompt_agent")
     agent_id = prompt_api_harness["agent_id"]
     subagent_id = prompt_api_harness["subagent_id"]
 

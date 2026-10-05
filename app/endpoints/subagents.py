@@ -971,8 +971,8 @@ async def update_sub_agent(
         _load_sub_agent_assignments(db, updated.id),
         SubAgentService.get_relationship_enabled(id, updated.id),
     )
-    if relationship_enabled is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sub-agent relationship not found")
+    # The authorized update may target an agent with no parent assignment.
+    # Match the admin list: no relationship means delegation is not enabled.
     kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = assignment_ids
     return await _build_sub_agent_response(
         updated,
@@ -981,7 +981,7 @@ async def update_sub_agent(
         artifact_ids,
         guardrail_ids,
         tool_assignments,
-        enabled=relationship_enabled,
+        enabled=relationship_enabled is True,
     )
 
 
