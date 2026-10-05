@@ -228,7 +228,7 @@ async def _close_loop_bound_test_clients() -> None:
             await close_llm_counter_redis()
 
 
-if os.getenv("CI_TEST_SHARD") in {"all", "serial"}:
+if os.getenv("DATABASE_URL"):
 
     @pytest.fixture(scope="function", autouse=True)
     async def clean_test_environment(monkeypatch):

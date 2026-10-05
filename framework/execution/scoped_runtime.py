@@ -136,15 +136,43 @@ def validate_runtime_effective_config(effective_config: dict[str, Any]) -> dict[
     """Validate settings embedded in a signed runtime effective config."""
     from framework.services.settings_service import SETTINGS_SECTION_MODELS, SettingsPatch
 
-    misplaced_sections = sorted(SETTINGS_SECTION_MODELS.keys() & effective_config.keys())
+    normalized_config = _migrate_legacy_scoped_show_reasoning(effective_config)
+    misplaced_sections = sorted(SETTINGS_SECTION_MODELS.keys() & normalized_config.keys())
     if misplaced_sections:
         joined = ", ".join(misplaced_sections)
         raise ValueError(f"runtime effective settings must be nested under settings: {joined}")
 
-    validated = copy.deepcopy(effective_config)
-    if _SETTINGS_KEY in effective_config:
-        validated[_SETTINGS_KEY] = SettingsPatch.model_validate(effective_config[_SETTINGS_KEY]).to_update_dict()
+    validated = copy.deepcopy(normalized_config)
+    if _SETTINGS_KEY in normalized_config:
+        validated[_SETTINGS_KEY] = SettingsPatch.model_validate(normalized_config[_SETTINGS_KEY]).to_update_dict()
     return validated
+
+
+def _migrate_legacy_scoped_show_reasoning(effective_config: dict[str, Any]) -> dict[str, Any]:
+    """Repair the exact root-level override shape written by the legacy chat-settings admin path."""
+    general = effective_config.get("general")
+    if (
+        not isinstance(general, dict)
+        or set(general) != {"show_reasoning"}
+        or type(general["show_reasoning"]) is not bool
+    ):
+        return effective_config
+
+    existing_settings = effective_config.get(_SETTINGS_KEY, {})
+    if not isinstance(existing_settings, dict):
+        return effective_config
+    existing_general = existing_settings.get("general", {})
+    if not isinstance(existing_general, dict):
+        return effective_config
+
+    normalized = copy.deepcopy(effective_config)
+    normalized.pop("general")
+    normalized_general = dict(existing_general)
+    normalized_general["showReasoning"] = general["show_reasoning"]
+    normalized_settings = dict(existing_settings)
+    normalized_settings["general"] = normalized_general
+    normalized[_SETTINGS_KEY] = normalized_settings
+    return normalized
 
 
 def merge_runtime_effective_model_policy(policy: TenantModelPolicy, principal: Any) -> TenantModelPolicy:
@@ -485,12 +513,12 @@ def executable_is_enabled_by_runtime_decisions(
     """Check the executable plus its MCP server and integration dependencies."""
     role = getattr(executable, "role", None)
     role_value = getattr(role, "value", role)
-    resource_type = "tool" if role_value == "tool" else "sub_agent" if role_value == "sub_agent" else None
+    resource_type = role_value if role_value in {"agent", "sub_agent", "tool"} else None
     if resource_type is not None and not resource_is_enabled_by_runtime_decisions(
         decisions,
         resource_type=resource_type,
         resource_name=resource_name,
-        resource_id=getattr(executable, "id", None),
+        resource_id=getattr(executable, "_db_agent_id", None) or getattr(executable, "id", None),
     ):
         return False
 

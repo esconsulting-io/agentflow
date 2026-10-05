@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+import json
+import re
+from typing import Any, Literal
 
 from jsonschema import Draft202012Validator, SchemaError
 
+from framework.security.redaction import redact_text
 from framework.tools.jsdoc_tool_parser import (
     JSDocToolParserError,
     ParsedSandboxTool,
@@ -16,6 +19,46 @@ from framework.tools.jsdoc_tool_parser import (
 
 class DenoToolRegistrationError(ValueError):
     """Raised when a Deno tool registration request is invalid."""
+
+
+class DenoToolInputMismatchError(DenoToolRegistrationError):
+    """Input-contract feedback constructed without source or Deno diagnostics."""
+
+    def __init__(
+        self,
+        failure_code: Literal["parameter_names_mismatch", "required_inputs_mismatch"],
+        declared: list[str],
+        inferred: list[str],
+    ) -> None:
+        self.failure_code = failure_code
+        declared_names = _diagnostic_input_names(declared)
+        inferred_names = _diagnostic_input_names(inferred)
+        if failure_code == "parameter_names_mismatch":
+            summary = "args_schema properties must match the JavaScript function parameters"
+            self.safe_message = (
+                "The input names do not match the function signature. "
+                f"Declared inputs: {declared_names}. Function parameters: {inferred_names}. "
+                "Use one named parameter per top-level input; do not wrap or destructure flat inputs."
+            )
+        else:
+            summary = "args_schema required parameters must match the JavaScript function signature"
+            self.safe_message = (
+                "Required inputs do not match the function signature. "
+                f"Input rules require: {declared_names}. Function requires: {inferred_names}. "
+                "Preserve the intended required inputs. Optional parameters need JavaScript defaults or TypeScript "
+                "optional markers; required parameters must have neither."
+            )
+        super().__init__(f"{summary}. {self.safe_message}")
+
+
+def _diagnostic_input_names(names: list[str]) -> str:
+    # Schema keys are untrusted: expose only bounded identifiers, never paths,
+    # arbitrary text, defaults, or credential-shaped values.
+    visible = [name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", name) else "[non-identifier]" for name in names]
+    rendered = json.dumps(sorted(visible)[:16])
+    if len(visible) > 16:
+        rendered += f" ({len(visible) - 16} more inputs omitted)"
+    return redact_text(rendered, max_chars=512)
 
 
 @dataclass(frozen=True)
@@ -123,18 +166,19 @@ def _validate_args_schema_contract(
         raise DenoToolRegistrationError("args_schema must describe the exported function parameters")
 
     if set(properties) != set(parameter_names):
-        raise DenoToolRegistrationError("args_schema properties must match the JavaScript function parameters")
+        raise DenoToolInputMismatchError("parameter_names_mismatch", list(properties), list(parameter_names))
 
     required = args_schema.get("required", [])
     if not isinstance(required, list) or any(not isinstance(name, str) for name in required):
         raise DenoToolRegistrationError("args_schema required must be a list of parameter names")
     inferred_required = inferred_schema.get("required", [])
     if set(required) != set(inferred_required):
-        raise DenoToolRegistrationError("args_schema required parameters must match the JavaScript function signature")
+        raise DenoToolInputMismatchError("required_inputs_mismatch", required, inferred_required)
 
 
 __all__ = [
     "DenoToolRegistrationError",
+    "DenoToolInputMismatchError",
     "ResolvedDenoToolRegistration",
     "resolve_deno_tool_registration",
 ]

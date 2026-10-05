@@ -38,6 +38,7 @@ DEFAULT_AGENT_PROMPT_BLOCK_IDS: tuple[str, ...] = (
     "citations",
     "error_handling",
     "available_artifacts",
+    "available_knowledge_bases",
     "available_skills",
     "available_wiki",
 )

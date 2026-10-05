@@ -29,8 +29,19 @@ from framework.knowledge.search_contract import build_search_contract_metadata
 from framework.knowledge.search_models import SearchParams, SearchType
 from framework.knowledge.search_orchestrator import QueryProcessor
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 
 logger = get_logger()
+
+
+def log_retrieval_phase(phase: str, started: float, **data: object) -> None:
+    """Log one timed retrieval phase (``started`` is a ``time.monotonic()`` reading)."""
+    elapsed_ms = round((time.monotonic() - started) * 1000, 2)
+    logger.info(
+        f"[Retrieval] {phase} took {elapsed_ms}ms",
+        event="retrieval.phase",
+        data={"phase": phase, "ms": elapsed_ms, **data},
+    )
 
 
 def _get_kb_search_timeout() -> float:
@@ -179,13 +190,17 @@ async def search_multiple_kbs(
         search_type == "keyword" or hasattr(processing_kb, "embedder")
     )
     if can_precompute_queries:
+        phase_started = time.monotonic()
         processed_query, precomputed_queries = await QueryProcessor(processing_kb).process_query(search_params)
+        log_retrieval_phase("query_processing", phase_started, query_count=len(precomputed_queries))
         precomputed_embeddings: dict[str, list[float]] | None = None
         shared_embedder = None
         if search_type != "keyword":
             shared_embedder = processing_kb.embedder
         if shared_embedder is not None and _all_kbs_share_embedder(knowledge_bases, shared_embedder):
+            phase_started = time.monotonic()
             embeddings = list(await shared_embedder.embed_queries(precomputed_queries))
+            log_retrieval_phase("query_embedding", phase_started, query_count=len(precomputed_queries))
             if len(embeddings) != len(precomputed_queries):
                 raise ValueError("Precomputed query embedding count does not match query count")
             precomputed_embeddings = {}
@@ -217,8 +232,13 @@ async def search_multiple_kbs(
 
                 async def _initialize_and_search() -> list[Document]:
                     if not kb._initialized:
+                        phase_started = time.monotonic()
                         await kb.initialize(load_source=False)
-                    return await kb.search(query=query, params=search_params)
+                        log_retrieval_phase("kb_initialize", phase_started, kb_id=str(kb.id))
+                    phase_started = time.monotonic()
+                    documents = await kb.search(query=query, params=search_params)
+                    log_retrieval_phase("kb_search", phase_started, kb_id=str(kb.id))
+                    return documents
 
                 # ``asyncio.wait_for`` is the timeout boundary — ``kb.search``
                 # itself doesn't accept a timeout kwarg.
@@ -228,7 +248,6 @@ async def search_multiple_kbs(
                     document.metadata["kb_name"] = kb.name
 
                 duration_ms = round((time.monotonic() - kb_start) * 1000, 2)
-                logger.info(f"KB '{kb.name}' search returned {len(results)} documents in {duration_ms}ms")
                 return kb.name, results, duration_ms
 
             except asyncio.TimeoutError:
@@ -250,15 +269,20 @@ async def search_multiple_kbs(
                 if len(knowledge_bases) == 1:
                     raise
                 duration_ms = round((time.monotonic() - kb_start) * 1000, 2)
+                safe_message = redact_text(str(e))[:500]
                 per_kb_errors.append(
                     {
                         "kb_id": kb.id,
                         "kb_name": kb.name,
                         "error": type(e).__name__,
-                        "message": str(e)[:500],
+                        "message": safe_message,
                     }
                 )
-                logger.warning(f"Error searching KB '{kb.name}': {e}")
+                logger.warning(
+                    f"Error searching KB '{kb.name}': {safe_message}",
+                    event="kb_search.partial_failure",
+                    data={"kb_id": str(kb.id), "error_type": type(e).__name__},
+                )
                 return kb.name, [], duration_ms
 
     # Search all KBs in parallel
@@ -318,23 +342,11 @@ async def search_multiple_kbs(
     # neighbors never influence fusion ranking. The result list can exceed
     # ``result_limit`` by the attached neighbors (marked ``is_context_chunk``).
     if params.enable_surrounding_chunks and params.neighboring_chunks_count > 0 and final_documents:
-        from framework.knowledge.mixins.context_expansion import expand_final_results
-
-        kb_by_id = {str(kb.id): kb for kb in knowledge_bases}
-        grouped: dict[str, list[Document]] = {}
-        for doc in final_documents:
-            grouped.setdefault(str(doc.metadata["kb_id"]), []).append(doc)
-        expanded_documents: list[Document] = []
-        for kb_id, docs in grouped.items():
-            kb = kb_by_id[kb_id]
-            expanded = await expand_final_results(docs, params.neighboring_chunks_count, kb.vector_db)
-            for doc in expanded:
-                # Fetched neighbor chunks carry no fusion metadata; stamp the
-                # KB provenance their primary already has.
-                doc.metadata.setdefault("kb_id", kb_id)
-                doc.metadata.setdefault("kb_name", kb.name)
-            expanded_documents.extend(expanded)
-        final_documents = expanded_documents
+        final_documents = await _expand_final_documents(
+            final_documents,
+            knowledge_bases=knowledge_bases,
+            window=params.neighboring_chunks_count,
+        )
 
     # Format results for response
     formatted_results = _format_search_results(final_documents, knowledge_bases)
@@ -388,6 +400,64 @@ async def search_multiple_kbs(
             truncated=len(fused_documents) > result_limit,
         ),
     }
+
+
+class _PrefetchedNeighbourChunks:
+    """A ``ChunkFetcher`` over the already fetched chunk windows of one KB's vector store."""
+
+    def __init__(self, vector_kb_id: str, fetched: dict[tuple[str, str], list[Document]]) -> None:
+        self._kb_id = vector_kb_id
+        self._fetched = fetched
+
+    async def fetch_neighbor_chunks_batch(self, requests: list[tuple[str, int, int]]) -> dict[str, list[Document]]:
+        return {
+            document_id: self._fetched[(self._kb_id, document_id)]
+            for document_id, _center, _window in requests
+            if (self._kb_id, document_id) in self._fetched
+        }
+
+
+async def _expand_final_documents(
+    documents: list[Document],
+    *,
+    knowledge_bases: list[KnowledgeBase],
+    window: int,
+) -> list[Document]:
+    """Attach surrounding chunks to the fused winners of every KB with one batched fetch.
+
+    Neighbour chunks never influence fusion ranking: they are attached to the
+    winners only. The windows of all KBs are read in a single round trip, then
+    each KB's winners are expanded from that prefetched set, in fused order.
+    """
+    from framework.knowledge.mixins.context_expansion import expand_final_results
+    from framework.knowledge.vectordb.pgvector_db import fetch_neighbor_chunks_across_kbs
+
+    kb_by_id = {str(kb.id): kb for kb in knowledge_bases}
+    grouped: dict[str, list[Document]] = {}
+    for doc in documents:
+        grouped.setdefault(str(doc.metadata["kb_id"]), []).append(doc)
+    requests = [
+        (kb_by_id[kb_id].vector_db, doc.metadata["document_id"], int(doc.metadata.get("chunk_index", 0) or 0), window)
+        for kb_id, docs in grouped.items()
+        for doc in docs
+        if doc.metadata.get("document_id")
+    ]
+    phase_started = time.monotonic()
+    fetched = await fetch_neighbor_chunks_across_kbs(requests)
+    log_retrieval_phase("neighbour_fetch", phase_started, kb_count=len(grouped), window_count=len(requests))
+
+    expanded_documents: list[Document] = []
+    for kb_id, docs in grouped.items():
+        kb = kb_by_id[kb_id]
+        prefetched = _PrefetchedNeighbourChunks(kb.vector_db.kb_id, fetched)
+        expanded = await expand_final_results(docs, window, prefetched)
+        for doc in expanded:
+            # Fetched neighbor chunks carry no fusion metadata; stamp the
+            # KB provenance their primary already has.
+            doc.metadata.setdefault("kb_id", kb_id)
+            doc.metadata.setdefault("kb_name", kb.name)
+        expanded_documents.extend(expanded)
+    return expanded_documents
 
 
 def _format_search_results(
@@ -490,6 +560,7 @@ def _format_search_results(
             {
                 "kb_id": kb_id,
                 "kb_name": kb_name or "",
+                "kb_source_type": matching_kb.source_type,
                 "chunk": chunk,
                 "score": float(score),
             }

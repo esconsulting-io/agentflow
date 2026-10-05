@@ -592,8 +592,24 @@ def background_reasoning_for_model(model: str) -> ReasoningConfig:
     The pin is computed against the model the caller names. If tenant model
     policy later remaps the request to a model that cannot honour it, the
     dispatch boundary rejects it loudly rather than quietly changing the intent.
+
+    Budget-thinking models are the exception to ``"low"``: there the effort is a
+    1024-token extended-thinking budget that must fit under ``max_tokens``, and
+    helper calls routinely cap output far below that (titles at 100, query
+    rewriting at 300). Pinning ``"low"`` rejects those calls at dispatch, so
+    background work turns thinking off on budget models that can stop reasoning.
     """
-    efforts = request_reasoning_efforts(getattr(get_model_spec(model), "reasoning", None))
+    spec = get_model_spec(model)
+    capabilities = getattr(spec, "reasoning", None)
+    if (
+        spec is not None
+        and spec.thinking_mechanism == "budget"
+        and capabilities is not None
+        and capabilities.state == "supported"
+        and capabilities.supports_disabled
+    ):
+        return ReasoningConfig(mode="disabled")
+    efforts = request_reasoning_efforts(capabilities)
     if not efforts:
         return ReasoningConfig()
     if BACKGROUND_REASONING_EFFORT in efforts:

@@ -118,6 +118,7 @@ async def test_multi_kb_search_surfaces_skip_in_advanced_features():
         def __init__(self) -> None:
             self.id = "kb_1"
             self.name = "fake-kb"
+            self.source_type = "file"
             self._initialized = True
 
         async def initialize(self) -> None:
@@ -159,6 +160,7 @@ async def test_multi_kb_search_no_skip_when_user_did_not_opt_in():
         def __init__(self) -> None:
             self.id = "kb_1"
             self.name = "fake-kb"
+            self.source_type = "file"
             self._initialized = True
 
         async def initialize(self) -> None:

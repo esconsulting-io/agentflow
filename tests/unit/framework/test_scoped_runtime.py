@@ -825,6 +825,37 @@ def test_runtime_effective_config_rejects_legacy_top_level_settings() -> None:
         validate_runtime_effective_config({"model": {"selectedChatAgentId": None}})
 
 
+def test_runtime_effective_config_migrates_legacy_root_show_reasoning_override() -> None:
+    effective_config = {
+        "features": {"runtimeScoped": True},
+        "general": {"show_reasoning": False},
+        "settings": {"general": {"followUpEnabled": False}},
+    }
+
+    assert validate_runtime_effective_config(effective_config) == {
+        "features": {"runtimeScoped": True},
+        "settings": {
+            "general": {
+                "followUpEnabled": False,
+                "showReasoning": False,
+            },
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "effective_config",
+    [
+        {"general": {"showReasoning": False}},
+        {"general": {"show_reasoning": "false"}},
+        {"general": {"show_reasoning": False, "streaming_enabled": True}},
+    ],
+)
+def test_runtime_effective_config_rejects_unrecognized_root_general_shapes(effective_config: dict) -> None:
+    with pytest.raises(ValueError, match="must be nested under settings: general"):
+        validate_runtime_effective_config(effective_config)
+
+
 def test_runtime_scoped_config_applies_model_policy_availability() -> None:
     principal = _principal(
         scope_path=[{"provider": "external", "scopeType": "product", "scopeId": "product-1"}],

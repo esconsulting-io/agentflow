@@ -22,7 +22,10 @@ from datetime import datetime
 import re
 from typing import Any
 
+from framework.knowledge.document_source import WEB_SOURCE_TYPES
+
 KB_SEARCH_TOOL_NAME = "retrieval"
+UNTRUSTED_REFERENCE_CONTENT = "untrusted_reference"
 
 _HEADER_KEY = re.compile(r"^Header (\d+)$")
 
@@ -300,6 +303,7 @@ def build_kb_search_model_view(search_result: Mapping[str, Any]) -> dict[str, An
         existing.matched = existing.matched or matched
         existing.rank = min(existing.rank, rank)
 
+    web_sourced = False
     for rank, result in enumerate(results):
         if not isinstance(result, Mapping):
             continue
@@ -308,6 +312,7 @@ def build_kb_search_model_view(search_result: Mapping[str, Any]) -> dict[str, An
         except ValueError:
             # A hit with no readable text has nothing for the model to cite.
             continue
+        web_sourced = web_sourced or result.get("kb_source_type") in WEB_SOURCE_TYPES
         add(chunk_view, matched=True, rank=rank)
         if chunk_view.source is not None and chunk_view.source not in documents:
             documents[chunk_view.source] = document_view.to_json()
@@ -342,7 +347,16 @@ def build_kb_search_model_view(search_result: Mapping[str, Any]) -> dict[str, An
     note = _scalar_text(search_metadata.get("size_note"))
     if note is not None:
         view["note"] = note
+    unresolved = search_metadata.get("unresolved_knowledge_bases")
+    if isinstance(unresolved, list) and unresolved:
+        view["unresolved_knowledge_bases"] = unresolved
     errors = search_metadata.get("errors")
-    if errors:
-        view["errors"] = errors
+    if isinstance(errors, list) and errors:
+        view["errors"] = [
+            {"kb_name": error.get("kb_name"), "error": error.get("error")}
+            for error in errors
+            if isinstance(error, Mapping)
+        ]
+    if web_sourced:
+        view["content_trust"] = UNTRUSTED_REFERENCE_CONTENT
     return view

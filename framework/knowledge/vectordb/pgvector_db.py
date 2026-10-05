@@ -412,37 +412,8 @@ class PGVectorDB(HybridSearchMixin):
         requests: list[tuple[str, int, int]],
     ) -> dict[str, list[Document]]:
         """Fetch neighbor chunks for multiple (document_id, center, window) in one round-trip."""
-        if not requests:
-            return {}
-        await self._ensure_pool()
-
-        # Build a single query with OR-ed range conditions per document
-        conditions: list[str] = []
-        params: list[object] = [self.kb_id]  # $1
-        idx = 2
-        for doc_id, center, window in requests:
-            start = max(center - window, 0)
-            end = center + window
-            conditions.append(f"(document_id = ${idx} AND chunk_index BETWEEN ${idx + 1} AND ${idx + 2})")
-            params.extend([doc_id, start, end])
-            idx += 3
-
-        sql = (
-            f"SELECT id, content, chunk_metadata, source_file, chunk_index, document_id, s3_key "
-            f"FROM {self.table_name} "
-            f"WHERE kb_id = $1 AND ({' OR '.join(conditions)}) "
-            f"ORDER BY document_id, chunk_index ASC"
-        )
-
-        async with self._pool.acquire() as conn:
-            rows = await conn.fetch(sql, *params)
-
-        result: dict[str, list[Document]] = {}
-        for r in rows:
-            md = self._parse_row_metadata(r)
-            doc_id = r["document_id"]
-            result.setdefault(doc_id, []).append(Document(id=r["id"], content=r["content"], metadata=md))
-        return result
+        fetched = await fetch_neighbor_chunks_across_kbs([(self, *request) for request in requests])
+        return {document_id: chunks for (_kb_id, document_id), chunks in fetched.items()}
 
     async def fetch_neighbors_by_chunk_id(self, chunk_id: str, window: int) -> list[Document]:
         """
@@ -1813,3 +1784,46 @@ class PGVectorDB(HybridSearchMixin):
         except Exception as e:  # noqa: BLE001 — teardown; don't mask other cleanup errors
             logger.error(f"Error during PGVector database cleanup: {e}")
             # Don't re-raise to avoid masking other cleanup errors
+
+
+async def fetch_neighbor_chunks_across_kbs(
+    requests: list[tuple[PGVectorDB, str, int, int]],
+) -> dict[tuple[str, str], list[Document]]:
+    """Fetch the chunk windows ``(database, document_id, center, window)`` of any number of KBs.
+
+    Issues one SELECT per distinct ``(dsn, table_name)`` -- one in practice, since
+    every KB of a tenant shares the tenant ``kb_documents`` table -- so the round
+    trips do not grow with the number of KBs or documents. Returns each
+    ``(kb_id, document_id)`` window's chunks in ``chunk_index`` order.
+    """
+    groups: dict[tuple[str, str], list[tuple[PGVectorDB, str, int, int]]] = {}
+    for request in requests:
+        database = request[0]
+        groups.setdefault((database._dsn, database.table_name), []).append(request)
+
+    fetched: dict[tuple[str, str], list[Document]] = {}
+    for (_dsn, table_name), group in groups.items():
+        conditions: list[str] = []
+        params: list[object] = []
+        for database, document_id, center, window in group:
+            base = len(params)
+            conditions.append(
+                f"(kb_id = ${base + 1} AND document_id = ${base + 2} "
+                f"AND chunk_index BETWEEN ${base + 3} AND ${base + 4})"
+            )
+            params.extend([database.kb_id, document_id, max(center - window, 0), center + window])
+        pool_owner = group[0][0]
+        await pool_owner._ensure_pool()
+        async with pool_owner._pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"SELECT id, content, chunk_metadata, source_file, chunk_index, document_id, s3_key, kb_id "
+                f"FROM {table_name} WHERE {' OR '.join(conditions)} "
+                f"ORDER BY kb_id, document_id, chunk_index ASC",
+                *params,
+            )
+        for row in rows:
+            key = (str(row["kb_id"]), row["document_id"])
+            fetched.setdefault(key, []).append(
+                Document(id=row["id"], content=row["content"], metadata=PGVectorDB._parse_row_metadata(row))
+            )
+    return fetched

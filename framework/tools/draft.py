@@ -11,7 +11,11 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, 
 
 from framework.artifacts.state_models import ArtifactStreamStatus
 from framework.tools.sandbox.deno_argv import deno_executable_ready
-from framework.tools.sandbox.registration import DenoToolRegistrationError, resolve_deno_tool_registration
+from framework.tools.sandbox.registration import (
+    DenoToolInputMismatchError,
+    DenoToolRegistrationError,
+    resolve_deno_tool_registration,
+)
 
 _EXPORTED_FUNCTION_RE = re.compile(
     r"\bexport\s+(?:(?:async\s+)?function\s+([a-z][a-z0-9_]*)\s*\(|"
@@ -84,6 +88,10 @@ class ToolDraftState(BaseModel):
 class ToolDraftGenerationError(ValueError):
     """Safe, user-facing explanation for a generated draft that cannot be reviewed."""
 
+    def __init__(self, message: str, *, failure_code: str = "invalid_draft") -> None:
+        super().__init__(message)
+        self.failure_code = failure_code
+
 
 def validate_generated_tool_draft(content: dict[str, Any]) -> None:
     """Check generated output without executing code or registering a tool.
@@ -99,7 +107,9 @@ def validate_generated_tool_draft(content: dict[str, Any]) -> None:
     try:
         validator_for(draft.args_schema).check_schema(draft.args_schema)
     except SchemaError as exc:
-        raise ToolDraftGenerationError("The generated input rules are not a valid JSON Schema.") from exc
+        raise ToolDraftGenerationError(
+            "The generated input rules are not a valid JSON Schema.", failure_code="invalid_schema"
+        ) from exc
     if not deno_executable_ready():
         raise ToolDraftGenerationError("The tool validation service is unavailable. Please try again when it recovers.")
     try:
@@ -111,16 +121,14 @@ def validate_generated_tool_draft(content: dict[str, Any]) -> None:
             export_name=draft.export_name,
             args_schema=draft.args_schema,
         )
+    except DenoToolInputMismatchError as exc:
+        raise ToolDraftGenerationError(exc.safe_message, failure_code=exc.failure_code) from exc
     except DenoToolRegistrationError as exc:
         # Never expose Deno diagnostics: they can include source code and local paths.
-        if str(exc).startswith("args_schema"):
-            reason = (
-                "The code's parameters do not match its input rules. Each top-level input needs a matching named "
-                "parameter, and required inputs must match required parameters."
-            )
-        else:
-            reason = "The generated code could not pass the JavaScript tool registration checks."
-        raise ToolDraftGenerationError(reason) from exc
+        raise ToolDraftGenerationError(
+            "The generated code could not pass the JavaScript tool registration checks.",
+            failure_code="registration_failed",
+        ) from exc
 
 
 __all__ = ["ToolDraftContent", "ToolDraftState", "ToolDraftGenerationError", "validate_generated_tool_draft"]

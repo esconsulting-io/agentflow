@@ -47,8 +47,10 @@ performance:
   #     < default_search_timeout  (25s)   one KnowledgeBase.search call
   #     < kb_search_timeout       (28s)   per-KB budget (init + search) in the
   #                                       multi-KB fan-out
-  #     < retrieval_tool_timeout  (32s)   the retrieval tool's outer bound
-  #                                       (x1.5 for large batches), consumed by
+  #     < retrieval_tool_timeout  (32s)   the retrieval tool's outer bound over
+  #                                       KB resolution (including a cold KB
+  #                                       load) and the search (x1.5 for large
+  #                                       batches), consumed by
   #                                       framework/knowledge/internals/timeout_utils.py
   query_processing_llm_timeout: 8.0
   per_query_search_timeout: 15.0
@@ -56,6 +58,15 @@ performance:
   default_search_timeout: 25.0
   kb_search_timeout: 28
   retrieval_tool_timeout: 32.0
+  # Query-embedding retry policy: provider retries (with the provider SDK's
+  # exponential backoff) of one query-embedding request that fails with a
+  # connection error, 408, 409, 429 or 5xx. Passed to LiteLLM as max_retries;
+  # the whole retry sequence stays inside kb_search_timeout.
+  query_embedding_max_retries: 2
+  # Tenant pre-warm of knowledge-base search (framework/knowledge/kb_prewarm.py):
+  # load at most this many agent-assigned KB runtimes, within this many seconds.
+  kb_prewarm_limit: 20
+  kb_prewarm_timeout: 10.0
   max_concurrent_searches: 5
   max_concurrent_embeddings: 10
   default_batch_size: 50
