@@ -773,6 +773,12 @@ LLM_CONFIG_KEYS: frozenset[str] = frozenset(
         "response_format",
     }
 )
+# The ``llm_config`` keys a tenant owns on a system agent. Bootstrap converges
+# every other key from code on each start, so only these are editable there.
+TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS: frozenset[str] = frozenset(
+    {"reasoning", "reasoning_effort", "include_reasoning"}
+)
+
 
 # Curated initial selection for new tenants. Existing tenants keep their saved
 # selection; adding a catalog entry does not grant access automatically.
@@ -1873,6 +1879,27 @@ def validate_llm_config_update(
     if update.get("top_p") is not None and "model" in update:
         validate_top_p_capability(update.get("model"), field_name=field_name)
     return update
+
+
+def require_tenant_owned_system_agent_llm_config_update(current: Mapping[str, Any], update: Mapping[str, Any]) -> None:
+    """Reject a system agent ``llm_config`` patch that changes a code-owned value.
+
+    Only reasoning is tenant-owned on a system agent; bootstrap converges every
+    other key from code. A key the patch echoes with its current value changes
+    nothing, so a client that sends the whole config back with only reasoning
+    edited is accepted.
+    """
+    changed = sorted(
+        key
+        for key, value in update.items()
+        if key not in TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS and value != current.get(key)
+    )
+    if changed:
+        raise PermissionError(
+            "System agent llm_config only accepts reasoning changes "
+            f"({', '.join(sorted(TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS))}); "
+            f"code-owned keys cannot be edited: {', '.join(changed)}"
+        )
 
 
 def apply_llm_config_update(
