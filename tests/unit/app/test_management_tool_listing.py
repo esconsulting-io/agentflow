@@ -800,6 +800,8 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
             "mcp_retail_demo_return_policy": mcp_tool,
         }[persisted.name]
 
+    monkeypatch.setattr(management, "get_database", _empty_agent_tool_assignment_db)
+    monkeypatch.setattr(management, "_mcp_server_name_map", AsyncMock(return_value={}))
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_admin)
     monkeypatch.setattr(management, "_ensure_tool_catalog_for_settings", fake_ensure_catalog)
     monkeypatch.setattr(ToolService, "list_tools", fake_list_tools)
