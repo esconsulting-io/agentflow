@@ -18,9 +18,12 @@ from framework.llm.operation_catalog import OPERATION_PRICES
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.response_formats import validate_response_format
 from framework.llm.utils import extract_provider
+from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
     from framework.extensions.contributions import ExtensionModelPricingProvenance
+
+logger = get_logger()
 
 SamplingParameter: TypeAlias = Literal["temperature", "top_p", "frequency_penalty", "presence_penalty"]
 SAMPLING_PARAMETER_NAMES: tuple[SamplingParameter, ...] = (
@@ -505,6 +508,11 @@ def agent_turn_reasoning(llm_config: Mapping[str, Any], model: str) -> Reasoning
     parent run override resolves its own default. Models that publish no default
     effort keep ``omitted`` (provider default). An explicitly stored
     ``mode="omitted"`` still means provider default.
+
+    A default is never allowed to produce a request the provider rejects: on a
+    budget-thinking model whose ``max_tokens`` cannot exceed the default
+    effort's thinking budget, the turn sends no reasoning and logs why.
+    ``max_tokens`` is never raised to make room.
     """
     configured = configured_llm_reasoning(llm_config)
     if configured is not None:
@@ -512,13 +520,35 @@ def agent_turn_reasoning(llm_config: Mapping[str, Any], model: str) -> Reasoning
     spec = get_model_spec(model)
     capabilities = getattr(spec, "reasoning", None) if spec is not None else None
     if (
-        capabilities is not None
-        and capabilities.state in {"supported", "mandatory"}
-        and capabilities.supports_enabled
-        and capabilities.default_effort is not None
+        spec is None
+        or capabilities is None
+        or capabilities.state not in {"supported", "mandatory"}
+        or not capabilities.supports_enabled
+        or capabilities.default_effort is None
     ):
-        return ReasoningConfig(mode="enabled")
-    return ReasoningConfig()
+        return ReasoningConfig()
+    max_tokens = llm_config.get("max_tokens")
+    thinking_budget = _REASONING_BUDGET_TOKENS.get(capabilities.default_effort)
+    if (
+        spec.thinking_mechanism == "budget"
+        and isinstance(max_tokens, int)
+        and thinking_budget is not None
+        and max_tokens <= thinking_budget
+    ):
+        logger.warning(
+            f"Agent turn on '{model}' sends no reasoning: max_tokens={max_tokens} cannot exceed the "
+            f"{thinking_budget}-token thinking budget of the default effort '{capabilities.default_effort}'",
+            event="llm.default_reasoning_skipped",
+            data={
+                "model": model,
+                "reason": "max_tokens_below_thinking_budget",
+                "max_tokens": max_tokens,
+                "default_effort": capabilities.default_effort,
+                "thinking_budget_tokens": thinking_budget,
+            },
+        )
+        return ReasoningConfig()
+    return ReasoningConfig(mode="enabled")
 
 
 @dataclass(frozen=True)
