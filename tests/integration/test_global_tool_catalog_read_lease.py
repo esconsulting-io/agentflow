@@ -24,6 +24,7 @@ async def test_global_tools_filter_before_limit_and_release_before_runtime_proje
     await db.initialize()
     prefix = "lease_" + uuid4().hex
     ids = [uuid4() for _ in range(count)]
+    server_id = uuid4()
 
     async def database():
         return db
@@ -111,6 +112,61 @@ async def test_global_tools_filter_before_limit_and_release_before_runtime_proje
             current_user=authenticated_principal_fixture(user_id="auth0|lease", tenant_name=os.environ["TENANT"]),
         )
         assert cold_summaries == summaries
+        async with db.async_session_factory() as session:
+            await session.execute(
+                text(
+                    "INSERT INTO mcp_servers (id,name,display_name,endpoint_url,allowed_credential_scopes,default_credential_scope) VALUES (:id,:name,'Fixture MCP','https://fixture.example/mcp',ARRAY['tenant'],'tenant')"
+                ),
+                {"id": server_id, "name": prefix},
+            )
+            await session.execute(
+                text(
+                    "INSERT INTO tools(id,name,description,source,is_active,configuration) VALUES (:id,:name,'Fixture',:source,true,CAST(:config AS jsonb))"
+                ),
+                [
+                    {
+                        "id": uuid4(),
+                        "name": prefix + "_mcp",
+                        "source": "mcp_server",
+                        "config": json.dumps(
+                            {"mcp": {"server_id": str(server_id)}, "display_name": "MCP Label", "tags": ["mcp"]}
+                        ),
+                    },
+                    {
+                        "id": uuid4(),
+                        "name": prefix + "_api",
+                        "source": "custom",
+                        "config": json.dumps(
+                            {
+                                "custom_api": {
+                                    "integration_id": str(uuid4()),
+                                    "operation_key": "read",
+                                    "method": "GET",
+                                    "path": "/record",
+                                    "parameters": [],
+                                    "has_request_body": False,
+                                    "input_schema": {"type": "object", "properties": {}},
+                                }
+                            }
+                        ),
+                    },
+                ],
+            )
+            await session.commit()
+        statements.clear()
+        checkouts.clear()
+        mixed = await management.list_global_tool_summaries(
+            include_disabled=True,
+            current_user=authenticated_principal_fixture(user_id="auth0|lease", tenant_name=os.environ["TENANT"]),
+        )
+        by_name = {item.name: item for item in mixed}
+        mcp = by_name[prefix + "_mcp"]
+        assert (mcp.display_name, mcp.group, mcp.tags) == ("MCP Label", "MCP", ["mcp"])
+        assert (mcp.mcp_server_id, mcp.mcp_server_name, mcp.requires_approval) == (str(server_id), "Fixture MCP", True)
+        api = by_name[prefix + "_api"]
+        assert (api.group, api.icon, api.requires_approval) == ("API Integrations", "plug-2", True)
+        assert len(mixed) == count + 2
+        assert len(statements) == 3 and len(checkouts) == 1
         assert engine.pool.checkedout() == 0
     finally:
         if event.contains(engine, "before_cursor_execute", query):
@@ -119,6 +175,7 @@ async def test_global_tools_filter_before_limit_and_release_before_runtime_proje
             event.remove(engine, "checkout", checkout)
         async with db.async_session_factory() as session:
             await session.execute(text("DELETE FROM tools WHERE name LIKE :prefix"), {"prefix": prefix + "%"})
+            await session.execute(text("DELETE FROM mcp_servers WHERE id=:id"), {"id": server_id})
             await session.commit()
         monkeypatch.undo()
         set_current_tenant(None)

@@ -835,13 +835,6 @@ class ToolInfo(ToolSummary):
     integration_dependencies: list[dict[str, Any]] = Field(default_factory=list)
     integration_availability: ToolIntegrationAvailabilityInfo | None = None
     has_credentials: bool = False
-    # Auth0 user ID of the creator for ``source == "custom"`` tools (null for
-    # system/MCP/toolkit tools). The SPA uses this plus ``source`` to decide
-    # whether to offer the delete affordance (creator or tenant admin only).
-    # For ``source == "mcp_server"`` tools: which connected MCP server the tool came from.
-    # ``mcp_server_id`` is the ``mcp_servers`` UUID (stable, for grouping/filtering);
-    # ``mcp_server_name`` is its resolved display name (e.g. "Linear") for the UI.
-    # Both are null for non-MCP tools.
     revision: int = 1
     version: int = 1
     updated_at: str | None = None
