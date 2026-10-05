@@ -764,7 +764,7 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
         list_calls.append(kwargs)
         return persisted_rows
 
-    async def fake_active_agents_by_tool_id():
+    async def fake_active_agents_by_tool_id(*, tool_ids=None, session=None):
         return {}
 
     availability_batches: list[list[str]] = []
@@ -817,7 +817,10 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
     finally:
         extension_contribution_registry.restore(snapshot)
 
-    assert list_calls == [{"include_system": True, "include_inactive": True}]
+    assert len(list_calls) == 1
+    assert list_calls[0]["include_system"] is True
+    assert list_calls[0]["include_inactive"] is True
+    assert list_calls[0]["catalog_only"] is True
     by_name = {tool.name: tool for tool in result}
     assert by_name["search_web"].id == "system-tool-id"
     assert by_name["search_web"].enabled is False
@@ -2444,3 +2447,46 @@ async def test_build_tool_info_exposes_created_by_user_id_for_custom_tool() -> N
 
     assert info.source == "custom"
     assert info.created_by_user_id == "auth0|creator"
+
+
+@pytest.mark.parametrize("path", ["/tools/catalog/summaries", "/tools/catalog/00000000-0000-0000-0000-000000000001"])
+async def test_catalog_read_routes_reject_non_admin_before_database_work(monkeypatch, path):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    async def forbidden():
+        raise AssertionError("Denied catalog reads must not acquire a database connection")
+
+    monkeypatch.setattr(management, "get_database", forbidden)
+    app = FastAPI()
+    app.include_router(management.router)
+    app.dependency_overrides[management.get_current_user] = lambda: authenticated_principal_fixture(
+        user_id="auth0|non-admin", tenant_name="catalog-contract", token_scopes=[]
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://fixture") as client:
+        response = await client.get("/agent" + path)
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Tenant admin permission required for agent control-plane changes."}
+
+
+async def test_catalog_detail_rejects_malformed_identifier_before_database_work(monkeypatch):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    async def forbidden():
+        raise AssertionError("Malformed identifiers must fail before acquiring a connection")
+
+    monkeypatch.setattr(management, "get_database", forbidden)
+    app = FastAPI()
+    app.include_router(management.router)
+    app.dependency_overrides[management.get_current_user] = lambda: authenticated_principal_fixture(
+        user_id="auth0|admin", tenant_name="catalog-contract", token_scopes=["agentflow:admin"]
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://fixture") as client:
+        response = await client.get("/agent/tools/catalog/not-a-uuid")
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["type"] == "uuid_parsing"
