@@ -123,7 +123,7 @@ from framework.llm.litellm_service import (
 from framework.llm.model_registry import (
     ReasoningConfig,
     ReasoningEffortValue,
-    configured_llm_reasoning,
+    agent_turn_reasoning,
     normalize_supported_model_id,
 )
 from framework.llm.response_formats import (
@@ -1794,16 +1794,16 @@ class Agent(PromptMixin, Executable):
             llm_config["temperature"] = params.temperature
         if params.max_tokens is not None:
             llm_config["max_tokens"] = params.max_tokens
-        # AgentConfig still accepts the legacy ``reasoning_effort`` key at its
-        # authoring/read boundary. Convert it once before the run state is built
-        # so the execution pipeline has one semantic reasoning contract. The
+        # The request's reasoning applies to the agent the caller runs: the
+        # chat agent of a user turn, never its delegated children (they receive
+        # only an explicit tool value). Without one, the agent's configured
+        # intent wins, else the effective model's catalog default. The
         # prompt-cache pre-warm resolves the same helper so it warms the prefix
         # this turn reads.
-        configured_reasoning = configured_llm_reasoning(llm_config)
-        if params.reasoning is not None:
-            llm_config["reasoning"] = params.reasoning
-        elif configured_reasoning is not None:
-            llm_config["reasoning"] = configured_reasoning
+        turn_model = resolved_tenant_model.model if resolved_tenant_model is not None else llm_config["model"]
+        llm_config["reasoning"] = (
+            params.reasoning if params.reasoning is not None else agent_turn_reasoning(llm_config, turn_model)
+        )
         llm_config.pop("reasoning_effort", None)
         self._validate_llm_config(llm_config)
         target_model = llm_config.get("model")

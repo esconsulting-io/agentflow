@@ -140,7 +140,7 @@ from framework.execution.scoped_runtime import (
 )
 from framework.guardrails.prompt_guardrails import prepare_prompt_guardrails
 from framework.knowledge.retrieval_mode import resolve_retrieval_mode
-from framework.llm.model_registry import cheapest_supported_reasoning, configured_llm_reasoning, get_model_spec
+from framework.llm.model_registry import agent_turn_reasoning, cheapest_supported_reasoning, get_model_spec
 from framework.llm.utils import extract_provider
 from framework.memory.sleep_time import schedule_memory_creation
 
@@ -2625,10 +2625,10 @@ async def _prewarm_agent_cache_impl(
     if provider == "anthropic" and target_spec is not None and target_spec.thinking_mechanism == "adaptive":
         # Adaptive-thinking models key the tools+system cache on the thinking
         # effort, so a warm at any other effort writes a cache the real turn
-        # never reads. Warm with the reasoning the agent's turn will send
-        # (``None`` lets the LLM service apply the model default, as the turn
-        # does). A per-message composer override still misses this warm.
-        warm_reasoning = configured_llm_reasoning(agent.config.llm_config)
+        # never reads. Warm with the reasoning the agent's turn will send: its
+        # configured intent, else the effective model's catalog default. A
+        # per-message composer override still misses this warm.
+        warm_reasoning = agent_turn_reasoning(agent.config.llm_config, target_model)
     else:
         # Anthropic budget-thinking models keep the tools+system cache across
         # thinking changes but reject thinking with ``max_tokens=0``, so they

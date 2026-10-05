@@ -2522,7 +2522,6 @@ class ToolExecutor:
                     "top_p": batch.params.top_p,
                     "frequency_penalty": batch.params.frequency_penalty,
                     "presence_penalty": batch.params.presence_penalty,
-                    "reasoning": batch.params.reasoning.model_dump() if batch.params.reasoning else None,
                     "show_reasoning": batch.params.show_reasoning,
                 }
             )

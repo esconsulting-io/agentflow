@@ -496,6 +496,31 @@ def configured_llm_reasoning(llm_config: Mapping[str, Any]) -> ReasoningConfig |
     return None
 
 
+def agent_turn_reasoning(llm_config: Mapping[str, Any], model: str) -> ReasoningConfig:
+    """The reasoning intent an agent turn sends when its request carries none.
+
+    The agent's configured intent wins. Without one, the turn uses the effective
+    model's catalog ``default_effort`` -- the same value every client renders as
+    the agent's default -- through ``mode="enabled"``, so a model inherited from a
+    parent run override resolves its own default. Models that publish no default
+    effort keep ``omitted`` (provider default). An explicitly stored
+    ``mode="omitted"`` still means provider default.
+    """
+    configured = configured_llm_reasoning(llm_config)
+    if configured is not None:
+        return configured
+    spec = get_model_spec(model)
+    capabilities = getattr(spec, "reasoning", None) if spec is not None else None
+    if (
+        capabilities is not None
+        and capabilities.state in {"supported", "mandatory"}
+        and capabilities.supports_enabled
+        and capabilities.default_effort is not None
+    ):
+        return ReasoningConfig(mode="enabled")
+    return ReasoningConfig()
+
+
 @dataclass(frozen=True)
 class ReasoningDecision:
     """Runtime-only semantic result; provider IDs and wire evidence stay elsewhere."""
