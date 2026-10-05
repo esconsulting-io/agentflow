@@ -2040,6 +2040,7 @@ class TenantConfigModel(Base):
     logo_url = Column(String(2048), nullable=True)
     icon_url = Column(String(2048), nullable=True)
     agent_display_names = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    chat_settings = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     updated_by_user_id = Column(String(255), nullable=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 

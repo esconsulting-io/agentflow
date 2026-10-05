@@ -58,6 +58,49 @@ logger = get_logger()
 # 0030_tenant_config so every tenant DB starts with exactly one row.
 _SINGLETON_ID = "00000000-0000-0000-0000-000000000001"
 
+
+async def get_tenant_chat_settings() -> dict[str, Any]:
+    """Read shared preferences without creating state or caching across workers."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        return (
+            await session.execute(
+                sa_text("SELECT chat_settings FROM tenant_config WHERE id = CAST(:id AS UUID)"),
+                {"id": _SINGLETON_ID},
+            )
+        ).scalar_one()
+
+
+async def update_tenant_chat_settings(
+    settings: dict[str, Any], *, updated_by: str, replace: bool = False
+) -> dict[str, Any]:
+    """Serialize shared PATCH/reset operations on the existing tenant singleton."""
+    from framework.services.settings_service import SettingsService
+
+    db = await get_database()
+    async with db.async_session_factory() as session, session.begin():
+        existing = (
+            await session.execute(
+                sa_text("SELECT chat_settings FROM tenant_config WHERE id = CAST(:id AS UUID) FOR UPDATE"),
+                {"id": _SINGLETON_ID},
+            )
+        ).scalar_one()
+        merged = (
+            settings
+            if replace
+            else SettingsService._deep_merge(SettingsService._validate_stored_settings(existing), settings)
+        )
+        validated = SettingsService._validate_stored_settings(merged)
+        await session.execute(
+            sa_text(
+                "UPDATE tenant_config SET chat_settings = CAST(:settings AS JSONB), "
+                "updated_by_user_id = :updated_by, updated_at = NOW() WHERE id = CAST(:id AS UUID)"
+            ),
+            {"id": _SINGLETON_ID, "settings": json.dumps(validated), "updated_by": updated_by},
+        )
+    return validated
+
+
 # Cache TTL for the tenant cap. The budget check runs on every LLM call,
 # so a DB round trip per call is unacceptable; 60s of staleness after an
 # admin PUT is acceptable and we bust the entry on write anyway.
