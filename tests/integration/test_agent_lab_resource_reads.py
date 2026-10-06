@@ -158,16 +158,21 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
         assert accepted.selected_tools == [str(tools[0])]
         assert accepted.skills == [str(skills[0])]
         assert accepted.artifacts == [str(artifacts[0])]
-        for value in [str(skills[1]), str(skills[2]), str(skills[3]), str(skills[4]), "skill-name"]:
-            with pytest.raises(HTTPException) as rejected:
-                await agent_lab._resolve_agent_lab_effective_config(
-                    agent_lab.AgentLabEffectiveConfig(skills=[value]),
-                    db=db,
-                    agent_id=agent_id,
-                    tenant_id=processing_tenant,
-                )
-            assert rejected.value.status_code == 422
-            assert rejected.value.detail == f"Recommendation references unknown skills: {[value]}"
+        for field, label, invalid_values in [
+            ("selected_tools", "tools", [str(tools[1]), str(tools[4])]),
+            ("skills", "skills", [str(value) for value in skills[1:5]] + ["skill-name"]),
+            ("artifacts", "artifacts", [str(value) for value in artifacts[1:5]] + ["artifact-name"]),
+        ]:
+            for value in invalid_values:
+                with pytest.raises(HTTPException) as rejected:
+                    await agent_lab._resolve_agent_lab_effective_config(
+                        agent_lab.AgentLabEffectiveConfig(**{field: [value]}),
+                        db=db,
+                        agent_id=agent_id,
+                        tenant_id=processing_tenant,
+                    )
+                assert rejected.value.status_code == 422
+                assert rejected.value.detail == f"Recommendation references unknown {label}: {[value]}"
         with pytest.raises(HTTPException) as duplicate:
             await agent_lab._resolve_agent_lab_effective_config(
                 agent_lab.AgentLabEffectiveConfig(skills=[str(skills[0])] * 2),
