@@ -44,6 +44,7 @@ from framework.guardrails.model_probe import probe_guardrail_model
 from framework.llm.service_tier import ServiceTier, validate_service_tier
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+from framework.services.agent_tool_assignment_service import session_scope
 from framework.services.brand_value_utils import has_brand_value
 from framework.services.tenant_llm_service import (
     get_available_guardrail_model_ids,
@@ -655,7 +656,7 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
     )
 
 
-async def get_agent_display_name_overrides() -> dict[str, str]:
+async def get_agent_display_name_overrides(*, session: Any | None = None) -> dict[str, str]:
     """Return the full ``{agent_name: display_name}`` override map for this tenant.
 
     Reads ``tenant_config.agent_display_names`` (JSONB, never NULL — the
@@ -668,8 +669,8 @@ async def get_agent_display_name_overrides() -> dict[str, str]:
     affects many agent displays).
     """
     db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
+    async with session_scope(db, session) as scoped_session:
+        result = await scoped_session.execute(
             sa_text("SELECT agent_display_names FROM tenant_config WHERE id = CAST(:id AS UUID)"),
             {"id": _SINGLETON_ID},
         )

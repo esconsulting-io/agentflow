@@ -32,7 +32,6 @@ from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     ConversationData,
     ConversationGrantAccessLevel,
-    ConversationRunData,
     ConversationRunStatus,
 )
 from framework.database.connection import get_database
@@ -69,6 +68,11 @@ from framework.services.agent_lab_conversations import (
     is_agent_lab_child_conversation,
     is_agent_lab_session_conversation,
 )
+from framework.services.agent_lab_reads import (
+    get_agent_lab_run_states,
+    list_available_agent_lab_agent_ids,
+    load_agent_lab_candidate_data,
+)
 from framework.services.agent_lab_recommendation_jobs import (
     enqueue_agent_lab_recommendation,
     expire_agent_lab_recommendation_if_stale,
@@ -82,16 +86,14 @@ from framework.services.agent_lab_recommendations import (
     update_agent_lab_auto_state,
 )
 from framework.services.agent_tool_assignment_service import (
-    ActiveAgentToolAssignments,
     get_active_agent_tool_assignments,
-    require_active_agent_tool_assignments,
+    get_active_agent_tool_counts,
 )
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.execution_service import ExecutionService
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.subagent_service import SubAgentService
-from framework.services.tenant_config_service import get_agent_display_name_overrides
 from framework.services.tenant_llm_service import (
     TenantModelPolicyError,
     get_available_chat_model_ids,
@@ -575,7 +577,7 @@ async def _schedule_agent_lab_title_generation(
 
 def _candidate_from_agent_config(
     agent: AgentConfig,
-    tool_assignments: ActiveAgentToolAssignments,
+    tool_count: int,
     *,
     agent_id: str,
     kind: Literal["agent", "sub_agent"],
@@ -603,7 +605,7 @@ def _candidate_from_agent_config(
         icon_type=icon_metadata.get("type"),
         icon_display=icon_metadata.get("display"),
         icon_color=agent.icon_color,
-        tool_count=tool_assignments.tool_count,
+        tool_count=tool_count,
         runtime_defaults=_runtime_defaults_from_agent_config(agent),
     )
 
@@ -621,20 +623,6 @@ def _internal_system_sub_agent_names() -> set[str]:
     return internal_names
 
 
-async def _active_sub_agent_anchor_parent_ids(agents: list[AgentConfig]) -> dict[str, str]:
-    """Choose one deterministic active parent for each Agent Lab sub-agent route."""
-    active_agent_ids = {agent.id for agent in agents if agent.id}
-    parent_ids_by_child = await SubAgentService.list_active_parent_ids_by_child()
-    anchor_parent_ids: dict[str, str] = {}
-    for child_id, parent_ids in parent_ids_by_child.items():
-        if child_id not in active_agent_ids:
-            continue
-        anchor_parent_id = next((parent_id for parent_id in parent_ids if parent_id in active_agent_ids), None)
-        if anchor_parent_id is not None:
-            anchor_parent_ids[child_id] = anchor_parent_id
-    return anchor_parent_ids
-
-
 def _is_hidden_unparented_agent(agent: AgentConfig, internal_system_sub_agent_names: set[str]) -> bool:
     metadata = agent.metadata or {}
     if isinstance(metadata, dict) and metadata.get("ui_created") is True:
@@ -643,15 +631,12 @@ def _is_hidden_unparented_agent(agent: AgentConfig, internal_system_sub_agent_na
 
 
 async def _agent_lab_candidates() -> list[AgentLabCandidate]:
-    db = await get_database()
-    agents = await db.list_agents(limit=None, active_only=True)
-    overrides = await get_agent_display_name_overrides()
-    parent_ids_by_child = await _active_sub_agent_anchor_parent_ids(agents)
+    data = await load_agent_lab_candidate_data()
+    agents = data.agents
+    overrides = data.display_names
+    parent_ids_by_child = data.parent_ids
     internal_system_sub_agent_names = _internal_system_sub_agent_names()
-    assignments_by_agent_id = await get_active_agent_tool_assignments(
-        db,
-        [agent.id for agent in agents if agent.id],
-    )
+    assignments_by_agent_id = data.tool_counts
 
     candidates: list[AgentLabCandidate] = []
     seen_agent_ids: set[str] = set()
@@ -664,7 +649,7 @@ async def _agent_lab_candidates() -> list[AgentLabCandidate]:
         candidates.append(
             _candidate_from_agent_config(
                 agent,
-                require_active_agent_tool_assignments(assignments_by_agent_id, agent.id),
+                assignments_by_agent_id[agent.id],
                 agent_id=agent.id,
                 kind="sub_agent" if parent_agent_id else "agent",
                 parent_agent_id=parent_agent_id,
@@ -714,7 +699,7 @@ def _conversation_lanes(
 
 def _conversation_to_session(
     conversation: ConversationData,
-    assignments_by_agent_id: dict[str, ActiveAgentToolAssignments],
+    assignments_by_agent_id: dict[str, int],
     messages: list[AgentLabMessage] | None = None,
     *,
     messages_has_more: bool = False,
@@ -727,11 +712,7 @@ def _conversation_to_session(
     candidates = [
         AgentLabCandidate(
             **candidate.model_dump(),
-            tool_count=(
-                assignments_by_agent_id[candidate.agent_id].tool_count
-                if candidate.agent_id in assignments_by_agent_id
-                else 0
-            ),
+            tool_count=assignments_by_agent_id.get(candidate.agent_id, 0),
             is_available=candidate.agent_id in available_agent_ids,
         )
         for candidate in visible_stored_candidates
@@ -826,21 +807,7 @@ async def _session_messages(session_id: str) -> tuple[list[AgentLabMessage], boo
         conversation_id: tuple(dict.fromkeys(message_ids))
         for conversation_id, message_ids in message_ids_by_conversation.items()
     }
-    run_groups = await asyncio.gather(
-        *(
-            ConversationService.list_runs(
-                conversation_id,
-                message_ids=message_ids,
-                limit=len(message_ids),
-            )
-            for conversation_id, message_ids in unique_message_ids_by_conversation.items()
-        )
-    )
-    runs_by_lane_message_id: dict[tuple[str, str], ConversationRunData] = {}
-    for conversation_id, runs in zip(unique_message_ids_by_conversation, run_groups, strict=True):
-        for run in runs:
-            if run.message_id is not None:
-                runs_by_lane_message_id.setdefault((conversation_id, run.message_id), run)
+    runs_by_lane_message_id = await get_agent_lab_run_states(unique_message_ids_by_conversation)
 
     messages: list[AgentLabMessage] = []
     for part, stored_lanes in stored_messages:
@@ -1058,7 +1025,7 @@ async def _require_configurable_agent_lab_session(
 
 
 async def _available_agent_lab_agent_ids() -> set[str]:
-    return {candidate.agent_id for candidate in await _agent_lab_candidates()}
+    return await list_available_agent_lab_agent_ids(_internal_system_sub_agent_names())
 
 
 async def _require_writable_agent_lab_session(conversation: ConversationData) -> None:
@@ -1212,7 +1179,7 @@ def _proposal_with_effective_config(
 async def _agent_lab_session_response(conversation: ConversationData) -> AgentLabSession:
     candidates = _stored_candidates(conversation)
     db = await get_database()
-    assignments_by_agent_id = await get_active_agent_tool_assignments(
+    assignments_by_agent_id = await get_active_agent_tool_counts(
         db,
         [candidate.agent_id for candidate in candidates],
     )
@@ -2164,7 +2131,7 @@ async def list_agent_lab_sessions(
         candidate.agent_id for conversation in sessions for candidate in _stored_candidates(conversation)
     }
     db = await get_database()
-    assignments_by_agent_id = await get_active_agent_tool_assignments(db, candidate_agent_ids)
+    assignments_by_agent_id = await get_active_agent_tool_counts(db, candidate_agent_ids)
     available_agent_ids = await _available_agent_lab_agent_ids()
     response_sessions = []
     for conversation in sessions:
@@ -2291,7 +2258,7 @@ async def create_agent_lab_session(
         },
     )
     db = await get_database()
-    assignments_by_agent_id = await get_active_agent_tool_assignments(
+    assignments_by_agent_id = await get_active_agent_tool_counts(
         db,
         [candidate.agent_id for candidate in candidates],
     )
@@ -2566,7 +2533,7 @@ async def get_agent_lab_session(
     conversation = await _require_agent_lab_session(session_id, current_user.user_id)
     messages, messages_has_more = await _session_messages(session_id)
     db = await get_database()
-    assignments_by_agent_id = await get_active_agent_tool_assignments(
+    assignments_by_agent_id = await get_active_agent_tool_counts(
         db,
         [candidate.agent_id for candidate in _stored_candidates(conversation)],
     )
