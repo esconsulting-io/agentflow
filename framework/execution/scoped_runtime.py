@@ -301,7 +301,10 @@ def _runtime_effective_resources(
         ),
         artifacts=_overlay_catalog_resources(
             configured=config_resources.artifacts,
-            bound=binding_resources.artifacts,
+            # Artifact bindings are sparse catalog overrides, just like skills.
+            # Preserve agent assignments unless an explicit resources.artifacts
+            # list narrows them; individual decisions still apply at runtime.
+            bound=None,
             decisions=decisions,
             field="artifacts",
         ),
