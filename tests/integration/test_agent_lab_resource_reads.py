@@ -1,0 +1,205 @@
+"""Protect exact assignment/availability scope without reading tenant-wide payloads."""
+
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+from uuid import uuid4
+
+from fastapi import HTTPException
+import pytest
+from sqlalchemy import delete, event
+
+from app.endpoints import agent_lab
+from framework.database.connection import get_database
+from framework.database.migration_models import (
+    Agent,
+    AgentArtifacts,
+    AgentSkills,
+    AgentTools,
+    ArtifactModel,
+    SkillModel,
+    ToolModel,
+)
+from framework.services.agent_lab_resource_reads import (
+    get_agent_lab_available_resource_ids,
+    get_agent_lab_resource_options,
+)
+from framework.services.tool_service import ToolService
+
+pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+
+@pytest.mark.parametrize("catalog_size", [1, 1201])
+async def test_lab_resources_preserve_hidden_assignments_and_only_offer_available_assigned_rows(
+    processing_tenant,
+    monkeypatch,
+    catalog_size,
+):
+    db = await get_database()
+    agent_id, other_agent = uuid4().hex, uuid4().hex
+    skills, artifacts, tools = [[uuid4() for _ in range(catalog_size + 4)] for _ in range(3)]
+    now = datetime(2026, 1, 1)
+    async with db.async_session_factory() as session:
+        session.add_all(
+            [
+                Agent(
+                    id=agent_id,
+                    name=agent_id,
+                    is_system_agent=False,
+                    llm_config={"model": "openai/gpt-5.4", "temperature": 0.2},
+                ),
+                Agent(id=other_agent, name=other_agent, is_system_agent=False),
+            ]
+        )
+        session.add_all(
+            [
+                SkillModel(
+                    id=ident,
+                    name=str(ident),
+                    description="Fixture",
+                    body="body" * 2000,
+                    enabled=index != 1,
+                    is_active=index != 2,
+                    required_tools=["fixture_tool"],
+                )
+                for index, ident in enumerate(skills)
+            ]
+        )
+        session.add_all(
+            [
+                ArtifactModel(
+                    id=ident,
+                    name=str(ident),
+                    description="Fixture",
+                    label="Fixture",
+                    body="body" * 2000,
+                    mdx_source="mdx" * 2000,
+                    example_data={"data": "x" * 6000},
+                    supports_streaming=False,
+                    available=index != 1,
+                    is_active=index != 2,
+                )
+                for index, ident in enumerate(artifacts)
+            ]
+        )
+        session.add_all(
+            [
+                ToolModel(
+                    id=ident,
+                    name=str(ident),
+                    source="custom",
+                    is_active=index != 1,
+                    function_code="def fixture_tool():\n    return 'ok'\n",
+                    configuration={"parameters": {}},
+                    created_at=now + timedelta(seconds=index),
+                )
+                for index, ident in enumerate(tools)
+            ]
+        )
+        await session.flush()
+        session.add_all(
+            [
+                *[
+                    AgentSkills(agent_id=agent_id, skill_id=ident, is_active=index != 3)
+                    for index, ident in enumerate(skills[:4])
+                ],
+                *[
+                    AgentArtifacts(agent_id=agent_id, artifact_id=ident, is_active=index != 3)
+                    for index, ident in enumerate(artifacts[:4])
+                ],
+                AgentSkills(agent_id=other_agent, skill_id=skills[4]),
+                AgentArtifacts(agent_id=other_agent, artifact_id=artifacts[4]),
+                AgentTools(agent_id=agent_id, tool_id=tools[0], is_active=True),
+                AgentTools(agent_id=agent_id, tool_id=tools[1], is_active=True),
+            ]
+        )
+        await session.commit()
+    engine = db.engine.sync_engine
+    try:
+        counts = {"sql": 0, "checkouts": 0}
+
+        def query(*args):
+            counts["sql"] += 1
+
+        def checkout(*args):
+            counts["checkouts"] += 1
+
+        event.listen(engine, "after_cursor_execute", query)
+        event.listen(engine, "checkout", checkout)
+        try:
+            catalog = await get_agent_lab_resource_options(db, agent_id)
+        finally:
+            event.remove(engine, "after_cursor_execute", query)
+            event.remove(engine, "checkout", checkout)
+        assert counts == {"sql": 2, "checkouts": 1}
+        assert catalog.skill_ids == set(map(str, skills[:3]))
+        assert catalog.artifact_ids == set(map(str, artifacts[:3]))
+        assert [row["id"] for row in catalog.skills] == [str(skills[0])]
+        assert catalog.skills[0]["body"] == "body" * 2000
+        assert catalog.skills[0]["required_tools"] == ["fixture_tool"]
+        assert [row["id"] for row in catalog.artifacts] == [str(artifacts[0])]
+        assert set(catalog.artifacts[0]) == {"id", "name", "description", "body", "label"}
+        assert await get_agent_lab_available_resource_ids(
+            db, agent_id, include_skills=True, include_artifacts=True
+        ) == ({str(skills[0])}, {str(artifacts[0])})
+        selected_tools = await ToolService.list_tools_by_ids([str(tools[0]), str(tools[1])])
+        assert [tool.id for tool in selected_tools] == [str(tools[0])]
+        if catalog_size > 1000:
+            assert str(tools[0]) not in {tool.id for tool in await ToolService.list_tools()}
+        monkeypatch.setattr(agent_lab, "resolve_tenant_model", _resolve_model)
+        monkeypatch.setattr(agent_lab, "build_llm_config", lambda config, **_kwargs: config)
+        accepted = await agent_lab._resolve_agent_lab_effective_config(
+            agent_lab.AgentLabEffectiveConfig(
+                selected_tools=[str(tools[0])], skills=[str(skills[0])], artifacts=[str(artifacts[0])]
+            ),
+            db=db,
+            agent_id=agent_id,
+            tenant_id=processing_tenant,
+        )
+        assert accepted.selected_tools == [str(tools[0])]
+        assert accepted.skills == [str(skills[0])]
+        assert accepted.artifacts == [str(artifacts[0])]
+        for value in [str(skills[1]), str(skills[2]), str(skills[3]), str(skills[4]), "skill-name"]:
+            with pytest.raises(HTTPException) as rejected:
+                await agent_lab._resolve_agent_lab_effective_config(
+                    agent_lab.AgentLabEffectiveConfig(skills=[value]),
+                    db=db,
+                    agent_id=agent_id,
+                    tenant_id=processing_tenant,
+                )
+            assert rejected.value.status_code == 422
+            assert rejected.value.detail == f"Recommendation references unknown skills: {[value]}"
+        with pytest.raises(HTTPException) as duplicate:
+            await agent_lab._resolve_agent_lab_effective_config(
+                agent_lab.AgentLabEffectiveConfig(skills=[str(skills[0])] * 2),
+                db=db,
+                agent_id=agent_id,
+                tenant_id=processing_tenant,
+            )
+        assert duplicate.value.status_code == 422
+        assert duplicate.value.detail == "Recommendation contains duplicate skills assignments"
+        assert engine.pool.checkedout() == 0
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(delete(Agent).where(Agent.id.in_([agent_id, other_agent])))
+            for model, ids in [(SkillModel, skills), (ArtifactModel, artifacts), (ToolModel, tools)]:
+                await session.execute(delete(model).where(model.id.in_(ids)))
+            await session.commit()
+
+
+async def _resolve_model(*args, **kwargs):
+    return SimpleNamespace(model="openai/gpt-5.4")
+
+
+async def test_no_resource_change_does_not_acquire_a_catalog_connection(processing_tenant):
+    db = await get_database()
+
+    def unexpected(*args):
+        pytest.fail("An unchanged resource selection must not read catalogs")
+
+    event.listen(db.engine.sync_engine, "checkout", unexpected)
+    try:
+        assert await get_agent_lab_available_resource_ids(
+            db, "unused", include_skills=False, include_artifacts=False
+        ) == (set(), set())
+    finally:
+        event.remove(db.engine.sync_engine, "checkout", unexpected)

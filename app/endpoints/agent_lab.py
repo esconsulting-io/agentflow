@@ -81,6 +81,10 @@ from framework.services.agent_lab_recommendations import (
     build_evidence_snapshot,
     update_agent_lab_auto_state,
 )
+from framework.services.agent_lab_resource_reads import (
+    get_agent_lab_available_resource_ids,
+    get_agent_lab_resource_options,
+)
 from framework.services.agent_tool_assignment_service import (
     ActiveAgentToolAssignments,
     get_active_agent_tool_assignments,
@@ -1360,12 +1364,10 @@ async def _build_agent_lab_recommendation_evidence(
     tool_assignments = await get_active_agent_tool_assignments(db, [source_agent_id])
     source_tool_assignment = tool_assignments.get(source_agent_id)
     source_tool_ids = list(source_tool_assignment.tool_ids) if source_tool_assignment is not None else []
-    source_tool_id_set = set(source_tool_ids)
-    tool_catalog = await ToolService.list_tools(include_system=True)
+    tool_catalog = await ToolService.list_tools_by_ids(source_tool_ids)
+    tool_catalog.sort(key=lambda tool: tool.created_at, reverse=True)
     tool_options = []
     for tool in tool_catalog:
-        if tool.id not in source_tool_id_set:
-            continue
         tool_options.append(
             {
                 "id": tool.id,
@@ -1375,10 +1377,7 @@ async def _build_agent_lab_recommendation_evidence(
                 "definition": _agent_lab_tool_definition(tool),
             }
         )
-    skill_catalog = await db.list_db_skills()
-    artifact_catalog = await db.list_db_artifacts()
-    source_skill_ids = set(await db.get_skills(source_agent_id))
-    source_artifact_ids = set(await db.get_artifacts(source_agent_id))
+    resource_catalog = await get_agent_lab_resource_options(db, source_agent_id)
     skill_options = [
         {
             "id": str(skill.get("id")),
@@ -1388,8 +1387,8 @@ async def _build_agent_lab_recommendation_evidence(
             "tags": skill.get("tags") or [],
             "required_tools": skill.get("required_tools") or [],
         }
-        for skill in skill_catalog
-        if str(skill.get("id")) in source_skill_ids and skill.get("name")
+        for skill in resource_catalog.skills
+        if skill.get("name")
     ]
     artifact_options = [
         {
@@ -1399,8 +1398,8 @@ async def _build_agent_lab_recommendation_evidence(
             "body": artifact.get("body") or "",
             "label": artifact.get("label") or "",
         }
-        for artifact in artifact_catalog
-        if str(artifact.get("id")) in source_artifact_ids and artifact.get("name")
+        for artifact in resource_catalog.artifacts
+        if artifact.get("name")
     ]
     prompt_config_service = await get_prompt_config_service()
     source_prompt_config = await prompt_config_service.get_effective_prompt_config(
@@ -1453,8 +1452,8 @@ async def _build_agent_lab_recommendation_evidence(
             },
             "resource_assignments": {
                 "tool_ids": source_tool_ids,
-                "skill_ids": sorted(source_skill_ids),
-                "artifact_ids": sorted(source_artifact_ids),
+                "skill_ids": sorted(resource_catalog.skill_ids),
+                "artifact_ids": sorted(resource_catalog.artifact_ids),
             },
         }
     )
@@ -1505,28 +1504,24 @@ async def _resolve_agent_lab_effective_config(
     if source_agent is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source agent not found")
 
-    tool_catalog = await ToolService.list_tools(include_system=True)
-    skill_catalog = await db.list_db_skills()
-    artifact_catalog = await db.list_db_artifacts()
     assignments = await get_active_agent_tool_assignments(db, [agent_id])
     allowed_tool_ids = set(assignments.get(agent_id).tool_ids) if agent_id in assignments else set()
-    allowed_skill_ids = set(await db.get_skills(agent_id))
-    allowed_artifact_ids = set(await db.get_artifacts(agent_id))
+    allowed_skill_ids, allowed_artifact_ids = await get_agent_lab_available_resource_ids(
+        db,
+        agent_id,
+        include_skills=bool(config.skills),
+        include_artifacts=bool(config.artifacts),
+    )
 
     def resolve_values(
         values: list[str] | None,
-        catalog: list[Any],
         label: str,
         allowed_ids: set[str],
     ) -> list[str] | None:
         if values is None:
             return None
 
-        def item_field(item: Any, field_name: str) -> Any:
-            return item.get(field_name) if isinstance(item, dict) else getattr(item, field_name, None)
-
-        by_id = {str(item_field(item, "id")) for item in catalog if item_field(item, "id") is not None}
-        missing = [value for value in values if value not in by_id or value not in allowed_ids]
+        missing = [value for value in values if value not in allowed_ids]
         if missing:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -1539,9 +1534,9 @@ async def _resolve_agent_lab_effective_config(
             )
         return list(values)
 
-    selected_tools = resolve_values(config.selected_tools, tool_catalog, "tools", allowed_tool_ids)
-    selected_skills = resolve_values(config.skills, skill_catalog, "skills", allowed_skill_ids)
-    selected_artifacts = resolve_values(config.artifacts, artifact_catalog, "artifacts", allowed_artifact_ids)
+    selected_tools = resolve_values(config.selected_tools, "tools", allowed_tool_ids)
+    selected_skills = resolve_values(config.skills, "skills", allowed_skill_ids)
+    selected_artifacts = resolve_values(config.artifacts, "artifacts", allowed_artifact_ids)
 
     source_llm_config = dict(source_agent.llm_config or {})
     requested_model = runtime_overrides.model or source_llm_config.get("model")
