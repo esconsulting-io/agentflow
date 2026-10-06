@@ -2039,23 +2039,26 @@ class TenantLLMService:
                 params.get("aws_session_token") if isinstance(params.get("aws_session_token"), str) else None
             ),
         )
-        cache_owner = resolved.billing_scope_id or tenant_id
-        discovered = await self._bedrock_discovery.discover_cached(
+        cache_owner = f"{resolved.billing_scope_id or tenant_id}:{resolved.credential_version_id}"
+        evidence = await self._bedrock_discovery.discover_evidence(
             cache_owner,
             payload,
             target_model_ids=model_ids,
         )
-        accessible_ids = bedrock_discovered_model_id_set(discovered)
+        accessible_ids = bedrock_discovered_model_id_set(list(evidence.models))
         credential_version_id = resolved.credential_version_id
         if isinstance(credential_version_id, str) and credential_version_id.strip():
-            from framework.llm.provider_model_access import remember_provider_model_access
+            from framework.llm.provider_model_access import remember_target_model_access
 
-            remember_provider_model_access(
+            remember_target_model_access(
                 tenant_id=tenant_id,
                 provider=BEDROCK_PROVIDER_ID,
                 credential_version_id=credential_version_id,
                 credential_mode=credential_mode,
-                model_ids=accessible_ids,
+                checked_model_ids=set(model_ids),
+                available_model_ids=accessible_ids,
+                observed_at=evidence.observed_at,
+                expires_at=evidence.expires_at,
             )
         return frozenset(accessible_ids)
 

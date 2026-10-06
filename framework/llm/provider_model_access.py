@@ -12,6 +12,7 @@ from typing import Any, Literal
 import httpx
 
 from framework.llm.model_registry import get_model_provider
+from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_llm_service import (
     OPENROUTER_PROVIDER_ID,
     ResolvedLiteLLMCredentials,
@@ -318,25 +319,93 @@ def _store_provider_model_access_cache(key: _ProviderProbeKey, provider_model_id
         _provider_model_access_cache.popitem(last=False)
 
 
-def remember_provider_model_access(
+@dataclass(frozen=True)
+class _TargetModelEvidence:
+    available: bool
+    observed_at: float
+    expires_at: float
+
+
+_target_model_access_cache: OrderedDict[tuple[_ProviderProbeKey, str], _TargetModelEvidence] = OrderedDict()
+
+
+def remember_target_model_access(
     *,
     tenant_id: str,
     provider: str,
     credential_version_id: str,
     credential_mode: ProviderCredentialMode,
-    model_ids: set[str],
+    checked_model_ids: set[str],
+    available_model_ids: set[str],
+    observed_at: float,
+    expires_at: float,
 ) -> None:
-    """Publish an exact inventory produced by a provider-specific verifier.
+    """Publish evidence only for checked targets, preserving its original age.
 
-    Bedrock cannot use the generic HTTP list endpoint, but its exact profile
-    discovery should still feed the same cache-only dispatch entitlement gate.
+    This is discovery visibility, not proof of InvokeModel permission. Unchecked
+    models remain unknown. Credential versions include billing owner and region.
     """
+    if not available_model_ids <= checked_model_ids:
+        raise ValueError("Available model IDs must be a subset of checked model IDs")
     if not credential_version_id.strip():
         return
-    _store_provider_model_access_cache(
-        (tenant_id, provider, credential_version_id.strip(), credential_mode),
-        set(model_ids),
-    )
+    scope = (tenant_id, provider, credential_version_id, credential_mode)
+    for model_id in checked_model_ids:
+        key = (scope, model_id)
+        previous = _target_model_access_cache.get(key)
+        if previous is not None and previous.observed_at > observed_at:
+            continue
+        _target_model_access_cache[key] = _TargetModelEvidence(
+            available=model_id in available_model_ids, observed_at=observed_at, expires_at=expires_at
+        )
+        _target_model_access_cache.move_to_end(key)
+    while len(_target_model_access_cache) > _PROVIDER_MODEL_ACCESS_CACHE_MAX_ENTRIES:
+        _target_model_access_cache.popitem(last=False)
+
+
+async def _cached_target_model_access(
+    tenant_id: str, provider: str, model_ids: list[str], credential_mode: ProviderCredentialMode
+) -> dict[str, ProviderModelAccess]:
+    result = {model_id: ProviderModelAccess(accessible=None) for model_id in model_ids}
+    if not any(key[0][0] == tenant_id and key[0][1] == provider for key in _target_model_access_cache):
+        return result
+    try:
+        credentials = await resolve_tenant_litellm_credentials(
+            tenant_id, f"{provider}/probe", credential_mode=credential_mode
+        )
+    except (RuntimeError, ValueError):
+        return result
+    credential_version_id = credentials.credential_version_id
+    if not isinstance(credential_version_id, str) or not credential_version_id.strip():
+        return result
+    scope = (tenant_id, provider, credential_version_id, credential_mode)
+    for model_id in model_ids:
+        key = (scope, model_id)
+        evidence = _target_model_access_cache.get(key)
+        if evidence is None:
+            continue
+        if time.monotonic() >= evidence.expires_at:
+            del _target_model_access_cache[key]
+            continue
+        _target_model_access_cache.move_to_end(key)
+        if not evidence.available:
+            get_logger().warning(
+                f"Cached targeted discovery excludes {model_id}",
+                event="model_access.target_excluded",
+                data={
+                    "tenant_id": tenant_id,
+                    "model": model_id,
+                    "credential_version_id": credentials.credential_version_id,
+                    "credential_mode": credential_mode,
+                    "evidence_source": "targeted_provider_discovery",
+                    "evidence_age_seconds": time.monotonic() - evidence.observed_at,
+                },
+            )
+        result[model_id] = ProviderModelAccess(
+            accessible=evidence.available,
+            reason=None if evidence.available else provider_entitlement_reason(model_id),
+        )
+    return result
 
 
 async def _fetch_and_cache_provider_model_ids(
@@ -487,7 +556,14 @@ async def resolve_provider_model_access(
     probe = _cached_only_provider_model_ids if cached_only else _cached_provider_model_ids
     probe_tasks = {
         provider: asyncio.create_task(
-            probe(
+            _cached_target_model_access(
+                tenant_id,
+                provider,
+                [model_id for model_id in model_ids if _provider_name_for_model(model_id) == provider],
+                credential_mode,
+            )
+            if provider == "bedrock"
+            else probe(
                 tenant_id=tenant_id,
                 provider=provider,
                 credential_mode=credential_mode,
@@ -507,18 +583,23 @@ async def resolve_provider_model_access(
     if pending:
         await asyncio.gather(*pending, return_exceptions=True)
 
+    targeted_access: dict[str, ProviderModelAccess] = {}
     listed_by_provider: dict[str, set[str] | None] = {}
     for provider, task in probe_tasks.items():
         if task not in completed or task.cancelled():
             listed_by_provider[provider] = None
             continue
         exception = task.exception()
-        listed_by_provider[provider] = _provider_list_probe_result(
-            exception if exception is not None else task.result()
-        )
+        result = exception if exception is not None else task.result()
+        if isinstance(result, dict):
+            targeted_access.update(result)
+        else:
+            listed_by_provider[provider] = _provider_list_probe_result(result)
 
-    access: dict[str, ProviderModelAccess] = {}
+    access: dict[str, ProviderModelAccess] = dict(targeted_access)
     for model_id in model_ids:
+        if model_id in targeted_access:
+            continue
         provider = _provider_name_for_model(model_id)
         provider_list = listed_by_provider.get(provider)
         if provider_list is None:

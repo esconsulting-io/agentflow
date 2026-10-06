@@ -906,7 +906,7 @@ class TestResolveLiteLLMCredentials:
         )
 
         assert [model.id for model in first] == first_targets
-        assert repeated is first
+        assert repeated == first
         assert [model.id for model in second] == second_targets
         assert calls == [frozenset(first_targets), frozenset(second_targets)]
 
