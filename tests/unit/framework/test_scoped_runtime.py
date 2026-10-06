@@ -20,6 +20,7 @@ from framework.execution.scoped_runtime import (
     runtime_resource_is_enabled,
     validate_runtime_effective_config,
 )
+from framework.extensions.registry import extension_registry
 from framework.models.memory_policy import MemoryPolicy
 from framework.plugins.contracts import ScopeRef
 from framework.services.scoped_config_effective_service import compute_effective_resource_decisions
@@ -1112,3 +1113,21 @@ def test_binding_a_catalog_id_rejects_an_empty_identity() -> None:
     tool = Tool(func=lambda: None, name="calculator", description="Does arithmetic.")
     with pytest.raises(ValueError):
         tool.bind_catalog_id("")
+
+
+@pytest.mark.parametrize("tenant_mode", [True, False])
+def test_chat_settings_scope_respects_extension_mode(monkeypatch: pytest.MonkeyPatch, tenant_mode: bool) -> None:
+    monkeypatch.setattr(extension_registry, "uses_tenant_chat_settings", lambda: tenant_mode)
+    baseline = {"general": {"verbose_enabled": False, "title_regeneration_interval": 10}}
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "hq", "scopeId": "hq-1"}],
+        effective_config={"settings": {"general": {"verbose_enabled": True, "title_regeneration_interval": 3}}},
+    )
+    result = merge_runtime_effective_settings(baseline, principal)
+    assert result == {
+        "general": {
+            "verbose_enabled": not tenant_mode,
+            "title_regeneration_interval": 10 if tenant_mode else 3,
+        }
+    }
+    assert baseline == {"general": {"verbose_enabled": False, "title_regeneration_interval": 10}}

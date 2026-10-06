@@ -11,6 +11,7 @@ import copy
 from dataclasses import dataclass
 from typing import Any
 
+from framework.extensions.registry import extension_registry
 from framework.models.memory_policy import MemoryPolicy
 from framework.services.tenant_llm_service import TenantModelPolicy
 
@@ -86,7 +87,9 @@ def merge_runtime_effective_settings(user_settings: dict[str, Any], principal: A
     Runtime-session authentication validates the scoped settings document
     before placing it on the principal, so this consumer only merges it.
     """
-    if not has_runtime_scope_context(principal):
+    # Tenant-mode integrations use the admin settings as the sole source of
+    # chat preferences, including sessions carrying legacy HQ/account overrides.
+    if extension_registry.uses_tenant_chat_settings() or not has_runtime_scope_context(principal):
         return user_settings
 
     effective_config = getattr(principal, "runtime_effective_config", None)
