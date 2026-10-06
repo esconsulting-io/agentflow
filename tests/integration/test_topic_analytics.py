@@ -1,12 +1,14 @@
 """Counts and Explorer drill-through agree, including multi-label and UTC boundaries."""
 
 from datetime import date
+from uuid import uuid4
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import delete, event, text
 
 from framework.conversation_topics.analytics import analytics
 from framework.database.connection import get_async_session, get_database
+from framework.database.migration_models import Conversation, ConversationTopic
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
 
@@ -113,3 +115,66 @@ async def test_feedback_counts_visible_rated_responses_and_explorer_matches():
         }
         assert {c.id for c in await db.list_conversations(**filters)} == expected
         assert await db.count_conversations(**filters) == len(expected)
+
+
+@pytest.mark.parametrize("count", [1, 50])
+async def test_analytics_aggregates_totals_and_topics_in_one_lease_without_counting_unclassified_feedback(count):
+    db = await get_database()
+    prefix = uuid4().hex
+    topic_id = prefix + "-topic"
+    ids = [prefix + str(index) for index in range(count)]
+    async with db.async_session_factory() as session:
+        await session.execute(
+            text(
+                "INSERT INTO conversation_topics(id,name,description,source,active,color) "
+                "VALUES(:id,'Budget fixture','Fixture','admin',true,'#4285F4')"
+            ),
+            {"id": topic_id},
+        )
+        await session.execute(
+            text(
+                "INSERT INTO conversations(id,created_at,origin_type,is_active) "
+                "VALUES(:id,'2050-01-03','user_chat',true)"
+            ),
+            [{"id": ident} for ident in ids],
+        )
+        await session.execute(
+            text("INSERT INTO conversation_topic_assignments(conversation_id,topic_id) VALUES(:id,:topic)"),
+            {"id": ids[0], "topic": topic_id},
+        )
+        await session.execute(
+            text(
+                "INSERT INTO conversation_parts(id,conversation_id,part_type,seq,content,feedback) "
+                "VALUES(:part,:id,'agent_text',0,'Fixture',:feedback)"
+            ),
+            [
+                {"part": ident + "-part", "id": ident, "feedback": "thumbs_up" if i == 0 else "thumbs_down"}
+                for i, ident in enumerate(ids)
+            ],
+        )
+        await session.commit()
+    counts = {"sql": 0, "checkouts": 0}
+
+    def query(*args):
+        counts["sql"] += 1
+
+    def checkout(*args):
+        counts["checkouts"] += 1
+
+    event.listen(db.engine.sync_engine, "after_cursor_execute", query)
+    event.listen(db.engine.sync_engine, "checkout", checkout)
+    try:
+        actual = await analytics(date(2050, 1, 3), date(2050, 1, 10))
+        assert actual.conversations == [count]
+        assert actual.classified == [1]
+        assert [(topic.id, topic.counts, topic.feedback.model_dump()) for topic in actual.topics] == [
+            (topic_id, [1], {"positive": 1, "negative": 0})
+        ]
+        assert counts == {"sql": 2, "checkouts": 1}  # Aggregate SELECT plus the retained local timeout.
+    finally:
+        event.remove(db.engine.sync_engine, "after_cursor_execute", query)
+        event.remove(db.engine.sync_engine, "checkout", checkout)
+        async with db.async_session_factory() as session:
+            await session.execute(delete(Conversation).where(Conversation.id.in_(ids)))
+            await session.execute(delete(ConversationTopic).where(ConversationTopic.id == topic_id))
+            await session.commit()

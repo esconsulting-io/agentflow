@@ -31,7 +31,7 @@ class TopicAnalytics(BaseModel):
 
 
 async def analytics(start: date, end: date) -> TopicAnalytics:
-    """Two bounded aggregate queries; no transcripts, provider calls or writes."""
+    """One scoped aggregate query; no transcripts, provider calls or writes."""
     weeks = []
     week = start - timedelta(days=start.weekday())
     while week < end:
@@ -42,48 +42,46 @@ async def analytics(start: date, end: date) -> TopicAnalytics:
     params = {"start": start, "end": end}
     async with get_async_session() as session:
         await session.execute(text("SET LOCAL statement_timeout = '5s'"))
-        totals = (
+        aggregate_rows = (
             (
                 await session.execute(
                     text(f"""
-            SELECT date_trunc('week', c.created_at)::date AS week, count(*) AS conversations,
-                count(*) FILTER (WHERE EXISTS (SELECT 1 FROM conversation_topic_assignments a
-                    WHERE a.conversation_id = c.id)) AS classified
-            FROM conversations c WHERE {predicate} GROUP BY 1
-        """),
+                WITH selected AS MATERIALIZED (
+                    SELECT c.id, date_trunc('week', c.created_at)::date AS week
+                    FROM conversations c WHERE {predicate}
+                ), assignments AS MATERIALIZED (
+                    SELECT a.conversation_id, a.topic_id, c.week
+                    FROM conversation_topic_assignments a JOIN selected c ON c.id = a.conversation_id
+                ), classified AS MATERIALIZED (
+                    SELECT DISTINCT conversation_id FROM assignments
+                ), feedback AS (
+                    SELECT cp.conversation_id,
+                        count(*) FILTER (WHERE cp.feedback = 'thumbs_up') AS positive,
+                        count(*) FILTER (WHERE cp.feedback = 'thumbs_down') AS negative
+                    FROM conversation_parts cp JOIN classified c ON c.conversation_id = cp.conversation_id
+                    WHERE cp.part_type = 'agent_text' AND {visible_root_message_sql("cp")}
+                        AND cp.feedback IN ('thumbs_up', 'thumbs_down')
+                    GROUP BY cp.conversation_id
+                )
+                SELECT 'total' AS row_type, NULL::text AS id, NULL::text AS name, NULL::text AS color,
+                    NULL::boolean AS active, c.week, count(*) AS count,
+                    count(a.conversation_id) AS classified, 0::bigint AS positive, 0::bigint AS negative
+                FROM selected c LEFT JOIN classified a ON a.conversation_id = c.id GROUP BY c.week
+                UNION ALL
+                SELECT 'topic', t.id, t.name, t.color, t.active, a.week, count(*), NULL::bigint,
+                    coalesce(sum(f.positive), 0)::bigint, coalesce(sum(f.negative), 0)::bigint
+                FROM assignments a JOIN conversation_topics t ON t.id = a.topic_id
+                LEFT JOIN feedback f ON f.conversation_id = a.conversation_id
+                GROUP BY t.id, t.name, t.color, t.active, a.week
+            """),
                     params,
                 )
             )
             .mappings()
             .all()
         )
-        rows = (
-            (
-                await session.execute(
-                    text(f"""
-            WITH feedback AS (
-                SELECT cp.conversation_id, count(*) FILTER (WHERE cp.feedback = 'thumbs_up') AS positive,
-                    count(*) FILTER (WHERE cp.feedback = 'thumbs_down') AS negative
-                FROM conversation_parts cp JOIN conversations c ON c.id = cp.conversation_id
-                WHERE {predicate} AND cp.part_type = 'agent_text' AND {visible_root_message_sql("cp")}
-                    AND cp.feedback IN ('thumbs_up', 'thumbs_down')
-                GROUP BY cp.conversation_id
-            )
-            SELECT t.id, t.name, t.color, t.active, date_trunc('week', c.created_at)::date AS week, count(*) AS count,
-                coalesce(sum(f.positive), 0)::bigint AS positive,
-                coalesce(sum(f.negative), 0)::bigint AS negative
-            FROM conversations c JOIN conversation_topic_assignments a ON a.conversation_id = c.id
-            JOIN conversation_topics t ON t.id = a.topic_id
-            LEFT JOIN feedback f ON f.conversation_id = c.id
-            WHERE {predicate} GROUP BY t.id, t.name, t.color, t.active, 5
-            ORDER BY t.name, t.id
-        """),
-                    params,
-                )
-            )
-            .mappings()
-            .all()
-        )
+        totals = [row for row in aggregate_rows if row["row_type"] == "total"]
+        rows = [row for row in aggregate_rows if row["row_type"] == "topic"]
     by_week = {row["week"]: row for row in totals}
     series: dict[str, TopicSeries] = {}
     indices = {week: index for index, week in enumerate(weeks)}
@@ -97,7 +95,7 @@ async def analytics(start: date, end: date) -> TopicAnalytics:
         series[row["id"]].feedback.negative += row["negative"]
     return TopicAnalytics(
         weeks=weeks,
-        conversations=[by_week[w]["conversations"] if w in by_week else 0 for w in weeks],
+        conversations=[by_week[w]["count"] if w in by_week else 0 for w in weeks],
         classified=[by_week[w]["classified"] if w in by_week else 0 for w in weeks],
         topics=sorted(series.values(), key=lambda t: (-sum(t.counts), t.name, t.id)),
     )
