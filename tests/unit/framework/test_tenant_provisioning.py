@@ -154,7 +154,14 @@ async def test_provision_tenant_canonicalizes_tenant_before_each_step():
 
 
 @pytest.mark.asyncio
-async def test_provision_tenant_propagates_bootstrap_failure():
+@pytest.mark.parametrize(
+    "boom",
+    [
+        RuntimeError("bootstrap blew up"),
+        TenantBootstrapError(BootstrapResult(errors=["Budget policy initialization failed: retained evidence"])),
+    ],
+)
+async def test_provision_tenant_propagates_bootstrap_failure(boom):
     """A bootstrap failure must raise out of ``provision_tenant`` — not be swallowed.
 
     Swallowing would let callers treat a half-provisioned tenant as ready and
@@ -163,7 +170,6 @@ async def test_provision_tenant_propagates_bootstrap_failure():
     """
     provisioner = TenantProvisioner()
     fake_db = SimpleNamespace()
-    boom = RuntimeError("bootstrap blew up")
 
     with (
         patch.object(provisioner, "provision_s3_bucket", AsyncMock(return_value=("syncly-dev-acme-pipeline", False))),
@@ -171,9 +177,11 @@ async def test_provision_tenant_propagates_bootstrap_failure():
         patch.object(provisioner, "run_migrations", AsyncMock(return_value=None)),
         patch("framework.database.connection.get_database", AsyncMock(return_value=fake_db)),
         patch("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", AsyncMock(side_effect=boom)),
-        pytest.raises(RuntimeError, match="bootstrap blew up"),
+        pytest.raises(type(boom)) as raised,
     ):
         await provisioner.provision_tenant("acme")
+    assert raised.value is boom
+    assert get_current_tenant() is None
 
 
 @pytest.mark.asyncio

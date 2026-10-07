@@ -880,6 +880,17 @@ async def load_tenant_system_kb_specs(tenant_name: str) -> list[SystemKBSpec]:
         return list(SYSTEM_KB_SPECS.values())
 
 
+async def _initialize_budget_policies(db: Any) -> None:
+    from framework.budget.policy_initialization import initialize_budget_policies_in_session
+    from framework.extensions import load_configured_extensions, snapshot_budget_policy_defaults
+
+    load_configured_extensions()
+    defaults = snapshot_budget_policy_defaults()
+    async with db.async_session_factory() as session:
+        await initialize_budget_policies_in_session(session, defaults)
+        await session.commit()
+
+
 async def bootstrap_tenant(db: Any) -> BootstrapResult:
     """Ensure a tenant DB contains current system agents, tools, KBs, and relationships.
 
@@ -895,6 +906,12 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
     except (RuntimeError, ValueError, OSError) as e:
         result.errors.append(f"Agent upsert failed: {e}")
         logger.warning(f"Tenant bootstrap: agent upsert failed: {e}")
+
+    try:
+        await _initialize_budget_policies(db)
+    except (RuntimeError, ValueError, OSError, SQLAlchemyError, AsyncPGDataError) as e:
+        result.errors.append(f"Budget policy initialization failed: {e}")
+        logger.warning(f"Tenant bootstrap: budget policy initialization failed: {e}")
 
     try:
         result.orphans_deleted = await _delete_orphaned_system_agents(db)
