@@ -1,8 +1,9 @@
 """Regression: targeted discovery must not deny unrelated chat/helper models."""
 
 import asyncio
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
+from botocore.exceptions import ClientError
 import pytest
 
 from framework.llm import provider_model_access as access
@@ -11,6 +12,45 @@ from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials, Te
 
 SONNET = "bedrock/us.anthropic.claude-sonnet-4-6"
 HAIKU = "bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0"
+
+
+@pytest.mark.parametrize("error_code", ["AccessDeniedException", "ThrottlingException"])
+def test_titan_discovery_preserves_other_models_when_foundation_access_is_denied(error_code):
+    from framework.services.bedrock_llm import BedrockCredentialPayload, BedrockModelDiscovery
+
+    chat = "bedrock/anthropic.claude-sonnet-4-20250514-v1:0"
+    titan = "bedrock/amazon.titan-embed-text-v2:0"
+    client = MagicMock()
+
+    def availability(*, modelId):
+        if modelId == chat.removeprefix("bedrock/"):
+            return {
+                "authorizationStatus": "AUTHORIZED",
+                "entitlementAvailability": "AVAILABLE",
+                "regionAvailability": "AVAILABLE",
+                "agreementAvailability": {"status": "AVAILABLE"},
+            }
+        raise ClientError(
+            {"Error": {"Code": error_code, "Message": "Target unavailable"}}, "GetFoundationModelAvailability"
+        )
+
+    client.get_foundation_model_availability.side_effect = availability
+    with patch("framework.services.bedrock_llm.boto3.client", return_value=client):
+        discovery = BedrockModelDiscovery()
+        credentials = BedrockCredentialPayload(auth_mode="aws", aws_region="us-west-2")
+        if error_code == "AccessDeniedException":
+            assert [
+                model.id for model in discovery._discover_bedrock_model_targets_sync(credentials, [chat, titan])
+            ] == [chat]
+        else:
+            with pytest.raises(ValueError, match="Bedrock model availability"):
+                discovery._discover_bedrock_model_targets_sync(credentials, [chat, titan])
+    if error_code == "AccessDeniedException":
+        assert {call.kwargs["modelId"] for call in client.get_foundation_model_availability.call_args_list} == {
+            chat.removeprefix("bedrock/"),
+            titan.removeprefix("bedrock/"),
+        }
+        assert client.get_foundation_model_availability.call_count == 2
 
 
 @pytest.fixture(autouse=True)

@@ -1062,6 +1062,14 @@ _EMBEDDING_MODEL_SPECS: dict[str, ModelSpec] = {
         8192,
         "bedrock",
         "Amazon Bedrock text embedding model",
+        cost_per_1k_tokens={
+            "input": OPERATION_PRICES["bedrock/amazon.titan-embed-text-v2:0"].unit_price
+            * Decimal("1000")
+            / OPERATION_PRICES["bedrock/amazon.titan-embed-text-v2:0"].unit_size,
+            "output": Decimal("0"),
+            "cached": None,
+            "cache_write": None,
+        },
         released_at="2024-05-30",
     ),
     "openrouter/openai/text-embedding-3-small": ModelSpec(

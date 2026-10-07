@@ -30,7 +30,7 @@ def _kb_with_effective_embedding_model(model: str) -> KnowledgeBase:
 
 def test_kb_cache_fingerprint_changes_with_effective_embedding_model() -> None:
     small = _kb_with_effective_embedding_model("openai/text-embedding-3-small")
-    large = _kb_with_effective_embedding_model("openai/text-embedding-3-large")
+    large = _kb_with_effective_embedding_model("bedrock/amazon.titan-embed-text-v2:0")
 
     assert build_kb_cache_fingerprint(small) != build_kb_cache_fingerprint(large)
 

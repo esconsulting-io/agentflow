@@ -1110,8 +1110,21 @@ async def test_validate_explicit_embedding_model_requires_byo_provider_access() 
 
 
 @pytest.mark.asyncio
-async def test_embedding_selection_marks_active_knowledge_bases_for_reindex() -> None:
+@pytest.mark.parametrize("model", ["openai/text-embedding-3-large", "bedrock/amazon.titan-embed-text-v2:0"])
+@pytest.mark.parametrize("accessible", [True, False, None])
+async def test_embedding_selection_marks_active_knowledge_bases_for_reindex_only_with_access(
+    monkeypatch, accessible, model
+) -> None:
+    from framework.llm.provider_model_access import ProviderModelAccess
+
+    monkeypatch.setattr(
+        "framework.llm.provider_model_access.resolve_provider_model_access",
+        AsyncMock(return_value={model: ProviderModelAccess(accessible=accessible)}),
+    )
     service = TenantLLMService()
+    service.get_bedrock_accessible_model_ids = AsyncMock(
+        return_value=frozenset({model}) if accessible is True else frozenset()
+    )
     session = SimpleNamespace()
     session.execute = AsyncMock(
         side_effect=[
@@ -1144,11 +1157,15 @@ async def test_embedding_selection_marks_active_knowledge_bases_for_reindex() ->
     service._database_for_tenant = database_context  # type: ignore[method-assign]
     service._invalidate_tenant_caches = lambda _tenant_id: None  # type: ignore[method-assign]
 
-    await service.set_embedding_model_availability(
-        "tenant-a",
-        enabled_embedding_models=["openai/text-embedding-3-large"],
-        updated_by="user-a",
-    )
+    if accessible is not True:
+        with pytest.raises(ValueError, match="Provider credentials|Provider access could not be verified"):
+            await service.set_embedding_model_availability(
+                "tenant-a", enabled_embedding_models=[model], updated_by="user-a"
+            )
+        session.commit.assert_not_awaited()
+        assert not any(str(call.args[0]).lstrip().startswith("UPDATE ") for call in session.execute.await_args_list)
+        return
+    await service.set_embedding_model_availability("tenant-a", enabled_embedding_models=[model], updated_by="user-a")
 
     executed_sql = [str(call.args[0]) for call in session.execute.await_args_list]
     assert any("UPDATE knowledge_bases" in statement and "is_active IS TRUE" in statement for statement in executed_sql)

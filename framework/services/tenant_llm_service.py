@@ -316,9 +316,19 @@ def resolve_model_access_availability(
     provider_access: "ProviderModelAccess | None" = None,
     require_provider_access: bool = False,
 ) -> ModelAccessAvailability:
-    """Check agent capability and credential access, never price readiness."""
+    """Check capability, credential access, and reviewed static embedding rates without billing I/O."""
     if get_model_category(model_id) == "chat" and not supports_tools(model_id):
         return ModelAccessAvailability(False, _UNVERIFIED_TOOL_SUPPORT_REASON, "unavailable")
+    if get_model_category(model_id) == "embedding" and not requires_exact_provider_cost_receipt(model_id):
+        from framework.billing.code_pricing import code_catalog_rate_card
+        from framework.billing.provider_rate_cards import ProviderRateCardPricingError
+
+        try:
+            code_catalog_rate_card(model=model_id, provider=get_model_provider(model_id), operation="embedding")
+        except (KeyError, ProviderRateCardPricingError):
+            return ModelAccessAvailability(
+                False, "No reviewed embedding price is available for this model.", "unavailable"
+            )
     if provider_access is not None and provider_access.accessible is False:
         return ModelAccessAvailability(
             False, provider_access.reason or provider_entitlement_reason(model_id), "unavailable"
@@ -1303,6 +1313,24 @@ class TenantLLMService:
 
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             policy_state = await self._lock_model_policy_state_in_session(session)
+            from framework.llm.provider_model_access import ProviderModelAccess, resolve_provider_model_access
+
+            model_id = enabled_model_ids[0]
+            if get_model_provider(model_id) == BEDROCK_PROVIDER_ID:
+                accessible_ids = await self.get_bedrock_accessible_model_ids(
+                    tenant_id, model_ids=[model_id], credential_mode=policy_state.mode
+                )
+                access = ProviderModelAccess(accessible=model_id in accessible_ids)
+            else:
+                access_by_model = await resolve_provider_model_access(
+                    tenant_id=tenant_id, model_ids=[model_id], credential_mode=policy_state.mode
+                )
+                access = access_by_model.get(model_id)
+            availability = resolve_model_access_availability(
+                model_id, provider_access=access, require_provider_access=True
+            )
+            if not availability.available:
+                raise ValueError(availability.reason)
             if policy_state.mode == "byo":
                 await self._validate_byo_policy_ready_in_session(
                     session,

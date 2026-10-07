@@ -2,6 +2,14 @@
   "schema": "agentflow.operation-prices.v1",
   "effective_from": "2026-09-22T00:00:00+00:00",
   "models": {
+    "bedrock/amazon.titan-embed-text-v2:0": {
+      "operation": "embedding",
+      "meter": "input_tokens",
+      "unit": "token",
+      "unit_size": "1000000",
+      "unit_price": "0.02",
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrock/20261006144726/us-west-2/index.json#4DKBSWT3EN64D397"
+    },
     "openai/text-embedding-3-small": {
       "operation": "embedding",
       "meter": "input_tokens",

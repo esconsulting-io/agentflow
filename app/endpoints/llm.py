@@ -1323,7 +1323,10 @@ async def _model_options_for_tenant(
         and (get_model_category(model_id) != "embedding" or model_id in SUPPORTED_EMBEDDING_MODEL_IDS)
         and (get_model_category(model_id) != "chat" or supports_tools(model_id))
     }
-    agentflow_catalog_models = [_model_option_from_id(model_id) for model_id in get_model_access_catalog_ids()]
+    agentflow_catalog_models = [
+        _model_option_from_id(model_id)
+        for model_id in dict.fromkeys([*get_model_access_catalog_ids(), *SUPPORTED_EMBEDDING_MODEL_IDS])
+    ]
     byo_credential_models = [
         _model_option_from_id(model_id) for model_id in sorted(credential_model_ids, key=display_order)
     ]
@@ -1351,6 +1354,7 @@ async def _model_options_for_tenant(
             _annotate_model_access(
                 option,
                 provider_access=platform_access_by_model.get(option.id),
+                require_provider_access=option.category == "embedding",
             )
             for option in agentflow_catalog_models
         ],
@@ -1358,6 +1362,7 @@ async def _model_options_for_tenant(
             _annotate_model_access(
                 option,
                 provider_access=byo_access_by_model.get(option.id),
+                require_provider_access=option.category == "embedding",
             )
             for option in byo_credential_models
         ],

@@ -92,7 +92,7 @@ async def test_catalog_startup_never_loads_or_refreshes_persisted_prices(monkeyp
     "model,operation",
     [
         ("cohere/rerank-v3.5", "rerank"),
-        ("bedrock/amazon.titan-embed-text-v2:0", "embedding"),
+        ("bedrock/amazon.titan-embed-text-v1", "embedding"),
         ("openai/unknown-model", "chat_completion"),
     ],
 )
@@ -108,6 +108,7 @@ def test_missing_reviewed_prices_fail_closed(model, operation):
     "operation,model,meter,quantity,expected",
     [
         ("embedding", "openai/text-embedding-3-small", "input_tokens", 1000, "0.00002"),
+        ("embedding", "bedrock/amazon.titan-embed-text-v2:0", "input_tokens", 1000, "0.00002"),
         ("tts", "xai/tts", "input_characters", 1000000, "15"),
     ],
 )

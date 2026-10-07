@@ -617,7 +617,11 @@ class BedrockModelDiscovery:
             raise ValueError("Bedrock model availability API is not available in the configured AWS SDK.")
         try:
             response = get_availability(modelId=model_id)
-        except (BotoCoreError, ClientError) as exc:
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in {"AccessDeniedException", "UnauthorizedException"}:
+                return False
+            raise ValueError(f"Bedrock model availability check failed for {model_id!r}.") from exc
+        except BotoCoreError as exc:
             raise ValueError(f"Bedrock model availability check failed for {model_id!r}.") from exc
         if not isinstance(response, dict):
             raise ValueError("Bedrock model availability response must be an object.")

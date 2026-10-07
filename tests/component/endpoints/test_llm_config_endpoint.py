@@ -1356,8 +1356,10 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
     assert unpriced_byo_model["available"] is True
     assert unpriced_byo_model["pricing_mode"] == "rate_card"
     actual_agentflow_ids = [model["id"] for model in body["agentflow_catalog_models"]]
-    assert set(actual_agentflow_ids) == expected_model_access_ids
-    assert actual_agentflow_ids == expected_model_access_order
+    assert set(actual_agentflow_ids) == expected_model_access_ids | set(llm.SUPPORTED_EMBEDDING_MODEL_IDS)
+    assert actual_agentflow_ids == list(
+        dict.fromkeys([*expected_model_access_order, *llm.SUPPORTED_EMBEDDING_MODEL_IDS])
+    )
     no_tools_model = next(
         model for model in body["agentflow_catalog_models"] if model["id"] == "openrouter/example/no-tools"
     )
@@ -1467,12 +1469,21 @@ def test_model_options_keeps_unpriced_models_visible_with_provider_verdict(monke
 
 
 @pytest.mark.parametrize("model_count", [1, 10])
-def test_model_options_check_access_per_scope_without_billing_reads(monkeypatch, model_count):
+@pytest.mark.parametrize("titan_access", [True, False, None])
+def test_model_options_check_access_per_scope_without_billing_reads(monkeypatch, model_count, titan_access):
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
     tenant_service = MagicMock()
     tenant_service.get_tenant_bedrock_discovered_model_ids = AsyncMock(return_value=frozenset())
+    titan = "bedrock/amazon.titan-embed-text-v2:0"
+
+    async def bedrock_access(_tenant_id, *, credential_mode, **_kwargs):
+        if titan_access is None:
+            raise llm.BedrockModelDiscoveryError("Provider unavailable")
+        return frozenset({titan}) if credential_mode == "platform" and titan_access else frozenset()
+
+    tenant_service.get_bedrock_accessible_model_ids = AsyncMock(side_effect=bedrock_access)
     tenant_service.resolve_model_pricing_details = AsyncMock(
         side_effect=AssertionError("Model access must not read billing prices")
     )
@@ -1491,7 +1502,7 @@ def test_model_options_check_access_per_scope_without_billing_reads(monkeypatch,
     monkeypatch.setattr(llm, "resolve_provider_model_access", access_probe)
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
     monkeypatch.setattr(llm, "get_model_access_catalog_ids", lambda: model_ids)
-    monkeypatch.setattr(llm, "get_supported_byo_model_ids", lambda: tuple(model_ids))
+    monkeypatch.setattr(llm, "get_supported_byo_model_ids", lambda: (*model_ids, titan))
     set_catalog_model_specs(
         overrides={},
         discovered={
@@ -1516,7 +1527,12 @@ def test_model_options_check_access_per_scope_without_billing_reads(monkeypatch,
     body = response.json()
     platform = {model["id"]: model for model in body["agentflow_catalog_models"]}
     byo = {model["id"]: model for model in body["byo_credential_models"]}
-    assert set(platform) == set(byo) == set(model_ids)
+    assert set(platform) == set(model_ids) | set(llm.SUPPORTED_EMBEDDING_MODEL_IDS)
+    assert set(byo) == set(model_ids) | {titan}
+    assert platform["bedrock/amazon.titan-embed-text-v2:0"]["category"] == "embedding"
+    assert platform[titan]["available"] is (titan_access is True)
+    assert platform[titan]["cost_per_1k_tokens_exact"]["input"] == "0.00002"
+    assert byo[titan]["available"] is False
     for model_id in model_ids:
         assert platform[model_id]["available"] is True
         assert platform[model_id]["availability_reason"] is None
@@ -1526,9 +1542,13 @@ def test_model_options_check_access_per_scope_without_billing_reads(monkeypatch,
         assert byo[model_id]["availability_reason"] == "Credential does not include this model."
         assert byo[model_id]["pricing_mode"] == "unavailable"
     tenant_service.resolve_model_pricing_details.assert_not_awaited()
+    assert tenant_service.get_bedrock_accessible_model_ids.await_count == 2
     assert access_probe.await_count == 2
     assert {call.kwargs["credential_mode"] for call in access_probe.await_args_list} == {"platform", "byo"}
-    assert all(set(call.kwargs["model_ids"]) == set(model_ids) for call in access_probe.await_args_list)
+    assert {call.kwargs["credential_mode"]: set(call.kwargs["model_ids"]) for call in access_probe.await_args_list} == {
+        "platform": set(model_ids) | set(llm.SUPPORTED_EMBEDDING_MODEL_IDS),
+        "byo": set(model_ids) | {titan},
+    }
 
 
 @pytest.mark.parametrize("accessible", [True, False])
