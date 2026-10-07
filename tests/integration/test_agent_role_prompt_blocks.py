@@ -1,8 +1,11 @@
-"""Agent-targeted prompt blocks join each agent's default composition.
+"""Registered prompt blocks join the default composition of the agents they declare.
 
 A registered block that declares ``agents=[...]`` (``research_role`` and the
 other ``*_role`` blocks, MainAgent's ``company_context``) belongs to that
-agent's default prompt. These tests bootstrap a disposable, freshly migrated
+agent's default prompt. A static block with an empty ``agents=`` list
+(``soul``, ``role``, ``constitution``, ``action_guidance``, ``ui_core``) is
+global and belongs to every agent's default prompt; its ``direct_only``
+frontmatter keeps it out of DELEGATED renders. These tests bootstrap a disposable, freshly migrated
 tenant and render each system agent's real system prompt from its persisted
 ``prompt_configs`` row, then prove that bootstrap converges an existing
 tenant's ``system_default`` configs while leaving customized configs alone.
@@ -34,6 +37,7 @@ AGENT_ROLE_BLOCKS = {
     "DefaultSubAgent": "default_sub_agent_role",
     "ModelCouncilAgent": "model_council_role",
 }
+GLOBAL_DIRECT_ONLY_BLOCKS = ("soul", "role", "constitution", "action_guidance", "ui_core")
 
 
 async def _bootstrap() -> None:
@@ -94,10 +98,34 @@ async def test_fresh_tenant_renders_each_agent_role_block(
     prompt = await _render_system_prompt(agent_name, mode)
 
     assert configuration_source == "system_default"
-    assert block_ids[0] == role_block
-    assert prompt.startswith(f"<{role_block}>")
+    assert role_block in block_ids
+    if mode is AgentInvocationMode.DELEGATED:
+        assert prompt.startswith(f"<{role_block}>")
+    else:
+        assert prompt.startswith("<soul>")
+        assert f"<{role_block}>" in prompt
     for other_role_block in set(AGENT_ROLE_BLOCKS.values()) - {role_block}:
         assert f"<{other_role_block}>" not in prompt
+
+
+async def test_fresh_tenant_renders_global_blocks_at_direct_position_only() -> None:
+    await _bootstrap()
+
+    configuration_source, main_block_ids = await _tenant_prompt_config("MainAgent")
+    main_direct = await _render_system_prompt("MainAgent", AgentInvocationMode.DIRECT)
+    main_delegated = await _render_system_prompt("MainAgent", AgentInvocationMode.DELEGATED)
+    research_delegated = await _render_system_prompt("ResearchAgent", AgentInvocationMode.DELEGATED)
+
+    assert configuration_source == "system_default"
+    assert "error_handling" not in main_block_ids
+    for block_id in GLOBAL_DIRECT_ONLY_BLOCKS:
+        assert block_id in main_block_ids
+        assert f"<{block_id}>" in main_direct
+        assert f"<{block_id}>" not in main_delegated
+        assert f"<{block_id}>" not in research_delegated
+    for role_block in AGENT_ROLE_BLOCKS.values():
+        assert role_block not in main_block_ids
+        assert f"<{role_block}>" not in main_direct
 
 
 async def test_fresh_tenant_assigns_company_context_to_main_agent_only() -> None:

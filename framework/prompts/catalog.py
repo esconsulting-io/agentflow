@@ -346,11 +346,13 @@ def project_prompt_block_ids(
 
 
 def default_prompt_block_ids(items: list[PromptBlockCatalogItem], *, agent_name: str) -> list[str]:
-    """Return the neutral composition plus the agent's own registered blocks.
+    """Return the neutral composition plus the registered blocks meant for this agent.
 
-    A registered block whose ``agents=`` list names ``agent_name`` is that
-    agent's own block (e.g. ``research_role``). Each joins at its catalog
-    position so the composition never reorders blocks across locked slots.
+    A registered block joins when its ``agents=`` list names ``agent_name``
+    (the agent's own block, e.g. ``research_role``) or when it is a static
+    block with an empty ``agents=`` list (a global block, e.g. ``soul``).
+    Each joins at its catalog position so the composition never reorders
+    blocks across locked slots.
 
     Registered blocks with ``default_enabled=False`` are excluded here — they
     stay catalog-visible and explicitly enableable, but never join a default
@@ -370,7 +372,7 @@ def default_prompt_block_ids(items: list[PromptBlockCatalogItem], *, agent_name:
         reg = prompt_block_registry.get_block(item.id)
         if (
             reg is None
-            or agent_name not in reg.agents
+            or not (agent_name in reg.agents or (not reg.agents and reg.block_type == "static"))
             or not reg.default_enabled
             or not item.enabled
             or not item.capabilities.can_remove

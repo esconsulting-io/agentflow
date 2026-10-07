@@ -132,7 +132,7 @@ async def test_create_without_composition_snapshots_current_defaults() -> None:
                 .all()
             )
         assert set(defaults) <= owned_names
-        assert {"role", "instructions", "sub_agent_context"}.isdisjoint(owned_names)
+        assert {"instructions", "sub_agent_context"}.isdisjoint(owned_names)
     finally:
         await close_database()
 

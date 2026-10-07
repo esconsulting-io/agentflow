@@ -361,7 +361,7 @@ def test_named_dynamic_block_is_available_without_inheriting_another_agents_meta
 
 
 @pytest.mark.parametrize("role", [ExecutionType.AGENT, ExecutionType.SUB_AGENT])
-def test_prospective_agent_defaults_are_the_exact_neutral_composition(role: ExecutionType) -> None:
+def test_prospective_agent_defaults_are_neutral_composition_plus_global_blocks(role: ExecutionType) -> None:
     catalog = build_prompt_block_catalog(
         agent_name="__prospective_agent__",
         role=role,
@@ -375,23 +375,27 @@ def test_prospective_agent_defaults_are_the_exact_neutral_composition(role: Exec
     # from the neutral composition.
     assert "error_handling" in available_ids
     assert next(item.label for item in catalog if item.id == "data_provenance") == "Data Provenance"
+    # Global static blocks (``agents=[]``) join the neutral tuple at their
+    # catalog positions.
     assert default_prompt_block_ids(catalog, agent_name="__prospective_agent__") == [
+        "soul",
+        "role",
+        "constitution",
         "execution_protocol",
         "communication",
         "answer_format",
         "data_provenance",
         "tool_guidance",
+        "action_guidance",
         "artifact_reuse",
         "cached_results",
         "mentions",
         "citations",
+        "ui_core",
         "available_artifacts",
         "available_skills",
         "available_wiki",
     ]
-    assert {"role", "instructions", "sub_agent_context", "error_handling"}.isdisjoint(
-        default_prompt_block_ids(catalog, agent_name="__prospective_agent__")
-    )
 
 
 def test_agent_catalog_prefers_snapshot_over_later_shared_edit() -> None:
