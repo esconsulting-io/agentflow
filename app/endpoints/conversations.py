@@ -972,13 +972,12 @@ def _build_timeline_from_parts(
 
     Delegates to TimelineBuilder (see framework/services/timeline_service.py).
     """
-    runs_by_message_id = index_runs_by_message_id(runs) if runs else None
     return TimelineBuilder(
         parts,
         metrics,
         attachments,
         conversation_metadata,
-        runs_by_message_id,
+        runs,
         memory_recall_viewer_user_id=memory_recall_viewer_user_id,
     ).build()
 
@@ -1510,12 +1509,14 @@ async def _build_conversation_stream_snapshot(
         parts_result,
         run_result_value,
         markers_result,
+        timeline_runs_result,
     ) = await asyncio.gather(
         db.get_conversation_metrics(conversation_id),
         db.get_conversation_attachments(conversation_id),
         ConversationService.get_conversation_parts(conversation_id, limit=None),
         run_result_source,
         marker_source,
+        ConversationService.list_runs(conversation_id, limit=None),
         return_exceptions=True,
     )
     metrics = _unwrap_gathered_result(metrics_result)
@@ -1531,7 +1532,7 @@ async def _build_conversation_stream_snapshot(
         metrics=metrics,
         attachments=attachments,
         conversation_metadata=conversation.metadata,
-        runs=runs,
+        runs=_unwrap_gathered_result(timeline_runs_result),
         memory_recall_viewer_user_id=user_id,
     )
     streaming_parts = [part for part in parts if _is_streaming_conversation_part(part)]
@@ -3091,7 +3092,7 @@ async def get_conversation_timeline(
             state="active",
             limit=None,
         ),
-        ConversationService.list_runs(conversation_id, limit=CONVERSATION_GUARDRAIL_REVIEW_RUN_LIMIT),
+        ConversationService.list_runs(conversation_id, limit=None),
     )
     ui_messages = _build_timeline_from_parts(
         parts=conv_parts,
