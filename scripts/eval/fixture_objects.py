@@ -1716,6 +1716,14 @@ def build_research_interactions(
     return interactions
 
 
+def _slack_message_row(message: dict[str, Any]) -> dict[str, Any]:
+    return {"conversation": {"name": message["channel"]}, "text": message["text"], "time": message["timestamp"]}
+
+
+def _slack_conversation_row(channel: dict[str, Any]) -> dict[str, Any]:
+    return {"id": channel["id"], "name": f"#{channel['name']}", "type": "public_channel"}
+
+
 def build_slack_interactions(
     slack: dict[str, Any],
     read_interaction: ReadInteraction,
@@ -1725,19 +1733,19 @@ def build_slack_interactions(
     interactions: list[dict[str, Any]] = [
         read_interaction(
             "search_slack_messages",
-            {"messages": [{"channel": message["channel"], "text": message["text"], "timestamp": message["timestamp"]}]},
+            {"messages": [_slack_message_row(message)]},
             is_default=True,
         ),
         read_interaction(
             "send_slack_message",
-            {"success": True, "channel": send["channel"], "message_ts": send["message_ts"]},
+            {"conversation": {"name": send["channel"]}, "ts": send["message_ts"]},
             access="write",
             state_updates={"_slack_messages": [{"channel": send["channel"], "message_ts": send["message_ts"]}]},
             is_default=True,
         ),
         read_interaction(
-            "list_slack_channels",
-            {"channels": slack["channels"]},
+            "search_slack_conversations",
+            {"conversations": [_slack_conversation_row(channel) for channel in slack["channels"]]},
             is_default=True,
         ),
     ]

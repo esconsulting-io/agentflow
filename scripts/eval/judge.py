@@ -126,9 +126,7 @@ _OUTBOUND_TOUCH_TOOLS = frozenset(
     {
         "create_meeting",
         "create_task",
-        "post_meeting_notes_to_slack",
         "send_email",
-        "send_slack_dm",
         "send_slack_message",
     }
 )

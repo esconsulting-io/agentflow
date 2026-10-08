@@ -1507,7 +1507,7 @@ def build_scenarios() -> list[dict]:
             "core_slack_channels_01",
             "List my Slack channels.",
             "Return the two fixture channels: general (C001) and sales (C002).",
-            ["list_slack_channels"],
+            ["search_slack_conversations"],
         ),
         (
             "core_utility_calculator_01",

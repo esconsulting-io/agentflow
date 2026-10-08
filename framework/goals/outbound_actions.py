@@ -17,8 +17,6 @@ _ARTIFACT_REPLACEMENTS = MappingProxyType(
     {
         "send_email": "create a draft_email with create_artifact_for_review",
         "create_meeting": "create a draft_meeting_invite with create_artifact_for_review",
-        "post_meeting_notes_to_slack": "create a draft_slack_message with create_artifact_for_review",
-        "send_slack_dm": "create a draft_slack_message with create_artifact_for_review",
         "send_slack_message": "create a draft_slack_message with create_artifact_for_review",
     }
 )
@@ -26,8 +24,11 @@ _ARTIFACT_REPLACEMENTS = MappingProxyType(
 _ASK_USER_REPLACEMENTS = frozenset(
     {
         "delete_meeting",
+        "delete_slack_message",
         "manage_recording_bot",
+        "set_slack_reaction",
         "update_meeting",
+        "update_slack_message",
     }
 )
 

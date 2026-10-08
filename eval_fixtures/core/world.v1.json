@@ -9489,9 +9489,11 @@
       "result": {
         "messages": [
           {
-            "channel": "#general",
+            "conversation": {
+              "name": "#general"
+            },
             "text": "Renewal discussion for Adams Group",
-            "timestamp": "2026-07-14T09:00:00+00:00"
+            "time": "2026-07-14T09:00:00+00:00"
           }
         ]
       },
@@ -9502,9 +9504,10 @@
       "tool": "send_slack_message",
       "arguments": {},
       "result": {
-        "success": true,
-        "channel": "#general",
-        "message_ts": "slack-msg-001"
+        "conversation": {
+          "name": "#general"
+        },
+        "ts": "slack-msg-001"
       },
       "access": "write",
       "state_updates": {
@@ -9518,17 +9521,19 @@
       "is_default": true
     },
     {
-      "tool": "list_slack_channels",
+      "tool": "search_slack_conversations",
       "arguments": {},
       "result": {
-        "channels": [
+        "conversations": [
           {
             "id": "C001",
-            "name": "general"
+            "name": "#general",
+            "type": "public_channel"
           },
           {
             "id": "C002",
-            "name": "sales"
+            "name": "#sales",
+            "type": "public_channel"
           }
         ]
       },
