@@ -137,6 +137,8 @@ def test_slack_manifest_is_managed_oauth_and_not_external_key_backed() -> None:
         "message_search",
         "message_send",
         "reactions_write",
+        "users_read_email",
+        "im_write",
     }
     assert manifest.agent_bindings_to_dicts() == [
         {

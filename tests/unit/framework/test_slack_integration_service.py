@@ -248,6 +248,8 @@ async def test_slack_dependency_availability_projects_exact_shared_capability(
             "message_search",
             "message_send",
             "reactions_write",
+            "users_read_email",
+            "im_write",
         )
     ]
     assert send_availability.available is True
