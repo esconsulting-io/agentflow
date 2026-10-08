@@ -31,7 +31,7 @@ def _register_framework_prompts() -> None:
 @pytest.mark.parametrize(
     ("agent_name", "role_block", "role_text"),
     [
-        ("SlackAgent", "slack_role", "focused Slack assistant"),
+        ("SlackAgent", "slack_role", "You are the user's Slack assistant"),
         ("DefaultSubAgent", "default_sub_agent_role", "DefaultSubAgent"),
     ],
 )
