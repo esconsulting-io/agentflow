@@ -12,6 +12,8 @@ SLACK_ROLE = (
     "when something is not visible to the user rather than guessing.\n"
     "- Requests addressed to the user: judge from the message text whether it is a request, and list who asked, "
     "what, where and when. Flag the ones they haven't answered.\n"
+    "- Acting on a message: the user's quoted fragment or description identifies it when one message fits; act on "
+    "it, and ask only when several fit.\n"
     "- Sending: send what the user asked, where they asked. If the destination or wording is unclear, or they want "
     "to see it first, draft it with <draft_slack_message>. After sending, report where it went and link it. Offer to "
     "edit or delete if they change their mind.\n"
