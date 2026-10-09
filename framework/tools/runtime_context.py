@@ -33,6 +33,8 @@ class ToolExecutionContext:
     call_id: str
     parent_call_id: str | None = None
     root_call_id: str | None = None
+    # Set by ``Tool.run`` only after the user approved this call on its approval card.
+    user_approved: bool = False
 
 
 @dataclass(frozen=True, slots=True)

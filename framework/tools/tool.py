@@ -42,7 +42,7 @@ from framework.exceptions import (
 from framework.goals.outbound_actions import enforce_unattended_goal_outbound_policy
 from framework.llm.retry_manager import RetryManager
 from framework.logging.enhanced_logger import get_logger
-from framework.models.approval_models import ApprovalConfig
+from framework.models.approval_models import ApprovalConfig, RequiredApproval
 from framework.models.enums import ExecutionType, RetryStrategy
 from framework.models.executable import (
     USER_INTERACTION_EVENT_TYPES,
@@ -515,10 +515,11 @@ class Tool(Executable):
 
         # Approval configuration
         self.approval_config = approval_config
-        # Runs before the approval wait. It may raise to refuse the call, and may return an
-        # ``approval_preview`` JSON object (e.g. resolved recipients) that the approval event carries.
+        # Runs before the approval wait. It may raise to refuse the call, may return an ``approval_preview``
+        # JSON object (e.g. resolved recipients) that the approval event carries, or may return
+        # ``RequiredApproval`` to require the user's approval for this one call.
         self.pre_approval_check: (
-            Callable[[dict[str, Any], ToolRuntimeContext], Awaitable[dict[str, Any] | None]] | None
+            Callable[[dict[str, Any], ToolRuntimeContext], Awaitable[dict[str, Any] | RequiredApproval | None]] | None
         ) = None
 
         # Source type for UI sidebar derivation (e.g., "emails", "meetings", "web")
@@ -1757,6 +1758,7 @@ class Tool(Executable):
         approval_config_override: "ApprovalConfig | None | _Sentinel" = _UNSET,
         on_approved: "Callable[[], Awaitable[None]] | None" = None,
         approval_preview: dict[str, Any] | None = None,
+        approval_required: bool = False,
     ) -> AsyncIterator[Event]:
         """Handle approval request/response cycle if configured.
 
@@ -1771,10 +1773,14 @@ class Tool(Executable):
             on_approved: Optional post-approval execution-permission recheck; raising from
                 it aborts execution through the standard tool-error path.
             approval_preview: JSON object from ``pre_approval_check`` for the approval card.
+            approval_required: ``pre_approval_check`` returned ``RequiredApproval``: this call waits for the
+                user even when the tool, a request policy or an agent override has approval off.
         """
         # Resolve policy under a short same-Context bind (request-cache policies).
         with tool_runtime_scope(runtime):
             effective_config = self._effective_approval_config(approval_config_override)
+        if approval_required and not (effective_config and effective_config.enabled):
+            effective_config = (self.approval_config or ApprovalConfig()).model_copy(update={"enabled": True})
         if not (effective_config and effective_config.enabled):
             return
 
@@ -2087,14 +2093,20 @@ class Tool(Executable):
             # Optional pre-approval gate (e.g. Linear OAuth) and approval preview. Runs under a
             # short runtime bind, then exits before any approval wait.
             approval_preview = None
+            approval_required = False
             pre_approval_check = self.pre_approval_check
             if callable(pre_approval_check) and runtime.client.eval_fixture_set is None:
                 with tool_runtime_scope(runtime):
-                    approval_preview = await pre_approval_check(validated_args, runtime)
+                    check_result = await pre_approval_check(validated_args, runtime)
+                if isinstance(check_result, RequiredApproval):
+                    approval_preview, approval_required = check_result.preview, True
+                else:
+                    approval_preview = check_result
 
             # 2. Handle approval if required (per-agent override takes priority)
             approval_terminal_payload = None
             approval_terminal_metadata = None
+            approval_requested = False
             if runtime.client.eval_fixture_set is None:
                 async for event in self._handle_approval_workflow(
                     validated_args,
@@ -2103,12 +2115,17 @@ class Tool(Executable):
                     approval_config_override=approval_override,
                     on_approved=on_approved,
                     approval_preview=approval_preview,
+                    approval_required=approval_required,
                 ):
                     yield event
+                    if event.type == EventType.APPROVAL_REQUIRED:
+                        approval_requested = True
                     approval_terminal_payload = approval_terminal_payload_from_event(event)
                     if approval_terminal_payload is not None:
                         approval_terminal_metadata = event.metadata
                         break
+                if approval_requested and approval_terminal_payload is None:
+                    runtime = replace(runtime, execution=replace(runtime.execution, user_approved=True))
         except (Exception, asyncio.CancelledError, GeneratorExit) as exc:
             prepare_end = close_phase(prepare_phase, success=False, exc=exc)
             if prepare_end is not None and not isinstance(exc, GeneratorExit):

@@ -1,9 +1,11 @@
-"""A tool's pre-approval check can hand the approver a preview of what the call will do.
+"""A tool's pre-approval check can hand the approver a preview of what the call will do, or require approval.
 
 ``send_email`` replies resolve their real recipients from the target email; the approval card must show that
 resolved list, not the model's arguments. The check runs before the wait and its JSON object reaches the approver
-as ``content.approval_preview`` on APPROVAL_REQUIRED. Driven through the real ``Tool.run`` approval path against a
-migrated tenant database.
+as ``content.approval_preview`` on APPROVAL_REQUIRED. A tool with no approval of its own can return
+``RequiredApproval`` for one risky call (a Slack message to another organization); that call waits for the user even
+under a ``never`` run policy and an agent override, and only an approved call runs with ``user_approved``. Driven
+through the real ``Tool.run`` approval path against a migrated tenant database.
 """
 
 from __future__ import annotations
@@ -15,7 +17,8 @@ import uuid
 import pytest
 
 from framework.context.tool_context import clear_context
-from framework.models.approval_models import ApprovalConfig, ApprovalStatus
+from framework.execution.runtime_context import RuntimeContext
+from framework.models.approval_models import ApprovalConfig, ApprovalStatus, RequiredApproval
 from framework.models.executable import EventType
 from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
@@ -62,15 +65,19 @@ def _reply_tool(preview: Any, executed: list[dict[str, Any]]) -> Tool:
     return tool
 
 
-async def _run(tool: Tool, decision: ApprovalStatus) -> list[Any]:
+async def _run(tool: Tool, decision: ApprovalStatus, **run_kwargs: Any) -> list[Any]:
+    request_context = run_kwargs.pop("request_context", None)
     conversation = await ConversationService.create_conversation(owner_user_id=_TEST_USER_ID, title="preview")
     call_id = f"call_{uuid.uuid4().hex[:12]}"
     events: list[Any] = []
     async for event in tool.run(
-        runtime=build_tool_runtime_context(call_id=call_id, conversation_id=conversation.id),
+        runtime=build_tool_runtime_context(
+            call_id=call_id, conversation_id=conversation.id, request_context=request_context
+        ),
         input=json.dumps({"body": "Confirming Thursday."}),
         stream=True,
         verbose=False,
+        **run_kwargs,
     ):
         events.append(event)
         if event.type == EventType.APPROVAL_REQUIRED:
@@ -121,3 +128,60 @@ async def test_a_non_object_preview_fails_before_any_approval_is_requested() -> 
     assert EventType.APPROVAL_REQUIRED not in [event.type for event in events]
     assert "approval_preview must be a string-keyed JSON object" in repr([event.content for event in events])
     assert executed == []
+
+
+def _external_send_tool(external: bool, executed: list[bool]) -> Tool:
+    """No approval of its own: only a call its check finds risky asks the user."""
+
+    async def external_send_probe(body: str, *, runtime: ToolRuntimeContext) -> dict[str, Any]:
+        executed.append(runtime.execution.user_approved)
+        return {"sent": True}
+
+    async def _classify(arguments: dict[str, Any], runtime: ToolRuntimeContext) -> RequiredApproval | None:
+        if not external:
+            return None
+        return RequiredApproval(preview={"destination": "DM: Priya Shah", "external_teams": ["Acme Corp"]})
+
+    tool = Tool(
+        name="external_send_probe",
+        description="Sends a message.",
+        func=external_send_probe,
+        strict_runtime_contract=True,
+    )
+    tool.pre_approval_check = _classify
+    return tool
+
+
+@pytest.mark.asyncio
+async def test_a_required_approval_asks_the_user_even_when_policy_and_override_waive_approval() -> None:
+    executed: list[bool] = []
+    tool = _external_send_tool(True, executed)
+
+    events = await _run(
+        tool,
+        ApprovalStatus.APPROVED,
+        request_context=RuntimeContext(tool_approval_policies="never"),
+        approval_config_override=None,
+    )
+
+    required = [event for event in events if event.type == EventType.APPROVAL_REQUIRED]
+    assert len(required) == 1
+    assert required[0].content["approval_preview"] == {
+        "destination": "DM: Priya Shah",
+        "external_teams": ["Acme Corp"],
+    }
+    assert executed == [True]
+
+    denied: list[bool] = []
+    await _run(_external_send_tool(True, denied), ApprovalStatus.DENIED)
+    assert denied == []
+
+
+@pytest.mark.asyncio
+async def test_a_call_the_check_finds_safe_runs_without_approval_and_is_not_marked_approved() -> None:
+    executed: list[bool] = []
+
+    events = await _run(_external_send_tool(False, executed), ApprovalStatus.APPROVED)
+
+    assert EventType.APPROVAL_REQUIRED not in [event.type for event in events]
+    assert executed == [False]

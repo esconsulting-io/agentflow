@@ -61,6 +61,19 @@ class ApprovalDecisionOutcome(str, Enum):
     REJECTED = "rejected"
 
 
+class RequiredApproval(BaseModel):
+    """A tool's ``pre_approval_check`` verdict: this one call needs the user's approval, with the card's preview.
+
+    The tool may have no approval of its own (only some of its calls are risky, such as a Slack message to
+    another organization). The call still waits for the user's decision, and neither the run's ``never`` policy
+    nor an agent's approval override can waive it.
+    """
+
+    preview: dict[str, Any]
+
+    model_config = ConfigDict(frozen=True)
+
+
 class ApprovalConfig(BaseModel):
     """Enhanced configuration for tool approval requirements."""
 
