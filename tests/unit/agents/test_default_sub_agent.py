@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from jsonschema import Draft202012Validator
 import pytest
 
 from agents.default_sub_agent import DefaultSubAgent
@@ -49,8 +50,10 @@ def test_default_sub_agent_compacts_nullable_tool_schema_without_dropping_constr
         "maximum": 2.0,
         "description": "Temperature override.",
     }
-    assert schema["properties"]["voice"]["type"] == ["string", "null"]
-    assert schema["properties"]["voice"]["enum"]
+    voice = Draft202012Validator(schema["properties"]["voice"])
+    assert voice.is_valid(None)
+    assert voice.is_valid("professional")
+    assert not voice.is_valid("unsupported")
     assert schema["properties"]["blocking"]["default"] is True
 
 
