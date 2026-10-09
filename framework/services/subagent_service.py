@@ -417,9 +417,12 @@ class SubAgentService:
         tool_approval_overrides: dict[str, bool] | None = None,
         block_ids: list[str] | None = None,
         block_mutations: list[dict[str, Any]] | None = None,
+        enabled: bool = True,
     ) -> AgentConfig:
         """Create a new user sub-agent (dynamic, stored in tenant's database)."""
         reflection_model = _validate_reflection_model(reflection_model)
+        if not isinstance(enabled, bool):
+            raise ValueError("enabled must be a boolean")
         tenant_name = require_prompt_cache_tenant_name()
         db = await get_database()
         parent_agent = await db.get_agent(parent_agent_id)
@@ -522,7 +525,9 @@ class SubAgentService:
             )
             await db.create_agent_in_session(session, agent_config)
             await session.flush()
-            await SubAgentService._set_parent_agent_ids_in_session(session, agent_id, desired_parent_ids)
+            await SubAgentService._set_parent_agent_ids_in_session(
+                session, agent_id, desired_parent_ids, enabled=enabled
+            )
             await db.replace_agent_assignments_in_session(
                 session,
                 agent_id,
@@ -1056,6 +1061,8 @@ class SubAgentService:
         session: AsyncSession,
         child_id: str,
         parent_ids: list[str],
+        *,
+        enabled: bool = True,
     ) -> list[str]:
         if len(parent_ids) != len(set(parent_ids)):
             raise ValueError("Parent agent assignments cannot contain duplicate values")
@@ -1097,11 +1104,11 @@ class SubAgentService:
             await session.execute(
                 text(
                     "INSERT INTO agent_subagents (parent_id, child_id, is_active) "
-                    "VALUES (:parent_id, :child_id, true) "
+                    "VALUES (:parent_id, :child_id, :enabled) "
                     "ON CONFLICT (parent_id, child_id) DO UPDATE SET "
-                    "is_active = true, updated_at = CURRENT_TIMESTAMP"
+                    "is_active = :enabled, updated_at = CURRENT_TIMESTAMP"
                 ),
-                {"parent_id": parent_id, "child_id": child_id},
+                {"parent_id": parent_id, "child_id": child_id, "enabled": enabled},
             )
         for parent_id in current_parent_ids - desired_parent_ids:
             await session.execute(

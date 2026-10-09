@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import uuid
 
 from fastapi import HTTPException, status
+from pydantic import ValidationError
 import pytest
 
 from app.endpoints import subagents
@@ -13,6 +14,21 @@ from framework.models.enums import ExecutionType
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.parametrize("enabled", ["false", 0, 1, None])
+def test_create_rejects_non_boolean_availability(enabled: object) -> None:
+    with pytest.raises(ValidationError, match="enabled"):
+        subagents.SubAgentCreateRequest(
+            name="Child",
+            description="Child agent",
+            enabled=enabled,
+            tool_ids=[],
+            kb_ids=[],
+            skill_ids=[],
+            artifact_ids=[],
+            guardrail_ids=[],
+        )
 
 
 @pytest.fixture(autouse=True)
@@ -177,6 +193,7 @@ async def test_create_sub_agent_forwards_empty_resource_selections(
             name="Child",
             label="Research Helper",
             description="Child agent",
+            enabled=False,
             prompt_chips=[],
             tool_ids=[],
             kb_ids=[],
@@ -190,6 +207,8 @@ async def test_create_sub_agent_forwards_empty_resource_selections(
     )
 
     assert result.label == "Research Helper"
+    assert result.enabled is False
+    assert captured_kwargs["enabled"] is False
     assert captured_kwargs["label"] == "Research Helper"
     assert captured_kwargs["prompt_chips"] == []
     assert captured_kwargs["tool_ids"] == []

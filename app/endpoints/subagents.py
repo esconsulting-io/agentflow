@@ -205,6 +205,7 @@ class SubAgentCreateRequest(_SubAgentAssignments):
     name: str = Field(..., min_length=1, max_length=255, description="Sub-agent name")
     label: str | None = Field(default=None, max_length=255, description="Optional display label")
     description: str = Field(..., min_length=1, description="Sub-agent description")
+    enabled: StrictBool = Field(default=True, description="Initial parent relationship availability")
     llm_config: dict[str, Any] | None = Field(default=None, description="LLM configuration")
     memory_policy: MemoryPolicy = Field(default_factory=MemoryPolicy)
     icon: str | None = Field(default="group", description="UI icon name")
@@ -737,6 +738,7 @@ async def create_sub_agent(
             user_id=current_user.user_id,
             name=request.name,
             description=request.description,
+            enabled=request.enabled,
             label=request.label,
             llm_config=request.llm_config,
             memory_policy=request.memory_policy,
@@ -788,6 +790,7 @@ async def create_sub_agent(
         artifact_ids,
         guardrail_ids,
         tool_assignments,
+        enabled=request.enabled,
     )
 
 
