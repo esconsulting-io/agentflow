@@ -2758,6 +2758,32 @@ def _workflow_updated_context_from_events(
     return {"steps": {node_key: step_output}}
 
 
+async def _workflow_approval_requests_payload(
+    conversation_id: str,
+    origin_metadata: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """For a workflow run: every approval it asked the owner for and how each ended.
+
+    The workflow engine records these on its run step, so a denied or expired approval is a visible outcome rather
+    than something only the transcript shows.
+    """
+    if not _workflow_node_key_from_origin_metadata(origin_metadata):
+        return {}
+    requests = await ArtifactService.list_approval_requests(conversation_id)
+    if not requests:
+        return {}
+    return {
+        "approval_requests": [
+            {
+                "approval_request_id": request.id,
+                "tool_name": request.tool_name,
+                "status": request.status.value,
+            }
+            for request in sorted(requests, key=lambda request: request.timestamp)
+        ]
+    }
+
+
 def _public_agent_text_response_payload(assistant_payload: dict[str, Any]) -> dict[str, Any]:
     return {
         key: assistant_payload[key] for key in ("assistant_message", "assistant_part_id") if key in assistant_payload
@@ -2800,6 +2826,7 @@ async def _existing_chat_response_payload(conversation_id: str, message_id: str)
         **terminal_error_response_flags(error_info),
         **_public_agent_text_response_payload(assistant_payload),
         **artifacts_payload,
+        **await _workflow_approval_requests_payload(conversation_id, getattr(conversation, "origin_metadata", None)),
     }
     if not in_progress:
         updated_context = _workflow_updated_context_from_events(

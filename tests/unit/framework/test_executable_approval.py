@@ -118,6 +118,7 @@ async def test_approval_workflow_reports_registration_time_orphan(monkeypatch):
         approval_config=ApprovalConfig(timeout_seconds=None),
         context=ExecutionContext(call_id="call_1"),
         agent_name="TestAgent",
+        unattended=False,
     )
 
     with pytest.raises(ToolExecutionError) as exc_info:
@@ -151,6 +152,7 @@ async def test_approval_workflow_emits_escalation_when_response_completes_same_t
         approval_config=ApprovalConfig(timeout_seconds=30, escalate_on_timeout=True),
         context=ExecutionContext(call_id="call_1"),
         agent_name="TestAgent",
+        unattended=False,
     )
 
     events = [event async for event in workflow]
@@ -178,6 +180,7 @@ async def test_approval_pending_heartbeat_preserves_escalation(monkeypatch):
         approval_config=ApprovalConfig(timeout_seconds=30, escalate_on_timeout=True),
         context=ExecutionContext(call_id="call_1"),
         agent_name="TestAgent",
+        unattended=False,
     )
 
     assert (await anext(workflow)).type == EventType.APPROVAL_REQUIRED
@@ -205,6 +208,7 @@ async def test_closing_pending_approval_cleans_wait_tasks(monkeypatch):
         approval_config=ApprovalConfig(timeout_seconds=30),
         context=ExecutionContext(call_id="call_1"),
         agent_name="TestAgent",
+        unattended=False,
     )
 
     assert (await anext(workflow)).type == EventType.APPROVAL_REQUIRED
@@ -399,6 +403,7 @@ async def test_approval_workflow_trusts_caller_resolved_config_despite_ambient_n
             approval_config=ApprovalConfig(enabled=True, timeout_seconds=30, escalate_on_timeout=True),
             context=ExecutionContext(call_id="call_1"),
             agent_name="TestAgent",
+            unattended=False,
         )
         events = [event async for event in workflow]
     finally:

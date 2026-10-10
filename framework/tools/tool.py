@@ -1806,6 +1806,7 @@ class Tool(Executable):
             validate_modified_arguments=_validate_modified_arguments,
             on_approved=on_approved,
             approval_preview=approval_preview,
+            unattended=runtime.client.automated,
         ):
             yield event
 

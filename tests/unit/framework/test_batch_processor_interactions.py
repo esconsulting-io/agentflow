@@ -950,6 +950,7 @@ async def test_approved_sub_agent_runner_gates_child_until_approved() -> None:
                 "parent_call_id": "call-parent",
                 "root_call_id": "call-root",
             },
+            unattended=False,
         )
         iterator = runner.__aiter__()
         required = await iterator.__anext__()

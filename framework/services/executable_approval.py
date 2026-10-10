@@ -14,6 +14,7 @@ import contextlib
 from datetime import datetime
 from typing import Any
 
+from config import settings
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import (
     get_agent_name,
@@ -266,8 +267,14 @@ async def handle_executable_approval_workflow(
     parent_call_id: str | None = None,
     root_call_id: str | None = None,
     approval_preview: dict[str, Any] | None = None,
+    unattended: bool,
 ) -> AsyncIterator[Event]:
     """Gate an executable boundary with the standard approval events.
+
+    ``unattended`` marks an automated (workflow) run: nobody is watching the turn, so the request is the owner's
+    pending approval (persisted, with an inbox marker) and an approval with no timeout of its own expires after
+    ``UNATTENDED_APPROVAL_TIMEOUT_SECONDS`` instead of waiting forever. Approve resumes the run; deny or expiry
+    returns the standard not-executed outcome to the agent.
 
     ``approval_preview`` is a JSON object the executable derived before the wait (for example the resolved
     recipients of a reply). It reaches the approver as ``content.approval_preview`` on APPROVAL_REQUIRED.
@@ -286,6 +293,12 @@ async def handle_executable_approval_workflow(
     """
     if not (approval_config and approval_config.enabled):
         return
+    if type(unattended) is not bool:
+        raise TypeError("unattended must be a boolean")
+    if unattended and approval_config.timeout_seconds is None:
+        approval_config = approval_config.model_copy(
+            update={"timeout_seconds": settings.UNATTENDED_APPROVAL_TIMEOUT_SECONDS}
+        )
     if approval_preview is not None and (
         type(approval_preview) is not dict or any(type(key) is not str for key in approval_preview)
     ):

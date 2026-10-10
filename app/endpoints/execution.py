@@ -71,6 +71,7 @@ from app.endpoints.shared import (
     _presented_artifacts_payload,
     _public_agent_text_response_payload,
     _resolve_agent_db_id,
+    _workflow_approval_requests_payload,
     _workflow_updated_context_from_events,
     conflict_error,
     conversation_access_policy_to_grants,
@@ -606,7 +607,9 @@ def _bind_tool_approval_policies(
     policy = request.tool_approval_policies
     if policy is None:
         return None
-    if current_user.principal_type != "machine":
+    # Trusted workflow execution is a service credential: a plain machine principal, or one that signs a run on
+    # behalf of the workflow's owner (the API's run-as-owner token). A person's own token cannot set policies.
+    if current_user.principal_type != "machine" and current_user.delegated_actor is None:
         raise HTTPException(
             status_code=403,
             detail="tool_approval_policies can only be set by trusted workflow execution.",
@@ -930,6 +933,7 @@ async def _chat_response_payload(
         **agent_chat_runtime.terminal_error_response_flags(error_info),
         **_public_agent_text_response_payload(assistant_payload),
         **artifacts_payload,
+        **await _workflow_approval_requests_payload(conversation_id, origin_metadata),
     }
     updated_context = _workflow_updated_context_from_events(
         events=events,

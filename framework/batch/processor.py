@@ -3305,6 +3305,7 @@ async def _approved_sub_agent_runner(
     runner_kwargs: dict[str, Any],
     parent_agent_id: str | None = None,
     expected_relationship_fingerprints: dict[str, str] | None = None,
+    unattended: bool,
 ) -> AsyncIterator[Event]:
     tool_args = parse_tool_input_to_args(tool_name=tool_name, raw_input=raw_args)
     tool_args = _validate_sub_agent_approval_arguments(sub_agent, tool_name=tool_name, arguments=tool_args)
@@ -3334,6 +3335,7 @@ async def _approved_sub_agent_runner(
             tool_name=tool_name,
             arguments=updated,
         ),
+        unattended=unattended,
     ):
         yield event
         terminal_event = approval_terminal_event_from_event(
@@ -3947,6 +3949,7 @@ async def process_sub_agent_job(
                 runner_kwargs=runner_kwargs,
                 parent_agent_id=parent_agent_id,
                 expected_relationship_fingerprints=expected_relationship_fingerprints,
+                unattended=request_context is not None and request_context.automated,
             )
         else:
             runner = _sub_agent_runner(
