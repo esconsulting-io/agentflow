@@ -395,3 +395,34 @@ async def test_artifact_summaries_omit_renderer_payloads_and_preserve_editor_det
         finally:
             event.remove(engine, "before_cursor_execute", query)
             event.remove(engine, "checkout", checkout)
+
+
+async def test_artifact_summary_renderer_flag_matches_the_full_list_for_every_definition_shape(monkeypatch):
+    async with catalog_fixture(monkeypatch, 4) as (db, ids, _body, principal, _name):
+        none_id, empty_mdx_id, mdx_id, render_spec_id = ids
+        example = json.dumps({"title": "x"})
+        async with db.async_session_factory() as session:
+            for ident, source in ((empty_mdx_id, ""), (mdx_id, "<p>x</p>")):
+                await session.execute(
+                    text(
+                        "UPDATE artifacts SET mdx_source=:source, example_data=CAST(:example AS jsonb), "
+                        "supports_streaming=false WHERE id=:id"
+                    ),
+                    {"source": source, "example": example, "id": UUID(ident)},
+                )
+            await session.execute(
+                text(
+                    "UPDATE artifacts SET render_spec=CAST(:spec AS jsonb), example_content=CAST(:example AS jsonb), "
+                    "supports_streaming=false WHERE id=:id"
+                ),
+                {"spec": json.dumps({"sections": []}), "example": example, "id": UUID(render_spec_id)},
+            )
+            await session.commit()
+        summaries = await artifact_types.get_artifact_type_summaries(include_unavailable=True, current_user=principal)
+        summary_flags = {item.id: item.has_custom_renderer for item in summaries if item.id in ids}
+        full = await artifact_types.get_artifact_types(
+            include_unavailable=True, include_archived=False, current_user=principal
+        )
+        full_flags = {item["id"]: item["has_custom_renderer"] for item in full if item["id"] in ids}
+        assert full_flags == {none_id: False, empty_mdx_id: False, mdx_id: True, render_spec_id: True}
+        assert summary_flags == full_flags
