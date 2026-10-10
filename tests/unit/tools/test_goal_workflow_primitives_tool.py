@@ -9,21 +9,13 @@ from unittest.mock import AsyncMock
 from pydantic import ValidationError
 import pytest
 
-from framework.evals.context import fixture_scope
-from framework.evals.graphql_bridge import maybe_serve_fixture_graphql
 from framework.exceptions import ToolError, ToolValidationError
-from framework.extensions.workflow_events import (
-    WorkflowEventWaitCancellation,
-    WorkflowEventWaitHandle,
-    WorkflowEventWaitRequest,
-    workflow_event_provider_registry,
-)
 from framework.goals.models import GoalContinuationData, GoalRunData, GoalSnapshot
-from framework.services import workflow_event_catalog_api_client
 from framework.services.goal_workflow_primitives import GoalWorkflowPrimitiveResult
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from tools.goals import primitives
-from tools.goals.primitives import WaitBranchInput, delay, list_goal_wait_events, wait_for_any, wait_until
+from tools.goals.primitives import WaitBranchInput, delay, wait_for_any, wait_until
+from tools.workflows import events as workflow_events
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -114,10 +106,10 @@ def _runtime_kwargs() -> dict[str, ToolRuntimeContext]:
 
 @pytest.fixture(autouse=True)
 def _goal_wait_event_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(primitives, "_wait_event_catalog_cache", None, raising=False)
-    monkeypatch.setattr(primitives, "_wait_event_catalog_lock", asyncio.Lock(), raising=False)
+    monkeypatch.setattr(workflow_events, "_catalog_cache", None)
+    monkeypatch.setattr(workflow_events, "_catalog_lock", asyncio.Lock())
     monkeypatch.setattr(
-        primitives,
+        workflow_events,
         "fetch_workflow_event_catalog",
         AsyncMock(
             return_value={
@@ -138,12 +130,14 @@ def _goal_wait_event_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
                                         {
                                             "id": "objectId",
                                             "name": "objectId",
+                                            "label": "objectId",
                                             "type": "string",
                                             "allowedOperators": ["eq", "equals"],
                                         },
                                         {
                                             "id": "startDateTime",
                                             "name": "startDateTime",
+                                            "label": "startDateTime",
                                             "type": "datetime",
                                             "allowedOperators": ["after", "before", "on"],
                                         },
@@ -167,30 +161,35 @@ def _goal_wait_event_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
                                         {
                                             "id": "threadId",
                                             "name": "threadId",
+                                            "label": "threadId",
                                             "type": "string",
                                             "allowedOperators": ["eq", "equals"],
                                         },
                                         {
                                             "id": "subject",
                                             "name": "subject",
+                                            "label": "subject",
                                             "type": "string",
                                             "allowedOperators": ["eq", "equals"],
                                         },
                                         {
                                             "id": "provider",
                                             "name": "provider",
+                                            "label": "provider",
                                             "type": "string",
                                             "allowedOperators": ["eq", "equals"],
                                         },
                                         {
                                             "id": "userId",
                                             "name": "userId",
+                                            "label": "userId",
                                             "type": "string",
                                             "allowedOperators": ["eq", "equals"],
                                         },
                                         {
                                             "id": "direction",
                                             "name": "direction",
+                                            "label": "direction",
                                             "type": "string",
                                             "allowedOperators": ["eq", "equals"],
                                             "allowedValues": ["INBOUND", "OUTBOUND"],
@@ -205,285 +204,6 @@ def _goal_wait_event_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
             }
         ),
     )
-
-
-async def test_list_goal_wait_events_returns_api_owned_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
-    fetch_catalog = AsyncMock(
-        return_value={
-            "journeyEventCatalog": {
-                "sources": [
-                    {
-                        "id": "mail",
-                        "label": "Mail",
-                        "events": [
-                            {
-                                "source": "mail",
-                                "eventType": "email_received",
-                                "label": "Email received",
-                                "description": "When an email is received",
-                                "supportedSurfaces": ["entry_trigger", "wait_until", "wait_for_any"],
-                                "objectTypes": ["emails"],
-                                "waitFilterFields": [
-                                    {
-                                        "id": "threadId",
-                                        "name": "threadId",
-                                        "type": "string",
-                                        "allowedOperators": ["eq", "equals"],
-                                    }
-                                ],
-                                "defaultWaitFilter": {
-                                    "filterGroups": [
-                                        {
-                                            "filters": [
-                                                {
-                                                    "field": "threadId",
-                                                    "operator": "eq",
-                                                    "value": "{{primary_object.properties.threadId}}",
-                                                }
-                                            ]
-                                        }
-                                    ]
-                                },
-                            }
-                        ],
-                    }
-                ]
-            }
-        }
-    )
-    monkeypatch.setattr(primitives, "fetch_workflow_event_catalog", fetch_catalog)
-
-    result = await list_goal_wait_events()
-
-    fetch_catalog.assert_awaited_once_with(tool_name="list_goal_wait_events")
-    assert result["event_ids"] == ["mail.email_received"]
-    mail_event = result["sources"][0]["events"][0]
-    assert mail_event["event_id"] == "mail.email_received"
-    assert mail_event["event_type"] == "email_received"
-    assert mail_event["wait_filter_fields"] == [
-        {
-            "id": "threadId",
-            "name": "threadId",
-            "type": "string",
-            "allowedOperators": ["eq", "equals"],
-        }
-    ]
-    assert "default_wait_filter" not in mail_event
-    assert mail_event["event_filter_shape"] == {
-        "filters": [{"field": "<wait_filter_fields.id>", "operator": "eq", "value": "<value>"}]
-    }
-    assert "Copy event_id and wait_filter_fields.id exactly" in result["event_filter_contract"]
-    assert "meeting_id" in result["event_filter_contract"]
-    assert "Filter values must be literal" in result["event_filter_contract"]
-    assert "operators published for the chosen field" in result["event_filter_contract"]
-
-
-async def test_list_goal_wait_events_uses_eval_boundary_without_polluting_live_cache(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    live_response = primitives.fetch_workflow_event_catalog.return_value
-
-    class _Provider:
-        def __init__(self) -> None:
-            self.live_catalog_calls = 0
-
-        async def fetch_event_catalog(self, *, tool_name: str) -> dict[str, object]:
-            fixture_payload = await maybe_serve_fixture_graphql("WorkflowEventCatalog", None, tool_name=tool_name)
-            if fixture_payload is not None:
-                return fixture_payload
-            self.live_catalog_calls += 1
-            return live_response
-
-        async def start_external_wait(self, request: WorkflowEventWaitRequest) -> WorkflowEventWaitHandle:
-            raise NotImplementedError("catalog tests do not start external waits")
-
-        async def cancel_external_wait(self, request: WorkflowEventWaitCancellation) -> None:
-            raise NotImplementedError("catalog tests do not cancel external waits")
-
-    provider = _Provider()
-    snapshot = workflow_event_provider_registry.snapshot()
-    workflow_event_provider_registry.restore(provider)
-    monkeypatch.setattr(
-        primitives,
-        "fetch_workflow_event_catalog",
-        workflow_event_catalog_api_client.fetch_workflow_event_catalog,
-    )
-    try:
-        with fixture_scope("core"):
-            fixture_result = await list_goal_wait_events()
-
-        assert fixture_result["event_ids"] == ["mail.email_received"]
-        fixture_result["sources"][0]["events"][0]["object_types"].append("polluted")
-
-        live_result = await list_goal_wait_events()
-
-        assert "calendar.event_updated" in live_result["event_ids"]
-
-        with fixture_scope("core"):
-            fixture_result_after_live_cache = await list_goal_wait_events()
-    finally:
-        workflow_event_provider_registry.restore(snapshot)
-
-    assert fixture_result_after_live_cache["event_ids"] == ["mail.email_received"]
-    assert fixture_result_after_live_cache["sources"][0]["events"][0]["object_types"] == ["emails"]
-    assert provider.live_catalog_calls == 1
-
-
-async def test_goal_wait_event_catalog_cache_single_flights_and_expires(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    catalog_response = primitives.fetch_workflow_event_catalog.return_value
-    fetch_started = asyncio.Event()
-    release_fetch = asyncio.Event()
-
-    async def _fetch_catalog(*, tool_name: str) -> dict[str, Any]:
-        assert tool_name in {"list_goal_wait_events", "wait_until"}
-        fetch_started.set()
-        await release_fetch.wait()
-        return catalog_response
-
-    fetch_catalog = AsyncMock(side_effect=_fetch_catalog)
-    clock = [100.0]
-    monkeypatch.setattr(primitives, "fetch_workflow_event_catalog", fetch_catalog)
-    monkeypatch.setattr(primitives, "monotonic", lambda: clock[0], raising=False)
-
-    config = {
-        "waitType": "event",
-        "source": "mail",
-        "eventType": "email_received",
-        "eventFilter": {"filters": [{"field": "threadId", "operator": "eq", "value": "thread_1"}]},
-    }
-    first = asyncio.create_task(primitives._validate_event_wait_fields(config, tool_name="wait_until"))
-    second = asyncio.create_task(primitives._validate_event_wait_fields(config, tool_name="wait_until"))
-    await fetch_started.wait()
-    assert fetch_catalog.await_count == 1
-
-    release_fetch.set()
-    await asyncio.gather(first, second)
-    await list_goal_wait_events()
-    assert fetch_catalog.await_count == 1
-
-    clock[0] += 61
-    await list_goal_wait_events()
-    assert fetch_catalog.await_count == 2
-
-
-@pytest.mark.parametrize(
-    ("invalid_field", "expected_error"),
-    [
-        (
-            {"name": "threadId", "type": "string", "allowedOperators": ["eq"]},
-            "event.waitFilterFields.id",
-        ),
-        (
-            {
-                "id": "objectId",
-                "type": "string",
-                "allowedOperators": ["eq"],
-                "allowedValues": [" accepted "],
-            },
-            "invalid allowedValues for calendar.event_updated.objectId",
-        ),
-        (
-            {"id": "objectId", "type": "integer", "allowedOperators": ["eq"]},
-            "invalid type for calendar.event_updated.objectId",
-        ),
-        (
-            {"id": "objectId", "type": "string", "allowedOperators": []},
-            "invalid allowedOperators for calendar.event_updated.objectId",
-        ),
-    ],
-    ids=["missing-field-id", "invalid-allowed-values", "invalid-type", "invalid-allowed-operators"],
-)
-async def test_goal_wait_event_catalog_cache_does_not_store_invalid_responses(
-    monkeypatch: pytest.MonkeyPatch,
-    invalid_field: dict[str, Any],
-    expected_error: str,
-) -> None:
-    valid_response = primitives.fetch_workflow_event_catalog.return_value
-    invalid_response = json.loads(json.dumps(valid_response))
-    invalid_response["journeyEventCatalog"]["sources"][0]["events"][0]["waitFilterFields"] = [invalid_field]
-    fetch_catalog = AsyncMock(side_effect=[invalid_response, valid_response])
-    monkeypatch.setattr(primitives, "fetch_workflow_event_catalog", fetch_catalog)
-
-    with pytest.raises(ToolError, match=expected_error) as exc_info:
-        await list_goal_wait_events()
-
-    assert exc_info.value.error_type == "GOAL_WAIT_EVENT_CATALOG_INVALID"
-    assert (await list_goal_wait_events())["result"] == "ok"
-    await list_goal_wait_events()
-    assert fetch_catalog.await_count == 2
-
-
-async def test_list_goal_wait_events_filters_to_exact_event(monkeypatch: pytest.MonkeyPatch) -> None:
-    fetch_catalog = AsyncMock(
-        return_value={
-            "journeyEventCatalog": {
-                "sources": [
-                    {
-                        "id": "mail",
-                        "label": "Mail",
-                        "events": [
-                            {
-                                "source": "mail",
-                                "eventType": "email_received",
-                                "label": "Email received",
-                                "description": "When an email is received",
-                                "supportedSurfaces": ["wait_until", "wait_for_any"],
-                                "objectTypes": ["emails"],
-                                "waitFilterFields": [
-                                    {
-                                        "id": "threadId",
-                                        "name": "threadId",
-                                        "type": "string",
-                                        "allowedOperators": ["eq", "equals"],
-                                    },
-                                    {
-                                        "id": "direction",
-                                        "name": "direction",
-                                        "type": "string",
-                                        "allowedOperators": ["eq", "equals"],
-                                        "allowedValues": ["INBOUND", "OUTBOUND"],
-                                    },
-                                ],
-                                "defaultWaitFilter": None,
-                            },
-                            {
-                                "source": "mail",
-                                "eventType": "email_sent",
-                                "label": "Email sent",
-                                "description": "When an email is sent",
-                                "supportedSurfaces": ["wait_until", "wait_for_any"],
-                                "objectTypes": ["emails"],
-                                "waitFilterFields": [
-                                    {
-                                        "id": "messageId",
-                                        "name": "messageId",
-                                        "type": "string",
-                                        "allowedOperators": ["eq", "equals"],
-                                    }
-                                ],
-                                "defaultWaitFilter": None,
-                            },
-                        ],
-                    }
-                ]
-            }
-        }
-    )
-    monkeypatch.setattr(primitives, "fetch_workflow_event_catalog", fetch_catalog)
-
-    result = await list_goal_wait_events(event_id="mail.email_received")
-
-    assert result["filtered_by"] == {"event_id": "mail.email_received"}
-    assert result["event"]["event_id"] == "mail.email_received"
-    assert result["event"]["event_type"] == "email_received"
-    assert [event["event_type"] for event in result["sources"][0]["events"]] == ["email_received"]
-
-
-async def test_list_goal_wait_events_rejects_malformed_event_id() -> None:
-    with pytest.raises(ToolError, match="event_id must be an exact catalog event id"):
-        await list_goal_wait_events(event_id="calendar.calendar.event_updated")
 
 
 @pytest.fixture(autouse=True)
@@ -885,7 +605,7 @@ async def test_wait_until_event_rejects_malformed_filter_entry(monkeypatch: pyte
     fetch_catalog = AsyncMock()
     request_primitive = AsyncMock()
     monkeypatch.setattr(primitives.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
-    monkeypatch.setattr(primitives, "fetch_workflow_event_catalog", fetch_catalog)
+    monkeypatch.setattr(workflow_events, "fetch_workflow_event_catalog", fetch_catalog)
     monkeypatch.setattr(primitives, "request_goal_workflow_primitive", request_primitive)
 
     with pytest.raises(ToolError, match=r"event_filter\.filters\[1\] must be a JSON object"):
@@ -937,7 +657,7 @@ async def test_wait_until_event_rejects_ambiguous_filter_groups(
     fetch_catalog = AsyncMock()
     request_primitive = AsyncMock()
     monkeypatch.setattr(primitives.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
-    monkeypatch.setattr(primitives, "fetch_workflow_event_catalog", fetch_catalog)
+    monkeypatch.setattr(workflow_events, "fetch_workflow_event_catalog", fetch_catalog)
     monkeypatch.setattr(primitives, "request_goal_workflow_primitive", request_primitive)
 
     with pytest.raises(ToolError, match=expected_error):
@@ -1432,17 +1152,13 @@ async def test_wait_for_any_allows_eight_external_branches_plus_internal_check_i
 
 
 def test_goal_runtime_wait_tools_are_visible_only_for_active_goals() -> None:
-    for tool_func in (delay, list_goal_wait_events, wait_until, wait_for_any):
+    for tool_func in (delay, wait_until, wait_for_any):
         tool_instance = tool_func.get()
         assert tool_instance.runtime_visibility == "goal_mode"
         assert tool_instance.approval_config is None
 
 
 def test_goal_wait_tool_definitions_teach_only_valid_next_steps() -> None:
-    catalog_description = list_goal_wait_events.get().get_tool_definition()["function"]["description"]
-    assert "API-owned catalog" in catalog_description
-    assert "Requires an active goal" not in catalog_description
-
     for tool_func in (delay, wait_until, wait_for_any):
         description = tool_func.get().get_tool_definition()["function"]["description"]
         assert "goal is paused, tell the user — only they can resume it" in description
@@ -1450,15 +1166,11 @@ def test_goal_wait_tool_definitions_teach_only_valid_next_steps() -> None:
 
 
 def test_goal_event_wait_tools_expose_event_id_not_split_event_fields() -> None:
-    list_schema = list_goal_wait_events.get().input_schema_openai["properties"]
     wait_schema = wait_until.get().input_schema_openai["properties"]
 
-    assert "event_id" in list_schema
     assert "event_id" in wait_schema
     assert "event_id" in WaitBranchInput.model_fields
-    assert "source" not in list_schema
     assert "source" not in wait_schema
     assert "source" not in WaitBranchInput.model_fields
-    assert "event_type" not in list_schema
     assert "event_type" not in wait_schema
     assert "event_type" not in WaitBranchInput.model_fields

@@ -95,7 +95,8 @@ def goal_action_instruction_lines() -> list[str]:
         "when the review content exists only in chat. Do not complete until later user input confirms the review.",
         "Blocked goals are still active; if new input or evidence resolves the blocker, take the recovery step.",
         "Use durable wait primitives for outside-world timing, replies, webhooks, field/status/object changes, or "
-        "artifact review; call list_goal_wait_events before event waits and copy catalog event_id/filter fields "
+        "artifact review; call search_workflow_events(surface='goal_wait') before event waits and copy catalog "
+        "event_id/filter fields "
         "exactly; "
         "use wait_for_any with an external branch plus a scheduled branch for races. Do not claim monitoring or "
         "future continuation unless the wait tool succeeded "

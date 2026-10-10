@@ -50,6 +50,7 @@ from framework.agents.sub_agent import SubAgent
 from framework.artifacts import invalidate_agent_artifact_names
 from framework.artifacts.custom_renderer import CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY, CustomArtifactAuthoringContext
 from framework.artifacts.markers import artifact_marker_ids
+from framework.artifacts.summarizers import artifact_title
 from framework.attachments.policy import MAX_ATTACHMENT_FILE_COUNT, validate_attachment_file_id
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
@@ -118,7 +119,7 @@ from framework.services.agent_resource_tool_requirements import (
     AgentResourceType,
     attach_agent_resource_with_required_tools as attach_agent_resource_with_required_tools_in_transaction,
 )
-from framework.services.artifact_service import ArtifactService
+from framework.services.artifact_service import INTERNAL_ARTIFACT_TYPES, ArtifactService
 from framework.services.budget_warning_service import get_for_turn
 from framework.services.conversation_service import ConversationService, is_stale_conversation_run
 from framework.services.execution_service import ExecutionService
@@ -2910,22 +2911,54 @@ def _workflow_updated_context_from_events(
     return {"steps": {node_key: step_output}}
 
 
-async def _workflow_approval_requests_payload(
+_WORKFLOW_RUN_CALL_PART_TYPES = frozenset({"tool_request", "tool_response", "sub_agent_request", "sub_agent_response"})
+_WORKFLOW_RUN_MAX_TOOL_CALLS = 200
+
+
+def _workflow_run_tool_calls(parts: list[Any]) -> list[dict[str, Any]]:
+    """Every tool and sub-agent call of the run in call order, each with how it ended."""
+    calls: dict[str, dict[str, Any]] = {}
+    for part in sorted(parts, key=lambda part: part.seq):
+        if not part.call_id or not part.tool_name:
+            continue
+        call = calls.setdefault(part.call_id, {"name": part.tool_name, "status": part.status})
+        if part.part_type.endswith("_response") and part.status:
+            call["status"] = part.status
+    return list(calls.values())[:_WORKFLOW_RUN_MAX_TOOL_CALLS]
+
+
+async def _workflow_run_record_payload(
     conversation_id: str,
     origin_metadata: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """For a workflow run: every approval it asked the owner for and how each ended.
+    """For a workflow run: what it did, so the workflow engine can record it on the run step.
 
-    The workflow engine records these on its run step, so a denied or expired approval is a visible outcome rather
-    than something only the transcript shows.
+    - ``tool_calls``: every tool and sub-agent call, in order, with its status;
+    - ``artifacts_created``: the artifacts the run created;
+    - ``approval_requests``: every approval it asked the owner for and how each ended, so a denied or expired
+      approval is a visible outcome rather than something only the transcript shows.
     """
     if not _workflow_node_key_from_origin_metadata(origin_metadata):
         return {}
-    requests = await ArtifactService.list_approval_requests(conversation_id)
-    if not requests:
-        return {}
-    return {
-        "approval_requests": [
+    requests, call_parts, artifacts = await asyncio.gather(
+        ArtifactService.list_approval_requests(conversation_id),
+        ConversationService.get_conversation_parts(conversation_id, part_types=_WORKFLOW_RUN_CALL_PART_TYPES),
+        ArtifactService.get_artifacts_by_conversation(conversation_id),
+    )
+    payload: dict[str, Any] = {
+        "tool_calls": _workflow_run_tool_calls(call_parts),
+        "artifacts_created": [
+            {
+                "artifact_id": artifact.id,
+                "artifact_type": artifact.artifact_type,
+                **({"title": title} if (title := artifact_title(artifact.content)) is not None else {}),
+            }
+            for artifact in artifacts
+            if artifact.artifact_type not in INTERNAL_ARTIFACT_TYPES
+        ],
+    }
+    if requests:
+        payload["approval_requests"] = [
             {
                 "approval_request_id": request.id,
                 "tool_name": request.tool_name,
@@ -2933,7 +2966,7 @@ async def _workflow_approval_requests_payload(
             }
             for request in sorted(requests, key=lambda request: request.timestamp)
         ]
-    }
+    return payload
 
 
 def _public_agent_text_response_payload(assistant_payload: dict[str, Any]) -> dict[str, Any]:
@@ -2985,7 +3018,7 @@ async def _existing_chat_response_payload(
         **terminal_error_response_flags(error_info),
         **_public_agent_text_response_payload(assistant_payload),
         **artifacts_payload,
-        **await _workflow_approval_requests_payload(conversation_id, getattr(conversation, "origin_metadata", None)),
+        **await _workflow_run_record_payload(conversation_id, getattr(conversation, "origin_metadata", None)),
     }
     if budget_warning is not None:
         response["budget_warning"] = budget_warning
