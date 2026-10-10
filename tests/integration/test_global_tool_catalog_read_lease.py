@@ -115,13 +115,16 @@ async def test_global_tools_filter_before_limit_and_release_before_runtime_proje
         async with db.async_session_factory() as session:
             await session.execute(
                 text(
-                    "INSERT INTO mcp_servers (id,name,display_name,endpoint_url,allowed_credential_scopes,default_credential_scope) VALUES (:id,:name,'Fixture MCP','https://fixture.example/mcp',ARRAY['tenant'],'tenant')"
+                    "INSERT INTO mcp_servers "
+                    "(id,name,display_name,endpoint_url,allowed_credential_scopes,default_credential_scope) "
+                    "VALUES (:id,:name,'Fixture MCP','https://fixture.example/mcp',ARRAY['tenant'],'tenant')"
                 ),
                 {"id": server_id, "name": prefix},
             )
             await session.execute(
                 text(
-                    "INSERT INTO tools(id,name,description,source,is_active,configuration) VALUES (:id,:name,'Fixture',:source,true,CAST(:config AS jsonb))"
+                    "INSERT INTO tools(id,name,description,source,is_active,configuration) "
+                    "VALUES (:id,:name,'Fixture',:source,true,CAST(:config AS jsonb))"
                 ),
                 [
                     {
