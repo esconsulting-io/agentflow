@@ -1458,6 +1458,7 @@ class Agent(PromptMixin, Executable):
 
         fixture_set = request_context.eval_fixture_set if request_context is not None else None
         goal_mode_active = request_context is not None and request_context.goal_mode_active
+        automated_run = request_context is not None and request_context.automated
         delegated = (
             request_context is not None and request_context.agent_invocation_mode is AgentInvocationMode.DELEGATED
         )
@@ -1512,6 +1513,8 @@ class Agent(PromptMixin, Executable):
                 not goal_mode_active
                 and getattr(tool, "runtime_visibility", "always") == TOOL_RUNTIME_VISIBILITY_GOAL_MODE
             ):
+                continue
+            if automated_run and getattr(tool, "automated_runs", True) is False:
                 continue
             # Background sub-agent controls only act on tasks this agent's own
             # sub-agents run, so an agent without sub-agents can never use them.

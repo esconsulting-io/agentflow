@@ -454,6 +454,11 @@ class Tool(Executable):
         required_artifacts: Sequence[str] = (),
         # Whether the tool only works inside a background (non-blocking) delegated run.
         requires_background_run: bool = False,
+        # When a call needs the user's approval although the tool declares none (its pre_approval_check
+        # returns RequiredApproval), in plain words for approval previews and authoring.
+        approval_condition: str | None = None,
+        # False: never offered to, nor run by, an automated (unattended workflow) run.
+        automated_runs: bool = True,
         # Declarative inline progress copy — auto-rotated on a background timer.
         progress_updates: "tuple[Any, ...] | list[Any]" = (),
         progress_update_interval_seconds: float = 4.0,
@@ -564,6 +569,9 @@ class Tool(Executable):
             validate_required_artifact_types(list(required_artifacts), owner_label=f"Tool {name!r}")
         )
         self.requires_background_run = requires_background_run
+        self.approval_condition: str | None = None
+        self.automated_runs = True
+        self.configure_unattended_contract(approval_condition=approval_condition, automated_runs=automated_runs)
         self.credentials = copy.deepcopy(credentials) if credentials is not None else None
         self.llm_usage = copy.deepcopy(llm_usage) if llm_usage is not None else None
         self.client_dependencies: tuple[str, ...] = ()
@@ -675,6 +683,24 @@ class Tool(Executable):
                 f"Tool {self.name!r} runtime_visibility must be one of {sorted(TOOL_RUNTIME_VISIBILITY_VALUES)}"
             )
         self.runtime_visibility = cast(ToolRuntimeVisibility, visibility)
+
+    def configure_unattended_contract(self, *, approval_condition: str | None, automated_runs: bool) -> None:
+        """Declare how the tool behaves when nobody is watching the run.
+
+        ``approval_condition`` says, in plain words, when a call needs approval although the tool declares none
+        (its ``pre_approval_check`` returns ``RequiredApproval``). ``automated_runs=False`` keeps the tool out of
+        automated runs entirely.
+        """
+        if approval_condition is not None and (
+            type(approval_condition) is not str
+            or not approval_condition
+            or approval_condition.strip() != approval_condition
+        ):
+            raise ValueError(f"Tool {self.name!r} approval_condition must be a non-empty exact string")
+        if type(automated_runs) is not bool:
+            raise ValueError(f"Tool {self.name!r} automated_runs must be a boolean")
+        self.approval_condition = approval_condition
+        self.automated_runs = automated_runs
 
     def configure_result_cache(self, mode: ToolResultCacheMode) -> None:
         """Validate and store the tool-owned result-cache policy."""
@@ -2180,6 +2206,14 @@ class Tool(Executable):
                 input,
                 eval_fixture_set=runtime.client.eval_fixture_set,
             )
+
+            if runtime.client.automated and not self.automated_runs:
+                raise ToolError(
+                    f"{self.name} is not available in automated runs; it can only be used in a chat with the user.",
+                    tool_name=self.name,
+                    is_retryable=False,
+                    error_type="TOOL_UNAVAILABLE_IN_AUTOMATED_RUN",
+                )
 
             enforce_unattended_goal_outbound_policy(
                 tool_name=self.name,
