@@ -30,6 +30,7 @@ from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import (
     apply_tool_approval_policy,
     get_tenant_id,
+    get_tool_approval_policy,
     is_interactive_client,
 )
 from framework.database.connection import get_current_tenant
@@ -1779,6 +1780,17 @@ class Tool(Executable):
         # Resolve policy under a short same-Context bind (request-cache policies).
         with tool_runtime_scope(runtime):
             effective_config = self._effective_approval_config(approval_config_override)
+            run_policy = get_tool_approval_policy(self.name)
+        if (
+            runtime.client.automated
+            and run_policy == "never"
+            and self.approval_config is not None
+            and self.approval_config.enabled
+            and not (effective_config and effective_config.enabled)
+        ):
+            # Nobody watches an automated run: a saved 'never' policy cannot waive the tool's own approval. The call
+            # waits for the automation's owner instead (pending approval with the unattended expiry).
+            effective_config = self.approval_config
         if approval_required and not (effective_config and effective_config.enabled):
             effective_config = (self.approval_config or ApprovalConfig()).model_copy(update={"enabled": True})
         if not (effective_config and effective_config.enabled):

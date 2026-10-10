@@ -295,3 +295,35 @@ async def test_a_workflow_run_signed_for_its_owner_can_carry_the_saved_approval_
         assert refused.value.status_code == 403
     finally:
         set_tool_approval_policies(None)
+
+
+@pytest.mark.asyncio
+async def test_a_saved_never_policy_cannot_waive_a_tools_own_approval_in_an_unattended_run() -> None:
+    """'Delete nightly, don't ask me': the automation saved tool_approval_policies='never'. Unattended, the delete
+    still waits for the owner (and the owner's answer decides); attended chats keep honouring the policy."""
+    executed: list[str] = []
+    run = _Run(
+        _delete_tool(executed, ApprovalConfig(enabled=True)),
+        {"record_id": "opp-6"},
+        _automated(tool_approval_policies="never"),
+    )
+    await run.start()
+    required, request = await _pending_request(run)
+    assert required.content["timeout"] == 3600
+    await get_approval_manager().respond_to_approval(
+        request.id, status=ApprovalStatus.DENIED, approver_id=_OWNER, reason="keep the records"
+    )
+    await run.finished(timeout=30)
+    assert executed == []
+    assert run.of(EventType.APPROVAL_DENIED)
+
+    attended: list[str] = []
+    chat = _Run(
+        _delete_tool(attended, ApprovalConfig(enabled=True)),
+        {"record_id": "opp-7"},
+        RuntimeContext(tool_approval_policies="never"),
+    )
+    await chat.start()
+    await chat.finished(timeout=30)
+    assert EventType.APPROVAL_REQUIRED not in [event.type for event in chat.events]
+    assert attended == ["opp-7"]
