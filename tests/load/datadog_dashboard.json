@@ -1,0 +1,1081 @@
+{
+  "title": "AgentFlow load profiles",
+  "description": "Results of tests/load in the AgentFlow repository: database work per request, latency and throughput under load, chat capacity against a stand-in model provider, and what each run could not measure. One point per run; filter to a commit or a single run with the git_sha and run_id variables. Counts are exact; latency is only comparable between runs on the same hardware.",
+  "layout_type": "ordered",
+  "template_variables": [
+    {
+      "name": "env",
+      "prefix": "env",
+      "defaults": [
+        "*"
+      ]
+    },
+    {
+      "name": "branch",
+      "prefix": "branch",
+      "defaults": [
+        "*"
+      ]
+    },
+    {
+      "name": "git_sha",
+      "prefix": "git_sha",
+      "defaults": [
+        "*"
+      ]
+    },
+    {
+      "name": "run_id",
+      "prefix": "run_id",
+      "defaults": [
+        "*"
+      ]
+    },
+    {
+      "name": "ecs_service",
+      "prefix": "ecs_service",
+      "defaults": [
+        "*"
+      ]
+    }
+  ],
+  "widgets": [
+    {
+      "definition": {
+        "type": "note",
+        "content": "Each load profile run sends one point per metric. Widgets show the **latest** run in the selected time range; widen the range if they are empty.\n\n- **Checkouts per request**: how many times one request borrows a database connection. The budget is 1.\n- **Chat** numbers come from a stand-in model that answers after a fixed delay, so they describe AgentFlow's own work.\n\nSource and how to run: `tests/load/README.md`.",
+        "background_color": "gray",
+        "font_size": "14",
+        "show_tick": false
+      },
+      "layout": {
+        "width": 12,
+        "height": 2
+      }
+    },
+    {
+      "definition": {
+        "type": "group",
+        "title": "Chat (latest run)",
+        "layout_type": "ordered",
+        "widgets": [
+          {
+            "definition": {
+              "type": "query_value",
+              "title": "First token p50",
+              "autoscale": false,
+              "precision": 0,
+              "requests": [
+                {
+                  "response_format": "scalar",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "avg:agentflow.loadtest.run.chat_first_token_p50_ms{$env, $branch, $git_sha, $run_id, profile:chat}",
+                      "aggregator": "last"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q"
+                    }
+                  ]
+                }
+              ],
+              "custom_unit": "ms"
+            },
+            "layout": {
+              "width": 2,
+              "height": 2
+            }
+          },
+          {
+            "definition": {
+              "type": "query_value",
+              "title": "Preparation p50",
+              "autoscale": false,
+              "precision": 0,
+              "requests": [
+                {
+                  "response_format": "scalar",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "avg:agentflow.loadtest.run.chat_prep_p50_ms{$env, $branch, $git_sha, $run_id, profile:chat}",
+                      "aggregator": "last"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q"
+                    }
+                  ]
+                }
+              ],
+              "custom_unit": "ms"
+            },
+            "layout": {
+              "width": 2,
+              "height": 2
+            }
+          },
+          {
+            "definition": {
+              "type": "query_value",
+              "title": "Turns completed",
+              "autoscale": false,
+              "precision": 2,
+              "requests": [
+                {
+                  "response_format": "scalar",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "avg:agentflow.loadtest.run.chat_completed_rate{$env, $branch, $git_sha, $run_id, profile:chat}",
+                      "aggregator": "last"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q"
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 2,
+              "height": 2
+            }
+          },
+          {
+            "definition": {
+              "type": "query_value",
+              "title": "Turns rejected (503)",
+              "autoscale": false,
+              "precision": 2,
+              "requests": [
+                {
+                  "response_format": "scalar",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "avg:agentflow.loadtest.run.chat_rejected_rate{$env, $branch, $git_sha, $run_id, profile:chat}",
+                      "aggregator": "last"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q"
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 2,
+              "height": 2
+            }
+          },
+          {
+            "definition": {
+              "type": "query_value",
+              "title": "Checkouts per turn",
+              "autoscale": false,
+              "precision": 0,
+              "requests": [
+                {
+                  "response_format": "scalar",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "avg:agentflow.loadtest.checkouts_per_request{$env, $branch, $git_sha, $run_id, profile:chat}",
+                      "aggregator": "last"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q"
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 2,
+              "height": 2
+            }
+          },
+          {
+            "definition": {
+              "type": "query_value",
+              "title": "Queries per turn",
+              "autoscale": false,
+              "precision": 0,
+              "requests": [
+                {
+                  "response_format": "scalar",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "avg:agentflow.loadtest.queries_per_request{$env, $branch, $git_sha, $run_id, profile:chat}",
+                      "aggregator": "last"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q"
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 2,
+              "height": 2
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Chat first token p50 (ms) by run",
+              "show_legend": true,
+              "requests": [
+                {
+                  "response_format": "timeseries",
+                  "display_type": "bars",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "avg:agentflow.loadtest.run.chat_first_token_p50_ms{$env, $branch, $git_sha, $run_id, profile:chat} by {branch}"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q"
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 6,
+              "height": 3
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Chat checkouts per turn by run",
+              "show_legend": true,
+              "requests": [
+                {
+                  "response_format": "timeseries",
+                  "display_type": "bars",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "avg:agentflow.loadtest.checkouts_per_request{$env, $branch, $git_sha, $run_id, profile:chat} by {branch}"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q"
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 6,
+              "height": 3
+            }
+          }
+        ]
+      },
+      "layout": {
+        "width": 12
+      }
+    },
+    {
+      "definition": {
+        "type": "group",
+        "title": "Database connections per request",
+        "layout_type": "ordered",
+        "widgets": [
+          {
+            "definition": {
+              "type": "toplist",
+              "title": "Reads: most checkouts per request",
+              "requests": [
+                {
+                  "response_format": "scalar",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "avg:agentflow.loadtest.checkouts_per_request{$env, $branch, $git_sha, $run_id, profile:read_path} by {operation}",
+                      "aggregator": "last"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q",
+                      "limit": {
+                        "count": 15,
+                        "order": "desc"
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 6,
+              "height": 5
+            }
+          },
+          {
+            "definition": {
+              "type": "toplist",
+              "title": "Writes: most checkouts per request",
+              "requests": [
+                {
+                  "response_format": "scalar",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "avg:agentflow.loadtest.checkouts_per_request{$env, $branch, $git_sha, $run_id, profile:write_path} by {operation}",
+                      "aggregator": "last"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q",
+                      "limit": {
+                        "count": 15,
+                        "order": "desc"
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 6,
+              "height": 5
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Total checkouts across all measured operations",
+              "show_legend": true,
+              "requests": [
+                {
+                  "response_format": "timeseries",
+                  "display_type": "bars",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "sum:agentflow.loadtest.checkouts_per_request{$env, $branch, $git_sha, $run_id} by {profile}"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q"
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 6,
+              "height": 3
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Total queries across all measured operations",
+              "show_legend": true,
+              "requests": [
+                {
+                  "response_format": "timeseries",
+                  "display_type": "bars",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "sum:agentflow.loadtest.queries_per_request{$env, $branch, $git_sha, $run_id} by {profile}"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q"
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 6,
+              "height": 3
+            }
+          }
+        ]
+      },
+      "layout": {
+        "width": 12
+      }
+    },
+    {
+      "definition": {
+        "type": "group",
+        "title": "Latency under load",
+        "layout_type": "ordered",
+        "widgets": [
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "p95 across all operations (ms)",
+              "show_legend": true,
+              "requests": [
+                {
+                  "response_format": "timeseries",
+                  "display_type": "bars",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "avg:agentflow.loadtest.run.p95_ms{$env, $branch, $git_sha, $run_id} by {profile}"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q"
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 6,
+              "height": 3
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Error rate",
+              "show_legend": true,
+              "requests": [
+                {
+                  "response_format": "timeseries",
+                  "display_type": "bars",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "avg:agentflow.loadtest.run.error_rate{$env, $branch, $git_sha, $run_id} by {profile}"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q"
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 6,
+              "height": 3
+            }
+          },
+          {
+            "definition": {
+              "type": "toplist",
+              "title": "Reads: slowest p95 (ms)",
+              "requests": [
+                {
+                  "response_format": "scalar",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "avg:agentflow.loadtest.p95_ms{$env, $branch, $git_sha, $run_id, profile:read_path} by {operation}",
+                      "aggregator": "last"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q",
+                      "limit": {
+                        "count": 15,
+                        "order": "desc"
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 6,
+              "height": 5
+            }
+          },
+          {
+            "definition": {
+              "type": "toplist",
+              "title": "Writes: slowest p95 (ms)",
+              "requests": [
+                {
+                  "response_format": "scalar",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "avg:agentflow.loadtest.p95_ms{$env, $branch, $git_sha, $run_id, profile:write_path} by {operation}",
+                      "aggregator": "last"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q",
+                      "limit": {
+                        "count": 15,
+                        "order": "desc"
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 6,
+              "height": 5
+            }
+          }
+        ]
+      },
+      "layout": {
+        "width": 12
+      }
+    },
+    {
+      "definition": {
+        "type": "group",
+        "title": "Throughput and acceptance",
+        "layout_type": "ordered",
+        "widgets": [
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Iterations per second: achieved (bars) against requested",
+              "show_legend": true,
+              "legend_layout": "auto",
+              "legend_columns": [
+                "avg",
+                "max",
+                "value"
+              ],
+              "requests": [
+                {
+                  "response_format": "timeseries",
+                  "display_type": "bars",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "achieved",
+                      "query": "avg:agentflow.loadtest.run.achieved_per_second{$env, $branch, $git_sha, $run_id} by {profile}"
+                    },
+                    {
+                      "data_source": "metrics",
+                      "name": "requested",
+                      "query": "avg:agentflow.loadtest.run.requested_per_second{$env, $branch, $git_sha, $run_id} by {profile}"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "achieved",
+                      "alias": "achieved"
+                    },
+                    {
+                      "formula": "requested",
+                      "alias": "requested"
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 6,
+              "height": 3
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Dropped iterations (the server fell behind the arrival rate)",
+              "show_legend": true,
+              "legend_layout": "auto",
+              "legend_columns": [
+                "avg",
+                "max",
+                "value"
+              ],
+              "requests": [
+                {
+                  "response_format": "timeseries",
+                  "display_type": "bars",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "avg:agentflow.loadtest.run.dropped_iterations{$env, $branch, $git_sha, $run_id} by {profile}"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q"
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 6,
+              "height": 3
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Acceptance violations per run (0 is a pass)",
+              "show_legend": true,
+              "legend_layout": "auto",
+              "legend_columns": [
+                "avg",
+                "max",
+                "value"
+              ],
+              "requests": [
+                {
+                  "response_format": "timeseries",
+                  "display_type": "bars",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "avg:agentflow.loadtest.run.acceptance_violations{$env, $branch, $git_sha, $run_id} by {profile}"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q"
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 6,
+              "height": 3
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Check pass rate",
+              "show_legend": true,
+              "legend_layout": "auto",
+              "legend_columns": [
+                "avg",
+                "max",
+                "value"
+              ],
+              "requests": [
+                {
+                  "response_format": "timeseries",
+                  "display_type": "bars",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "avg:agentflow.loadtest.run.check_rate{$env, $branch, $git_sha, $run_id} by {profile}"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q"
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 6,
+              "height": 3
+            }
+          }
+        ]
+      },
+      "layout": {
+        "width": 12
+      }
+    },
+    {
+      "definition": {
+        "type": "group",
+        "title": "Coverage",
+        "layout_type": "ordered",
+        "widgets": [
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Operations measured",
+              "show_legend": true,
+              "requests": [
+                {
+                  "response_format": "timeseries",
+                  "display_type": "bars",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "avg:agentflow.loadtest.run.measured{$env, $branch, $git_sha, $run_id} by {profile}"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q"
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 6,
+              "height": 3
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Operations the API exposes",
+              "show_legend": true,
+              "requests": [
+                {
+                  "response_format": "timeseries",
+                  "display_type": "bars",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "avg:agentflow.loadtest.run.operations{$env, $branch, $git_sha, $run_id} by {profile}"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q"
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 6,
+              "height": 3
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Routes failing (left out of the load phase)",
+              "show_legend": true,
+              "legend_layout": "auto",
+              "legend_columns": [
+                "avg",
+                "max",
+                "value"
+              ],
+              "requests": [
+                {
+                  "response_format": "timeseries",
+                  "display_type": "bars",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "avg:agentflow.loadtest.run.failing{$env, $branch, $git_sha, $run_id} by {profile}"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q"
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 6,
+              "height": 3
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Routes with no seeded fixture",
+              "show_legend": true,
+              "legend_layout": "auto",
+              "legend_columns": [
+                "avg",
+                "max",
+                "value"
+              ],
+              "requests": [
+                {
+                  "response_format": "timeseries",
+                  "display_type": "bars",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "avg:agentflow.loadtest.run.uncovered{$env, $branch, $git_sha, $run_id} by {profile}"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q"
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 6,
+              "height": 3
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Routes excluded on purpose",
+              "show_legend": true,
+              "legend_layout": "auto",
+              "legend_columns": [
+                "avg",
+                "max",
+                "value"
+              ],
+              "requests": [
+                {
+                  "response_format": "timeseries",
+                  "display_type": "bars",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "avg:agentflow.loadtest.run.excluded{$env, $branch, $git_sha, $run_id} by {profile}"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q"
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 6,
+              "height": 3
+            }
+          }
+        ]
+      },
+      "layout": {
+        "width": 12
+      }
+    },
+    {
+      "definition": {
+        "type": "group",
+        "title": "Deployment capacity during a run (pick ecs_service)",
+        "layout_type": "ordered",
+        "widgets": [
+          {
+            "definition": {
+              "type": "note",
+              "content": "For scaling runs against a deployed environment. These come from the Datadog agent in the service's tasks, so they only show data once `ecs_service` is set to the service under test. Desired and load-balancer-healthy task counts, scaling activities and Aurora connections and load are recorded in each result file's `infrastructure` section when the run is started with `--ecs-service` and `--aurora-cluster`.",
+              "background_color": "gray",
+              "font_size": "14",
+              "text_align": "left",
+              "show_tick": false
+            },
+            "layout": {
+              "width": 12,
+              "height": 1
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Running tasks",
+              "show_legend": true,
+              "legend_layout": "auto",
+              "legend_columns": [
+                "avg",
+                "max",
+                "value"
+              ],
+              "requests": [
+                {
+                  "response_format": "timeseries",
+                  "display_type": "line",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "avg:ecs.fargate.cpu.percent{$ecs_service} by {task_arn}"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "count_not_null(q)",
+                      "alias": "tasks"
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 6,
+              "height": 3
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "CPU per task (%)",
+              "show_legend": true,
+              "legend_layout": "auto",
+              "legend_columns": [
+                "avg",
+                "max",
+                "value"
+              ],
+              "requests": [
+                {
+                  "response_format": "timeseries",
+                  "display_type": "line",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "avg:ecs.fargate.cpu.percent{$ecs_service} by {task_arn}"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q"
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 6,
+              "height": 3
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Memory per task",
+              "show_legend": true,
+              "legend_layout": "auto",
+              "legend_columns": [
+                "avg",
+                "max",
+                "value"
+              ],
+              "requests": [
+                {
+                  "response_format": "timeseries",
+                  "display_type": "line",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "avg:ecs.fargate.mem.usage{$ecs_service} by {task_arn}"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q"
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 6,
+              "height": 3
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Database connections opened, by application environment",
+              "show_legend": true,
+              "legend_layout": "auto",
+              "legend_columns": [
+                "avg",
+                "max",
+                "value"
+              ],
+              "requests": [
+                {
+                  "response_format": "timeseries",
+                  "display_type": "bars",
+                  "queries": [
+                    {
+                      "data_source": "metrics",
+                      "name": "q",
+                      "query": "sum:agentflow.database.connection.opened{*} by {env}.as_count()"
+                    }
+                  ],
+                  "formulas": [
+                    {
+                      "formula": "q"
+                    }
+                  ]
+                }
+              ]
+            },
+            "layout": {
+              "width": 6,
+              "height": 3
+            }
+          }
+        ]
+      },
+      "layout": {
+        "width": 12
+      }
+    }
+  ]
+}
