@@ -24,7 +24,7 @@ def test_eval_fixture_operation_reminder_for_misdirection() -> None:
 def test_eval_fixture_operation_reminder_for_core() -> None:
     reminder = eval_fixture_operation_reminder("core")
     assert reminder is not None
-    assert "delete_task" in reminder
+    assert "delete_tasks" in reminder
     assert "update_record" in reminder
     assert "2026-07-15" in reminder
     assert "morning, afternoon" in reminder

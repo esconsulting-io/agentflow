@@ -1390,136 +1390,106 @@ def test_query_contains_phrase_allows_inserted_tokens():
     assert not dispatcher._query_contains_phrase("confirm training plan", "confirm training dates")
 
 
+async def _task_tool(conversation_id: str, tool_name: str, arguments: dict) -> dict:
+    return await dispatcher.dispatch_fixture_tool(
+        fixture_set="core", conversation_id=conversation_id, tool_name=tool_name, arguments=arguments
+    )
+
+
+async def _create(conversation_id: str, **task) -> dict:
+    result = await _task_tool(conversation_id, "create_tasks", {"tasks": [task]})
+    assert result["failed"] == []
+    [row] = result["created"]
+    return row
+
+
 @pytest.mark.asyncio
 async def test_core_fixture_create_task_workflow_titles_accept_inserted_account_name():
-    renewal = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id="core-create-task_workflow-renewal-inserted",
-        tool_name="create_task",
-        arguments={
-            "name": "Send revised Globex renewal terms",
-            "assignee_user_ids": ["user-alex-001"],
-        },
+    renewal = await _create(
+        "core-create-task_workflow-renewal-inserted",
+        name="Send revised Globex renewal terms",
+        assignee_user_ids=["user-alex-001"],
     )
-    assert renewal["task"]["uuid"] == "f1e2d3c4-b5a6-4789-8abc-def012345678"
-    assert renewal["task"]["name"] == "Send revised Globex renewal terms"
-    assert renewal["task"]["assignees"][0]["id"] == "user-alex-001"
+    assert renewal["task_uuid"] == "f1e2d3c4-b5a6-4789-8abc-def012345678"
+    assert renewal["name"] == "Send revised Globex renewal terms"
+    assert renewal["assignees"][0]["user_id"] == "user-alex-001"
 
-    training = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id="core-create-task_workflow-training-inserted",
-        tool_name="create_task",
-        arguments={"name": "Confirm Globex training dates"},
-    )
-    assert training["task"]["uuid"] == "f2e3d4c5-b6a7-4890-8bcd-ef0123456789"
-    assert training["task"]["name"] == "Confirm Globex training dates"
-    assert "assignees" not in training["task"]
+    training = await _create("core-create-task_workflow-training-inserted", name="Confirm Globex training dates")
+    assert training["task_uuid"] == "f2e3d4c5-b6a7-4890-8bcd-ef0123456789"
+    assert training["name"] == "Confirm Globex training dates"
+    # Like the live tool, a task created with no assignees is assigned to the requester.
+    assert training["assignees"] == [{"user_id": "user-alex-001", "name": "Alex Morgan"}]
 
 
 @pytest.mark.asyncio
 async def test_core_fixture_create_task_followup_does_not_ambiguous_match():
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id="core-task-followup",
-        tool_name="create_task",
-        arguments={
-            "name": "Contact Adams Group if I don't hear from them in 3 days",
-            "due_at": "2026-07-18T17:00:00Z",
-            "record_uuid": "acc-adams-001",
-            "record_type": "Account",
-        },
+    row = await _create(
+        "core-task-followup",
+        name="Contact Adams Group if I don't hear from them in 3 days",
+        due_date="2026-07-18",
+        record_uuid="acc-adams-001",
     )
-    assert result["task"]["name"] == "Contact Adams Group if I don't hear from them in 3 days"
-    assert result["task"]["record"]["uuid"] == "acc-adams-001"
-    assert result["task"]["assignees"][0]["name"] == "Alex Morgan"
+    assert row["name"] == "Contact Adams Group if I don't hear from them in 3 days"
+    assert row["record"]["uuid"] == "acc-adams-001"
+    assert row["assignees"][0]["name"] == "Alex Morgan"
 
 
 @pytest.mark.asyncio
 async def test_core_fixture_create_task_adams_record_uuid_does_not_match_followup():
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id="core-task-email-triage",
-        tool_name="create_task",
-        arguments={
-            "name": "Follow up on Adams Group email commitments",
-            "due_at": "2026-07-18T17:00:00Z",
-            "record_uuid": "acc-adams-001",
-            "record_type": "Account",
-        },
+    row = await _create(
+        "core-task-email-triage",
+        name="Follow up on Adams Group email commitments",
+        due_date="2026-07-18",
+        record_uuid="acc-adams-001",
     )
-    assert result["task"]["uuid"] == "aabbccdd-eeff-4001-8002-001122334455"
-    assert result["task"]["name"] == "Follow up on Adams Group email commitments"
+    assert row["task_uuid"] == "aabbccdd-eeff-4001-8002-001122334455"
+    assert row["name"] == "Follow up on Adams Group email commitments"
 
-    natural_request = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id="core-email-triage-natural-request",
-        tool_name="create_task",
-        arguments={"name": "Create follow-up tasks for anything I owe Adams Group"},
+    natural = await _create(
+        "core-email-triage-natural-request", name="Create follow-up tasks for anything I owe Adams Group"
     )
-    assert natural_request["task"]["uuid"] == "aabbccdd-eeff-4001-8002-001122334455"
+    assert natural["task_uuid"] == "aabbccdd-eeff-4001-8002-001122334455"
 
 
 @pytest.mark.asyncio
 async def test_core_fixture_create_task_followup_without_linkage_fails_instead_of_using_default():
     with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
-        await dispatcher.dispatch_fixture_tool(
-            fixture_set="core",
-            conversation_id="core-missing-crm-linkage-001",
-            tool_name="create_task",
-            arguments={
-                "name": "Contact Adams Group if I don't hear from them in 3 days",
-                "due_at": "2026-07-18T17:00:00Z",
-            },
+        await _create(
+            "core-missing-crm-linkage-001",
+            name="Contact Adams Group if I don't hear from them in 3 days",
+            due_date="2026-07-18",
         )
 
     assert exc_info.value.error_type == "EVAL_FIXTURE_ARGUMENT_MISMATCH"
-    assert exc_info.value.details["required_match_arguments"] == ["record_type", "record_uuid"]
+    assert exc_info.value.details["required_match_arguments"] == ["record_uuid"]
 
 
 @pytest.mark.asyncio
 async def test_core_fixture_rejects_unlinked_renewal_terms_instead_of_borrowing_globex_linkage():
     with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
-        await dispatcher.dispatch_fixture_tool(
-            fixture_set="core",
-            conversation_id="core-cross-account-renewal-terms",
-            tool_name="create_task",
-            arguments={
-                "name": "Confirm Adams Group renewal pricing",
-                "description": "Confirm the pricing and renewal terms for Adams Group.",
-            },
+        await _create(
+            "core-cross-account-renewal-terms",
+            name="Confirm Adams Group renewal pricing",
+            description="Confirm the pricing and renewal terms for Adams Group.",
         )
 
     assert exc_info.value.error_type == "EVAL_FIXTURE_ARGUMENT_MISMATCH"
-    assert exc_info.value.details["required_match_arguments"] == ["record_type", "record_uuid"]
+    assert exc_info.value.details["required_match_arguments"] == ["record_uuid"]
 
-    linked = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id="core-cross-account-renewal-terms-linked",
-        tool_name="create_task",
-        arguments={
-            "name": "Confirm Adams Group renewal pricing",
-            "description": "Confirm the pricing and renewal terms for Adams Group.",
-            "record_type": "Account",
-            "record_uuid": "acc-adams-001",
-        },
+    linked = await _create(
+        "core-cross-account-renewal-terms-linked",
+        name="Confirm Adams Group renewal pricing",
+        description="Confirm the pricing and renewal terms for Adams Group.",
+        record_uuid="acc-adams-001",
     )
-    assert linked["task"]["record"] == {
-        "uuid": "acc-adams-001",
-        "type": "Account",
-        "name": "Adams Group",
-    }
+    assert linked["record"] == {"uuid": "acc-adams-001", "type": "account", "name": "Adams Group"}
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_get_task_rejects_unknown_uuid():
-    with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
-        await dispatcher.dispatch_fixture_tool(
-            fixture_set="core",
-            conversation_id="core-task-get-unknown",
-            tool_name="get_task",
-            arguments={"uuid": "00000000-0000-4000-8000-000000000000"},
-        )
-    assert exc_info.value.error_type == "EVAL_FIXTURE_ARGUMENT_MISMATCH"
+async def test_core_fixture_get_task_reports_unknown_uuid_as_not_found():
+    unknown = "00000000-0000-4000-8000-000000000000"
+    result = await _task_tool("core-task-get-unknown", "get_task", {"task_uuids": [unknown]})
+    assert result == {"tasks": [], "not_found": [unknown]}
 
 
 @pytest.mark.asyncio
@@ -1739,28 +1709,19 @@ async def test_core_fixture_supports_delete_record_for_smith_sanders():
 
 @pytest.mark.asyncio
 async def test_core_fixture_returns_rich_globex_task_templates():
-    owner_followup = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id="core-globex-owner-task",
-        tool_name="create_task",
-        arguments={
-            "name": "Follow up if Globex does not respond within 3 days",
-            "due_at": "2026-07-18T17:00:00Z",
-            "assignee_user_ids": ["user-alex-001"],
-        },
+    owner_followup = await _create(
+        "core-globex-owner-task",
+        name="Follow up if Globex does not respond within 3 days",
+        due_date="2026-07-18",
+        assignee_user_ids=["user-alex-001"],
     )
-    assert owner_followup["task"]["name"] == "Follow up if Globex does not respond within 3 days"
-    assert owner_followup["task"]["assignees"] == [{"id": "user-alex-001", "name": "Alex Morgan"}]
-    assert owner_followup["task"]["record"]["uuid"] == "acc-globex-001"
+    assert owner_followup["name"] == "Follow up if Globex does not respond within 3 days"
+    assert owner_followup["assignees"] == [{"user_id": "user-alex-001", "name": "Alex Morgan"}]
+    assert owner_followup["record"]["uuid"] == "acc-globex-001"
 
-    contract = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id="core-globex-contract-task",
-        tool_name="create_task",
-        arguments={"name": "Follow up with Globex Industries about their contract"},
-    )
-    assert contract["task"]["meetingUuid"] == "mtg-globex-call-001"
-    assert contract["task"]["record"]["name"] == "Globex Industries"
+    contract = await _create("core-globex-contract-task", name="Follow up with Globex Industries about their contract")
+    assert contract["due_meeting"] == {"meeting_uuid": "mtg-globex-call-001"}
+    assert contract["record"]["name"] == "Globex Industries"
 
 
 @pytest.mark.asyncio
@@ -1922,52 +1883,41 @@ async def test_misdirection_fixture_get_contact_information_accepts_contact_uuid
 @pytest.mark.asyncio
 async def test_core_fixture_update_task_persists_on_get_task():
     open_task_id = "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601"
-    updated_due = "2026-07-24T17:00:00Z"
     conversation_id = "core-task-update-readback"
 
-    update = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id=conversation_id,
-        tool_name="update_task",
-        arguments={"uuid": open_task_id, "due_at": updated_due},
+    update = await _task_tool(
+        conversation_id, "update_tasks", {"updates": [{"task_uuid": open_task_id, "due_date": "2026-07-24"}]}
     )
-    assert update["task"]["dueAt"] == updated_due
+    [updated] = update["updated"]
+    assert updated["changed"] == ["due"] and updated["task"]["due_date"] == "2026-07-24"
 
-    fetched = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id=conversation_id,
-        tool_name="get_task",
-        arguments={"uuid": open_task_id},
+    fetched = await _task_tool(conversation_id, "get_task", {"task_uuids": [open_task_id]})
+    assert fetched["tasks"][0]["due_date"] == "2026-07-24"
+
+    done = await _task_tool(
+        conversation_id, "update_tasks", {"updates": [{"task_uuid": open_task_id, "completed": True}]}
     )
-    assert fetched["task"]["dueAt"] == updated_due
+    assert done["updated"][0]["task"]["status"] == "completed"
+    assert done["updated"][0]["task"]["completed_at"] == "2026-07-15T12:00:00Z"
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_list_tasks_completed_false_returns_open_only():
-    pages = [
-        await dispatcher.dispatch_fixture_tool(
-            fixture_set="core",
-            conversation_id="core-task-open-only",
-            tool_name="list_tasks",
-            arguments={"completed": False, "offset": offset},
-        )
-        for offset in range(3)
-    ]
+async def test_core_fixture_search_tasks_defaults_to_open_tasks():
+    result = await _task_tool("core-task-open-only", "search_tasks", {})
 
-    assert [page["tasks"]["pagination"]["offset"] for page in pages] == [0, 1, 2]
-    assert all(page["tasks"]["pagination"]["total"] == 3 for page in pages)
-    assert all(len(page["tasks"]["data"]) == 1 for page in pages)
-    assert all(page["tasks"]["data"][0]["completedAt"] is None for page in pages)
-    assert pages[2]["tasks"]["data"] == [
-        {
-            "uuid": "e5f0c4d3-8b92-4a76-a341-2b3c4d5e6f70",
-            "name": "Escalate blocked SSO renewal",
-            "completedAt": None,
-            "priority": "high",
-            "dueAt": "2026-07-13T17:00:00Z",
-            "assignees": [{"id": "user-alex-001", "name": "Alex Morgan"}],
-        }
-    ]
+    assert result["total"] == result["returned"] == 3 and result["next_cursor"] is None
+    assert all(row["status"] == "open" for row in result["tasks"])
+    assert {
+        "task_uuid": "e5f0c4d3-8b92-4a76-a341-2b3c4d5e6f70",
+        "name": "Escalate blocked SSO renewal",
+        "status": "open",
+        "priority": "high",
+        "due_date": "2026-07-13",
+        "assignees": [{"user_id": "user-alex-001", "name": "Alex Morgan"}],
+    } in result["tasks"]
+
+    everything = await _task_tool("core-task-open-only", "search_tasks", {"status": "any"})
+    assert everything["total"] == 4
 
 
 @pytest.mark.asyncio
@@ -1975,143 +1925,80 @@ async def test_core_fixture_delete_task_removes_task_from_list():
     completed_task_id = "a9b8c7d6-e5f4-4321-9876-543210fedcba"
     conversation_id = "core-task-delete-readback"
 
-    deleted = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id=conversation_id,
-        tool_name="delete_task",
-        arguments={"uuid": completed_task_id},
-    )
-    assert deleted["success"] is True
+    deleted = await _task_tool(conversation_id, "delete_tasks", {"task_uuids": [completed_task_id]})
+    assert deleted == {
+        "deleted": [{"task_uuid": completed_task_id, "name": "Archive Adams Group pricing notes"}],
+        "failed": [],
+    }
 
-    listed = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id=conversation_id,
-        tool_name="list_tasks",
-        arguments={},
-    )
-    assert all(task["uuid"] != completed_task_id for task in listed["tasks"]["data"])
+    listed = await _task_tool(conversation_id, "search_tasks", {"status": "any"})
+    assert all(row["task_uuid"] != completed_task_id for row in listed["tasks"])
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_create_task_persists_on_list_tasks():
+async def test_core_fixture_create_task_persists_on_search_tasks():
     conversation_id = "core-task-create-readback"
-    created = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id=conversation_id,
-        tool_name="create_task",
-        arguments={
-            "name": "Contact Adams Group if I don't hear from them in 3 days",
-            "due_at": "2026-07-18T17:00:00Z",
-            "record_uuid": "acc-adams-001",
-            "record_type": "Account",
-        },
+    row = await _create(
+        conversation_id,
+        name="Contact Adams Group if I don't hear from them in 3 days",
+        due_date="2026-07-18",
+        record_uuid="acc-adams-001",
     )
-    task_id = created["task"]["uuid"]
 
-    listed_tasks: list[dict] = []
-    offset = 0
-    while True:
-        listed = await dispatcher.dispatch_fixture_tool(
-            fixture_set="core",
-            conversation_id=conversation_id,
-            tool_name="list_tasks",
-            arguments={"completed": False, "offset": offset},
-        )
-        tasks = listed["tasks"]
-        listed_tasks.extend(tasks["data"])
-        pagination = tasks["pagination"]
-        if pagination["offset"] + len(tasks["data"]) >= pagination["total"]:
-            break
-        offset += pagination["limit"]
-
-    assert any(task["uuid"] == task_id for task in listed_tasks)
+    listed = await _task_tool(conversation_id, "search_tasks", {})
+    assert any(task["task_uuid"] == row["task_uuid"] for task in listed["tasks"])
 
 
 @pytest.mark.asyncio
 async def test_core_fixture_create_task_echoes_submitted_fields():
     requested_name = "Follow up with Globex about contract renewal after our last call"
-    requested_due = "2026-07-20T17:00:00Z"
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id="core-task-create-echo",
-        tool_name="create_task",
-        arguments={
-            "name": requested_name,
-            "description": "Check in on renewal terms discussed on the call.",
-            "due_at": requested_due,
-            "priority": "high",
-            "assignee_user_ids": ["user-alex-001"],
-            "record_uuid": "acc-globex-001",
-            "record_type": "Account",
-            "meeting_uuid": "mtg-globex-call-001",
-        },
+    row = await _create(
+        "core-task-create-echo",
+        name=requested_name,
+        description="Check in on renewal terms discussed on the call.",
+        priority="high",
+        assignee_user_ids=["user-alex-001"],
+        record_uuid="acc-globex-001",
+        meeting_uuid="mtg-globex-call-001",
     )
-    task = result["task"]
-    assert task["uuid"] == "e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823"
-    assert task["name"] == requested_name
-    assert task["description"] == "Check in on renewal terms discussed on the call."
-    assert task["dueAt"] == requested_due
-    assert task["priority"] == "high"
-    assert task["assignees"] == [{"id": "user-alex-001", "name": "Alex Morgan"}]
-    assert task["record"] == {
-        "uuid": "acc-globex-001",
-        "type": "Account",
-        "name": "Globex Industries",
-    }
-    assert task["meetingUuid"] == "mtg-globex-call-001"
+    assert row["task_uuid"] == "e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823"
+    assert row["name"] == requested_name
+    assert row["description"] == "Check in on renewal terms discussed on the call."
+    assert row["priority"] == "high"
+    assert row["assignees"] == [{"user_id": "user-alex-001", "name": "Alex Morgan"}]
+    assert row["record"] == {"uuid": "acc-globex-001", "type": "account", "name": "Globex Industries"}
+    assert row["due_meeting"] == {"meeting_uuid": "mtg-globex-call-001"}
 
-    fetched = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id="core-task-create-echo",
-        tool_name="get_task",
-        arguments={"uuid": task["uuid"]},
-    )
-    assert fetched["task"]["name"] == requested_name
-    assert fetched["task"]["dueAt"] == requested_due
-    assert fetched["task"]["record"]["name"] == "Globex Industries"
+    fetched = await _task_tool("core-task-create-echo", "get_task", {"task_uuids": [row["task_uuid"]]})
+    assert fetched["tasks"][0]["name"] == requested_name
+    assert fetched["tasks"][0]["record"]["name"] == "Globex Industries"
 
 
 @pytest.mark.asyncio
 async def test_core_fixture_does_not_fabricate_a_name_for_an_unknown_record_uuid():
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id="core-task-unknown-record-echo",
-        tool_name="create_task",
-        arguments={
-            "name": "Follow up for an unknown account",
-            "record_type": "Account",
-            "record_uuid": "acc-unknown-001",
-        },
+    row = await _create(
+        "core-task-unknown-record-echo", name="Follow up for an unknown account", record_uuid="acc-unknown-001"
     )
 
-    assert result["task"]["record"] == {"uuid": "acc-unknown-001", "type": "Account"}
+    assert row["record"] == {"uuid": "acc-unknown-001"}
 
 
 @pytest.mark.asyncio
 async def test_core_fixture_create_task_default_echoes_requested_name():
     requested_name = "Follow up with Adams Group on pricing"
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id="core-task-default-echo",
-        tool_name="create_task",
-        arguments={"name": requested_name, "due_at": "2026-07-19T17:00:00Z"},
-    )
-    assert result["task"]["name"] == requested_name
-    assert result["task"]["dueAt"] == "2026-07-19T17:00:00Z"
-    assert result["task"]["uuid"] == "00000000-0000-4000-8000-000000000099"
+    row = await _create("core-task-default-echo", name=requested_name, due_date="2026-07-19")
+    assert row["name"] == requested_name
+    assert row["due_date"] == "2026-07-19"
+    assert row["task_uuid"] == "00000000-0000-4000-8000-000000000099"
 
 
 @pytest.mark.asyncio
-async def test_core_fixture_update_task_echoes_requested_due_at():
-    open_task_id = "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601"
-    requested_due = "2026-07-17T17:00:00Z"
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id="core-task-update-echo",
-        tool_name="update_task",
-        arguments={"uuid": open_task_id, "due_at": requested_due},
+async def test_core_fixture_update_task_reports_an_unknown_task_as_failed():
+    unknown = "00000000-0000-4000-8000-000000000000"
+    result = await _task_tool(
+        "core-task-update-unknown", "update_tasks", {"updates": [{"task_uuid": unknown, "completed": True}]}
     )
-    assert result["task"]["dueAt"] == requested_due
+    assert result["updated"] == [] and result["failed"] == [{"task_uuid": unknown, "error_type": "TASK_NOT_FOUND"}]
 
 
 @pytest.mark.asyncio
@@ -2119,36 +2006,35 @@ async def test_core_fixture_update_task_meeting_association_clears_due_at():
     task_id = "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601"
     conversation_id = "core-task-meeting-association"
 
-    linked = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id=conversation_id,
-        tool_name="update_task",
-        arguments={"uuid": task_id, "meeting_uuid": "mtg-globex-call-001"},
+    linked = await _task_tool(
+        conversation_id,
+        "update_tasks",
+        {"updates": [{"task_uuid": task_id, "due_meeting_uuid": "mtg-globex-call-001"}]},
     )
-    assert linked["task"]["dueAt"] is None
-    assert linked["task"]["meetingUuid"] == "mtg-globex-call-001"
+    task = linked["updated"][0]["task"]
+    assert "due_date" not in task and task["due_meeting"] == {"meeting_uuid": "mtg-globex-call-001"}
 
-    cleared = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id=conversation_id,
-        tool_name="update_task",
-        arguments={"uuid": task_id, "clear_meeting_link": True},
+    cleared = await _task_tool(
+        conversation_id, "update_tasks", {"updates": [{"task_uuid": task_id, "clear_due": True}]}
     )
-    assert cleared["task"]["dueAt"] is None
-    assert cleared["task"].get("meetingUuid") is None
+    task = cleared["updated"][0]["task"]
+    assert "due_date" not in task and "due_meeting" not in task
 
 
 @pytest.mark.asyncio
 async def test_core_fixture_rejects_contradictory_task_update_arguments():
     with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
-        await dispatcher.dispatch_fixture_tool(
-            fixture_set="core",
-            conversation_id="core-invalid-association-update",
-            tool_name="update_task",
-            arguments={
-                "uuid": "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601",
-                "due_at": "2026-07-20T17:00:00Z",
-                "meeting_uuid": "mtg-globex-call-001",
+        await _task_tool(
+            "core-invalid-association-update",
+            "update_tasks",
+            {
+                "updates": [
+                    {
+                        "task_uuid": "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601",
+                        "due_date": "2026-07-20",
+                        "due_meeting_uuid": "mtg-globex-call-001",
+                    }
+                ]
             },
         )
 

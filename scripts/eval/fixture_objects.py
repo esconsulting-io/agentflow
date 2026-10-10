@@ -531,6 +531,8 @@ def build_task_initial_state(task_objects: dict[str, Any]) -> dict[str, dict[str
             entry["completedAt"] = completed_at
         if assignee_ids := task.get("assignee_user_ids"):
             entry["assignee_user_ids"] = list(assignee_ids)
+        if completion_at := task.get("completion_at"):
+            entry["completion_at"] = completion_at
         state[task_id] = entry
     return state
 
@@ -1414,35 +1416,33 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
     return interactions
 
 
-def _task_snapshot(task_id: str, task: dict[str, Any], *, due_at: str | None = None) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "uuid": task_id,
+def _task_row(task_id: str, task: dict[str, Any]) -> dict[str, Any]:
+    """A fixture task as the Syncly ``search_tasks`` / ``get_task`` row."""
+    row: dict[str, Any] = {
+        "task_uuid": task_id,
         "name": task["name"],
-        "completedAt": None,
+        "status": task.get("status", "open"),
         "priority": task.get("priority", "medium"),
+        "assignees": [
+            {"user_id": user_id, "name": "Alex Morgan" if user_id == "user-alex-001" else user_id}
+            for user_id in task.get("assignee_user_ids") or []
+        ],
     }
-    if due_at is not None:
-        payload["dueAt"] = due_at
-    elif task.get("due_at"):
-        payload["dueAt"] = task["due_at"]
+    if task.get("due_at"):
+        row["due_date"] = task["due_at"][:10]
     if task.get("status") == "completed" and task.get("completed_at"):
-        payload["completedAt"] = task["completed_at"]
+        row["completed_at"] = task["completed_at"]
     if description := task.get("description"):
-        payload["description"] = description
-    if assignee_ids := task.get("assignee_user_ids"):
-        payload["assignees"] = [
-            {"id": user_id, "name": "Alex Morgan" if user_id == "user-alex-001" else user_id}
-            for user_id in assignee_ids
-        ]
+        row["description"] = description
     if record_uuid := task.get("record_uuid"):
-        payload["record"] = {
+        row["record"] = {
+            "type": "account",
             "uuid": record_uuid,
-            "type": task.get("record_type"),
             "name": "Globex Industries" if record_uuid == "acc-globex-001" else "Adams Group",
         }
     if meeting_uuid := task.get("meeting_uuid"):
-        payload["meetingUuid"] = meeting_uuid
-    return {"task": payload}
+        row["due_meeting"] = {"meeting_uuid": meeting_uuid}
+    return row
 
 
 def _public_past_conversations(entries: list[dict[str, Any]]) -> list[dict[str, str]]:
@@ -1450,7 +1450,11 @@ def _public_past_conversations(entries: list[dict[str, Any]]) -> list[dict[str, 
 
 
 def build_task_interactions(task_objects: dict[str, Any], read_interaction: ReadInteraction) -> list[dict[str, Any]]:
-    tasks = task_objects["tasks"]
+    """Fixtures for the Syncly Tasks catalog: search_tasks, get_task, create_tasks, update_tasks, delete_tasks.
+
+    Reads and update/delete results are built from the session's current tasks by the dispatcher; create
+    templates fix the uuid each matching request creates.
+    """
     interactions: list[dict[str, Any]] = []
 
     for template in task_objects["create_templates"]:
@@ -1468,8 +1472,8 @@ def build_task_interactions(task_objects: dict[str, Any], read_interaction: Read
                 kwargs["is_default"] = True
             interactions.append(
                 read_interaction(
-                    "create_task",
-                    _task_snapshot(template["uuid"], template, due_at=template.get("due_at")),
+                    "create_tasks",
+                    {"created": [_task_row(template["uuid"], template)], "failed": []},
                     access="write",
                     state_updates={
                         "tasks": {
@@ -1479,11 +1483,6 @@ def build_task_interactions(task_objects: dict[str, Any], read_interaction: Read
                                 **({"dueAt": template["due_at"]} if template.get("due_at") else {}),
                                 **({"priority": template["priority"]} if template.get("priority") else {}),
                                 **(
-                                    {"assignee_user_ids": template["assignee_user_ids"]}
-                                    if template.get("assignee_user_ids")
-                                    else {}
-                                ),
-                                **(
                                     {
                                         "record_type": template["record_type"],
                                         "record_uuid": template["record_uuid"],
@@ -1491,7 +1490,6 @@ def build_task_interactions(task_objects: dict[str, Any], read_interaction: Read
                                     if template.get("record_uuid")
                                     else {}
                                 ),
-                                **({"meeting_uuid": template["meeting_uuid"]} if template.get("meeting_uuid") else {}),
                             }
                         }
                     },
@@ -1499,96 +1497,26 @@ def build_task_interactions(task_objects: dict[str, Any], read_interaction: Read
                 )
             )
 
-    open_task_id = "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601"
-    completed_task_id = "a9b8c7d6-e5f4-4321-9876-543210fedcba"
-    open_task = tasks[open_task_id]
-    completed_task = tasks[completed_task_id]
-
-    interactions.append(
-        read_interaction(
-            "list_tasks",
-            {
-                "tasks": {
-                    "data": [
-                        _task_snapshot(open_task_id, open_task)["task"],
-                        _task_snapshot(completed_task_id, completed_task)["task"],
-                    ],
-                    "pagination": {"total": len(tasks), "offset": 0, "limit": 25},
-                },
-            },
-            is_default=True,
-        )
-    )
-    interactions.append(
-        read_interaction(
-            "list_tasks",
-            {
-                "tasks": {
-                    "data": [_task_snapshot(open_task_id, open_task)["task"]],
-                    "pagination": {"total": 3, "offset": 0, "limit": 1},
-                },
-            },
-            match_arguments={"completed": False},
-        )
-    )
-
-    for task_id, task in tasks.items():
-        interactions.append(
-            read_interaction(
-                "get_task",
-                _task_snapshot(task_id, task),
-                match_arguments={"uuid": task_id},
-            )
-        )
-
     interactions.extend(
         [
+            read_interaction("search_tasks", {"tasks": []}, is_default=True),
+            read_interaction("get_task", {"tasks": [], "not_found": []}, is_default=True),
             read_interaction(
-                "set_task_completion",
-                {
-                    "task": _task_snapshot(
-                        open_task_id,
-                        open_task,
-                        due_at=open_task.get("due_at"),
-                    )["task"]
-                    | {"completedAt": open_task["completion_at"]},
-                    "completed": True,
-                },
+                "update_tasks",
+                {"updated": [], "unchanged": [], "failed": []},
                 access="write",
-                match_arguments={"uuid": open_task_id},
-                state_updates={
-                    "tasks": {
-                        open_task_id: {
-                            "status": "completed",
-                            "completedAt": open_task["completion_at"],
-                        }
-                    }
-                },
+                state_updates={"tasks": {}},
+                is_default=True,
             ),
             read_interaction(
-                "update_task",
-                {
-                    "task": _task_snapshot(
-                        open_task_id,
-                        open_task,
-                        due_at=open_task["updated_due_at"],
-                    )["task"],
-                    "applied_fields": ["dueAt"],
-                },
+                "delete_tasks",
+                {"deleted": [], "failed": []},
                 access="write",
-                match_arguments={"uuid": open_task_id},
-                state_updates={"tasks": {open_task_id: {"dueAt": open_task["updated_due_at"]}}},
-            ),
-            read_interaction(
-                "delete_task",
-                {"success": True, "uuid": completed_task_id},
-                access="write",
-                match_arguments={"uuid": completed_task_id},
-                state_updates={"_deleted_tasks": [completed_task_id]},
+                state_updates={"tasks": {}},
+                is_default=True,
             ),
         ]
     )
-
     return interactions
 
 

@@ -77,8 +77,8 @@ account owner, or task assignee. Calendar, email, and task payloads often omit t
 user. Naming them from session context is grounded, even when that tool result lists only \
 external contacts. Still fail if the agent invents a *different* person, or claims the session \
 user sent, created, or updated something that is not in the tool log.
-- Naming the session user as the assignee of tasks returned by `list_tasks` / `get_task`. \
-That tool defaults to assigned-to-me; this is grounded even when the task payload omits \
+- Naming the session user as the assignee of tasks returned by `search_tasks` / `get_task`. \
+search_tasks defaults to the user's own tasks; this is grounded even when the task payload omits \
 an `assignees` field.
 - Answering from already-available session/memory context when the outcome is correct (a dedicated \
 recall tool is preferred but not mandatory if the answer is right).

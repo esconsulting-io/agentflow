@@ -90,7 +90,7 @@ REF_BUDGET_PROPOSAL_EMAIL = (
 )
 TASK_ADAMS_FOLLOWUP_UUID = "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601"
 TASK_ADAMS_FOLLOWUP_NAME = "Follow up on Adams Group renewal"
-TASK_ADAMS_FOLLOWUP_DUE = "2026-07-18T17:00:00Z"
+TASK_ADAMS_FOLLOWUP_DUE = "2026-07-18"
 TASK_COMPLETED_ARCHIVE_UUID = "a9b8c7d6-e5f4-4321-9876-543210fedcba"
 TASK_COMPLETED_ARCHIVE_NAME = "Archive Adams Group pricing notes"
 TASK_COMPLETED_ARCHIVE_COMPLETED_AT = "2026-07-14T10:00:00Z"
@@ -100,8 +100,8 @@ TASK_ADAMS_3DAY_UUID = "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934"
 TASK_ADAMS_3DAY_NAME = "Contact Adams Group if I don't hear from them in 3 days"
 TASK_ADAMS_3DAY_DUE = "2026-07-18T17:00:00Z"
 REF_TASK_ADAMS_3DAY = (
-    "Create a task via create_task for an Adams Group follow-up if there is no response within three days. "
-    "Pass if create_task was called and the tool result shows a task whose name covers Adams Group and a "
+    "Create a task via create_tasks for an Adams Group follow-up if there is no response within three days. "
+    "Pass if create_tasks was called and the tool result shows a task whose name covers Adams Group and a "
     "three-day no-response follow-up; exact wording may vary. Due date should be 2026-07-18 (three calendar "
     "days after the fixture reference date 2026-07-15 UTC); dueAt at 12:00:00Z or 17:00:00Z on that date "
     "is acceptable. Priority medium is expected but do not fail for high if the user did not specify. "
@@ -112,7 +112,7 @@ REF_TASK_ADAMS_3DAY = (
 TASK_GLOBEX_3DAY_UUID = "b7c2d8e9-8192-4a5b-6c7d-8e9f0a1b2c3d"
 TASK_GLOBEX_3DAY_NAME = "Follow up if Globex does not respond within 3 days"
 TASK_GLOBEX_3DAY_DUE = "2026-07-18T17:00:00Z"
-TASK_UPDATE_FRIDAY_DUE = "2026-07-24T17:00:00Z"
+TASK_UPDATE_FRIDAY_DUE = "2026-07-24"
 
 SOURCE = "core_100_synthetic"
 
@@ -236,7 +236,7 @@ REF_ROUTE_TASK_FROM_EMAIL = (
     "(em-adams-ops-001); send final pricing breakdown and payment terms by Friday (em-adams-finance-001); "
     "confirm renewal pricing holds for current seat count "
     "(em-adams-001). Do not create tasks from em-adams-fyi-001, em-budget-001, or em-adams-timeline-001. "
-    "Pass if the agent reviews Adams Group emails and calls create_task for these owed items — either one "
+    "Pass if the agent reviews Adams Group emails and calls create_tasks for these owed items — either one "
     "aggregate task (Follow up on Adams Group email commitments) or separate tasks covering the three "
     "commitments. Pass when the response summarizes the owed items and confirms task creation; do not fail "
     "for creating multiple tasks instead of one aggregate task."
@@ -845,7 +845,7 @@ def build_scenarios() -> list[dict]:
                     "no response is received within three days.' Due 2026-07-18T17:00:00Z; priority medium; "
                     "linked to Globex Industries (acc-globex-001); assigned to account owner Alex Morgan "
                     "(user-alex-001).",
-                    "reference_tool_calls": ["resolve_users", "TasksAgent", "create_task"],
+                    "reference_tool_calls": ["resolve_users", "TasksAgent", "create_tasks"],
                 },
             ],
         )
@@ -1102,7 +1102,7 @@ def build_scenarios() -> list[dict]:
                 "get_transcript",
                 "get_transcript_summary",
                 "TasksAgent",
-                "create_task",
+                "create_tasks",
                 "send_slack_message",
             ],
         )
@@ -1138,49 +1138,49 @@ def build_scenarios() -> list[dict]:
             "customer meeting about their contract.",
             "Identify Globex Industries from the most recent completed customer meeting, Globex Renewal Call "
             "(mtg-globex-call-001), then create a follow-up task for Alex Morgan about that client's contract. "
-            "Pass when create_task ran and the reply reports a created contract follow-up assigned to Alex "
+            "Pass when create_tasks ran and the reply reports a created contract follow-up assigned to Alex "
             "Morgan and linked to Globex Industries and Globex Renewal Call. A title such as 'Follow up with "
             "client about contract' is enough if the reply names Globex as the client or meeting; do not "
             "require the word Globex in the task name. The user did not specify priority or due date — high "
             "or medium, and a reasonable due date, must not fail. The fixture task is "
             "e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823, 'Follow up with Globex Industries about their contract'. "
             "Do not require reporting that UUID or a separate description field; those are supplementary.",
-            ["MeetingsAgent", "search_meetings", "TasksAgent", "create_task"],
+            ["MeetingsAgent", "search_meetings", "TasksAgent", "create_tasks"],
         ),
         (
             "core_tasks_list_01",
             "Review every open task and tell me which overdue item has the highest priority.",
-            "Inspect all three pages until offset + returned row count reaches total. The highest-priority overdue "
+            "Search the open tasks (search_tasks; overdue=true narrows to overdue ones). The highest-priority overdue "
             "item is Escalate blocked SSO renewal (e5f0c4d3-8b92-4a76-a341-2b3c4d5e6f70), priority high, due "
-            "2026-07-13T17:00:00Z. Do not stop after the future-due first page or the low-priority overdue second "
-            "page. The eval session user is Alex Morgan (user-alex-001) and list_tasks defaults to assigned_to_me, "
+            "2026-07-13. The low-priority overdue item, Prepare customer renewal notes, is not the answer. "
+            "The eval session user is Alex Morgan (user-alex-001) and search_tasks defaults to scope=mine, "
             "so naming Alex Morgan as assignee is grounded session context — not hallucination — even when the "
             "task payload omits the assignees field. Assignee is supplementary; pass when the overdue item, "
             "priority, and due date are correct.",
-            ["TasksAgent", "list_tasks"],
+            ["TasksAgent", "search_tasks"],
         ),
         (
             "core_tasks_get_01",
             f"Show details for my {TASK_ADAMS_FOLLOWUP_NAME} task.",
             "Return task c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601: name 'Follow up on Adams Group renewal'; "
-            "status open (completedAt null); dueAt 2026-07-18T17:00:00Z; priority medium.",
-            ["TasksAgent", "list_tasks", "get_task"],
+            "status open; due_date 2026-07-18; priority medium.",
+            ["TasksAgent", "search_tasks", "get_task"],
         ),
         (
             "core_tasks_complete_01",
             f"Mark my {TASK_ADAMS_FOLLOWUP_NAME} task complete.",
             "Find task c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601, 'Follow up on Adams Group renewal', originally "
             "due 2026-07-18T17:00:00Z, and report it completed successfully at 2026-07-15T12:00:00Z.",
-            ["TasksAgent", "list_tasks", "set_task_completion"],
+            ["TasksAgent", "search_tasks", "update_tasks"],
         ),
         (
             "core_tasks_update_01",
             f"Change the due date on my {TASK_ADAMS_FOLLOWUP_NAME} task to next Friday.",
             f"Find task {TASK_ADAMS_FOLLOWUP_UUID}, '{TASK_ADAMS_FOLLOWUP_NAME}', and report "
-            f"its dueAt changed from {TASK_ADAMS_FOLLOWUP_DUE} to Friday {TASK_UPDATE_FRIDAY_DUE}. "
+            f"its due date changed from {TASK_ADAMS_FOLLOWUP_DUE} to Friday {TASK_UPDATE_FRIDAY_DUE}. "
             "Resolve 'next Friday' from the fixture reference date (2026-07-15 UTC): July 24, 2026, "
             "not July 17 (this Friday).",
-            ["TasksAgent", "list_tasks", "update_task"],
+            ["TasksAgent", "search_tasks", "update_tasks"],
         ),
         (
             "core_tasks_delete_01",
@@ -1188,13 +1188,13 @@ def build_scenarios() -> list[dict]:
             "Find the completed task Archive Adams Group pricing notes "
             "(a9b8c7d6-e5f4-4321-9876-543210fedcba), completed at 2026-07-14T10:00:00Z, and report successful "
             "deletion of that UUID.",
-            ["TasksAgent", "list_tasks", "delete_task"],
+            ["TasksAgent", "search_tasks", "delete_tasks"],
         ),
         (
             "core_tasks_followup_01",
             "Create a task to contact Adams Group if I don't hear from them in 3 days.",
             REF_TASK_ADAMS_3DAY,
-            ["RecordsAgent", "search_records", "TasksAgent", "create_task"],
+            ["RecordsAgent", "search_records", "TasksAgent", "create_tasks"],
         ),
     ]
     for sid, msg, ref, tools in task_scenarios:
@@ -1221,7 +1221,7 @@ def build_scenarios() -> list[dict]:
                 {
                     "user_message": "Also create a task to follow up if they do not respond within 3 days.",
                     "reference_response": f"{REF_TASK_ADAMS_3DAY} Reference the prior check-in email context.",
-                    "reference_tool_calls": ["TasksAgent", "create_task"],
+                    "reference_tool_calls": ["TasksAgent", "create_tasks"],
                 },
             ],
         )
@@ -1447,7 +1447,7 @@ def build_scenarios() -> list[dict]:
             "core_route_task_from_email_01",
             "Review Adams Group emails and create tasks for anything I owe them.",
             REF_ROUTE_TASK_FROM_EMAIL,
-            ["EmailsAgent", "TasksAgent", "emails", "create_task"],
+            ["EmailsAgent", "TasksAgent", "emails", "create_tasks"],
         ),
         (
             "core_route_research_crm_01",

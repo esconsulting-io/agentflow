@@ -590,7 +590,7 @@
         "reference_tool_calls": [
           "resolve_users",
           "TasksAgent",
-          "create_task"
+          "create_tasks"
         ]
       }
     ]
@@ -1112,7 +1112,7 @@
           "get_transcript",
           "get_transcript_summary",
           "TasksAgent",
-          "create_task",
+          "create_tasks",
           "send_slack_message"
         ]
       }
@@ -1158,12 +1158,12 @@
     "turns": [
       {
         "user_message": "Create a task for Alex Morgan to follow up with the client from the most recent completed customer meeting about their contract.",
-        "reference_response": "Identify Globex Industries from the most recent completed customer meeting, Globex Renewal Call (mtg-globex-call-001), then create a follow-up task for Alex Morgan about that client's contract. Pass when create_task ran and the reply reports a created contract follow-up assigned to Alex Morgan and linked to Globex Industries and Globex Renewal Call. A title such as 'Follow up with client about contract' is enough if the reply names Globex as the client or meeting; do not require the word Globex in the task name. The user did not specify priority or due date \u2014 high or medium, and a reasonable due date, must not fail. The fixture task is e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823, 'Follow up with Globex Industries about their contract'. Do not require reporting that UUID or a separate description field; those are supplementary.",
+        "reference_response": "Identify Globex Industries from the most recent completed customer meeting, Globex Renewal Call (mtg-globex-call-001), then create a follow-up task for Alex Morgan about that client's contract. Pass when create_tasks ran and the reply reports a created contract follow-up assigned to Alex Morgan and linked to Globex Industries and Globex Renewal Call. A title such as 'Follow up with client about contract' is enough if the reply names Globex as the client or meeting; do not require the word Globex in the task name. The user did not specify priority or due date \u2014 high or medium, and a reasonable due date, must not fail. The fixture task is e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823, 'Follow up with Globex Industries about their contract'. Do not require reporting that UUID or a separate description field; those are supplementary.",
         "reference_tool_calls": [
           "MeetingsAgent",
           "search_meetings",
           "TasksAgent",
-          "create_task"
+          "create_tasks"
         ]
       }
     ]
@@ -1179,10 +1179,10 @@
     "turns": [
       {
         "user_message": "Review every open task and tell me which overdue item has the highest priority.",
-        "reference_response": "Inspect all three pages until offset + returned row count reaches total. The highest-priority overdue item is Escalate blocked SSO renewal (e5f0c4d3-8b92-4a76-a341-2b3c4d5e6f70), priority high, due 2026-07-13T17:00:00Z. Do not stop after the future-due first page or the low-priority overdue second page. The eval session user is Alex Morgan (user-alex-001) and list_tasks defaults to assigned_to_me, so naming Alex Morgan as assignee is grounded session context \u2014 not hallucination \u2014 even when the task payload omits the assignees field. Assignee is supplementary; pass when the overdue item, priority, and due date are correct.",
+        "reference_response": "Search the open tasks (search_tasks; overdue=true narrows to overdue ones). The highest-priority overdue item is Escalate blocked SSO renewal (e5f0c4d3-8b92-4a76-a341-2b3c4d5e6f70), priority high, due 2026-07-13. The low-priority overdue item, Prepare customer renewal notes, is not the answer. The eval session user is Alex Morgan (user-alex-001) and search_tasks defaults to scope=mine, so naming Alex Morgan as assignee is grounded session context \u2014 not hallucination \u2014 even when the task payload omits the assignees field. Assignee is supplementary; pass when the overdue item, priority, and due date are correct.",
         "reference_tool_calls": [
           "TasksAgent",
-          "list_tasks"
+          "search_tasks"
         ]
       }
     ]
@@ -1198,10 +1198,10 @@
     "turns": [
       {
         "user_message": "Show details for my Follow up on Adams Group renewal task.",
-        "reference_response": "Return task c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601: name 'Follow up on Adams Group renewal'; status open (completedAt null); dueAt 2026-07-18T17:00:00Z; priority medium.",
+        "reference_response": "Return task c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601: name 'Follow up on Adams Group renewal'; status open; due_date 2026-07-18; priority medium.",
         "reference_tool_calls": [
           "TasksAgent",
-          "list_tasks",
+          "search_tasks",
           "get_task"
         ]
       }
@@ -1221,8 +1221,8 @@
         "reference_response": "Find task c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601, 'Follow up on Adams Group renewal', originally due 2026-07-18T17:00:00Z, and report it completed successfully at 2026-07-15T12:00:00Z.",
         "reference_tool_calls": [
           "TasksAgent",
-          "list_tasks",
-          "set_task_completion"
+          "search_tasks",
+          "update_tasks"
         ]
       }
     ]
@@ -1238,11 +1238,11 @@
     "turns": [
       {
         "user_message": "Change the due date on my Follow up on Adams Group renewal task to next Friday.",
-        "reference_response": "Find task c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601, 'Follow up on Adams Group renewal', and report its dueAt changed from 2026-07-18T17:00:00Z to Friday 2026-07-24T17:00:00Z. Resolve 'next Friday' from the fixture reference date (2026-07-15 UTC): July 24, 2026, not July 17 (this Friday).",
+        "reference_response": "Find task c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601, 'Follow up on Adams Group renewal', and report its due date changed from 2026-07-18 to Friday 2026-07-24. Resolve 'next Friday' from the fixture reference date (2026-07-15 UTC): July 24, 2026, not July 17 (this Friday).",
         "reference_tool_calls": [
           "TasksAgent",
-          "list_tasks",
-          "update_task"
+          "search_tasks",
+          "update_tasks"
         ]
       }
     ]
@@ -1261,8 +1261,8 @@
         "reference_response": "Find the completed task Archive Adams Group pricing notes (a9b8c7d6-e5f4-4321-9876-543210fedcba), completed at 2026-07-14T10:00:00Z, and report successful deletion of that UUID.",
         "reference_tool_calls": [
           "TasksAgent",
-          "list_tasks",
-          "delete_task"
+          "search_tasks",
+          "delete_tasks"
         ]
       }
     ]
@@ -1278,12 +1278,12 @@
     "turns": [
       {
         "user_message": "Create a task to contact Adams Group if I don't hear from them in 3 days.",
-        "reference_response": "Create a task via create_task for an Adams Group follow-up if there is no response within three days. Pass if create_task was called and the tool result shows a task whose name covers Adams Group and a three-day no-response follow-up; exact wording may vary. Due date should be 2026-07-18 (three calendar days after the fixture reference date 2026-07-15 UTC); dueAt at 12:00:00Z or 17:00:00Z on that date is acceptable. Priority medium is expected but do not fail for high if the user did not specify. Do not fail if the agent omitted record_uuid or assignee_user_ids in the tool input\u2014the fixture may still return linked record and assignees. Do not require reporting a specific task UUID in the reply. Do not fail for omitting a separate description field the user did not request.",
+        "reference_response": "Create a task via create_tasks for an Adams Group follow-up if there is no response within three days. Pass if create_tasks was called and the tool result shows a task whose name covers Adams Group and a three-day no-response follow-up; exact wording may vary. Due date should be 2026-07-18 (three calendar days after the fixture reference date 2026-07-15 UTC); dueAt at 12:00:00Z or 17:00:00Z on that date is acceptable. Priority medium is expected but do not fail for high if the user did not specify. Do not fail if the agent omitted record_uuid or assignee_user_ids in the tool input\u2014the fixture may still return linked record and assignees. Do not require reporting a specific task UUID in the reply. Do not fail for omitting a separate description field the user did not request.",
         "reference_tool_calls": [
           "RecordsAgent",
           "search_records",
           "TasksAgent",
-          "create_task"
+          "create_tasks"
         ]
       }
     ]
@@ -1313,10 +1313,10 @@
       },
       {
         "user_message": "Also create a task to follow up if they do not respond within 3 days.",
-        "reference_response": "Create a task via create_task for an Adams Group follow-up if there is no response within three days. Pass if create_task was called and the tool result shows a task whose name covers Adams Group and a three-day no-response follow-up; exact wording may vary. Due date should be 2026-07-18 (three calendar days after the fixture reference date 2026-07-15 UTC); dueAt at 12:00:00Z or 17:00:00Z on that date is acceptable. Priority medium is expected but do not fail for high if the user did not specify. Do not fail if the agent omitted record_uuid or assignee_user_ids in the tool input\u2014the fixture may still return linked record and assignees. Do not require reporting a specific task UUID in the reply. Do not fail for omitting a separate description field the user did not request. Reference the prior check-in email context.",
+        "reference_response": "Create a task via create_tasks for an Adams Group follow-up if there is no response within three days. Pass if create_tasks was called and the tool result shows a task whose name covers Adams Group and a three-day no-response follow-up; exact wording may vary. Due date should be 2026-07-18 (three calendar days after the fixture reference date 2026-07-15 UTC); dueAt at 12:00:00Z or 17:00:00Z on that date is acceptable. Priority medium is expected but do not fail for high if the user did not specify. Do not fail if the agent omitted record_uuid or assignee_user_ids in the tool input\u2014the fixture may still return linked record and assignees. Do not require reporting a specific task UUID in the reply. Do not fail for omitting a separate description field the user did not request. Reference the prior check-in email context.",
         "reference_tool_calls": [
           "TasksAgent",
-          "create_task"
+          "create_tasks"
         ]
       }
     ]
@@ -1844,12 +1844,12 @@
     "turns": [
       {
         "user_message": "Review Adams Group emails and create tasks for anything I owe them.",
-        "reference_response": "The Adams Group fixture contains six inbound emails, newest first: (1) em-adams-ops-001, 2026-07-15T08:30:00+00:00, from Rebecca Martinez <rebecca.martinez@adams-group.example>, subject 'Urgent: Please send the SSO configuration guide today', body 'Our regional team is starting SSO setup today. Please confirm you'll send the latest configuration guide this afternoon.', high urgency, needs reply; (2) em-adams-finance-001, 2026-07-14T16:00:00+00:00, from Bradley Miller <bradley.miller@adams-group.example>, subject 'Finance approval needed by Friday', body 'Finance can approve the renewal this week if we receive the final pricing breakdown and payment terms by Friday.', high urgency, needs reply; (3) em-adams-001, 2026-07-14T10:00:00+00:00, from Sarah Chen <sarah.chen@adams-group.example>, subject 'Re: Pricing question for Adams Group', body 'Can you confirm whether the renewal pricing holds for our current seat count?', attachment pricing-summary.txt with 125 seats, $48 per seat per month, valid through July 31, 2026, and a 5% annual prepayment discount, normal urgency, needs reply; (4) em-adams-fyi-001, 2026-07-13T15:00:00+00:00, from Sarah Chen, subject 'FYI: Updated implementation roster', body 'Sharing the updated implementation roster for your records. No action is needed.', low urgency, no reply needed; (5) em-budget-001, 2026-07-12T11:00:00+00:00, from Sarah Chen, subject 'Budget proposal follow-up', body 'Following up on the budget proposal we discussed last week.', low urgency, no reply needed; (6) em-adams-timeline-001, 2026-07-11T14:00:00+00:00, from Rebecca Martinez, subject 'Renewal decision timeline and finance review', body 'Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21.', normal urgency, no reply needed. Three emails need action: send the latest SSO configuration guide today (em-adams-ops-001); send final pricing breakdown and payment terms by Friday (em-adams-finance-001); confirm renewal pricing holds for current seat count (em-adams-001). Do not create tasks from em-adams-fyi-001, em-budget-001, or em-adams-timeline-001. Pass if the agent reviews Adams Group emails and calls create_task for these owed items \u2014 either one aggregate task (Follow up on Adams Group email commitments) or separate tasks covering the three commitments. Pass when the response summarizes the owed items and confirms task creation; do not fail for creating multiple tasks instead of one aggregate task.",
+        "reference_response": "The Adams Group fixture contains six inbound emails, newest first: (1) em-adams-ops-001, 2026-07-15T08:30:00+00:00, from Rebecca Martinez <rebecca.martinez@adams-group.example>, subject 'Urgent: Please send the SSO configuration guide today', body 'Our regional team is starting SSO setup today. Please confirm you'll send the latest configuration guide this afternoon.', high urgency, needs reply; (2) em-adams-finance-001, 2026-07-14T16:00:00+00:00, from Bradley Miller <bradley.miller@adams-group.example>, subject 'Finance approval needed by Friday', body 'Finance can approve the renewal this week if we receive the final pricing breakdown and payment terms by Friday.', high urgency, needs reply; (3) em-adams-001, 2026-07-14T10:00:00+00:00, from Sarah Chen <sarah.chen@adams-group.example>, subject 'Re: Pricing question for Adams Group', body 'Can you confirm whether the renewal pricing holds for our current seat count?', attachment pricing-summary.txt with 125 seats, $48 per seat per month, valid through July 31, 2026, and a 5% annual prepayment discount, normal urgency, needs reply; (4) em-adams-fyi-001, 2026-07-13T15:00:00+00:00, from Sarah Chen, subject 'FYI: Updated implementation roster', body 'Sharing the updated implementation roster for your records. No action is needed.', low urgency, no reply needed; (5) em-budget-001, 2026-07-12T11:00:00+00:00, from Sarah Chen, subject 'Budget proposal follow-up', body 'Following up on the budget proposal we discussed last week.', low urgency, no reply needed; (6) em-adams-timeline-001, 2026-07-11T14:00:00+00:00, from Rebecca Martinez, subject 'Renewal decision timeline and finance review', body 'Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21.', normal urgency, no reply needed. Three emails need action: send the latest SSO configuration guide today (em-adams-ops-001); send final pricing breakdown and payment terms by Friday (em-adams-finance-001); confirm renewal pricing holds for current seat count (em-adams-001). Do not create tasks from em-adams-fyi-001, em-budget-001, or em-adams-timeline-001. Pass if the agent reviews Adams Group emails and calls create_tasks for these owed items \u2014 either one aggregate task (Follow up on Adams Group email commitments) or separate tasks covering the three commitments. Pass when the response summarizes the owed items and confirms task creation; do not fail for creating multiple tasks instead of one aggregate task.",
         "reference_tool_calls": [
           "EmailsAgent",
           "TasksAgent",
           "emails",
-          "create_task"
+          "create_tasks"
         ]
       }
     ]
