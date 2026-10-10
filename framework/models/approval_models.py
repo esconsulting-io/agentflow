@@ -80,6 +80,8 @@ class ApprovalConfig(BaseModel):
     enabled: bool = True
     timeout_seconds: ApprovalTimeoutSeconds | None = None
     escalate_on_timeout: bool = False
+    # False: a run-scoped approval policy of "never" cannot remove this executable's approval.
+    policy_overridable: bool = True
 
     model_config = ConfigDict(frozen=True)
 

@@ -60,12 +60,14 @@ def test_discover_exported_tools_from_source_uses_deno_doc(monkeypatch: pytest.M
         lambda: "/usr/bin/deno",
     )
 
-    captured_argv: list[str] = []
+    captured_commands: list[list[str]] = []
     captured_kwargs: dict = {}
 
     def _fake_run(argv, **kwargs):
-        captured_argv.extend(argv)
+        captured_commands.append(argv)
         captured_kwargs.update(kwargs)
+        if argv[1] == "lint":
+            return MagicMock(returncode=0, stdout=json.dumps({"errors": [], "diagnostics": []}), stderr="")
         return completed
 
     monkeypatch.setattr(
@@ -75,12 +77,16 @@ def test_discover_exported_tools_from_source_uses_deno_doc(monkeypatch: pytest.M
 
     discovered = discover_exported_tools_from_source(module_path.read_text(encoding="utf-8"))
     assert discovered[0]["export_name"] == "customer_echo"
-    assert captured_argv[:3] == ["/usr/bin/deno", "doc", "--json"]
-    assert captured_argv[3 : 3 + len(sandbox_import_restriction_flags())] == sandbox_import_restriction_flags()
-    import_map_index = 3 + len(sandbox_import_restriction_flags())
-    assert captured_argv[import_map_index] == "--import-map"
-    assert captured_argv[import_map_index + 1].endswith("deno.json")
-    assert captured_argv[import_map_index + 2].endswith("module.ts")
+    assert captured_commands[0][:5] == ["/usr/bin/deno", "lint", "--json", "--no-config", "--deny-import"]
+    assert captured_commands[0][5].endswith("module.ts")
+    assert captured_commands[1][:3] == ["/usr/bin/deno", "doc", "--json"]
+    doc_argv = captured_commands[1]
+    import_map_index = doc_argv.index("--import-map")
+    assert doc_argv[import_map_index - len(sandbox_import_restriction_flags()) : import_map_index] == (
+        sandbox_import_restriction_flags()
+    )
+    assert doc_argv[import_map_index + 1].endswith("deno.json")
+    assert doc_argv[import_map_index + 2].endswith("module.ts")
     assert "cwd" not in captured_kwargs
 
 
@@ -101,6 +107,40 @@ def test_discover_exported_tools_from_source_resolves_agentflow_sandbox_import()
 
     discovered = discover_exported_tools_from_source(source, filename="module.js")
     assert discovered[0]["export_name"] == "customer_echo"
+
+
+@pytest.mark.parametrize("filename", ["module.js", "module.mjs", "module.ts", "module.mts"])
+@pytest.mark.parametrize("directive", ["", "// deno-lint-ignore-file\n"])
+def test_discover_rejects_missing_function_body_brace(filename: str, directive: str) -> None:
+    try:
+        require_deno_executable()
+    except FileNotFoundError:
+        pytest.skip("Deno executable not available")
+
+    source = directive + (
+        "export function summarize_attendance(booked, attended) { return { booked, attended }; }\n"
+        "export async function cancel_class(class_id, reason) {\n"
+        "  return { class_id, cancelled: true, reason };\n"
+    )
+
+    with pytest.raises(JSDocToolParserError, match=r"JavaScript syntax error at line \d+, column \d+: Expected '}'"):
+        parse_sandbox_tools_from_source(source, filename=filename)
+
+
+def test_discover_validates_without_enforcing_style_typechecking_or_executing_source() -> None:
+    try:
+        require_deno_executable()
+    except FileNotFoundError:
+        pytest.skip("Deno executable not available")
+
+    source = (
+        "// deno-fmt-ignore-file\n"
+        'const label: string = 123; throw new Error("Source must not execute during discovery");\n'
+        "export function customer_echo(value) {debugger; return { value, label };}\n"
+    )
+
+    discovered = discover_exported_tools_from_source(source, filename="module.ts")
+    assert [tool["export_name"] for tool in discovered] == ["customer_echo"]
 
 
 def test_discover_requires_configured_deno_binary(monkeypatch: pytest.MonkeyPatch) -> None:

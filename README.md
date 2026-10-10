@@ -179,6 +179,20 @@ Core migrates its lineage first, then extension lineages in deterministic order;
 each extension has an isolated PostgreSQL schema and version table, and all
 configured heads participate in readiness.
 
+An extension can opt its installation into shared chat preferences with
+`AgentFlowExtension(..., tenant_chat_settings=True)`. The default is `False`,
+preserving per-user preferences (including Syncly). If any loaded extension
+opts in, `/api/v1/settings` reads and chat execution use `tenant_config.chat_settings`;
+PATCH and reset require tenant-admin authority, and responses have `user_id: null`.
+HQ/account overrides continue to overlay this baseline. Apply migration
+`0251_tenant_chat_settings` before enabling the flag. Shared preferences start
+from application defaults; existing personal settings are neither copied nor deleted.
+Turning the flag off restores the existing per-user settings. The `edit_settings`
+tool's user scope rejects writes in shared mode; tenant admins use the settings API.
+This flag covers the complete chat-preferences document, including personalization,
+appearance, memory, and default chat agent. Agent display names remain independently
+tenant-owned. Downgrading the migration removes the shared document.
+
 Inspect what a given agent has registered:
 
 ```bash

@@ -130,7 +130,7 @@ async def test_get_settings_rejects_invalid_persisted_contract(monkeypatch, over
 
 
 @pytest.mark.asyncio
-async def test_update_user_settings_writes_typed_patch(monkeypatch):
+async def test_update_settings_writes_typed_patch(monkeypatch):
     monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
     invalidations: list[dict[str, str]] = []
     monkeypatch.setattr(
@@ -165,7 +165,7 @@ async def test_update_user_settings_writes_typed_patch(monkeypatch):
     )
 
     await service.get_settings("user-1")
-    await service.update_user_settings("user-1", patch)
+    await service.update_settings("user-1", patch)
     current = await service.get_settings("user-1")
 
     assert database.upserts == [("user-1", patch.to_update_dict())]
@@ -186,7 +186,7 @@ async def test_update_user_settings_writes_typed_patch(monkeypatch):
     ],
 )
 @pytest.mark.asyncio
-async def test_update_user_settings_rejects_invalid_persisted_result(monkeypatch, invalid_override):
+async def test_update_settings_rejects_invalid_persisted_result(monkeypatch, invalid_override):
     monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
     invalidate = AsyncMock()
     monkeypatch.setattr(settings_service_module, "invalidate_user_prompt_block_cache", invalidate)
@@ -194,7 +194,7 @@ async def test_update_user_settings_rejects_invalid_persisted_result(monkeypatch
     patch = _patch({"appearance": {"chatBackgroundCss": ""}})
 
     with pytest.raises(ValidationError):
-        await service.update_user_settings("user-1", patch)
+        await service.update_settings("user-1", patch)
 
     assert database.upserts == []
     assert database._override == invalid_override
@@ -202,13 +202,13 @@ async def test_update_user_settings_rejects_invalid_persisted_result(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_update_user_settings_dev_fallback_handles_database_errors(monkeypatch):
+async def test_update_settings_dev_fallback_handles_database_errors(monkeypatch):
     monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(settings_service_module.app_settings, "DEV_AUTH_BYPASS", True)
     monkeypatch.setattr(settings_service_module, "get_database", AsyncMock(side_effect=RuntimeError("db down")))
     monkeypatch.setattr(settings_service_module, "invalidate_user_prompt_block_cache", lambda **_: None)
 
-    current = await SettingsService().update_user_settings(
+    current = await SettingsService().update_settings(
         "user-1",
         _patch({"appearance": {"chatBackgroundCss": "solid"}}),
     )
@@ -217,7 +217,7 @@ async def test_update_user_settings_dev_fallback_handles_database_errors(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_reset_user_settings_replaces_persisted_overrides(monkeypatch):
+async def test_reset_settings_replaces_persisted_overrides(monkeypatch):
     monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
     invalidations: list[dict[str, str]] = []
     monkeypatch.setattr(
@@ -228,7 +228,7 @@ async def test_reset_user_settings_replaces_persisted_overrides(monkeypatch):
     service, database = await _make_service(monkeypatch, override={"personalization": {"aboutUser": "Bob"}})
 
     await service.get_settings("user-1")
-    await service.reset_user_settings("user-1")
+    await service.reset_settings("user-1")
     current = await service.get_settings("user-1")
 
     assert current == DEFAULT_SETTINGS
@@ -249,9 +249,9 @@ async def test_settings_operations_require_tenant_context(monkeypatch, operation
         if operation == "get":
             await service.get_settings("user-1")
         elif operation == "update":
-            await service.update_user_settings("user-1", _patch({"personalization": {"aboutUser": "new"}}))
+            await service.update_settings("user-1", _patch({"personalization": {"aboutUser": "new"}}))
         else:
-            await service.reset_user_settings("user-1")
+            await service.reset_settings("user-1")
 
     get_database.assert_not_awaited()
 

@@ -163,7 +163,7 @@ class InMemorySettingsService:
         settings = self._settings.setdefault(user_id, self._default_settings())
         return settings
 
-    async def update_user_settings(self, user_id: str, payload: dict[str, Any]) -> None:
+    async def update_settings(self, user_id: str, payload: dict[str, Any]) -> None:
         current = await self.get_settings(user_id)
         self.update_calls.append((user_id, payload))
         for key, value in payload.items():
@@ -1861,7 +1861,7 @@ async def test_full_prompt_preview_uses_persisted_memory_defaults(prompt_api_har
     prompt_api_harness["primary_agent"].config.memory_policy = MemoryPolicy(
         archival_auto_recall=True,
     )
-    await prompt_api_harness["settings_service"].update_user_settings(
+    await prompt_api_harness["settings_service"].update_settings(
         user_id,
         {
             "capabilities": {

@@ -1551,7 +1551,14 @@ async def test_machine_chat_approval_authority_matches_legacy(configured_runtime
                 )
                 == "never"
             )
-            assert apply_tool_approval_policy("enabled_tool", ApprovalConfig(enabled=True)) is None
+            assert (
+                apply_tool_approval_policy(
+                    "enabled_tool",
+                    ApprovalConfig(enabled=True),
+                    declared_approval_config=ApprovalConfig(enabled=True),
+                )
+                is None
+            )
     finally:
         set_tool_approval_policies(None)
 

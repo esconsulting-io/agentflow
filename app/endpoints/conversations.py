@@ -3967,7 +3967,7 @@ async def generate_conversation_title(
         if existing is not None:
             return {"conversation_id": conversation_id, "title": existing}
 
-    title = await title_service.generate_title(payload.seed_message, conversation_id)
+    title = await title_service.generate_title(payload.seed_message, conversation_id, force=payload.force)
     if not title:
         raise HTTPException(status_code=500, detail="Title generation failed")
 
