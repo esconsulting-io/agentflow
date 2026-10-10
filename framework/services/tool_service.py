@@ -1080,8 +1080,17 @@ class ToolService:
         """),
             {"include_inactive": include_inactive},
         )
+        # A stored JSON null (or any other empty value) reads as an empty object,
+        # exactly as _row_to_tool_data does for the full list.
         return [
-            ToolCatalogRow(**{**dict(row), "source": validate_tool_source(row["source"])}) for row in result.mappings()
+            ToolCatalogRow(
+                **{
+                    **dict(row),
+                    "source": validate_tool_source(row["source"]),
+                    "configuration": row["configuration"] or {},
+                }
+            )
+            for row in result.mappings()
         ]
 
     @staticmethod

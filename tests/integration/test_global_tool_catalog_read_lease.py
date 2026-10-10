@@ -261,3 +261,56 @@ async def test_failed_mcp_server_name_lookup_does_not_abort_catalog_reads(monkey
         monkeypatch.undo()
         set_current_tenant(None)
         await db.close()
+
+
+@pytest.mark.parametrize("stored", ["null", "{}"])
+async def test_summaries_list_a_custom_tool_with_an_empty_stored_configuration_like_the_full_list(monkeypatch, stored):
+    """tools.configuration may hold the JSON literal null; the full list reads it as an empty object."""
+    db = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    await db.initialize()
+    name = "nullcfg_" + uuid4().hex
+    tool_id = uuid4()
+    principal = authenticated_principal_fixture(user_id="auth0|lease", tenant_name=os.environ["TENANT"])
+
+    async def database():
+        return db
+
+    async def allowed(*_args, **_kwargs):
+        return None
+
+    for module in (management, mcp_service, tool_service):
+        monkeypatch.setattr(module, "get_database", database)
+    monkeypatch.setattr(management, "_require_agent_control_plane_admin", allowed)
+    monkeypatch.setattr(management, "_ensure_tool_catalog_for_settings", allowed)
+    monkeypatch.setattr(management.tool_registry, "get_tool", lambda _name: None)
+    monkeypatch.setattr(management.tool_registry, "list_all_tools", list)
+    set_current_tenant(os.environ["TENANT"])
+    try:
+        async with db.async_session_factory() as session:
+            await session.execute(
+                text(
+                    "INSERT INTO tools(id,name,description,source,is_active,configuration,function_code) "
+                    "VALUES (:id,:name,'Fixture','custom',true,CAST(:stored AS jsonb),:code)"
+                ),
+                {
+                    "id": tool_id,
+                    "name": name,
+                    "stored": stored,
+                    "code": f"async def {name}() -> str:\n    return 'x'\n",
+                },
+            )
+            await session.commit()
+        listed = await management.list_global_tools(include_disabled=True, current_user=principal)
+        summaries = await management.list_global_tool_summaries(include_disabled=True, current_user=principal)
+        full = next(tool for tool in listed if tool.id == str(tool_id))
+        summary = next(tool for tool in summaries if tool.id == str(tool_id))
+        assert summary.model_dump() == {key: getattr(full, key) for key in management.ToolSummary.model_fields}
+        assert [tool.id for tool in summaries] == [tool.id for tool in listed]
+        assert db.engine.sync_engine.pool.checkedout() == 0
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(text("DELETE FROM tools WHERE id=:id"), {"id": tool_id})
+            await session.commit()
+        monkeypatch.undo()
+        set_current_tenant(None)
+        await db.close()
