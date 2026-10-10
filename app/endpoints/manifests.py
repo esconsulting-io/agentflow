@@ -11,18 +11,18 @@ whether automated (unattended workflow) runs may use it, so automation authoring
 can tell which approvals an owner may pre-authorize:
 
 - ``approval.mode``: ``always`` (asks before every call), ``conditional`` (asks
-  only when ``asks_when`` holds; no saved policy can waive it) or ``none``;
-- ``approval.policy_overridable``: whether a saved run policy of ``never`` can
-  waive an ``always`` approval (False for tools that declare it mandatory);
-- ``approval.fingerprint``: changes whenever the contract changes, so a stored
-  pre-authorization can be invalidated;
+  only when ``asks_when`` holds; nothing can waive it) or ``none``;
+- ``approval.pre_authorizable``: whether the automation's owner may pre-authorize
+  an ``always`` approval to run unattended (False for tools that declare it
+  mandatory);
+- ``approval.fingerprint``: the tool's approval-contract fingerprint a grant
+  records (``tool_pre_authorization.approval_fingerprint``), so a changed
+  approval config clears the grant;
 - ``automated_runs``: False when the executable is never offered to automated runs.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path
@@ -39,6 +39,7 @@ from framework.integrations.tool_dependencies import integration_dependency_payl
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
 from framework.prompts.block_registry import prompt_block_registry
+from framework.services.tool_pre_authorization import approval_contract
 from framework.skills import list_skills
 from framework.tools.integration_dependencies import integration_dependencies_to_dicts
 
@@ -157,10 +158,10 @@ def _integration_dependencies_payload(tool) -> list[dict]:
 ApprovalMode = Literal["none", "always", "conditional"]
 
 
-def approval_contract(agent: Agent, executable: Any) -> dict[str, Any]:
-    """How ``executable`` asks for approval when ``agent`` runs it (agent overrides applied)."""
+def manifest_approval(agent: Agent, executable: Any) -> dict[str, Any]:
+    """How ``executable`` asks for approval when ``agent`` runs it, and whether an automation owner can
+    pre-authorize it (the same contract and fingerprint as ``POST /approvals/tool-contracts``)."""
     effective: ApprovalConfig | None = agent.tool_manager.get_effective_approval_config(executable.name)
-    declared: ApprovalConfig | None = getattr(executable, "approval_config", None)
     asks_when: str | None = getattr(executable, "approval_condition", None)
     mode: ApprovalMode
     if effective is not None and effective.enabled:
@@ -169,10 +170,13 @@ def approval_contract(agent: Agent, executable: Any) -> dict[str, Any]:
         mode = "conditional"
     else:
         mode = "none"
-    policy_overridable = mode == "always" and not (declared is not None and not declared.policy_overridable)
-    contract: dict[str, Any] = {"mode": mode, "policy_overridable": policy_overridable, "asks_when": asks_when}
-    contract["fingerprint"] = hashlib.sha256(json.dumps(contract, sort_keys=True).encode()).hexdigest()[:16]
-    return contract
+    contract = approval_contract(executable.name, getattr(executable, "approval_config", None))
+    return {
+        "mode": mode,
+        "pre_authorizable": mode == "always" and contract["pre_authorizable"],
+        "asks_when": asks_when,
+        "fingerprint": contract["approval_fingerprint"],
+    }
 
 
 def tools(agent: Agent) -> list[dict]:
@@ -196,7 +200,7 @@ def tools(agent: Agent) -> list[dict]:
             "supports_async": tool.supports_async,
             "client_dependencies": list(getattr(tool, "client_dependencies", ()) or []),
             "integration_dependencies": _integration_dependencies_payload(tool),
-            "approval": approval_contract(agent, tool),
+            "approval": manifest_approval(agent, tool),
             "automated_runs": tool.automated_runs,
         }
         for tool in agent.get_tools()
@@ -218,7 +222,7 @@ def sub_agents(agent: Agent) -> list[dict]:
             "id": getattr(sub_agent, "_db_agent_id", None) or getattr(sub_agent, "id", None),
             "name": sub_agent.name,
             "description": getattr(sub_agent, "description", None),
-            "approval": approval_contract(agent, sub_agent),
+            "approval": manifest_approval(agent, sub_agent),
             "automated_runs": True,
         }
         for sub_agent in agent.tool_manager.iter_sub_agents()

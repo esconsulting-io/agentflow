@@ -24,6 +24,7 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import EventType
 from framework.services.conversation_service import ConversationService
+from framework.services.tool_pre_authorization import approval_fingerprint
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
@@ -124,13 +125,18 @@ async def test_manifest_publishes_each_tools_approval_contract_and_automated_run
         "send_slack_message_probe": "conditional",
         "create_automation_probe": "none",
     }
-    assert by_name["send_email_probe"]["approval"]["policy_overridable"] is True
-    assert by_name["delete_records_probe"]["approval"]["policy_overridable"] is False
+    assert by_name["send_email_probe"]["approval"] == {
+        "mode": "always",
+        "pre_authorizable": True,
+        "asks_when": None,
+        "fingerprint": approval_fingerprint("send_email_probe", ApprovalConfig(enabled=True)),
+    }
+    assert by_name["delete_records_probe"]["approval"]["pre_authorizable"] is False
     assert by_name["send_slack_message_probe"]["approval"] == {
         "mode": "conditional",
-        "policy_overridable": False,
+        "pre_authorizable": False,
         "asks_when": "posting to a channel shared with another company",
-        "fingerprint": by_name["send_slack_message_probe"]["approval"]["fingerprint"],
+        "fingerprint": None,
     }
     assert by_name["get_record_probe"]["approval"]["asks_when"] is None
     assert {name: entry["automated_runs"] for name, entry in by_name.items()} == {
@@ -141,13 +147,13 @@ async def test_manifest_publishes_each_tools_approval_contract_and_automated_run
         "create_automation_probe": False,
     }
 
-    # The fingerprint follows the contract: an agent override that turns the approval off changes it.
-    before = by_name["send_email_probe"]["approval"]["fingerprint"]
+    # An agent override that turns the approval off: the tool no longer asks in this agent, so there is nothing
+    # to pre-authorize; the fingerprint stays the tool's declared contract (the one a grant records).
     agent.tool_manager.set_approval_override("send_email_probe", None)
     after = {entry["name"]: entry for entry in manifests.tools(agent)}["send_email_probe"]["approval"]
     assert after["mode"] == "none"
-    assert after["fingerprint"] != before
-    assert by_name["delete_records_probe"]["approval"]["fingerprint"] != before
+    assert after["pre_authorizable"] is False
+    assert after["fingerprint"] == by_name["send_email_probe"]["approval"]["fingerprint"]
 
 
 # --- CORE-A3: tools unavailable in automated runs ------------------------------------------------------------------

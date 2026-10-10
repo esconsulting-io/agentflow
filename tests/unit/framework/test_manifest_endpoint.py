@@ -26,15 +26,7 @@ from framework.tools.tool import Tool
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
-_NO_APPROVAL = {
-    "mode": "none",
-    "policy_overridable": False,
-    "asks_when": None,
-    "fingerprint": manifest_endpoint.approval_contract(
-        MagicMock(**{"tool_manager.get_effective_approval_config.return_value": None}),
-        MagicMock(approval_config=None, approval_condition=None),
-    )["fingerprint"],
-}
+_NO_APPROVAL = {"mode": "none", "pre_authorizable": False, "asks_when": None, "fingerprint": None}
 
 
 def test_prompts_for_main_agent_includes_core_blocks() -> None:
