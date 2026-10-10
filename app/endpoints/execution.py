@@ -86,8 +86,6 @@ from app.middleware.auth0_middleware import (
     security,
 )
 from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
-
-# Third-party / framework imports
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.conversation_memory import (
     HistoryBudgetExceeded,
@@ -137,6 +135,9 @@ from framework.guardrails.prompt_guardrails import prepare_prompt_guardrails
 from framework.llm.model_registry import cheapest_supported_reasoning, configured_llm_reasoning, get_model_spec
 from framework.llm.utils import extract_provider
 from framework.memory.sleep_time import schedule_memory_creation
+
+# Third-party / framework imports
+from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import Event, EventMetadata
 from framework.models.memory_policy import resolve_memory_policy
 from framework.observability.request_debug import request_debug_capture
@@ -146,6 +147,7 @@ from framework.prompts.db_blocks import (
     load_db_prompt_blocks,
     registered_prompt_block_overrides,
 )
+from framework.registry import tool_registry
 from framework.security.redaction import redact_text, redact_value
 from framework.services import agent_chat_runtime
 from framework.services.access_control_service import require_conversation_access
@@ -160,6 +162,7 @@ from framework.services.conversation_service import (
 from framework.services.goal_turn_review import review_goal_after_run_best_effort
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.tenant_llm_service import resolve_tenant_model
+from framework.services.tool_pre_authorization import effective_pre_authorized_tools
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.conversation_serializer import serialize_conversation_follow_up
@@ -650,6 +653,23 @@ def _bind_tool_approval_policies(
         resolved_policy["never"] = sorted(never_require_approval)
     set_tool_approval_policies(resolved_policy)
     return resolved_policy
+
+
+def _bind_tool_pre_authorizations(request: BaseAgentRequest, current_user: AuthenticatedPrincipal) -> list[str] | None:
+    """Resolve the automation owner's tool grants that hold for this run (see tool_pre_authorization)."""
+    grants = request.tool_pre_authorizations
+    if grants is None:
+        return None
+    if current_user.principal_type != "machine" and current_user.delegated_actor is None:
+        raise HTTPException(
+            status_code=403,
+            detail="tool_pre_authorizations can only be set by trusted workflow execution.",
+        )
+    declared: dict[str, ApprovalConfig | None] = {}
+    for grant in grants:
+        tool = tool_registry.get_tool(grant.tool_name)
+        declared[grant.tool_name] = getattr(tool, "approval_config", None) if tool is not None else None
+    return effective_pre_authorized_tools(grants, principal=current_user, declared_approvals=declared)
 
 
 def _conversation_needs_auto_title(conversation: ConversationData) -> bool:
@@ -2963,6 +2983,9 @@ async def _chat_with_agent_impl(
                     )
                     await artifact_types_task
                     prepared_run.request_context.tool_approval_policies = tool_preflight.approval_policy_context
+                    prepared_run.request_context.owner_pre_authorized_tools = _bind_tool_pre_authorizations(
+                        request, current_user
+                    )
                     _schedule_auto_title_if_needed(
                         prepared_run,
                         conversation=conversation,
@@ -3204,6 +3227,7 @@ async def _chat_with_agent_impl(
             return response
         await artifact_types_task
         prepared_run.request_context.tool_approval_policies = tool_preflight.approval_policy_context
+        prepared_run.request_context.owner_pre_authorized_tools = _bind_tool_pre_authorizations(request, current_user)
 
         kwargs = _build_runtime_kwargs(
             request,

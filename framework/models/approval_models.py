@@ -25,7 +25,8 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
-ApprovalTimeoutSeconds = Annotated[int, Field(strict=True, ge=30, le=3600)]
+# Up to 24 hours: an unattended automation run waits that long for its owner (A7).
+ApprovalTimeoutSeconds = Annotated[int, Field(strict=True, ge=30, le=86400)]
 _APPROVAL_TIMEOUT_ADAPTER = TypeAdapter(ApprovalTimeoutSeconds | None)
 
 
@@ -97,7 +98,7 @@ def validate_approval_timeout_seconds(value: Any, *, field_name: str = "approval
     try:
         return _APPROVAL_TIMEOUT_ADAPTER.validate_python(value, strict=True)
     except ValidationError:
-        raise ValueError(f"{field_name} must be an integer between 30 and 3600") from None
+        raise ValueError(f"{field_name} must be an integer between 30 and 86400") from None
 
 
 class ApprovalRequest(BaseModel):

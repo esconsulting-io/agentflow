@@ -76,6 +76,7 @@ class ToolClientContext:
     goal_autonomy: GoalAutonomy | None = None
     browser_location: Mapping[str, Any] | None = None
     tool_approval_policies: str | Mapping[str, tuple[str, ...]] | None = None
+    owner_pre_authorized_tools: tuple[str, ...] = ()
     mcp_use_user_credential: bool = False
     eval_fixture_set: str | None = None
 
@@ -160,6 +161,9 @@ class ToolRuntimeSnapshot:
             tool_approval_policies=(
                 {key: list(values) for key, values in policies.items()} if isinstance(policies, Mapping) else policies
             ),
+            owner_pre_authorized_tools=(
+                list(self.client.owner_pre_authorized_tools) if self.client.owner_pre_authorized_tools else None
+            ),
             budget_context=self.budget_context,
         )
 
@@ -178,6 +182,7 @@ _TOOL_RUNTIME_SNAPSHOT_FIELDS = frozenset(
         "goal_autonomy",
         "browser_location",
         "tool_approval_policies",
+        "owner_pre_authorized_tools",
         "budget_context",
         "mcp_use_user_credential",
     }
@@ -246,6 +251,7 @@ def _project_request_context(
             goal_autonomy=request.goal_autonomy,
             browser_location=browser_location,
             tool_approval_policies=approval_policies,
+            owner_pre_authorized_tools=tuple(request.owner_pre_authorized_tools or ()),
             mcp_use_user_credential=mcp_use_user_credential,
         ),
         request.budget_context,

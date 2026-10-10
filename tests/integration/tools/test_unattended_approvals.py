@@ -138,10 +138,10 @@ async def test_an_unattended_approval_waits_for_the_owner_then_resumes_on_approv
 
     required, request = await _pending_request(run)
     # The run is paused on a durable pending approval for the owner, with an expiry instead of no timeout.
-    assert required.content["timeout"] == settings.UNATTENDED_APPROVAL_TIMEOUT_SECONDS == 3600
+    assert required.content["timeout"] == settings.UNATTENDED_APPROVAL_TIMEOUT_SECONDS == 86400
     assert request.status == ApprovalStatus.PENDING
     assert request.user_id == _OWNER
-    assert request.timeout_seconds == 3600
+    assert request.timeout_seconds == 86400
     assert request.expires_at is not None
     await asyncio.sleep(1)
     assert executed == []
@@ -214,7 +214,7 @@ async def test_a_saved_always_policy_queues_an_approval_in_an_unattended_run() -
     )
     await run.start()
     required, request = await _pending_request(run)
-    assert required.content["timeout"] == 3600
+    assert required.content["timeout"] == 86400
 
     await get_approval_manager().respond_to_approval(
         request.id, status=ApprovalStatus.APPROVED, approver_id=_OWNER, reason="ok"
@@ -230,7 +230,7 @@ async def test_a_required_approval_waits_for_the_owner_under_a_never_policy() ->
     await run.start()
     required, request = await _pending_request(run)
     assert required.content["approval_preview"]["external_teams"] == ["Acme Corp"]
-    assert required.content["timeout"] == 3600
+    assert required.content["timeout"] == 86400
 
     await get_approval_manager().respond_to_approval(
         request.id, status=ApprovalStatus.APPROVED, approver_id=_OWNER, reason="ok"
@@ -297,10 +297,157 @@ async def test_a_workflow_run_signed_for_its_owner_can_carry_the_saved_approval_
         set_tool_approval_policies(None)
 
 
+async def _workflow_principal(tenant: str, actor_subject: str):
+    """The API's run-as-owner credential: a machine token signed on behalf of the owner (built by the middleware)."""
+    from starlette.requests import Request
+
+    from app.middleware import auth0_middleware
+    from config.settings import AUTH0_CLAIM_NAMESPACE
+
+    return await auth0_middleware._get_machine_principal(
+        Request({"type": "http", "headers": []}),
+        "verified-token",
+        claims={
+            "sub": "syncly-api@clients",
+            "iss": "https://issuer.example/",
+            "tenant": tenant,
+            "scope": "agentflow:agent:chat agentflow:delegate",
+            f"{AUTH0_CLAIM_NAMESPACE}actor_user_id": actor_subject,
+            f"{AUTH0_CLAIM_NAMESPACE}actor_issuer": "https://issuer.example/",
+            f"{AUTH0_CLAIM_NAMESPACE}actor_provider": "auth0",
+        },
+    )
+
+
+def _registered_update_tool(name: str, executed: list[str], approval: ApprovalConfig) -> Tool:
+    async def update_field_probe(record_id: str) -> dict[str, Any]:
+        executed.append(record_id)
+        return {"updated": record_id}
+
+    from framework.registry import tool_registry
+
+    tool = Tool(name=name, description="Updates a CRM field.", func=update_field_probe, approval_config=approval)
+    tool_registry.register_tool(tool)
+    return tool
+
+
+def _grant(tool: Tool, *, by: str, approval: ApprovalConfig | None = None):
+    from framework.services.tool_pre_authorization import ToolPreAuthorization, approval_fingerprint
+
+    return ToolPreAuthorization(
+        tool_name=tool.name,
+        authorized_by_user_id=by,
+        authorized_at="2026-10-10T20:00:00+00:00",
+        approval_fingerprint=approval_fingerprint(tool.name, approval or tool.approval_config),
+    )
+
+
+async def _effective(tenant: str, grants: list, actor: str) -> list[str] | None:
+    from app.endpoints.execution import _bind_tool_pre_authorizations
+    from app.endpoints.shared import BaseAgentRequest
+
+    request = BaseAgentRequest(message="Run", message_id=str(uuid.uuid4()), tool_pre_authorizations=grants)
+    try:
+        return _bind_tool_pre_authorizations(request, await _workflow_principal(tenant, actor))
+    finally:
+        # Building the workflow principal binds its request context; restore the owner's for the run below.
+        set_full_context_fixture(bearer_token=None, tenant_id=tenant, user_id=_OWNER)
+
+
 @pytest.mark.asyncio
-async def test_a_saved_never_policy_cannot_waive_a_tools_own_approval_in_an_unattended_run() -> None:
-    """'Delete nightly, don't ask me': the automation saved tool_approval_policies='never'. Unattended, the delete
-    still waits for the owner (and the owner's answer decides); attended chats keep honouring the policy."""
+async def test_an_owner_pre_authorized_tool_runs_unattended_without_pausing(processing_tenant: str) -> None:
+    executed: list[str] = []
+    tool = _registered_update_tool(f"update_field_{uuid.uuid4().hex[:6]}", executed, ApprovalConfig(enabled=True))
+    effective = await _effective(processing_tenant, [_grant(tool, by="auth0|owner")], "auth0|owner")
+    assert effective == [tool.name]
+
+    run = _Run(
+        tool, {"record_id": "opp-9"}, _automated(tool_approval_policies="never", owner_pre_authorized_tools=effective)
+    )
+    await run.start()
+    await run.finished(timeout=30)
+    assert EventType.APPROVAL_REQUIRED not in [event.type for event in run.events]
+    assert executed == ["opp-9"]
+
+
+@pytest.mark.asyncio
+async def test_a_grant_never_covers_a_non_overridable_tool_a_changed_tool_or_another_user(
+    processing_tenant: str,
+) -> None:
+    locked: list[str] = []
+    non_overridable = _registered_update_tool(
+        f"delete_records_{uuid.uuid4().hex[:6]}", locked, ApprovalConfig(enabled=True, policy_overridable=False)
+    )
+    changed = _registered_update_tool(
+        f"update_field_{uuid.uuid4().hex[:6]}", [], ApprovalConfig(enabled=True, timeout_seconds=600)
+    )
+    other = _registered_update_tool(f"update_field_{uuid.uuid4().hex[:6]}", [], ApprovalConfig(enabled=True))
+    grants = [
+        _grant(non_overridable, by="auth0|owner"),
+        # Granted against the tool's earlier approval contract: the config change cleared it.
+        _grant(changed, by="auth0|owner", approval=ApprovalConfig(enabled=True)),
+        # Granted by someone else (or by a previous owner).
+        _grant(other, by="auth0|someone-else"),
+    ]
+    assert await _effective(processing_tenant, grants, "auth0|owner") == []
+
+    # The non-overridable delete still pauses for the owner even with the grant and a 'never' policy.
+    run = _Run(
+        non_overridable,
+        {"record_id": "opp-10"},
+        _automated(tool_approval_policies="never", owner_pre_authorized_tools=[non_overridable.name]),
+    )
+    await run.start()
+    required, request = await _pending_request(run)
+    assert required.content["timeout"] == 86400
+    await get_approval_manager().respond_to_approval(
+        request.id, status=ApprovalStatus.DENIED, approver_id=_OWNER, reason="keep it"
+    )
+    await run.finished(timeout=30)
+    assert locked == []
+
+
+@pytest.mark.asyncio
+async def test_a_person_cannot_send_pre_authorizations(processing_tenant: str) -> None:
+    from fastapi import HTTPException
+
+    from app.endpoints.execution import _bind_tool_pre_authorizations
+    from app.endpoints.shared import BaseAgentRequest
+
+    tool = _registered_update_tool(f"update_field_{uuid.uuid4().hex[:6]}", [], ApprovalConfig(enabled=True))
+    person = set_full_context_fixture(bearer_token=None, tenant_id=processing_tenant, user_id=_OWNER)
+    request = BaseAgentRequest(
+        message="Run", message_id=str(uuid.uuid4()), tool_pre_authorizations=[_grant(tool, by="auth0|owner")]
+    )
+    with pytest.raises(HTTPException) as refused:
+        _bind_tool_pre_authorizations(request, person)
+    assert refused.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_the_contract_endpoint_reports_what_an_owner_can_pre_authorize(processing_tenant: str) -> None:
+    from app.endpoints.approval import ToolApprovalContractsRequest, get_tool_approval_contracts
+    from framework.services.tool_pre_authorization import approval_fingerprint
+
+    open_tool = _registered_update_tool(f"update_field_{uuid.uuid4().hex[:6]}", [], ApprovalConfig(enabled=True))
+    locked = _registered_update_tool(
+        f"delete_records_{uuid.uuid4().hex[:6]}", [], ApprovalConfig(enabled=True, policy_overridable=False)
+    )
+    contracts = await get_tool_approval_contracts(
+        ToolApprovalContractsRequest(tool_names=[open_tool.name, locked.name]),
+        await _workflow_principal(processing_tenant, "auth0|owner"),
+    )
+    assert [(c.tool_name, c.approval_required, c.pre_authorizable) for c in contracts] == [
+        (open_tool.name, True, True),
+        (locked.name, True, False),
+    ]
+    assert contracts[0].approval_fingerprint == approval_fingerprint(open_tool.name, open_tool.approval_config)
+
+
+@pytest.mark.asyncio
+async def test_a_saved_never_policy_without_a_grant_cannot_waive_a_tools_own_approval_in_an_unattended_run() -> None:
+    """'Delete nightly, don't ask me' saved tool_approval_policies='never' but no owner pre-authorization (or the
+    grant was cleared). Unattended, the delete still waits for the owner; attended chats keep honouring the policy."""
     executed: list[str] = []
     run = _Run(
         _delete_tool(executed, ApprovalConfig(enabled=True)),
@@ -309,7 +456,7 @@ async def test_a_saved_never_policy_cannot_waive_a_tools_own_approval_in_an_unat
     )
     await run.start()
     required, request = await _pending_request(run)
-    assert required.content["timeout"] == 3600
+    assert required.content["timeout"] == 86400
     await get_approval_manager().respond_to_approval(
         request.id, status=ApprovalStatus.DENIED, approver_id=_OWNER, reason="keep the records"
     )

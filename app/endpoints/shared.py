@@ -31,8 +31,6 @@ from app.endpoints.principal_guards import (
 from app.endpoints.sse_event_shapes import conversation_recovery_stream_url
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.knowledge_bases import RetrievalOptions
-
-# Import framework components
 from framework.agent_request_options import (
     AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
     SELECTED_TOOLS_FIELD_DESCRIPTION,
@@ -115,6 +113,9 @@ from framework.services.agent_resource_tool_requirements import (
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
+
+# Import framework components
+from framework.services.tool_pre_authorization import ToolPreAuthorization
 from framework.tools.integration_dependencies import (
     integration_dependencies_to_dicts,
     normalize_tool_integration_dependencies,
@@ -1228,6 +1229,8 @@ class BaseAgentRequest(AgentRuntimeOverrides):
 
     selected_tools: list[str] | None = Field(default=None, description=SELECTED_TOOLS_FIELD_DESCRIPTION)
     tool_approval_policies: ToolApprovalPoliciesRequest | None = None
+    # Automation owner's grants for approval-gated tools (trusted workflow runs only).
+    tool_pre_authorizations: list[ToolPreAuthorization] | None = None
 
     # Client context
     client_timezone: str | None = None  # IANA timezone, e.g. "America/New_York"

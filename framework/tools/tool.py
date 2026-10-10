@@ -1781,16 +1781,15 @@ class Tool(Executable):
         with tool_runtime_scope(runtime):
             effective_config = self._effective_approval_config(approval_config_override)
             run_policy = get_tool_approval_policy(self.name)
-        if (
-            runtime.client.automated
-            and run_policy == "never"
-            and self.approval_config is not None
-            and self.approval_config.enabled
-            and not (effective_config and effective_config.enabled)
-        ):
-            # Nobody watches an automated run: a saved 'never' policy cannot waive the tool's own approval. The call
-            # waits for the automation's owner instead (pending approval with the unattended expiry).
-            effective_config = self.approval_config
+        declared = self.approval_config
+        if runtime.client.automated and declared is not None and declared.enabled:
+            if declared.policy_overridable and self.name in runtime.client.owner_pre_authorized_tools:
+                # The automation's owner pre-authorized this tool for unattended runs (recorded grant, A13).
+                effective_config = None
+            elif run_policy == "never" and not (effective_config and effective_config.enabled):
+                # Nobody watches an automated run: a saved 'never' policy without the owner's recorded
+                # pre-authorization cannot waive the tool's own approval; the call waits for the owner.
+                effective_config = declared
         if approval_required and not (effective_config and effective_config.enabled):
             effective_config = (self.approval_config or ApprovalConfig()).model_copy(update={"enabled": True})
         if not (effective_config and effective_config.enabled):

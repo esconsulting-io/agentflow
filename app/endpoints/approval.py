@@ -11,7 +11,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from pydantic import BaseModel, Field
 
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework.models.approval_models import (
     ApprovalDecisionOutcome,
     ApprovalInvalidStatusError,
@@ -21,7 +21,9 @@ from framework.models.approval_models import (
     ApprovalRequest,
     ApprovalStatus,
 )
+from framework.registry import tool_registry
 from framework.services.approval_manager import get_approval_manager
+from framework.services.tool_pre_authorization import approval_contract
 
 # Router with authentication required for all routes
 router = APIRouter(
@@ -479,3 +481,34 @@ async def cleanup_expired_approvals(current_user: AuthenticatedPrincipal = Depen
         "cleaned_up": cleaned_up,
         "performed_by": current_user.user_id,
     }
+
+
+class ToolApprovalContractsRequest(BaseModel):
+    tool_names: list[str] = Field(..., min_length=1, max_length=100)
+
+
+class ToolApprovalContract(BaseModel):
+    tool_name: str
+    approval_required: bool
+    pre_authorizable: bool
+    approval_fingerprint: str | None
+
+
+@router.post("/tool-contracts", response_model=list[ToolApprovalContract])
+async def get_tool_approval_contracts(
+    body: ToolApprovalContractsRequest,
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> list[ToolApprovalContract]:
+    """Each tool's declared approval contract: whether an automation owner can pre-authorize it, and the fingerprint
+    a grant records (the workflow engine stores it so a later approval-config change clears the grant)."""
+    contracts: list[ToolApprovalContract] = []
+    unknown: list[str] = []
+    for name in body.tool_names:
+        tool = tool_registry.get_tool(name)
+        if tool is None:
+            unknown.append(name)
+            continue
+        contracts.append(ToolApprovalContract(**approval_contract(name, getattr(tool, "approval_config", None))))
+    if unknown:
+        raise HTTPException(status_code=400, detail=f"Unknown tools: {sorted(unknown)}")
+    return contracts
