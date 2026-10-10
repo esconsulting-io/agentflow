@@ -1281,9 +1281,7 @@ async def test_preview_data_object_mention_requires_tenant_admin(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_agent_mention_manifest_uses_configured_keys_in_order():
-    agent = SimpleNamespace(
-        config=SimpleNamespace(metadata={"mention_type_keys": ["knowledge_base", "support_ticket"]})
-    )
+    agent = SimpleNamespace(metadata={"mention_type_keys": ["knowledge_base", "support_ticket"]})
 
     definitions = await _list_agent_mention_types(_ListMentionDb(), agent)
 
@@ -1292,9 +1290,7 @@ async def test_agent_mention_manifest_uses_configured_keys_in_order():
 
 @pytest.mark.asyncio
 async def test_agent_mention_manifest_filters_tenant_disabled_system_and_custom_mentions():
-    agent = SimpleNamespace(
-        config=SimpleNamespace(metadata={"mention_type_keys": ["knowledge_base", "support_ticket"]})
-    )
+    agent = SimpleNamespace(metadata={"mention_type_keys": ["knowledge_base", "support_ticket"]})
 
     definitions = await _list_agent_mention_types(
         _ListMentionDb({"knowledge_base": False, "support_ticket": False}),
@@ -1313,16 +1309,18 @@ async def test_agent_mention_manifest_binds_request_context_before_availability_
     async def set_context(**kwargs):
         context_calls.append(kwargs)
 
-    async def return_object(*_args):
-        return object()
+    async def return_agent(*_args):
+        return SimpleNamespace(is_active=True, metadata={})
+
+    async def return_database():
+        return SimpleNamespace(get_agent=return_agent)
 
     async def list_agent_mention_types(*_args):
         assert context_calls == [{"current_user": current_user, "credentials": credentials}]
         return []
 
     monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", set_context)
-    monkeypatch.setattr("app.endpoints.mention_types.get_agent_by_id", return_object)
-    monkeypatch.setattr("app.endpoints.mention_types.get_database", return_object)
+    monkeypatch.setattr("app.endpoints.mention_types.get_database", return_database)
     monkeypatch.setattr("app.endpoints.mention_types._list_agent_mention_types", list_agent_mention_types)
 
     response = await get_agent_mention_manifest("agent-1", current_user, credentials)

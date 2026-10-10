@@ -12,11 +12,10 @@ from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.shared import (
     MessageResponse,
     ResourceAvailabilityUpdate,
-    _resolve_agent_db_id,
-    get_agent_by_id,
     mention_type_keys_from_metadata,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
+from framework.agent_request_options import validate_exact_non_empty_string
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.catalog import get_mention_type, list_mention_types, mention_type_to_dict
@@ -47,6 +46,7 @@ from framework.mentions.providers import (
     require_mention_provider_available,
     search_mentions,
 )
+from framework.models.agent_models import AgentConfig
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.security.redaction import redact_text
 
@@ -266,26 +266,37 @@ async def _guard_unreferenced_definition(db: Any, definition: MentionDefinition)
     )
 
 
-def _agent_mention_type_keys(agent: Any) -> list[str] | None:
+async def _get_agent_mention_config(db: Any, agent_id: str) -> AgentConfig:
+    """Read live mention assignments without constructing the agent's tool runtime."""
     try:
-        return mention_type_keys_from_metadata(agent.config.metadata)
+        validated_id = validate_exact_non_empty_string(agent_id, "agent_id", required=True)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Agent ID is required") from None
+    assert validated_id is not None
+    agent = await db.get_agent(validated_id)
+    if agent is None or not agent.is_active:
+        raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
+    return agent
+
+
+def _agent_mention_type_keys(agent: AgentConfig) -> list[str] | None:
+    try:
+        return mention_type_keys_from_metadata(agent.metadata)
     except ValueError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
-async def _list_agent_mention_types(db: Any, agent: Any) -> list[MentionDefinition]:
+async def _list_agent_mention_types(db: Any, agent: AgentConfig) -> list[MentionDefinition]:
     definitions = await list_mention_types(db, enabled_only=False)
     mention_type_keys = _agent_mention_type_keys(agent)
     if mention_type_keys is None:
-        selected = [definition for definition in definitions if definition.is_enabled]
-        return await filter_available_mention_definitions(selected)
+        return [definition for definition in definitions if definition.is_enabled]
 
     by_key = {definition.key: definition for definition in definitions}
     missing_keys = [key for key in mention_type_keys if key not in by_key]
     if missing_keys:
         raise HTTPException(status_code=500, detail=f"Agent mention type keys not found: {', '.join(missing_keys)}")
-    selected = [by_key[key] for key in mention_type_keys if by_key[key].is_enabled]
-    return await filter_available_mention_definitions(selected)
+    return [by_key[key] for key in mention_type_keys if by_key[key].is_enabled]
 
 
 async def _search_definition_options(
@@ -574,15 +585,14 @@ async def search_agent_mention_type_options(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     await set_request_tool_context(current_user=current_user, credentials=credentials)
-    agent = await get_agent_by_id(id)
-    agent_db_id = _resolve_agent_db_id(agent, id)
     db = await get_database()
+    agent = await _get_agent_mention_config(db, id)
     definition = await get_mention_type(db, id_or_key)
     if definition is None or not definition.is_enabled:
         raise HTTPException(status_code=404, detail=f"Mention type '{id_or_key}' not found.")
 
     agent_definition_keys = {item.key for item in await _list_agent_mention_types(db, agent)}
-    if definition.key not in agent_definition_keys:
+    if definition.key not in agent_definition_keys or not await filter_available_mention_definitions([definition]):
         raise HTTPException(status_code=404, detail=f"Mention type '{id_or_key}' not found for agent '{id}'.")
 
     return await _search_definition_options(
@@ -590,7 +600,7 @@ async def search_agent_mention_type_options(
         q=q,
         limit=limit,
         current_user=current_user,
-        agent_id=agent_db_id,
+        agent_id=id,
     )
 
 
@@ -601,9 +611,9 @@ async def get_agent_mention_manifest(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     await set_request_tool_context(current_user=current_user, credentials=credentials)
-    agent = await get_agent_by_id(id)
     db = await get_database()
-    definitions = await _list_agent_mention_types(db, agent)
+    agent = await _get_agent_mention_config(db, id)
+    definitions = await filter_available_mention_definitions(await _list_agent_mention_types(db, agent))
     return {
         "agent_id": id,
         "mention_types": [mention_type_to_dict(definition, include_source_config=False) for definition in definitions],
