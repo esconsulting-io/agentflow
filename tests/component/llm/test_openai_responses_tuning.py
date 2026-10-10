@@ -1103,7 +1103,8 @@ async def test_create_chat_completion_forwards_supported_verbosity():
             verbosity="high",
         )
 
-    assert captured_kwargs.get("verbosity") == "high"
+    # The pinned adapter drops top-level verbosity; extra_body preserves it on the wire.
+    assert captured_kwargs["extra_body"]["verbosity"] == "high"
 
 
 @pytest.mark.asyncio

@@ -1,7 +1,7 @@
 {
-  "captured_at": "2026-09-03",
-  "catalog_id": "agentflow-core-2026-09-03",
-  "content_sha256": "49466ff5f87fbc74face3fa47b1e7fc9cc9a4be2db4bc1f0b2e9e5ed6b794ed5",
+  "captured_at": "2026-10-09",
+  "catalog_id": "agentflow-core-2026-10-09",
+  "content_sha256": "653baa9f2463d69ccb4c8319356a1597954b41e747d73c7e8368085bae2986ae",
   "models": {
     "anthropic/claude-fable-5": {
       "spec": {
@@ -57,6 +57,71 @@
       },
       "upstream": {
         "kind": "agentflow"
+      }
+    },
+    "anthropic/claude-fable-5-1": {
+      "spec": {
+        "catalog_discovered_at": null,
+        "catalog_source": null,
+        "context_window": 1000000,
+        "cost_per_1k_tokens": {
+          "cache_write": "0.0125",
+          "cached": "0.00025",
+          "input": "0.01",
+          "output": "0.05"
+        },
+        "default_temperature": 1.0,
+        "description": "Anthropic's current Claude Fable 5.1 model with adaptive thinking",
+        "long_context_cost_per_1k_tokens": null,
+        "long_context_service_tier_cost_per_1k_tokens": null,
+        "long_context_token_threshold": null,
+        "max_temperature": 1.0,
+        "max_tokens": 128000,
+        "min_temperature": 1.0,
+        "name": "Claude Fable 5.1",
+        "provider": "anthropic",
+        "reasoning": {
+          "default_effort": "low",
+          "effort_support": "allowlist",
+          "provider_default_effort": "high",
+          "state": "mandatory",
+          "supported_efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supports_disabled": false,
+          "supports_enabled": true,
+          "supports_max_tokens": false
+        },
+        "released_at": "2026-09-01",
+        "service_tier_cost_per_1k_tokens": null,
+        "supported_prompt_cache_ttls": [
+          "5m",
+          "1h"
+        ],
+        "supported_sampling_params": [],
+        "supported_text_verbosity": null,
+        "supports_json_object_response_format": false,
+        "supports_json_schema_response_format": true,
+        "supports_prompt_caching": true,
+        "supports_tools": true,
+        "supports_vision": true,
+        "thinking_mechanism": "adaptive",
+        "top_p_max": null,
+        "top_p_max_inclusive": true,
+        "top_p_min": null
+      },
+      "upstream": {
+        "kind": "first_party",
+        "reviewed_at": "2026-10-07",
+        "source_urls": [
+          "https://platform.claude.com/docs/en/models/fable-5-1/overview",
+          "https://platform.claude.com/docs/en/about-claude/pricing",
+          "https://platform.claude.com/docs/en/build-with-claude/thinking"
+        ]
       }
     },
     "anthropic/claude-haiku-4-5-20251001": {
@@ -122,6 +187,76 @@
         "kind": "pi",
         "model_id": "claude-haiku-4-5-20251001",
         "provider": "anthropic"
+      }
+    },
+    "anthropic/claude-haiku-5-5": {
+      "spec": {
+        "catalog_discovered_at": null,
+        "catalog_source": null,
+        "context_window": 1000000,
+        "cost_per_1k_tokens": {
+          "cache_write": "0.000125",
+          "cached": "0.00001",
+          "input": "0.0001",
+          "output": "0.0005"
+        },
+        "default_temperature": 1.0,
+        "description": "Anthropic's current Claude Haiku 5.5 model with adaptive thinking",
+        "long_context_cost_per_1k_tokens": {
+          "cache_write": "0.000625",
+          "cached": "0.00005",
+          "input": "0.0005",
+          "output": "0.0025"
+        },
+        "long_context_service_tier_cost_per_1k_tokens": null,
+        "long_context_token_threshold": 100000,
+        "max_temperature": 1.0,
+        "max_tokens": 128000,
+        "min_temperature": 1.0,
+        "name": "Claude Haiku 5.5",
+        "provider": "anthropic",
+        "reasoning": {
+          "default_effort": "low",
+          "effort_support": "allowlist",
+          "provider_default_effort": "medium",
+          "state": "supported",
+          "supported_efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supports_disabled": true,
+          "supports_enabled": true,
+          "supports_max_tokens": false
+        },
+        "released_at": "2026-10-07",
+        "service_tier_cost_per_1k_tokens": null,
+        "supported_prompt_cache_ttls": [
+          "5m",
+          "1h"
+        ],
+        "supported_sampling_params": [],
+        "supported_text_verbosity": null,
+        "supports_json_object_response_format": false,
+        "supports_json_schema_response_format": true,
+        "supports_prompt_caching": true,
+        "supports_tools": true,
+        "supports_vision": true,
+        "thinking_mechanism": "adaptive",
+        "top_p_max": null,
+        "top_p_max_inclusive": true,
+        "top_p_min": null
+      },
+      "upstream": {
+        "kind": "first_party",
+        "reviewed_at": "2026-10-07",
+        "source_urls": [
+          "https://platform.claude.com/docs/en/models/haiku-5-5/overview",
+          "https://platform.claude.com/docs/en/about-claude/pricing",
+          "https://platform.claude.com/docs/en/build-with-claude/thinking"
+        ]
       }
     },
     "anthropic/claude-mythos-5": {
@@ -609,6 +744,71 @@
         "kind": "agentflow"
       }
     },
+    "anthropic/claude-opus-5-5": {
+      "spec": {
+        "catalog_discovered_at": null,
+        "catalog_source": null,
+        "context_window": 1000000,
+        "cost_per_1k_tokens": {
+          "cache_write": "0.005",
+          "cached": "0.0002",
+          "input": "0.004",
+          "output": "0.02"
+        },
+        "default_temperature": 1.0,
+        "description": "Anthropic's current Claude Opus 5.5 model with adaptive thinking",
+        "long_context_cost_per_1k_tokens": null,
+        "long_context_service_tier_cost_per_1k_tokens": null,
+        "long_context_token_threshold": null,
+        "max_temperature": 1.0,
+        "max_tokens": 128000,
+        "min_temperature": 1.0,
+        "name": "Claude Opus 5.5",
+        "provider": "anthropic",
+        "reasoning": {
+          "default_effort": "low",
+          "effort_support": "allowlist",
+          "provider_default_effort": "medium",
+          "state": "mandatory",
+          "supported_efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supports_disabled": false,
+          "supports_enabled": true,
+          "supports_max_tokens": false
+        },
+        "released_at": "2026-09-22",
+        "service_tier_cost_per_1k_tokens": null,
+        "supported_prompt_cache_ttls": [
+          "5m",
+          "1h"
+        ],
+        "supported_sampling_params": [],
+        "supported_text_verbosity": null,
+        "supports_json_object_response_format": false,
+        "supports_json_schema_response_format": true,
+        "supports_prompt_caching": true,
+        "supports_tools": true,
+        "supports_vision": true,
+        "thinking_mechanism": "adaptive",
+        "top_p_max": null,
+        "top_p_max_inclusive": true,
+        "top_p_min": null
+      },
+      "upstream": {
+        "kind": "first_party",
+        "reviewed_at": "2026-10-07",
+        "source_urls": [
+          "https://platform.claude.com/docs/en/models/opus-5-5/overview",
+          "https://platform.claude.com/docs/en/about-claude/pricing",
+          "https://platform.claude.com/docs/en/build-with-claude/thinking"
+        ]
+      }
+    },
     "anthropic/claude-sonnet-4-20250514": {
       "spec": {
         "catalog_discovered_at": null,
@@ -856,6 +1056,71 @@
       },
       "upstream": {
         "kind": "agentflow"
+      }
+    },
+    "anthropic/claude-sonnet-5-5": {
+      "spec": {
+        "catalog_discovered_at": null,
+        "catalog_source": null,
+        "context_window": 1000000,
+        "cost_per_1k_tokens": {
+          "cache_write": "0.0025",
+          "cached": "0.0002",
+          "input": "0.002",
+          "output": "0.01"
+        },
+        "default_temperature": 1.0,
+        "description": "Anthropic's current Claude Sonnet 5.5 model with adaptive thinking",
+        "long_context_cost_per_1k_tokens": null,
+        "long_context_service_tier_cost_per_1k_tokens": null,
+        "long_context_token_threshold": null,
+        "max_temperature": 1.0,
+        "max_tokens": 128000,
+        "min_temperature": 1.0,
+        "name": "Claude Sonnet 5.5",
+        "provider": "anthropic",
+        "reasoning": {
+          "default_effort": "low",
+          "effort_support": "allowlist",
+          "provider_default_effort": "high",
+          "state": "mandatory",
+          "supported_efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supports_disabled": false,
+          "supports_enabled": true,
+          "supports_max_tokens": false
+        },
+        "released_at": "2026-09-28",
+        "service_tier_cost_per_1k_tokens": null,
+        "supported_prompt_cache_ttls": [
+          "5m",
+          "1h"
+        ],
+        "supported_sampling_params": [],
+        "supported_text_verbosity": null,
+        "supports_json_object_response_format": false,
+        "supports_json_schema_response_format": true,
+        "supports_prompt_caching": true,
+        "supports_tools": true,
+        "supports_vision": true,
+        "thinking_mechanism": "adaptive",
+        "top_p_max": null,
+        "top_p_max_inclusive": true,
+        "top_p_min": null
+      },
+      "upstream": {
+        "kind": "first_party",
+        "reviewed_at": "2026-10-07",
+        "source_urls": [
+          "https://platform.claude.com/docs/en/models/sonnet-5-5/overview",
+          "https://platform.claude.com/docs/en/about-claude/pricing",
+          "https://platform.claude.com/docs/en/build-with-claude/thinking"
+        ]
       }
     },
     "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0": {
@@ -1553,6 +1818,158 @@
         "kind": "agentflow"
       }
     },
+    "gemini/gemini-3.5-flash-lite": {
+      "spec": {
+        "catalog_discovered_at": null,
+        "catalog_source": null,
+        "context_window": 1048576,
+        "cost_per_1k_tokens": {
+          "cache_write": null,
+          "cached": "0.00003",
+          "input": "0.0003",
+          "output": "0.0025"
+        },
+        "default_temperature": 1.0,
+        "description": "Google's current Gemini 3.5 Flash-Lite model for agentic workflows",
+        "long_context_cost_per_1k_tokens": null,
+        "long_context_service_tier_cost_per_1k_tokens": null,
+        "long_context_token_threshold": null,
+        "max_temperature": 2.0,
+        "max_tokens": 65536,
+        "min_temperature": 0.0,
+        "name": "Gemini 3.5 Flash-Lite",
+        "provider": "google",
+        "reasoning": {
+          "default_effort": "low",
+          "effort_support": "allowlist",
+          "provider_default_effort": "minimal",
+          "state": "mandatory",
+          "supported_efforts": [
+            "minimal",
+            "low",
+            "medium",
+            "high"
+          ],
+          "supports_disabled": false,
+          "supports_enabled": true,
+          "supports_max_tokens": false
+        },
+        "released_at": "2026-07-21",
+        "service_tier_cost_per_1k_tokens": null,
+        "supported_prompt_cache_ttls": [],
+        "supported_sampling_params": [
+          "temperature",
+          "top_p"
+        ],
+        "supported_text_verbosity": null,
+        "supports_json_object_response_format": false,
+        "supports_json_schema_response_format": true,
+        "supports_prompt_caching": true,
+        "supports_tools": true,
+        "supports_vision": true,
+        "thinking_mechanism": null,
+        "top_p_max": null,
+        "top_p_max_inclusive": true,
+        "top_p_min": null
+      },
+      "upstream": {
+        "kind": "first_party",
+        "reviewed_at": "2026-10-07",
+        "source_urls": [
+          "https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite",
+          "https://ai.google.dev/gemini-api/docs/pricing",
+          "https://ai.google.dev/gemini-api/docs/thinking",
+          "https://ai.google.dev/gemini-api/docs/deprecations"
+        ]
+      }
+    },
+    "gemini/gemini-3.8-flash": {
+      "spec": {
+        "catalog_discovered_at": null,
+        "catalog_source": null,
+        "context_window": 1048576,
+        "cost_per_1k_tokens": {
+          "cache_write": null,
+          "cached": "0.000075",
+          "input": "0.00075",
+          "output": "0.00375"
+        },
+        "default_temperature": 1.0,
+        "description": "Google's current Gemini 3.8 Flash model for agentic workflows",
+        "long_context_cost_per_1k_tokens": null,
+        "long_context_service_tier_cost_per_1k_tokens": null,
+        "long_context_token_threshold": null,
+        "max_temperature": 1.0,
+        "max_tokens": 65536,
+        "min_temperature": 1.0,
+        "name": "Gemini 3.8 Flash",
+        "provider": "google",
+        "reasoning": {
+          "default_effort": "low",
+          "effort_support": "allowlist",
+          "provider_default_effort": "medium",
+          "state": "mandatory",
+          "supported_efforts": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "supports_disabled": false,
+          "supports_enabled": true,
+          "supports_max_tokens": false
+        },
+        "released_at": "2026-09-02",
+        "service_tier_cost_per_1k_tokens": {
+          "batch": {
+            "cache_write": null,
+            "cached": "0.0000375",
+            "input": "0.000375",
+            "output": "0.001875"
+          },
+          "flex": {
+            "cache_write": null,
+            "cached": "0.0000375",
+            "input": "0.000375",
+            "output": "0.001875"
+          },
+          "priority": {
+            "cache_write": null,
+            "cached": "0.0001350",
+            "input": "0.001350",
+            "output": "0.006750"
+          }
+        },
+        "supported_prompt_cache_ttls": [],
+        "supported_sampling_params": [],
+        "supported_text_verbosity": null,
+        "supports_json_object_response_format": false,
+        "supports_json_schema_response_format": true,
+        "supports_prompt_caching": true,
+        "supports_tools": true,
+        "supports_vision": true,
+        "thinking_mechanism": null,
+        "top_p_max": null,
+        "top_p_max_inclusive": true,
+        "top_p_min": null
+      },
+      "upstream": {
+        "kind": "first_party",
+        "next_standard_rates_per_1k_tokens": {
+          "cache_write": null,
+          "cached": "0.00015",
+          "input": "0.0015",
+          "output": "0.0075"
+        },
+        "pricing_valid_through": "2026-12-31",
+        "reviewed_at": "2026-10-07",
+        "source_urls": [
+          "https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash",
+          "https://ai.google.dev/gemini-api/docs/pricing",
+          "https://ai.google.dev/gemini-api/docs/thinking",
+          "https://ai.google.dev/gemini-api/docs/deprecations"
+        ]
+      }
+    },
     "openai/gpt-5.4": {
       "spec": {
         "catalog_discovered_at": null,
@@ -2110,6 +2527,259 @@
       },
       "upstream": {
         "kind": "agentflow"
+      }
+    },
+    "openai/gpt-6-astra": {
+      "spec": {
+        "catalog_discovered_at": null,
+        "catalog_source": null,
+        "context_window": 1050000,
+        "cost_per_1k_tokens": {
+          "cache_write": "0.0125",
+          "cached": "0.001",
+          "input": "0.01",
+          "output": "0.05"
+        },
+        "default_temperature": 1.0,
+        "description": "OpenAI's current GPT-6 Astra model for reasoning, coding and agentic work",
+        "long_context_cost_per_1k_tokens": {
+          "cache_write": "0.0250",
+          "cached": "0.002",
+          "input": "0.02",
+          "output": "0.075"
+        },
+        "long_context_service_tier_cost_per_1k_tokens": {
+          "flex": {
+            "cache_write": "0.01250",
+            "cached": "0.0010",
+            "input": "0.010",
+            "output": "0.0375"
+          }
+        },
+        "long_context_token_threshold": 272000,
+        "max_temperature": 1.0,
+        "max_tokens": 128000,
+        "min_temperature": 1.0,
+        "name": "GPT-6 Astra",
+        "provider": "openai",
+        "reasoning": {
+          "default_effort": "low",
+          "effort_support": "allowlist",
+          "provider_default_effort": "medium",
+          "state": "mandatory",
+          "supported_efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supports_disabled": false,
+          "supports_enabled": true,
+          "supports_max_tokens": false
+        },
+        "released_at": "2026-09-03",
+        "service_tier_cost_per_1k_tokens": {
+          "flex": {
+            "cache_write": "0.00625",
+            "cached": "0.0005",
+            "input": "0.005",
+            "output": "0.025"
+          }
+        },
+        "supported_prompt_cache_ttls": [],
+        "supported_sampling_params": [],
+        "supported_text_verbosity": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "supports_json_object_response_format": true,
+        "supports_json_schema_response_format": true,
+        "supports_prompt_caching": true,
+        "supports_tools": true,
+        "supports_vision": true,
+        "thinking_mechanism": null,
+        "top_p_max": null,
+        "top_p_max_inclusive": true,
+        "top_p_min": null
+      },
+      "upstream": {
+        "kind": "first_party",
+        "reviewed_at": "2026-10-07",
+        "source_urls": [
+          "https://developers.openai.com/api/docs/models/gpt-6-astra",
+          "https://developers.openai.com/api/docs/pricing"
+        ]
+      }
+    },
+    "openai/gpt-6-luna": {
+      "spec": {
+        "catalog_discovered_at": null,
+        "catalog_source": null,
+        "context_window": 1050000,
+        "cost_per_1k_tokens": {
+          "cache_write": "0.000125",
+          "cached": "0.00001",
+          "input": "0.0001",
+          "output": "0.0005"
+        },
+        "default_temperature": 1.0,
+        "description": "OpenAI's current GPT-6 Luna model for reasoning, coding and agentic work",
+        "long_context_cost_per_1k_tokens": {
+          "cache_write": "0.000250",
+          "cached": "0.00002",
+          "input": "0.0002",
+          "output": "0.00075"
+        },
+        "long_context_service_tier_cost_per_1k_tokens": {
+          "flex": {
+            "cache_write": "0.0001250",
+            "cached": "0.000010",
+            "input": "0.00010",
+            "output": "0.000375"
+          }
+        },
+        "long_context_token_threshold": 272000,
+        "max_temperature": 1.0,
+        "max_tokens": 128000,
+        "min_temperature": 1.0,
+        "name": "GPT-6 Luna",
+        "provider": "openai",
+        "reasoning": {
+          "default_effort": "low",
+          "effort_support": "allowlist",
+          "provider_default_effort": "medium",
+          "state": "supported",
+          "supported_efforts": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supports_disabled": true,
+          "supports_enabled": true,
+          "supports_max_tokens": false
+        },
+        "released_at": "2026-09-22",
+        "service_tier_cost_per_1k_tokens": {
+          "flex": {
+            "cache_write": "0.0000625",
+            "cached": "0.000005",
+            "input": "0.00005",
+            "output": "0.00025"
+          }
+        },
+        "supported_prompt_cache_ttls": [],
+        "supported_sampling_params": [],
+        "supported_text_verbosity": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "supports_json_object_response_format": true,
+        "supports_json_schema_response_format": true,
+        "supports_prompt_caching": true,
+        "supports_tools": true,
+        "supports_vision": true,
+        "thinking_mechanism": null,
+        "top_p_max": null,
+        "top_p_max_inclusive": true,
+        "top_p_min": null
+      },
+      "upstream": {
+        "kind": "first_party",
+        "reviewed_at": "2026-10-07",
+        "source_urls": [
+          "https://developers.openai.com/api/docs/models/gpt-6-luna",
+          "https://developers.openai.com/api/docs/pricing"
+        ]
+      }
+    },
+    "openai/gpt-6.1-sol": {
+      "spec": {
+        "catalog_discovered_at": null,
+        "catalog_source": null,
+        "context_window": 1050000,
+        "cost_per_1k_tokens": {
+          "cache_write": "0.0025",
+          "cached": "0.0001",
+          "input": "0.002",
+          "output": "0.01"
+        },
+        "default_temperature": 1.0,
+        "description": "OpenAI's current GPT-6.1 Sol model for reasoning, coding and agentic work",
+        "long_context_cost_per_1k_tokens": {
+          "cache_write": "0.0050",
+          "cached": "0.0002",
+          "input": "0.004",
+          "output": "0.015"
+        },
+        "long_context_service_tier_cost_per_1k_tokens": {
+          "flex": {
+            "cache_write": "0.00250",
+            "cached": "0.00010",
+            "input": "0.0020",
+            "output": "0.0075"
+          }
+        },
+        "long_context_token_threshold": 272000,
+        "max_temperature": 1.0,
+        "max_tokens": 128000,
+        "min_temperature": 1.0,
+        "name": "GPT-6.1 Sol",
+        "provider": "openai",
+        "reasoning": {
+          "default_effort": "low",
+          "effort_support": "allowlist",
+          "provider_default_effort": "medium",
+          "state": "mandatory",
+          "supported_efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supports_disabled": false,
+          "supports_enabled": true,
+          "supports_max_tokens": false
+        },
+        "released_at": "2026-09-29",
+        "service_tier_cost_per_1k_tokens": {
+          "flex": {
+            "cache_write": "0.00125",
+            "cached": "0.00005",
+            "input": "0.0010",
+            "output": "0.005"
+          }
+        },
+        "supported_prompt_cache_ttls": [],
+        "supported_sampling_params": [],
+        "supported_text_verbosity": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "supports_json_object_response_format": true,
+        "supports_json_schema_response_format": true,
+        "supports_prompt_caching": true,
+        "supports_tools": true,
+        "supports_vision": true,
+        "thinking_mechanism": null,
+        "top_p_max": null,
+        "top_p_max_inclusive": true,
+        "top_p_min": null
+      },
+      "upstream": {
+        "kind": "first_party",
+        "reviewed_at": "2026-10-07",
+        "source_urls": [
+          "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
+          "https://developers.openai.com/api/docs/pricing"
+        ]
       }
     },
     "openrouter/anthropic/claude-haiku-4.5": {
@@ -4291,13 +4961,87 @@
         "model_id": "grok-4.3",
         "provider": "xai"
       }
+    },
+    "xai/grok-4.7": {
+      "spec": {
+        "catalog_discovered_at": null,
+        "catalog_source": null,
+        "context_window": 500000,
+        "cost_per_1k_tokens": {
+          "cache_write": null,
+          "cached": "0.0005",
+          "input": "0.002",
+          "output": "0.006"
+        },
+        "default_temperature": 0.7,
+        "description": "xAI's current flagship for agentic tool calling and configurable reasoning",
+        "long_context_cost_per_1k_tokens": {
+          "cache_write": null,
+          "cached": "0.001",
+          "input": "0.004",
+          "output": "0.012"
+        },
+        "long_context_service_tier_cost_per_1k_tokens": null,
+        "long_context_token_threshold": 199999,
+        "max_temperature": 2.0,
+        "max_tokens": null,
+        "min_temperature": 0.0,
+        "name": "Grok 4.7",
+        "provider": "xai",
+        "reasoning": {
+          "default_effort": "low",
+          "effort_support": "allowlist",
+          "provider_default_effort": "high",
+          "state": "mandatory",
+          "supported_efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "supports_disabled": false,
+          "supports_enabled": true,
+          "supports_max_tokens": false
+        },
+        "released_at": "2026-09-21",
+        "service_tier_cost_per_1k_tokens": null,
+        "supported_prompt_cache_ttls": [],
+        "supported_sampling_params": [
+          "temperature",
+          "top_p"
+        ],
+        "supported_text_verbosity": null,
+        "supports_json_object_response_format": false,
+        "supports_json_schema_response_format": true,
+        "supports_prompt_caching": true,
+        "supports_tools": true,
+        "supports_vision": true,
+        "thinking_mechanism": null,
+        "top_p_max": null,
+        "top_p_max_inclusive": true,
+        "top_p_min": null
+      },
+      "upstream": {
+        "kind": "first_party",
+        "long_context_boundary": "Prompt tokens >= 200000; AgentFlow thresholds use strict greater-than.",
+        "reviewed_at": "2026-10-07",
+        "source_urls": [
+          "https://docs.x.ai/developers/grok-4-7",
+          "https://docs.x.ai/developers/pricing",
+          "https://x.ai/news/grok-4-7"
+        ]
+      }
     }
   },
   "notes": [
-    "This is a mechanical JSON representation of AgentFlow's existing 71-model static registry.",
+    "The initial 71-model Pi snapshot is extended with reviewed first-party model releases.",
     "Matching facts were checked against the pinned Pi package where available; the raw Pi catalog is not shipped.",
     "AgentFlow-specific capability and pricing semantics are retained where Pi does not represent them.",
-    "Updating this file is a release-time code review; runtime never contacts Pi."
+    "Updating this file is a release-time code review; runtime never contacts Pi.",
+    "Current direct-provider releases were reviewed against first-party specifications and prices on 2026-10-07.",
+    "Sampling controls are omitted for GPT-6 routes because the current ModelSpec contract cannot express reasoning-dependent sampling support.",
+    "Gemini 3.8 Flash introductory pricing expires on 2026-12-31; refresh its reviewed rates before 2027-01-01.",
+    "JSON-object and JSON-schema capabilities were reconciled with the independent native-format contract on 2026-10-09."
   ],
   "schema_version": 1,
   "source": {

@@ -7872,6 +7872,37 @@ class LiteLLMService:
             openrouter_reasoning.update(encode_openrouter_reasoning_visibility(include_reasoning, target_spec))
             if openrouter_reasoning:
                 litellm_params["reasoning"] = openrouter_reasoning
+        elif (
+            target_spec is not None
+            and target_spec.provider == "anthropic"
+            and target_spec.thinking_mechanism == "adaptive"
+        ):
+            # The reviewed registry owns this contract even before LiteLLM's
+            # model map recognizes a release. Send native controls unchanged;
+            # its legacy effort mapper can otherwise invent budget_tokens.
+            # Native thinking/output_config are still gated by its model map.
+            # Register only the reviewed execution capabilities, never prices.
+            native_capabilities = {
+                "litellm_provider": "anthropic",
+                "mode": "chat",
+                "supports_reasoning": True,
+                "supports_output_config": True,
+            }
+            if reasoning_decision.effective_effort is not None:
+                native_capabilities[f"supports_{reasoning_decision.effective_effort}_reasoning_effort"] = True
+            litellm.register_model({target_model: native_capabilities})
+            if reasoning_config.mode == "disabled":
+                litellm_params["thinking"] = {"type": "disabled"}
+            elif reasoning_decision.effective_effort is not None:
+                litellm_params["thinking"] = {"type": "adaptive"}
+                litellm_params["output_config"] = {"effort": reasoning_decision.effective_effort}
+            if response_format is not None and response_format.get("type") == "json_schema":
+                # Unknown Claude IDs otherwise fall through to LiteLLM's
+                # synthetic JSON tool. Current adaptive models require the
+                # native format, which also avoids unsupported forced tools.
+                native_format = AnthropicConfig().map_response_format_to_anthropic_output_format(response_format)
+                litellm_params.pop("response_format")
+                litellm_params.setdefault("output_config", {})["format"] = native_format
         elif thinking_budget is not None and reasoning_config.mode == "budget":
             # Anthropic/Bedrock is the one direct provider with a native token
             # budget; send the caller's exact budget instead of rounding it
@@ -7886,6 +7917,29 @@ class LiteLLMService:
             and target_spec.reasoning.state in {"supported", "mandatory"}
         ):
             litellm_params["reasoning_effort"] = "none"
+
+        if (
+            target_spec is not None
+            and target_spec.provider == "openai"
+            and target_spec.reasoning is not None
+            and target_spec.reasoning.state in {"supported", "mandatory"}
+        ):
+            # Reasoning models reject legacy max_tokens. Do not depend on
+            # LiteLLM recognizing the model name to rename it or preserve the
+            # reviewed reasoning control on a newly released model.
+            if "max_tokens" in litellm_params:
+                litellm_params["max_completion_tokens"] = litellm_params.pop("max_tokens")
+            if "verbosity" in litellm_params:
+                litellm_params.setdefault("extra_body", {})["verbosity"] = litellm_params.pop("verbosity")
+
+        if (
+            target_spec is not None
+            and target_spec.provider in {"openai", "google", "xai"}
+            and "reasoning_effort" in litellm_params
+        ):
+            # The reviewed capability owns reasoning support; LiteLLM's
+            # downloaded model map can lag or be unavailable at startup.
+            litellm_params["allowed_openai_params"] = ["reasoning_effort"]
 
         sampling_params_omission_reason = ",".join(sampling_omission_reasons) if sampling_omission_reasons else None
 
@@ -7962,6 +8016,11 @@ class LiteLLMService:
         request_start = time.perf_counter()
 
         sent_reasoning_effort = litellm_params.get("reasoning_effort")
+        native_thinking = litellm_params.get("thinking") or {}
+        if native_thinking.get("type") == "disabled":
+            sent_reasoning_effort = "none"
+        elif native_thinking.get("type") == "adaptive":
+            sent_reasoning_effort = litellm_params.get("output_config", {}).get("effort")
         sent_reasoning = litellm_params.get("reasoning")
         sent_thinking_mechanism = (
             target_spec.thinking_mechanism

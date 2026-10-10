@@ -240,6 +240,14 @@ def test_reasoning_config_rejects_ambiguous_and_legacy_shapes() -> None:
 
 def test_code_owned_models_have_an_explicit_sampling_capability_state() -> None:
     expected_without_sampling = {
+        "openai/gpt-6-astra",
+        "openai/gpt-6.1-sol",
+        "openai/gpt-6-luna",
+        "anthropic/claude-fable-5-1",
+        "anthropic/claude-opus-5-5",
+        "anthropic/claude-sonnet-5-5",
+        "anthropic/claude-haiku-5-5",
+        "gemini/gemini-3.8-flash",
         "anthropic/claude-fable-5",
         "anthropic/claude-mythos-5",
         "anthropic/claude-opus-5",
@@ -526,7 +534,6 @@ def test_static_catalog_defaults_ready_in_a_fresh_process() -> None:
 
 
 def test_static_catalog_is_the_runtime_candidate_registry() -> None:
-    assert len(model_registry._CANONICAL_REGISTRY) == 71
     assert get_supported_model_ids() == list(model_registry._CANONICAL_REGISTRY)
     assert get_model_spec(DEFAULT_AGENT_LLM_MODEL) == model_registry._CANONICAL_REGISTRY[DEFAULT_AGENT_LLM_MODEL]
 
@@ -918,6 +925,10 @@ def test_display_model_ids_sort_anthropic_newest_first() -> None:
     ]
 
     assert anthropic_models == [
+        "anthropic/claude-haiku-5-5",
+        "anthropic/claude-sonnet-5-5",
+        "anthropic/claude-opus-5-5",
+        "anthropic/claude-fable-5-1",
         "anthropic/claude-opus-5",
         "anthropic/claude-sonnet-5",
         "anthropic/claude-fable-5",

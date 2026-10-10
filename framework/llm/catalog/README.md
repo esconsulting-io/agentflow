@@ -25,6 +25,27 @@ vision, JSON-object and JSON-schema support, prompt caching and TTLs, pricing ti
 catalog metadata. Per-model `upstream` metadata identifies a matching Pi entry
 when one informed the reviewed AgentFlow definition.
 
+The October 7, 2026 refresh adds current direct-provider chat releases using
+the first-party sources recorded on each new entry. Existing tenant model
+enablement and agent/helper selections do not change. GPT-6 sampling controls
+remain unavailable in AgentFlow because the current capability contract cannot
+express their dependence on reasoning being disabled. Sonnet 5.5's
+`between_tools` mode is not exposed as disabling thinking: the model still
+thinks between tools.
+
+Direct-provider encoders preserve reviewed native controls even when the
+pinned LiteLLM model map has not learned a release yet: OpenAI reasoning
+models use `max_completion_tokens`, while adaptive Claude models use
+`thinking` and `output_config` for effort and structured output. Reviewed
+OpenAI, Gemini, and xAI reasoning controls also bypass LiteLLM's model-map
+support lookup, preserving the native effort parameter in provider requests.
+Adaptive Claude registers its reviewed reasoning and output-config capabilities
+through LiteLLM's public model registration API; this does not register pricing.
+
+Gemini 3.8 Flash uses its published introductory rates through December 31,
+2026. Its entry records the next Standard rates for the January 1 pricing
+refresh; runtime does not apply a date-based price change automatically.
+
 ## Response-format capabilities
 
 `supports_json_object_response_format` and `supports_json_schema_response_format`

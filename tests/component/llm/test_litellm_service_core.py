@@ -13,9 +13,15 @@ import contextlib
 from datetime import datetime, timezone
 from decimal import Decimal
 from enum import Enum
+import json
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
+import litellm
+from openai import AsyncOpenAI
 import pytest
 
 from framework.llm.litellm_service import (
@@ -1456,6 +1462,8 @@ async def _chat_completion_request(
     *,
     supported_params: list[str] | None = None,
     top_p: float | None = 0.8,
+    reasoning_effort: str = "none",
+    **request_params: Any,
 ) -> tuple[dict, list[tuple[str, list[str] | None]]]:
     fake_response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
@@ -1506,10 +1514,127 @@ async def _chat_completion_request(
             top_p=top_p,
             frequency_penalty=0.5,
             seed=123,
-            reasoning_effort="none",
+            reasoning_effort=reasoning_effort,
+            **request_params,
         )
 
     return mock_litellm.acompletion.call_args.kwargs, safe_increment_calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["openai/gpt-6-astra", "openai/gpt-6.1-sol", "openai/gpt-6-luna", "openai/gpt-5.4"])
+async def test_openai_reasoning_completion_preserves_native_limits_and_effort(service, model):
+    """Helpers must send native reasoning controls even before LiteLLM recognizes a release."""
+    request, _ = await _chat_completion_request(
+        service,
+        model,
+        supported_params=litellm.get_supported_openai_params(model=model),
+        top_p=None,
+        reasoning_effort="low",
+        max_tokens=100,
+        verbosity="low",
+    )
+    assert "max_tokens" not in request
+    assert request["max_completion_tokens"] == 100
+    wire_requests = []
+
+    def respond(http_request):
+        wire_requests.append(json.loads(http_request.content))
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "created": 0,
+                "model": model.split("/", 1)[1],
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11},
+            },
+        )
+
+    async with AsyncOpenAI(
+        api_key="test-only", http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    ) as client:
+        await litellm.acompletion(
+            model=model,
+            client=client,
+            messages=request["messages"],
+            max_completion_tokens=request["max_completion_tokens"],
+            reasoning_effort=request["reasoning_effort"],
+            extra_body=request["extra_body"],
+            allowed_openai_params=request["allowed_openai_params"],
+            drop_params=True,
+            num_retries=0,
+        )
+    assert len(wire_requests) == 1
+    assert wire_requests[0]["max_completion_tokens"] == 100
+    assert "max_tokens" not in wire_requests[0]
+    assert wire_requests[0]["reasoning_effort"] == "low"
+    assert wire_requests[0]["verbosity"] == "low"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "effort"),
+    [
+        ("gemini/gemini-3.8-flash", "low"),
+        ("gemini/gemini-3.8-flash", "medium"),
+        ("gemini/gemini-3.5-flash-lite", "minimal"),
+        ("xai/grok-4.7", "low"),
+    ],
+)
+async def test_new_direct_models_preserve_reasoning_when_remote_model_map_is_unavailable(
+    service, monkeypatch, model, effort
+):
+    """An unavailable metadata download must not silently replace the user's reasoning choice with provider defaults."""
+    service.enable_cost_tracking = False
+    backup_map = json.loads(Path(litellm.__file__).with_name("model_prices_and_context_window_backup.json").read_text())
+    monkeypatch.setattr(litellm, "model_cost", backup_map)
+    request, _ = await _chat_completion_request(
+        service,
+        model,
+        supported_params=litellm.get_supported_openai_params(model=model),
+        top_p=None,
+        reasoning_effort=effort,
+    )
+    if model.startswith("gemini/"):
+        response_body = {
+            "candidates": [{"content": {"role": "model", "parts": [{"text": "hi"}]}, "finishReason": "STOP"}],
+            "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 1, "totalTokenCount": 11},
+            "modelVersion": model.split("/", 1)[1],
+        }
+    else:
+        response_body = {
+            "id": "chatcmpl-test",
+            "object": "chat.completion",
+            "created": 0,
+            "model": model.split("/", 1)[1],
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11},
+        }
+    provider_response = httpx.Response(
+        200, request=httpx.Request("POST", "https://provider.invalid"), json=response_body
+    )
+    with patch(
+        "litellm.llms.custom_httpx.http_handler.AsyncHTTPHandler.post", new=AsyncMock(return_value=provider_response)
+    ) as post:
+        await litellm.acompletion(
+            model=model,
+            api_key="test-only",
+            messages=request["messages"],
+            reasoning_effort=request["reasoning_effort"],
+            allowed_openai_params=request.get("allowed_openai_params", []),
+            drop_params=True,
+            num_retries=0,
+        )
+    wire_body = post.call_args.kwargs["json" if model.startswith("gemini/") else "data"]
+    if isinstance(wire_body, str):
+        wire_body = json.loads(wire_body)
+    if model.startswith("gemini/"):
+        assert wire_body["generationConfig"]["thinkingConfig"]["thinkingLevel"] == effort
+        assert "reasoning_effort" not in wire_body["generationConfig"]
+    else:
+        assert wire_body["reasoning_effort"] == effort
 
 
 @pytest.mark.asyncio
@@ -1949,7 +2074,32 @@ async def test_unknown_anthropic_model_rejects_explicit_reasoning_effort_before_
 
 
 @pytest.mark.asyncio
-async def test_anthropic_adaptive_thinking_mechanism_is_observable(service):
+@pytest.mark.parametrize(
+    ("model", "effort", "native_thinking"),
+    [
+        ("anthropic/claude-opus-4-8", "medium", {"type": "adaptive"}),
+        ("anthropic/claude-fable-5-1", "max", {"type": "adaptive"}),
+        ("anthropic/claude-opus-5-5", "medium", {"type": "adaptive"}),
+        ("anthropic/claude-sonnet-5-5", "xhigh", {"type": "adaptive"}),
+        ("anthropic/claude-haiku-5-5", "low", {"type": "adaptive"}),
+        ("anthropic/claude-haiku-5-5", "none", {"type": "disabled"}),
+    ],
+)
+async def test_anthropic_adaptive_thinking_mechanism_is_observable(
+    service, monkeypatch, model, effort, native_thinking
+):
+    backup_map = json.loads(Path(litellm.__file__).with_name("model_prices_and_context_window_backup.json").read_text())
+    monkeypatch.setattr(litellm, "model_cost", backup_map)
+    monkeypatch.setattr(litellm, "anthropic_models", set(litellm.anthropic_models))
+    schema = {
+        "type": "object",
+        "properties": {"reply": {"type": "string"}},
+        "required": ["reply"],
+        "additionalProperties": False,
+    }
+    expected_output_config = {"format": {"type": "json_schema", "schema": schema}}
+    if effort != "none":
+        expected_output_config["effort"] = effort
     fake_response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
         usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
@@ -1968,7 +2118,7 @@ async def test_anthropic_adaptive_thinking_mechanism_is_observable(service):
         patch("framework.observability.metrics.MetricsClient.get"),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="anthropic/claude-opus-4-8")),
+            new=AsyncMock(return_value=SimpleNamespace(model=model)),
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -1979,6 +2129,7 @@ async def test_anthropic_adaptive_thinking_mechanism_is_observable(service):
             new=AsyncMock(return_value=_BudgetReservationBundle()),
         ),
     ):
+        mock_litellm.register_model.side_effect = litellm.register_model
         mock_litellm.get_supported_openai_params.return_value = [
             "stream",
             "reasoning_effort",
@@ -1986,11 +2137,12 @@ async def test_anthropic_adaptive_thinking_mechanism_is_observable(service):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         await service.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],
-            model="anthropic/claude-opus-4-8",
+            model=model,
             temperature=0.3,
             top_p=0.8,
             stream=False,
-            reasoning_effort="medium",
+            reasoning_effort=effort,
+            response_format={"type": "json_schema", "json_schema": {"name": "reply", "schema": schema, "strict": True}},
         )
 
     call_kwargs = mock_litellm.acompletion.call_args.kwargs
@@ -1998,6 +2150,49 @@ async def test_anthropic_adaptive_thinking_mechanism_is_observable(service):
     tag_values = [call.kwargs.get("tags", {}) for call in mock_annotate_llmobs_span.call_args_list]
     assert "temperature" not in call_kwargs
     assert "top_p" not in call_kwargs
+    assert "reasoning_effort" not in call_kwargs
+    assert "response_format" not in call_kwargs
+    assert call_kwargs["thinking"] == native_thinking
+    assert call_kwargs["output_config"] == expected_output_config
+
+    # Keep the real pinned adapter in the proof: its model map does not know
+    # these IDs yet, and passing native controls inside extra_body loses them.
+    provider_response = httpx.Response(
+        200,
+        request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"),
+        json={
+            "id": "msg_test",
+            "type": "message",
+            "role": "assistant",
+            "model": model.split("/", 1)[1],
+            "content": [{"type": "text", "text": "hi"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 10, "output_tokens": 1},
+        },
+    )
+    with patch(
+        "litellm.llms.custom_httpx.http_handler.AsyncHTTPHandler.post", new=AsyncMock(return_value=provider_response)
+    ) as post:
+        await litellm.acompletion(
+            model=model,
+            api_key="test-only",
+            messages=[{"role": "user", "content": "hi"}],
+            max_tokens=100,
+            thinking=call_kwargs["thinking"],
+            output_config=call_kwargs["output_config"],
+            drop_params=True,
+            num_retries=0,
+        )
+    wire_body = post.call_args.kwargs["json"]
+    if isinstance(wire_body, str):
+        wire_body = json.loads(wire_body)
+    assert wire_body["thinking"] == native_thinking
+    assert wire_body["output_config"] == expected_output_config
+    assert "tools" not in wire_body
+    assert "tool_choice" not in wire_body
+    if effort == "none":
+        assert "llm.thinking_mechanism" not in mock_start_span.call_args.kwargs["tags"]
+        return
     assert mock_start_span.call_args.kwargs["tags"]["llm.thinking_mechanism"] == "adaptive"
     assert mock_start_span.call_args.kwargs["tags"]["llm.omitted_sampling_params"] == "temperature,top_p"
     assert mock_start_span.call_args.kwargs["tags"]["llm.sampling_omission_reason"] == "model_capability"

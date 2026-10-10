@@ -1373,7 +1373,16 @@ def get_code_model_spec(canonical_id: str) -> ModelSpec:
     return _code_model_specs()[canonical_id]
 
 
-_OPENAI_COMPLETE_BATCH_RATE_MODELS = frozenset({"openai/gpt-5.6-sol", "openai/gpt-5.6-terra", "openai/gpt-5.6-luna"})
+_OPENAI_COMPLETE_BATCH_RATE_MODELS = frozenset(
+    {
+        "openai/gpt-5.6-sol",
+        "openai/gpt-5.6-terra",
+        "openai/gpt-5.6-luna",
+        "openai/gpt-6-astra",
+        "openai/gpt-6.1-sol",
+        "openai/gpt-6-luna",
+    }
+)
 _GOOGLE_STANDARD_CACHE_BATCH_MODELS = frozenset(
     {
         "gemini/gemini-3.1-pro-preview",
