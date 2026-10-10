@@ -426,8 +426,16 @@ async def test_a_person_cannot_send_pre_authorizations(processing_tenant: str) -
 
 @pytest.mark.asyncio
 async def test_the_contract_endpoint_reports_what_an_owner_can_pre_authorize(processing_tenant: str) -> None:
+    from app.asgi import app
     from app.endpoints.approval import ToolApprovalContractsRequest, get_tool_approval_contracts
+    from app.middleware.auth0_middleware import _require_delegated_principal_scopes, get_current_principal
     from framework.services.tool_pre_authorization import approval_fingerprint
+
+    owner_workflow = await _workflow_principal(processing_tenant, "auth0|owner")
+    # The workflow engine calls it with the owner's delegated workflow token: the route's own auth admits it.
+    [route] = [r for r in app.routes if getattr(r, "path", None) == "/api/v1/approvals/tool-contracts"]
+    [auth] = [d for d in route.dependant.dependencies if d.call is get_current_principal]
+    _require_delegated_principal_scopes(owner_workflow, tuple(auth.own_oauth_scopes or ()))
 
     open_tool = _registered_update_tool(f"update_field_{uuid.uuid4().hex[:6]}", [], ApprovalConfig(enabled=True))
     locked = _registered_update_tool(
@@ -435,7 +443,7 @@ async def test_the_contract_endpoint_reports_what_an_owner_can_pre_authorize(pro
     )
     contracts = await get_tool_approval_contracts(
         ToolApprovalContractsRequest(tool_names=[open_tool.name, locked.name]),
-        await _workflow_principal(processing_tenant, "auth0|owner"),
+        owner_workflow,
     )
     assert [(c.tool_name, c.approval_required, c.pre_authorizable) for c in contracts] == [
         (open_tool.name, True, True),

@@ -8,9 +8,10 @@ Provides comprehensive approval management with better error handling.
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, Security
 from pydantic import BaseModel, Field
 
+from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework.models.approval_models import (
     ApprovalDecisionOutcome,
@@ -497,7 +498,8 @@ class ToolApprovalContract(BaseModel):
 @router.post("/tool-contracts", response_model=list[ToolApprovalContract])
 async def get_tool_approval_contracts(
     body: ToolApprovalContractsRequest,
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    # The workflow engine asks with the owner's delegated workflow token (agent-chat scope).
+    current_user: AuthenticatedPrincipal = Security(get_current_principal, scopes=[MACHINE_AGENT_CHAT_SCOPE]),
 ) -> list[ToolApprovalContract]:
     """Each tool's declared approval contract: whether an automation owner can pre-authorize it, and the fingerprint
     a grant records (the workflow engine stores it so a later approval-config change clears the grant)."""
