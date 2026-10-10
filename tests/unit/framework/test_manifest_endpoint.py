@@ -26,6 +26,16 @@ from framework.tools.tool import Tool
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
+_NO_APPROVAL = {
+    "mode": "none",
+    "policy_overridable": False,
+    "asks_when": None,
+    "fingerprint": manifest_endpoint.approval_contract(
+        MagicMock(**{"tool_manager.get_effective_approval_config.return_value": None}),
+        MagicMock(approval_config=None, approval_condition=None),
+    )["fingerprint"],
+}
+
 
 def test_prompts_for_main_agent_includes_core_blocks() -> None:
     result = prompts("MainAgent", role=ExecutionType.AGENT)
@@ -49,17 +59,22 @@ def test_tools_returns_id_name_description_auth_async_shape() -> None:
     # so set .name via attribute assignment after construction.
     tool_a = MagicMock(id="tool-uuid-a", description="Send an email", role=ExecutionType.TOOL)
     tool_a.name = "send_email"
+    tool_a.approval_config = None
+    tool_a.approval_condition = None
+    tool_a.automated_runs = True
     tool_a.auth = "service"
     tool_a.supports_async = True
     tool_a.client_dependencies = ("graphql",)
     tool_a.integration_dependencies = ()
-    tool_b = MagicMock(id="tool-uuid-b", spec=["id", "name", "role", "auth", "supports_async"])
+    tool_b = MagicMock(id="tool-uuid-b", spec=["id", "name", "role", "auth", "supports_async", "automated_runs"])
     tool_b.name = "lookup_contact"
     tool_b.role = ExecutionType.TOOL
     tool_b.auth = None
     tool_b.supports_async = False
     tool_b.integration_dependencies = ()
+    tool_b.automated_runs = True
     fake_agent = MagicMock()
+    fake_agent.tool_manager.get_effective_approval_config.return_value = None
     fake_agent.get_tools.return_value = [tool_a, tool_b]
 
     result = tools(fake_agent)
@@ -73,6 +88,8 @@ def test_tools_returns_id_name_description_auth_async_shape() -> None:
             "supports_async": True,
             "client_dependencies": ["graphql"],
             "integration_dependencies": [],
+            "approval": _NO_APPROVAL,
+            "automated_runs": True,
         },
         {
             "id": "tool-uuid-b",
@@ -82,6 +99,8 @@ def test_tools_returns_id_name_description_auth_async_shape() -> None:
             "supports_async": False,
             "client_dependencies": [],
             "integration_dependencies": [],
+            "approval": _NO_APPROVAL,
+            "automated_runs": True,
         },
     ]
 
@@ -89,17 +108,24 @@ def test_tools_returns_id_name_description_auth_async_shape() -> None:
 def test_tools_manifest_filters_policy_hidden_tools_without_mutating_runtime_agent() -> None:
     visible = MagicMock(id="tool-visible", description="Visible", role=ExecutionType.TOOL)
     visible.name = "visible_tool"
+    visible.approval_config = None
+    visible.approval_condition = None
+    visible.automated_runs = True
     visible.auth = None
     visible.supports_async = False
     visible.client_dependencies = ()
     visible.integration_dependencies = ()
     hidden = MagicMock(id="tool-hidden", description="Hidden", role=ExecutionType.TOOL)
     hidden.name = "hidden_tool"
+    hidden.approval_config = None
+    hidden.approval_condition = None
+    hidden.automated_runs = True
     hidden.auth = None
     hidden.supports_async = False
     hidden.client_dependencies = ()
     hidden.integration_dependencies = ()
     fake_agent = MagicMock()
+    fake_agent.tool_manager.get_effective_approval_config.return_value = None
     fake_agent.get_tools.return_value = [visible, hidden]
     snapshot = extension_contribution_registry.snapshot()
     try:
@@ -116,6 +142,9 @@ def test_tools_manifest_filters_policy_hidden_tools_without_mutating_runtime_age
 def test_tools_manifest_includes_catalog_visible_integration_dependencies() -> None:
     tool_entry = MagicMock(id="tool-uuid-a", description="Search", role=ExecutionType.TOOL)
     tool_entry.name = "search_web"
+    tool_entry.approval_config = None
+    tool_entry.approval_condition = None
+    tool_entry.automated_runs = True
     tool_entry.auth = "service"
     tool_entry.supports_async = False
     tool_entry.client_dependencies = ()
@@ -128,6 +157,7 @@ def test_tools_manifest_includes_catalog_visible_integration_dependencies() -> N
         ),
     )
     fake_agent = MagicMock()
+    fake_agent.tool_manager.get_effective_approval_config.return_value = None
     fake_agent.get_tools.return_value = [tool_entry]
 
     assert tools(fake_agent) == [
@@ -146,6 +176,8 @@ def test_tools_manifest_includes_catalog_visible_integration_dependencies() -> N
                     "capability": "web_search",
                 }
             ],
+            "approval": _NO_APPROVAL,
+            "automated_runs": True,
         }
     ]
 
@@ -168,6 +200,7 @@ def test_tools_manifest_keeps_dynamic_tool_dependency_metadata_non_secret() -> N
         ),
     )
     fake_agent = MagicMock()
+    fake_agent.tool_manager.get_effective_approval_config.return_value = None
     fake_agent.get_tools.return_value = [dynamic_tool]
 
     [payload] = tools(fake_agent)
@@ -187,6 +220,8 @@ def test_tools_manifest_keeps_dynamic_tool_dependency_metadata_non_secret() -> N
                 "capability": "web_search",
             }
         ],
+        "approval": _NO_APPROVAL,
+        "automated_runs": True,
     }
     assert "credentials" not in payload
 
@@ -199,6 +234,9 @@ def test_tools_excludes_sub_agents_registered_in_same_manager() -> None:
     """
     real_tool = MagicMock(id="real-uuid", description="Real tool", role=ExecutionType.TOOL)
     real_tool.name = "send_email"
+    real_tool.approval_config = None
+    real_tool.approval_condition = None
+    real_tool.automated_runs = True
     real_tool.auth = None
     real_tool.supports_async = False
     real_tool.client_dependencies = ()
@@ -206,6 +244,7 @@ def test_tools_excludes_sub_agents_registered_in_same_manager() -> None:
     sub_agent_entry = MagicMock(id="sub-runtime-uuid", description="A sub-agent", role=ExecutionType.SUB_AGENT)
     sub_agent_entry.name = "EmailSubAgent"
     fake_agent = MagicMock()
+    fake_agent.tool_manager.get_effective_approval_config.return_value = None
     fake_agent.get_tools.return_value = [real_tool, sub_agent_entry]
 
     result = tools(fake_agent)
@@ -219,6 +258,8 @@ def test_tools_excludes_sub_agents_registered_in_same_manager() -> None:
             "supports_async": False,
             "client_dependencies": [],
             "integration_dependencies": [],
+            "approval": _NO_APPROVAL,
+            "automated_runs": True,
         },
     ]
 
@@ -336,20 +377,39 @@ def test_sub_agents_prefers_db_id_for_run_endpoint_compatibility() -> None:
     db_backed._db_agent_id = "db-uuid-1"
     db_backed.id = "runtime-uuid-1"
     db_backed.name = "EmailAgent"
+    db_backed.approval_config = None
+    db_backed.approval_condition = None
+    db_backed.automated_runs = True
     db_backed.description = "Writes emails"
 
     runtime_only = MagicMock()
     runtime_only._db_agent_id = None
     runtime_only.id = "runtime-uuid-2"
     runtime_only.name = "LocalSub"
+    runtime_only.approval_config = None
+    runtime_only.approval_condition = None
+    runtime_only.automated_runs = True
     runtime_only.description = None
 
     fake_agent = MagicMock()
+    fake_agent.tool_manager.get_effective_approval_config.return_value = None
     fake_agent.tool_manager.iter_sub_agents.return_value = [db_backed, runtime_only]
 
     result = sub_agents(fake_agent)
 
     assert result == [
-        {"id": "db-uuid-1", "name": "EmailAgent", "description": "Writes emails"},
-        {"id": "runtime-uuid-2", "name": "LocalSub", "description": None},
+        {
+            "id": "db-uuid-1",
+            "name": "EmailAgent",
+            "description": "Writes emails",
+            "approval": _NO_APPROVAL,
+            "automated_runs": True,
+        },
+        {
+            "id": "runtime-uuid-2",
+            "name": "LocalSub",
+            "description": None,
+            "approval": _NO_APPROVAL,
+            "automated_runs": True,
+        },
     ]
