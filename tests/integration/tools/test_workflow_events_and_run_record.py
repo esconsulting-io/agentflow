@@ -1,7 +1,7 @@
 """The workflow event catalog and the run record that automations and goals share (CORE-A2).
 
 - search_workflow_events is the one read of the workflow event catalog for both automations
-  (surface="automation", each event's filterFields and a ready example) and goal waits
+  (surface="automation", events that publish automationFilterFields, with a ready example) and goal waits
   (surface="goal_wait", waitFilterFields); the goal wait validator checks filters against the same parsed
   catalog.
 - A workflow run's chat response carries every tool call it made and the artifacts it created, next to its approvals,
@@ -123,7 +123,7 @@ _CATALOG = {
                         "icon": "keyword-tag",
                         "supportedSurfaces": ["entry_trigger", "wait_until", "wait_for_any"],
                         "objectTypes": ["*"],
-                        "filterFields": [
+                        "automationFilterFields": [
                             _field(
                                 "object_type",
                                 "Record type",
@@ -164,7 +164,7 @@ _CATALOG = {
                         "icon": "email",
                         "supportedSurfaces": ["entry_trigger", "wait_until", "wait_for_any"],
                         "objectTypes": ["emails"],
-                        "filterFields": [
+                        "automationFilterFields": [
                             _field("mailbox", "Mailbox", "string", ["eq"], allowedValues=["me"], default="me"),
                             _field("direction", "Direction", "string", ["eq"], allowedValues=["INBOUND", "OUTBOUND"]),
                         ],
@@ -182,9 +182,10 @@ _CATALOG = {
                         "label": "Goal-only ping",
                         "description": "Only goals can wait for this",
                         "icon": "email",
-                        "supportedSurfaces": ["wait_until"],
+                        # A builder entry-trigger event with no automation filters is not an automation event.
+                        "supportedSurfaces": ["entry_trigger", "wait_until"],
                         "objectTypes": ["emails"],
-                        "filterFields": [],
+                        "automationFilterFields": None,
                         "waitFilterFields": [_field("threadId", "Thread ID", "string", ["eq"])],
                     },
                 ],
@@ -284,7 +285,7 @@ async def test_search_workflow_events_query_and_exact_event(catalog_provider) ->
 @pytest.mark.asyncio
 async def test_a_malformed_catalog_fails_loudly(catalog_provider) -> None:
     broken = json.loads(json.dumps(_CATALOG))
-    broken["journeyEventCatalog"]["sources"][0]["events"][0]["filterFields"][0]["type"] = "integer"
+    broken["journeyEventCatalog"]["sources"][0]["events"][0]["automationFilterFields"][0]["type"] = "integer"
     catalog_provider.response = broken
     invalid = _tool_error(await _search_events(surface="automation"))
     assert invalid["error_type"] == "WORKFLOW_EVENT_CATALOG_INVALID"

@@ -1,9 +1,9 @@
 """The workflow event catalog shared by automations and goal waits.
 
-The installation's workflow-event provider owns the catalog (``journeyEventCatalog``). Automations start on its
-events (``surface="automation"``, each event's ``filterFields``); a goal waits for them (``surface="goal_wait"``,
-``waitFilterFields``). ``search_workflow_events`` is the one model-facing read of it, and the goal wait tools
-validate their filters against the same parsed catalog.
+The installation's workflow-event provider owns the catalog (``journeyEventCatalog``). Automations start on the events
+that publish ``automationFilterFields`` (``surface="automation"``, with ``automationExample``); a goal waits for events
+on its wait surfaces (``surface="goal_wait"``, ``waitFilterFields``). ``search_workflow_events`` is the one
+model-facing read of it, and the goal wait tools validate their filters against the same parsed catalog.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ SEARCH_WORKFLOW_EVENTS_TOOL_NAME = "search_workflow_events"
 _CATALOG_TTL_SECONDS = 60
 _FILTER_FIELD_TYPES = frozenset({"string", "number", "boolean", "datetime"})
 _SURFACE_CATALOG_KEYS: dict[str, tuple[frozenset[str], str]] = {
-    "automation": (frozenset({"entry_trigger"}), "filterFields"),
+    "automation": (frozenset({"entry_trigger"}), "automationFilterFields"),
     "goal_wait": (frozenset({"wait_until", "wait_for_any"}), "waitFilterFields"),
 }
 _QUERY_STOPWORDS = frozenset({"a", "an", "and", "the", "on", "in", "of", "or", "to", "when", "for", "is", "my"})
@@ -145,6 +145,9 @@ def parse_workflow_event_catalog(
                 raise _catalog_error(tool_name, "an invalid event")
             supported = _required_list(raw_event.get("supportedSurfaces"), "event.supportedSurfaces", tool_name)
             if not surfaces.intersection(supported):
+                continue
+            if surface == "automation" and raw_event.get(fields_key) is None:
+                # Not an automation event (no owner-scoped automation filters).
                 continue
             source = _exact(raw_event.get("source"), "event.source", tool_name)
             event_type = _exact(raw_event.get("eventType"), "event.eventType", tool_name)
