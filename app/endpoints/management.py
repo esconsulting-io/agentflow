@@ -578,6 +578,10 @@ async def _mcp_server_name_map(*, session: AsyncSession | None = None) -> dict[s
 
     Built once per list endpoint and threaded into ``_build_tool_info`` so MCP
     tools can name their source server without an N+1 lookup per tool.
+
+    A failed statement is swallowed here but leaves a borrowed ``session``'s
+    transaction aborted, so callers that pass one must make this their last
+    read on it.
     """
     try:
         return await McpService.list_server_display_names(session=session)
@@ -1449,14 +1453,15 @@ async def _list_global_tools(*, include_disabled: bool):
             session=session,
             catalog_runtime_names=list(runtime_snapshot),
         )
-        mcp_server_names = (
-            await _mcp_server_name_map(session=session)
-            if any(row.source == MCP_SERVER_TOOL_SOURCE for row in persisted_tools)
-            else {}
-        )
         agents_by_tool_id = (
             await _active_agents_by_tool_id(tool_ids=[row.id for row in persisted_tools], session=session)
             if any(row.is_active for row in persisted_tools)
+            else {}
+        )
+        # Fail-open lookup: keep it last on the lease (see _mcp_server_name_map).
+        mcp_server_names = (
+            await _mcp_server_name_map(session=session)
+            if any(row.source == MCP_SERVER_TOOL_SOURCE for row in persisted_tools)
             else {}
         )
     catalog_tools: list[tuple[Any, ToolData]] = []
@@ -1506,14 +1511,15 @@ async def list_global_tool_summaries(
     db = await get_database()
     async with db.async_session_factory() as session:
         rows = await ToolService.list_catalog_metadata(include_inactive=include_disabled, session=session)
-        server_names = (
-            await _mcp_server_name_map(session=session)
-            if any(row.source == MCP_SERVER_TOOL_SOURCE for row in rows)
-            else {}
-        )
         assignments = (
             await _active_agents_by_tool_id(tool_ids=[row.id for row in rows], session=session)
             if any(row.is_active for row in rows)
+            else {}
+        )
+        # Fail-open lookup: keep it last on the lease (see _mcp_server_name_map).
+        server_names = (
+            await _mcp_server_name_map(session=session)
+            if any(row.source == MCP_SERVER_TOOL_SOURCE for row in rows)
             else {}
         )
     summaries = []
@@ -1596,8 +1602,9 @@ async def get_global_tool_detail(
         if persisted is None or not _belongs_in_global_tool_catalog(persisted):
             raise HTTPException(status_code=404, detail="Tool not found in catalog")
         _require_catalog_exposed_tool(persisted.name, catalog_id)
-        server_names = await _mcp_server_name_map(session=session) if persisted.source == MCP_SERVER_TOOL_SOURCE else {}
         assignments = await _active_agents_by_tool_id(catalog_id, session=session)
+        # Fail-open lookup: keep it last on the lease (see _mcp_server_name_map).
+        server_names = await _mcp_server_name_map(session=session) if persisted.source == MCP_SERVER_TOOL_SOURCE else {}
     try:
         runtime_tool = _runtime_tool_from_catalog_row(persisted)
     except ValueError as exc:

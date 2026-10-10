@@ -183,3 +183,81 @@ async def test_global_tools_filter_before_limit_and_release_before_runtime_proje
         monkeypatch.undo()
         set_current_tenant(None)
         await db.close()
+
+
+async def test_failed_mcp_server_name_lookup_does_not_abort_catalog_reads(monkeypatch):
+    db = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    await db.initialize()
+    prefix = "lease_" + uuid4().hex
+    tool_id, server_id, agent_id = uuid4(), uuid4(), str(uuid4())
+    principal = authenticated_principal_fixture(user_id="auth0|lease", tenant_name=os.environ["TENANT"])
+
+    async def database():
+        return db
+
+    async def allowed(*_args, **_kwargs):
+        return None
+
+    async def operation():
+        return "fixture"
+
+    async def failing_lookup(*, session=None):
+        # A statement-level failure on the borrowed session, as a lock or statement timeout would produce.
+        await session.execute(text("SELECT display_name FROM mcp_servers_relation_that_does_not_exist"))
+
+    runtime = Tool(name=prefix + "_mcp", description="Fixture", func=operation)
+    for module in (management, mcp_service, tool_service):
+        monkeypatch.setattr(module, "get_database", database)
+    monkeypatch.setattr(management, "_require_agent_control_plane_admin", allowed)
+    monkeypatch.setattr(management, "_ensure_tool_catalog_for_settings", allowed)
+    monkeypatch.setattr(management.tool_registry, "get_tool", lambda name: runtime if name == runtime.name else None)
+    monkeypatch.setattr(management.tool_registry, "list_all_tools", lambda: [runtime])
+    monkeypatch.setattr(mcp_service.McpService, "list_server_display_names", failing_lookup)
+    set_current_tenant(os.environ["TENANT"])
+    engine = db.engine.sync_engine
+    checkouts = []
+
+    def checkout(*_args):
+        checkouts.append(1)
+
+    try:
+        async with db.async_session_factory() as session:
+            await session.execute(
+                text(
+                    "INSERT INTO tools(id,name,description,source,is_active,configuration) "
+                    "VALUES (:id,:name,'Fixture','mcp_server',true,CAST(:config AS jsonb))"
+                ),
+                {"id": tool_id, "name": runtime.name, "config": json.dumps({"mcp": {"server_id": str(server_id)}})},
+            )
+            await session.execute(
+                text("INSERT INTO agents (id,name,is_system_agent,is_active) VALUES (:id,:name,false,true)"),
+                {"id": agent_id, "name": prefix},
+            )
+            await session.execute(
+                text("INSERT INTO agent_tools (agent_id,tool_id,is_active) VALUES (:agent,:tool,true)"),
+                {"agent": agent_id, "tool": tool_id},
+            )
+            await session.commit()
+        event.listen(engine, "checkout", checkout)
+        listed = await management.list_global_tools(include_disabled=True, current_user=principal)
+        summaries = await management.list_global_tool_summaries(include_disabled=True, current_user=principal)
+        detail = await management.get_global_tool_detail(tool_id, current_user=principal)
+        for item in (
+            next(tool for tool in listed if tool.id == str(tool_id)),
+            next(tool for tool in summaries if tool.id == str(tool_id)),
+            detail,
+        ):
+            assert (item.mcp_server_id, item.mcp_server_name) == (str(server_id), None)
+            assert [(agent.id, agent.name) for agent in item.agents] == [(agent_id, prefix)]
+        assert len(checkouts) == 3
+        assert engine.pool.checkedout() == 0
+    finally:
+        if event.contains(engine, "checkout", checkout):
+            event.remove(engine, "checkout", checkout)
+        async with db.async_session_factory() as session:
+            await session.execute(text("DELETE FROM tools WHERE id=:id"), {"id": tool_id})
+            await session.execute(text("DELETE FROM agents WHERE id=:id"), {"id": agent_id})
+            await session.commit()
+        monkeypatch.undo()
+        set_current_tenant(None)
+        await db.close()
