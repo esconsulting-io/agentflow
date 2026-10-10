@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
+from datetime import datetime
 from html import escape
 import json
 import time
 from typing import TYPE_CHECKING, Any, cast
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from framework.agents._models import RuntimeContextInvariants
 from framework.agents.history_rebuilder import stamp_user_message
@@ -832,6 +834,8 @@ class PromptMixin:
                 context_lines.append("Manages a team: Yes")
             if request_context.user_timezone:
                 context_lines.append(f"Timezone: {escape(request_context.user_timezone)}")
+                if local_date := _local_date_line(request_context.user_timezone):
+                    context_lines.append(local_date)
             if personalization_location:
                 # A self-declared location takes precedence over the browser's
                 # coarse city/region/country; only one Location line is rendered.
@@ -1021,3 +1025,17 @@ class PromptMixin:
             reminders=list(request_context.user_prompt_reminder_blocks) if request_context is not None else [],
             prefixes=list(request_context.user_prompt_prefix_blocks) if request_context is not None else [],
         )
+
+
+def _local_date_line(timezone_name: str) -> str | None:
+    """The user's calendar date. Turn anchors are UTC (``<sent_at utc>``), so late evening in the Americas already
+    reads as tomorrow; relative dates ("tomorrow", "Friday") must be worked out from this local date instead."""
+    try:
+        zone = ZoneInfo(timezone_name)
+    except (ZoneInfoNotFoundError, ValueError):
+        logger.warning(
+            "Unknown client timezone; no local date in <current_user>", event="prompt.local_date.unknown_zone"
+        )
+        return None
+    today = datetime.now(zone).date()
+    return f"Local date: {today.strftime('%A')}, {today.isoformat()}"
