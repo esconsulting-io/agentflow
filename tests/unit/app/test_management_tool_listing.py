@@ -3,7 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
-from uuid import uuid4
+from uuid import NAMESPACE_DNS, uuid4, uuid5
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -19,6 +19,7 @@ from framework.services.tool_service import (
     TOOL_INACTIVE_REASON_DELETED,
     TOOL_INACTIVE_REASON_GLOBAL_DISABLED,
     TOOL_INACTIVE_REASON_KEY,
+    ToolCatalogRow,
     ToolData,
     ToolService,
 )
@@ -2492,3 +2493,95 @@ async def test_catalog_detail_rejects_malformed_identifier_before_database_work(
         response = await client.get("/agent/tools/catalog/not-a-uuid")
     assert response.status_code == 422
     assert response.json()["detail"][0]["type"] == "uuid_parsing"
+
+
+def _wire_runtime_less_catalog(monkeypatch, rows: list[ToolData]) -> None:
+    class _Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+    summary_keys = ("display_name", "group", "tags", "icon", "icon_color", "icon_variant")
+    metadata = [
+        ToolCatalogRow(
+            id=row.id,
+            name=row.name,
+            description=row.description,
+            source=row.source,
+            created_by_user_id=row.created_by_user_id,
+            is_active=row.is_active,
+            configuration={
+                key: value
+                for key, value in (row.configuration or {}).items()
+                if key in (*summary_keys, "require_approval", "approval_timeout")
+            },
+            default_requires_approval=False,
+            is_custom_api=False,
+        )
+        for row in rows
+    ]
+    db = SimpleNamespace(async_session_factory=lambda: _Session())
+    monkeypatch.setattr(management, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(management, "_require_agent_control_plane_admin", AsyncMock())
+    monkeypatch.setattr(management, "_ensure_tool_catalog_for_settings", AsyncMock())
+    monkeypatch.setattr(management, "_mcp_server_name_map", AsyncMock(return_value={}))
+    monkeypatch.setattr(management, "_active_agents_by_tool_id", AsyncMock(return_value={}))
+    monkeypatch.setattr(management, "_tool_integration_availability_map_for_response", AsyncMock(return_value={}))
+    monkeypatch.setattr(management.tool_registry, "get_tool", lambda _name: None)
+    monkeypatch.setattr(management.tool_registry, "list_all_tools", lambda: [])
+    monkeypatch.setattr(ToolService, "list_tools", AsyncMock(return_value=rows))
+    monkeypatch.setattr(ToolService, "list_catalog_metadata", AsyncMock(return_value=metadata))
+
+
+def _runtime_less_tool(name: str, *, description: str | None = "Fixture", **configuration: Any) -> ToolData:
+    return ToolData(
+        id=str(uuid5(NAMESPACE_DNS, name)),
+        name=name,
+        description=description,
+        function_code="async def run():\n    return 'ok'\n",
+        configuration=configuration,
+    )
+
+
+@pytest.mark.parametrize(
+    "invalid_approval",
+    [{"require_approval": "true"}, {"require_approval": True, "approval_timeout": 5}],
+    ids=["non_boolean_require_approval", "approval_timeout_out_of_range"],
+)
+async def test_tool_summaries_skip_the_invalid_approval_rows_the_full_list_skips(monkeypatch, invalid_approval):
+    rows = [_runtime_less_tool("summary_good"), _runtime_less_tool("summary_bad", **invalid_approval)]
+    _wire_runtime_less_catalog(monkeypatch, rows)
+
+    legacy = await management.list_global_tools(include_disabled=True, current_user=SimpleNamespace())
+    summaries = await management.list_global_tool_summaries(include_disabled=True, current_user=SimpleNamespace())
+
+    assert [tool.name for tool in legacy] == ["summary_good"]
+    assert [tool.name for tool in summaries] == ["summary_good"]
+
+
+async def test_tool_summaries_keep_failing_for_invalid_approval_on_a_registered_tool(monkeypatch):
+    rows = [_runtime_less_tool("summary_registered", require_approval="true")]
+    _wire_runtime_less_catalog(monkeypatch, rows)
+    runtime = _runtime_tool("summary_registered", source="custom")
+    monkeypatch.setattr(management.tool_registry, "get_tool", lambda _name: runtime)
+    monkeypatch.setattr(management.tool_registry, "list_all_tools", lambda: [runtime])
+
+    for read in (management.list_global_tools, management.list_global_tool_summaries):
+        with pytest.raises(HTTPException) as raised:
+            await read(include_disabled=True, current_user=SimpleNamespace())
+        assert raised.value.status_code == 500
+
+
+@pytest.mark.parametrize("description", [None, ""])
+async def test_tool_summaries_describe_runtime_less_rows_like_the_full_list(monkeypatch, description):
+    _wire_runtime_less_catalog(monkeypatch, [_runtime_less_tool("summary_undescribed", description=description)])
+
+    legacy = await management.list_global_tools(include_disabled=True, current_user=SimpleNamespace())
+    summaries = await management.list_global_tool_summaries(include_disabled=True, current_user=SimpleNamespace())
+
+    assert legacy[0].description == "Executable: summary_undescribed"
+    assert [tool.model_dump() for tool in summaries] == [
+        {key: getattr(tool, key) for key in management.ToolSummary.model_fields} for tool in legacy
+    ]

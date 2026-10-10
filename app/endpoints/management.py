@@ -1529,7 +1529,14 @@ async def list_global_tool_summaries(
         runtime = tool_registry.get_tool(row.name)
         if runtime is None and row.source == SYSTEM_TOOL_SOURCE:
             continue
-        approval = _catalog_approval_config_from_persisted(row, tool_name=row.name)
+        try:
+            approval = _catalog_approval_config_from_persisted(row, tool_name=row.name)
+        except HTTPException as exc:
+            if runtime is not None or not isinstance(row.configuration, dict):
+                raise
+            # The full list drops a runtime-less row whose approval config cannot build a tool.
+            logger.warning(f"Skipping global tool '{row.name}' with invalid runtime config: {exc.detail}")
+            continue
         if approval is _UNSET:
             if runtime is None:
                 requires_approval = row.default_requires_approval
@@ -1568,7 +1575,11 @@ async def list_global_tool_summaries(
                     name=row.name,
                     decorator_label=getattr(runtime, "label", label),
                 ),
-                description=getattr(runtime, "description", row.description) or "",
+                description=(
+                    (row.description or f"Executable: {row.name}")
+                    if runtime is None
+                    else (getattr(runtime, "description", None) or "")
+                ),
                 group=getattr(runtime, "group", group),
                 tags=getattr(runtime, "tags", tags) or [],
                 icon=getattr(runtime, "icon", icon or Tool._default_icon),
