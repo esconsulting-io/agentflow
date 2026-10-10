@@ -30,6 +30,7 @@ from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event
 from framework.models.memory_policy import MemoryPolicy
+from framework.services.artifact_service import ArtifactService
 from framework.utils import request_dedup as request_dedup_module
 from framework.utils.request_dedup import RequestLockLease, RequestLockUnavailable
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -58,6 +59,8 @@ FILE_1_ID = "11111111-1111-4111-8111-111111111111"
 @pytest.fixture(autouse=True)
 def _direct_run_authority(monkeypatch):
     monkeypatch.setattr(direct_run_mod, "get_database", AsyncMock(return_value=object()))
+    # Workflow responses list the run's approval requests from the tenant store.
+    monkeypatch.setattr(ArtifactService, "list_approval_requests", AsyncMock(return_value=[]))
     monkeypatch.setattr(exec_mod, "prepare_prompt_guardrails", AsyncMock(return_value=GuardrailExecutionPlan()))
 
     @contextlib.asynccontextmanager
