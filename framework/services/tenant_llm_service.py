@@ -56,6 +56,7 @@ from framework.llm.model_registry import (
     model_display_sort_key,
     normalize_supported_model_id,
     sort_model_ids_for_display,
+    supports_json_object_response_format,
     supports_json_schema_response_format,
     supports_tools,
     supports_vision,
@@ -1568,7 +1569,9 @@ class TenantLLMService:
                     continue
                 if not policy.is_model_enabled(model):
                     raise ValueError(f"Model {model!r} is not available for {helper.value!r}.")
-                if helper.requires_structured_output and not supports_json_schema_response_format(model):
+                if helper.requires_json_object and not supports_json_object_response_format(model):
+                    raise ValueError(f"Model {model!r} does not support JSON object responses.")
+                if helper.requires_json_schema and not supports_json_schema_response_format(model):
                     raise ValueError(f"Model {model!r} does not support strict JSON-schema responses.")
 
             await session.execute(
@@ -1654,6 +1657,7 @@ class TenantLLMService:
         allow_fallback: bool = True,
         require_vision: bool = False,
         require_tools: bool = False,
+        require_json_object: bool = False,
         require_json_schema: bool = False,
         effective_policy: TenantModelPolicy | None = None,
     ) -> ResolvedTenantModel:
@@ -1664,6 +1668,7 @@ class TenantLLMService:
             allow_fallback=allow_fallback,
             require_vision=require_vision,
             require_tools=require_tools,
+            require_json_object=require_json_object,
             require_json_schema=require_json_schema,
             effective_policy=effective_policy,
         )
@@ -1719,6 +1724,7 @@ class TenantLLMService:
         allow_fallback: bool = True,
         require_vision: bool = False,
         require_tools: bool = False,
+        require_json_object: bool = False,
         require_json_schema: bool = False,
         effective_policy: TenantModelPolicy | None = None,
     ) -> ResolvedTenantModel:
@@ -1731,6 +1737,8 @@ class TenantLLMService:
                 raise TenantModelPolicyError(f"Model '{requested}' does not support vision.")
             if require_tools and not supports_tools(requested):
                 raise TenantModelPolicyError(f"Model '{requested}' does not support tool calling.")
+            if require_json_object and not supports_json_object_response_format(requested):
+                raise TenantModelPolicyError(f"Model '{requested}' does not support JSON object responses.")
             if require_json_schema and not supports_json_schema_response_format(requested):
                 raise TenantModelPolicyError(f"Model '{requested}' does not support strict JSON-schema responses.")
             return ResolvedTenantModel(model=requested, policy=TenantModelPolicy("platform", frozenset(), frozenset()))
@@ -1757,12 +1765,14 @@ class TenantLLMService:
         )
         requested_supports_vision = not require_vision or self._model_supports_policy_vision(requested)
         requested_supports_tools = not require_tools or supports_tools(requested)
+        requested_supports_json_object = not require_json_object or supports_json_object_response_format(requested)
         requested_supports_json_schema = not require_json_schema or supports_json_schema_response_format(requested)
         if (
             not policy.uses_byo
             and requested_enabled
             and requested_supports_vision
             and requested_supports_tools
+            and requested_supports_json_object
             and requested_supports_json_schema
         ):
             return ResolvedTenantModel(model=requested, policy=policy)
@@ -1773,6 +1783,7 @@ class TenantLLMService:
             and requested_allowed
             and requested_supports_vision
             and requested_supports_tools
+            and requested_supports_json_object
             and requested_supports_json_schema
         ):
             return ResolvedTenantModel(model=requested, policy=policy)
@@ -1786,6 +1797,8 @@ class TenantLLMService:
                 raise TenantModelPolicyError(f"Model '{requested}' does not support vision.")
             if not requested_supports_tools:
                 raise TenantModelPolicyError(f"Model '{requested}' does not support tool calling.")
+            if not requested_supports_json_object:
+                raise TenantModelPolicyError(f"Model '{requested}' does not support JSON object responses.")
             if not requested_supports_json_schema:
                 raise TenantModelPolicyError(f"Model '{requested}' does not support strict JSON-schema responses.")
             raise TenantModelPolicyError(
@@ -1816,6 +1829,7 @@ class TenantLLMService:
                 policy.is_model_enabled(candidate)
                 and (not require_vision or self._model_supports_policy_vision(candidate))
                 and (not require_tools or supports_tools(candidate))
+                and (not require_json_object or supports_json_object_response_format(candidate))
                 and (not require_json_schema or supports_json_schema_response_format(candidate))
             ):
                 logger.info(
@@ -1829,6 +1843,7 @@ class TenantLLMService:
             for required, capability in (
                 (require_vision, "vision"),
                 (require_tools, "tool calling"),
+                (require_json_object, "JSON object responses"),
                 (require_json_schema, "strict JSON-schema responses"),
             )
             if required
@@ -1868,7 +1883,8 @@ class TenantLLMService:
         if (
             model is None
             or not policy.is_model_enabled(model)
-            or (helper.requires_structured_output and not supports_json_schema_response_format(model))
+            or (helper.requires_json_object and not supports_json_object_response_format(model))
+            or (helper.requires_json_schema and not supports_json_schema_response_format(model))
         ):
             return None
         return ResolvedTenantModel(model=model, policy=policy)
@@ -2873,6 +2889,7 @@ async def resolve_tenant_model(
     allow_fallback: bool = True,
     require_vision: bool = False,
     require_tools: bool = False,
+    require_json_object: bool = False,
     require_json_schema: bool = False,
     effective_policy: TenantModelPolicy | None = None,
 ) -> ResolvedTenantModel:
@@ -2883,6 +2900,7 @@ async def resolve_tenant_model(
         allow_fallback=allow_fallback,
         require_vision=require_vision,
         require_tools=require_tools,
+        require_json_object=require_json_object,
         require_json_schema=require_json_schema,
         effective_policy=effective_policy,
     )

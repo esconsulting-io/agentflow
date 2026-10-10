@@ -1439,6 +1439,7 @@ async def _build_agent_lab_recommendation_evidence(
             "supports_top_p": spec.supports_top_p,
             "supported_reasoning_efforts": supported_reasoning_efforts_payload(spec.reasoning),
             "supports_tools": spec.supports_tools,
+            "supports_json_object_response_format": spec.supports_json_object_response_format,
             "supports_json_schema_response_format": spec.supports_json_schema_response_format,
             "cost_per_1k_tokens": spec.cost_per_1k_tokens,
         }
@@ -1550,12 +1551,16 @@ async def _resolve_agent_lab_effective_config(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Recommendation runtime settings require a configured model",
         )
-    effective_response_format = config.runtime_overrides.get(
-        "response_format",
-        source_llm_config.get("response_format"),
+    effective_response_format = (
+        runtime_overrides.response_format
+        if runtime_overrides.response_format is not None
+        else source_llm_config.get("response_format")
     )
     require_json_schema = (
         isinstance(effective_response_format, dict) and effective_response_format.get("type") == "json_schema"
+    )
+    require_json_object = (
+        isinstance(effective_response_format, dict) and effective_response_format.get("type") == "json_object"
     )
     require_tools = bool(selected_tools if selected_tools is not None else allowed_tool_ids)
     try:
@@ -1564,6 +1569,7 @@ async def _resolve_agent_lab_effective_config(
             requested_model,
             allow_fallback=False,
             require_tools=require_tools,
+            require_json_object=require_json_object,
             require_json_schema=require_json_schema,
         )
     except TenantModelPolicyError as exc:

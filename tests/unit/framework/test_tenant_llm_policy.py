@@ -545,6 +545,31 @@ async def test_resolve_model_enforces_json_schema_capability_without_tenant() ->
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tenant_id", [None, "tenant-a"])
+async def test_json_object_model_selection_rejects_schema_only_model(tenant_id: str | None) -> None:
+    service = TenantLLMService()
+    model = "anthropic/claude-sonnet-4-6"
+    service.get_model_policy = AsyncMock(return_value=_byo_policy(allowed={model, "openai/gpt-5.4-mini"}))
+    with pytest.raises(TenantModelPolicyError, match="JSON object responses"):
+        await service.resolve_model(tenant_id, model, allow_fallback=False, require_json_object=True)
+
+
+@pytest.mark.asyncio
+async def test_json_object_fallback_skips_schema_only_models_and_fails_without_a_compatible_candidate() -> None:
+    service = TenantLLMService()
+    model = "anthropic/claude-sonnet-4-6"
+    compatible = "openai/gpt-5.4-mini"
+    service.get_model_policy = AsyncMock(return_value=_byo_policy(allowed={model, compatible}))
+    resolved = await service.resolve_model("tenant-a", model, require_json_object=True)
+    assert resolved.model == compatible
+    assert resolved.was_remapped is True
+
+    service.get_model_policy = AsyncMock(return_value=_byo_policy(allowed={model}))
+    with pytest.raises(TenantModelPolicyError, match="JSON object responses"):
+        await service.resolve_model("tenant-a", model, require_json_object=True)
+
+
+@pytest.mark.asyncio
 async def test_resolve_model_does_not_remap_embedding_to_chat_model() -> None:
     service = TenantLLMService()
     service.get_model_policy = AsyncMock(return_value=_byo_policy(allowed={"anthropic/claude-haiku-4-5-20251001"}))

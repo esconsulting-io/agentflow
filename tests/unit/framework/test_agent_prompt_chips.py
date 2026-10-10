@@ -97,7 +97,14 @@ def test_agent_config_preserves_null_empty_and_ordered_prompt_chip_overrides() -
         )
 
 
-def test_agent_mapping_preserves_exact_user_owned_configuration() -> None:
+@pytest.mark.parametrize(
+    ("model", "response_format"),
+    [
+        ("openai/gpt-5.4-nano", None),
+        ("anthropic/claude-sonnet-4-6", {"type": "json_object"}),
+    ],
+)
+def test_agent_mapping_preserves_exact_user_owned_configuration(model: str, response_format: dict | None) -> None:
     row = SimpleNamespace(
         id="agent-1",
         name="Agent",
@@ -107,7 +114,7 @@ def test_agent_mapping_preserves_exact_user_owned_configuration() -> None:
         created_by_user_id=None,
         is_system_agent=False,
         sub_agent_count=0,
-        llm_config={"model": "openai/gpt-5.4-nano", "top_p": 0.8},
+        llm_config={"model": model, "top_p": 0.8, "response_format": response_format},
         memory_policy=MemoryPolicy(),
         additional_context=None,
         max_turns=10,
@@ -129,5 +136,6 @@ def test_agent_mapping_preserves_exact_user_owned_configuration() -> None:
     config = agent_model_to_config(row)
     assert config.prompt_chips == []
     assert config.reflection_model == "openai/gpt-5.4"
-    assert config.llm_config["model"] == "openai/gpt-5.4-nano"
+    assert config.llm_config["model"] == model
+    assert config.llm_config.get("response_format") == response_format
     assert config.llm_config["top_p"] == 0.8

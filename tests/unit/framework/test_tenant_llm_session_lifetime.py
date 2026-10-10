@@ -448,7 +448,13 @@ async def test_helper_assignment_write_persists_the_complete_map() -> None:
             "follow_up_suggestions",
             "openrouter/poolside/laguna-s-2.1",
             frozenset({"openrouter/poolside/laguna-s-2.1"}),
-            "does not support strict JSON-schema",
+            "does not support JSON object",
+        ),
+        (
+            "follow_up_suggestions",
+            "anthropic/claude-haiku-4-5-20251001",
+            frozenset({"anthropic/claude-haiku-4-5-20251001"}),
+            "does not support JSON object",
         ),
     ],
 )

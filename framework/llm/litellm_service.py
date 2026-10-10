@@ -191,7 +191,7 @@ from framework.llm.model_registry import (
     map_text_verbosity_for_model,
     normalize_temperature_for_model,
     resolve_reasoning,
-    supports_json_schema_response_format,
+    validate_model_response_format,
 )
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.response_formats import to_responses_text_format
@@ -5511,22 +5511,14 @@ def fold_thinking_delta(
                 pending_text.clear()
 
 
+_JSON_OBJECT_INSTRUCTION = "Return exactly one JSON object."
+
+
 def _is_gemini_model(model_name: str | None) -> bool:
     """Return True when the model routes through LiteLLM's Gemini provider."""
     if not isinstance(model_name, str):
         return False
     return extract_provider(model_name, default=None) == "gemini"
-
-
-def _require_supported_response_format(response_format: dict[str, Any] | None, model_name: str) -> None:
-    if not response_format or response_format.get("type") != "json_schema":
-        return
-    if supports_json_schema_response_format(model_name):
-        return
-    raise ValueError(
-        f"Model '{model_name}' does not support strict json_schema response_format. "
-        "Choose a model with declared JSON-schema support or omit response_format."
-    )
 
 
 def _validate_tool_support(model_name: str, tools: list[dict[str, Any]] | None) -> None:
@@ -7590,6 +7582,7 @@ class LiteLLMService:
         resolved_model = _resolved_model
         if resolved_model is None:
             requested_model = target_model
+            require_json_object = bool(response_format and response_format.get("type") == "json_object")
             require_json_schema = bool(response_format and response_format.get("type") == "json_schema")
             with _diagnostic_span(
                 response_metadata,
@@ -7600,6 +7593,7 @@ class LiteLLMService:
                     "requested_model": requested_model,
                     "policy_remap_allowed": allow_model_policy_fallback,
                     "require_vision": require_vision_model,
+                    "require_json_object": require_json_object,
                     "require_json_schema": require_json_schema,
                 },
             ) as model_policy_span:
@@ -7609,6 +7603,7 @@ class LiteLLMService:
                     allow_fallback=allow_model_policy_fallback,
                     require_vision=require_vision_model,
                     require_tools=bool(tools),
+                    require_json_object=require_json_object,
                     require_json_schema=require_json_schema,
                 )
                 if model_policy_span is not None:
@@ -7661,7 +7656,7 @@ class LiteLLMService:
                 if isinstance(message, dict) and message.get("role") in {"system", "developer"}:
                     insertion_index = index + 1
                     break
-            working_messages.insert(insertion_index, {"role": "system", "content": "Return ONLY valid JSON."})
+            working_messages.insert(insertion_index, {"role": "system", "content": _JSON_OBJECT_INSTRUCTION})
 
         target_is_gemini = _is_gemini_model(target_model)
         normalized_messages: list[dict[str, Any]] = []
@@ -7746,7 +7741,7 @@ class LiteLLMService:
             litellm_params["tool_choice"] = tool_choice if tool_choice else "auto"
 
         if response_format:
-            _require_supported_response_format(response_format, target_model)
+            validate_model_response_format(target_model, response_format)
             litellm_params["response_format"] = response_format
 
         mapped_verbosity = map_text_verbosity_for_model(verbosity, target_model)
@@ -7911,15 +7906,17 @@ class LiteLLMService:
                 }
         budget_reservations = _BudgetReservationBundle()
         litellm_params.update(credential_params.params)
+        if response_format is not None and extract_provider(target_model, default=None) == OPENROUTER_PROVIDER_ID:
+            # OpenRouter otherwise permits routing to endpoints that ignore response_format.
+            extra_body = dict(litellm_params.get("extra_body", {}))
+            provider_preferences = dict(extra_body.get("provider", {}))
+            provider_preferences["require_parameters"] = True
+            litellm_params["extra_body"] = {**extra_body, "provider": provider_preferences}
         if prompt_cache_key is not None and extract_provider(target_model, default=None) == "xai":
             extra_headers = dict(litellm_params.get("extra_headers") or {})
             extra_headers["x-grok-conv-id"] = prompt_cache_key
             litellm_params["extra_headers"] = extra_headers
-        required_litellm_params = (
-            frozenset({"response_format"})
-            if response_format is not None and response_format.get("type") == "json_schema"
-            else frozenset()
-        )
+        required_litellm_params = frozenset({"response_format"}) if response_format is not None else frozenset()
         litellm_params = _preflight_litellm_params(
             litellm_params,
             model_name=target_model,
@@ -9703,6 +9700,7 @@ class LiteLLMService:
             requested_model = target_model
             resolved_model = _resolved_model
             if resolved_model is None:
+                require_json_object = bool(response_format and response_format.get("type") == "json_object")
                 require_json_schema = bool(response_format and response_format.get("type") == "json_schema")
                 with _diagnostic_span(
                     response_metadata,
@@ -9713,6 +9711,7 @@ class LiteLLMService:
                         "requested_model": requested_model,
                         "policy_remap_allowed": allow_model_policy_fallback,
                         "require_vision": require_vision_model,
+                        "require_json_object": require_json_object,
                         "require_json_schema": require_json_schema,
                     },
                 ) as model_policy_span:
@@ -9722,6 +9721,7 @@ class LiteLLMService:
                         allow_fallback=allow_model_policy_fallback,
                         require_vision=require_vision_model,
                         require_tools=bool(tools),
+                        require_json_object=require_json_object,
                         require_json_schema=require_json_schema,
                     )
                     if model_policy_span is not None:
@@ -9979,8 +9979,14 @@ class LiteLLMService:
 
             text_params: dict[str, Any] = {}
             if response_format is not None:
-                _require_supported_response_format(response_format, target_model)
+                validate_model_response_format(target_model, response_format)
                 text_params["format"] = to_responses_text_format(response_format)
+                if response_format["type"] == "json_object":
+                    # OpenAI checks the input messages, including on chained requests.
+                    params["input"] = [
+                        {"role": "developer", "content": _JSON_OBJECT_INSTRUCTION},
+                        *api_input,
+                    ]
             mapped_verbosity = map_text_verbosity_for_model(verbosity, target_model)
             if mapped_verbosity is not None:
                 text_params["verbosity"] = mapped_verbosity

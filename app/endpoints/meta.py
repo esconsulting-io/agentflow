@@ -230,6 +230,7 @@ def _model_info_dict(
             "supportsReasoning": reasoning is not None and reasoning.state in {"supported", "mandatory"},
             "reasoning": reasoning_capability_payload(reasoning),
             "supportsTextVerbosity": spec.supported_text_verbosity is not None,
+            "supportsJsonObjectResponseFormat": spec.supports_json_object_response_format,
             "supportsJsonSchemaResponseFormat": spec.supports_json_schema_response_format,
             "supportedSamplingParameters": sorted(spec.supported_sampling_params),
         },

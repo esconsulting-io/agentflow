@@ -1332,106 +1332,67 @@ async def test_responses_rejects_arbitrary_enum_role_before_reserving_budget(ser
 
 
 # ---------------------------------------------------------------------------
-# 7. JSON response_format prepends guardrail system message
+# 7. Native response_format dispatch
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_json_response_format_prepends_guardrail():
-    """When response_format is json_object, a guardrail system message is prepended."""
-    from framework.llm.litellm_service import LiteLLMService
+@pytest.mark.parametrize("model", ["openai/gpt-5.4-mini", "openrouter/openai/gpt-5.4-mini"])
+@pytest.mark.parametrize("format_type", ["json_object", "json_schema"])
+async def test_response_format_reaches_dispatch_and_requires_compatible_openrouter_endpoints(
+    service, model, format_type
+):
+    import litellm
 
-    messages = [{"role": "user", "content": "give me json"}]
+    from framework.llm.response_formats import strict_json_schema
 
-    svc = LiteLLMService.__new__(LiteLLMService)
-    svc.default_model = "openai/gpt-5.4"
-    svc.request_timeout = 60
-    svc.enable_token_counting = True
-    svc.enable_cost_tracking = True
-    svc.enable_overhead_monitoring = False
-    svc._tenant_llm_service = None
-    svc._llm_semaphore = asyncio.BoundedSemaphore(1)
-
-    fake_response = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content="{}", tool_calls=None))],
-        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
-    )
-
-    with (
-        patch("framework.llm.litellm_service.litellm") as mock_litellm,
-        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
-        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
-        patch("framework.llm.litellm_service.finish_llm_span"),
-        patch("framework.llm.litellm_service.annotate_llmobs_span"),
-        patch("framework.llm.litellm_service.annotation_context"),
-        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
-        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
-        patch("framework.observability.tracing.start_span"),
-        patch("framework.observability.metrics.MetricsClient.get"),
-    ):
-        mock_litellm.acompletion = AsyncMock(return_value=fake_response)
-        await svc.create_chat_completion(
-            messages=messages,
-            model="openai/gpt-5.4",
-            temperature=0.7,
-            stream=False,
-            response_format={"type": "json_object"},
-        )
-
-    call_kwargs = mock_litellm.acompletion.call_args
-    passed_messages = call_kwargs.kwargs.get("messages") or call_kwargs[1].get("messages")
-    assert passed_messages[0]["role"] == "system"
-    assert "JSON" in passed_messages[0]["content"]
-    assert passed_messages[1]["role"] == "user"
-
-
-@pytest.mark.asyncio
-async def test_json_response_format_preserves_first_anthropic_system_cache_slot(service):
-    messages = [
-        {"role": "system", "content": "durable tenant prompt"},
-        {"role": "user", "content": "give me json"},
-    ]
     service.enable_cost_tracking = False
-
-    fake_response = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content="{}", tool_calls=None))],
-        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+    response_format = (
+        {"type": "json_object"}
+        if format_type == "json_object"
+        else strict_json_schema("answer", properties={"answer": {"type": "string"}})
     )
+    extra_body = {"provider": {"order": ["OpenAI"], "require_parameters": False}}
+
+    async def stop_at_provider(**_kwargs):
+        raise ValueError("wire boundary reached")
 
     with (
-        patch("framework.llm.litellm_service.litellm") as mock_litellm,
-        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
-        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
-        patch("framework.llm.litellm_service.finish_llm_span"),
-        patch("framework.llm.litellm_service.annotate_llmobs_span"),
-        patch("framework.llm.litellm_service.annotation_context"),
-        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
-        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
-        patch("framework.observability.tracing.start_span"),
-        patch("framework.observability.metrics.MetricsClient.get"),
+        _optb_boundary(stop_at_provider) as boundary,
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+            new=AsyncMock(return_value=_resolved_credentials({"extra_body": extra_body})),
+        ),
+        pytest.raises(ValueError, match="wire boundary reached"),
     ):
-        mock_litellm.acompletion = AsyncMock(return_value=fake_response)
+        boundary.get_supported_openai_params.side_effect = litellm.get_supported_openai_params
         await service.create_chat_completion(
-            messages=messages,
-            model="anthropic/claude-sonnet-4-5-20250929",
-            temperature=0.7,
+            messages=[{"role": "user", "content": "Give me letters A, B, C."}],
+            model=model,
+            temperature=1,
+            response_format=response_format,
             stream=False,
-            response_format={"type": "json_object"},
         )
 
-    call_kwargs = mock_litellm.acompletion.call_args
-    passed_messages = call_kwargs.kwargs.get("messages") or call_kwargs[1].get("messages")
-    assert passed_messages[0]["role"] == "system"
-    assert passed_messages[1]["role"] == "system"
-    assert "JSON" in passed_messages[1]["content"]
-    assert passed_messages[2]["role"] == "user"
+    sent = boundary.acompletion.await_args.kwargs
+    assert sent["model"] == model
+    assert sent["response_format"] == response_format
+    assert sent["messages"][-1] == {"role": "user", "content": "Give me letters A, B, C."}
+    if format_type == "json_object":
+        assert sent["messages"][0] == {"role": "system", "content": "Return exactly one JSON object."}
+    assert "tools" not in sent
+    assert sent["extra_body"]["provider"] == {
+        "order": ["OpenAI"],
+        "require_parameters": model.startswith("openrouter/"),
+    }
+    assert extra_body["provider"]["require_parameters"] is False
 
 
 @pytest.mark.asyncio
 async def test_json_schema_response_format_rejects_unsupported_model(service):
     service.enable_cost_tracking = False
     with (
-        pytest.raises(ValueError, match="does not support strict json_schema response_format"),
+        pytest.raises(ValueError, match="does not support strict JSON Schema responses"),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
             new=AsyncMock(return_value=SimpleNamespace(model="deepseek/deepseek-chat")),

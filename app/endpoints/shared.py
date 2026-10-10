@@ -66,8 +66,8 @@ from framework.llm.model_registry import (
     ReasoningConfig,
     ReasoningEffortValue,
     SupportedModelId,
-    supports_json_schema_response_format,
     validate_llm_config_update,
+    validate_model_response_format,
 )
 from framework.llm.response_formats import ResponseFormat, validate_response_format
 from framework.logging.enhanced_logger import get_logger
@@ -1089,13 +1089,8 @@ class AgentRuntimeOverrides(BaseModel):
     def validate_model_capabilities(self) -> Self:
         if self.reasoning is not None and self.reasoning_effort is not None:
             raise ValueError("reasoning and legacy reasoning_effort cannot both be supplied")
-        if (
-            self.response_format is not None
-            and self.response_format["type"] == "json_schema"
-            and self.model is not None
-            and not supports_json_schema_response_format(self.model)
-        ):
-            raise ValueError(f"Model {self.model!r} does not support strict JSON Schema responses")
+        if self.model is not None:
+            validate_model_response_format(self.model, self.response_format)
         return self
 
 
