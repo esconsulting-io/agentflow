@@ -62,7 +62,7 @@ def test_approval_defaults_never_expire() -> None:
     assert request.time_remaining() is None
 
 
-@pytest.mark.parametrize("timeout_seconds", [True, "30", 1, 29, 3601])
+@pytest.mark.parametrize("timeout_seconds", [True, "30", 1, 29, 86401])
 def test_approval_config_rejects_invalid_timeout_contract(timeout_seconds: object) -> None:
     with pytest.raises(ValueError):
         ApprovalConfig(timeout_seconds=timeout_seconds)
