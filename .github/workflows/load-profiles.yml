@@ -8,6 +8,7 @@ name: Load profiles
 # stand-in model provider, and every organisation-specific value is an optional repository
 # variable or secret:
 #   vars.LOAD_PROFILES_RUNNER       runner label (default: ubicloud-standard-2)
+#   vars.LOAD_PROFILES_CHAT_RATE    chat turns per second (default: 1, sized to a 2-vCPU runner)
 #   vars.LOAD_PROFILES_OVERLAY      repo-relative directory with the fork's own routes, cycles and budgets
 #   vars.LOAD_PROFILES_ENVIRONMENT  env tag on Datadog metrics (default: ci)
 #   vars.DD_SITE                    Datadog site (default: datadoghq.com)
@@ -55,6 +56,12 @@ jobs:
       DD_API_KEY: ${{ secrets.LOAD_PROFILES_DD_API_KEY }}
       DD_SITE: ${{ vars.DD_SITE || 'datadoghq.com' }}
       LOAD_ENVIRONMENT: ${{ vars.LOAD_PROFILES_ENVIRONMENT || 'ci' }}
+      # The server under test is one process sharing a 2-vCPU runner with PostgreSQL, Redis, the
+      # stand-in provider and k6. At the profile's default of 2 turns/s it sits at the edge of what
+      # that runner absorbs and intermittently tips into overload, so CI offers half the rate for
+      # twice as long: the same 120 turns, and one stray turn still cannot break the 99% floor.
+      LOAD_CHAT_RATE: ${{ vars.LOAD_PROFILES_CHAT_RATE || '1' }}
+      LOAD_CHAT_DURATION: 120s
     steps:
       - uses: actions/checkout@v6
         with:

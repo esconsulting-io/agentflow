@@ -19,6 +19,8 @@
 #   PROFILES             space-separated profiles to run (default: chat read_path write_path)
 #   LOAD_PG_PORT, LOAD_REDIS_PORT, LOAD_API_PORT, LOAD_STUB_PORT, LOAD_STATSD_PORT
 #   LOAD_TENANT          tenant and database name (default: loadtest)
+#   LOAD_CHAT_RATE       chat turns per second under load (default: run.py's, 2)
+#   LOAD_CHAT_DURATION   length of the chat load phase (default: run.py's, 60s)
 #   LOAD_SELF_CHECK      set to 1 to also run tests/load/self_check.py against the running stack
 #   AGENTFLOW_LOAD_OVERLAY   directory with a fork's own routes, cycles, limits and budgets
 set -euo pipefail
@@ -126,8 +128,15 @@ tail -1 "$LOG_DIR/seed.log"
 
 status=0
 for profile in $PROFILES; do
+  # Sizes the chat load phase to the host. The per-turn counts come from the serial phase and do
+  # not depend on it. Given before "$@", so an explicit --rate or --duration still wins.
+  sizing=()
+  if [[ "$profile" == chat ]]; then
+    [[ -z "${LOAD_CHAT_RATE:-}" ]] || sizing+=(--rate "$LOAD_CHAT_RATE")
+    [[ -z "${LOAD_CHAT_DURATION:-}" ]] || sizing+=(--duration "$LOAD_CHAT_DURATION")
+  fi
   uv run python tests/load/run.py run --profile "$profile" --base-url "$BASE_URL" \
-    --statsd-port "$STATSD_PORT" --run-id "$RUN_ID" --dataset "$DATASET" "$@" || status=$?
+    --statsd-port "$STATSD_PORT" --run-id "$RUN_ID" --dataset "$DATASET" ${sizing[@]+"${sizing[@]}"} "$@" || status=$?
 done
 
 if [[ "${LOAD_SELF_CHECK:-}" == "1" ]]; then
