@@ -504,7 +504,7 @@ async def list_prompt_blocks(
 ) -> dict[str, list[dict[str, Any]]]:
     """List code-registered and DB-backed prompt blocks."""
     db = await get_database()
-    db_rows = await db.list_prompt_blocks()
+    db_rows = await db.list_prompt_blocks(include_body=False)
     db_by_name = {row.name: prompt_block_data_to_dict(row, include_body=False) for row in db_rows}
     registry_blocks = [
         _merge_registry_block_override(block, db_by_name.get(block["name"])) for block in _all_registry_block_dicts()

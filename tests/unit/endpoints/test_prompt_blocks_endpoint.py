@@ -37,8 +37,10 @@ class _FakePromptBlockDB:
         self.missing_agent_names: set[str] = set()
         self.integrity_error_names: set[str] = set()
 
-    async def list_prompt_blocks(self, agent_name: str | None = None) -> list[PromptBlockData]:
-        rows = list(self.rows.values())
+    async def list_prompt_blocks(
+        self, agent_name: str | None = None, *, include_body: bool = True
+    ) -> list[PromptBlockData]:
+        rows = [row if include_body else row.model_copy(update={"body": None}) for row in self.rows.values()]
         if agent_name is None:
             return rows
         return [row for row in rows if not row.agents or agent_name in row.agents]

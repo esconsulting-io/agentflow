@@ -23,6 +23,7 @@ from sqlalchemy import Integer, and_, case, cast, delete, desc, exists, func, or
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, InvalidRequestError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker as sessionmaker, create_async_engine
+from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import set_committed_value
 
 from framework.artifacts.json_contract import json_values_equal
@@ -4381,6 +4382,7 @@ class PostgreSQLDatabase(
         *,
         owner_agent_id: str | None = None,
         include_all_owned: bool = False,
+        include_body: bool = True,
     ) -> list[PromptBlockData]:
         try:
             async with self.async_session_factory() as session:
@@ -4389,6 +4391,8 @@ class PostgreSQLDatabase(
                     .where(PromptBlock.is_active.is_(True))
                     .order_by(PromptBlock.order_index.asc().nulls_last(), PromptBlock.name.asc())
                 )
+                if not include_body:
+                    stmt = stmt.options(defer(PromptBlock.body, raiseload=True))
                 if include_all_owned and (agent_name is not None or owner_agent_id is not None):
                     raise ValueError("include_all_owned cannot be combined with agent filters")
                 if not include_all_owned:
@@ -4408,7 +4412,7 @@ class PostgreSQLDatabase(
                     else:
                         stmt = stmt.where(or_(shared_target, PromptBlock.owner_agent_id == owner_agent_id))
                 result = await session.execute(stmt)
-                return [self._prompt_block_to_data(row) for row in result.scalars().all()]
+                return [self._prompt_block_to_data(row, include_body=include_body) for row in result.scalars().all()]
         except SQLAlchemyError as e:
             logger.error(f"Failed to list prompt blocks for agent_name={agent_name!r}: {e}")
             raise
@@ -4672,7 +4676,7 @@ class PostgreSQLDatabase(
             updated_at=db_config.updated_at,
         )
 
-    def _prompt_block_to_data(self, db_block: PromptBlock) -> PromptBlockData:
+    def _prompt_block_to_data(self, db_block: PromptBlock, *, include_body: bool = True) -> PromptBlockData:
         return PromptBlockData(
             id=str(db_block.id),
             name=db_block.name,
@@ -4686,7 +4690,7 @@ class PostgreSQLDatabase(
             ttl=db_block.ttl,
             agents=list(db_block.agents or []),
             owner_agent_id=db_block.owner_agent_id,
-            body=db_block.body,
+            body=db_block.body if include_body else None,
             previous=dict(db_block.previous) if isinstance(db_block.previous, dict) else None,
             enabled=bool(db_block.enabled),
             revision=db_block.revision,
