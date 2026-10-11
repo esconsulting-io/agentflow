@@ -12,6 +12,7 @@ from typing import Any, Literal
 import httpx
 
 from framework.llm.model_registry import get_model_provider
+from framework.llm.provider_metadata_http import get_provider_metadata_client
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_llm_service import (
     OPENROUTER_PROVIDER_ID,
@@ -221,24 +222,24 @@ async def _request_provider_model_ids(
             headers["X-OpenRouter-Title"] = title.strip()
 
     try:
-        async with httpx.AsyncClient(timeout=timeout_s) as client:
-            if provider == OPENROUTER_PROVIDER_ID:
-                key_response = await client.get(_OPENROUTER_KEY_URL, headers=headers)
-                if key_response.status_code != 200:
-                    raise ProviderCredentialValidationError(
-                        f"Provider credential validation failed with HTTP {key_response.status_code}",
-                        code=("credential_rejected" if key_response.status_code in {401, 403} else "provider_error"),
-                    )
-            response = await client.get(request_url, headers=headers)
-            if response.status_code != 200:
+        client = get_provider_metadata_client(request_url)
+        if provider == OPENROUTER_PROVIDER_ID:
+            key_response = await client.get(_OPENROUTER_KEY_URL, headers=headers, timeout=timeout_s)
+            if key_response.status_code != 200:
                 raise ProviderCredentialValidationError(
-                    f"Provider credential validation failed with HTTP {response.status_code}",
-                    code=("credential_rejected" if response.status_code in {401, 403} else "provider_error"),
+                    f"Provider credential validation failed with HTTP {key_response.status_code}",
+                    code=("credential_rejected" if key_response.status_code in {401, 403} else "provider_error"),
                 )
-            payload = response.json()
-            if not _provider_model_list_payload_is_authoritative(provider, payload):
-                raise ProviderCredentialValidationError("Provider model discovery returned an invalid response")
-            return _normalize_provider_model_ids(provider, payload)
+        response = await client.get(request_url, headers=headers, timeout=timeout_s)
+        if response.status_code != 200:
+            raise ProviderCredentialValidationError(
+                f"Provider credential validation failed with HTTP {response.status_code}",
+                code=("credential_rejected" if response.status_code in {401, 403} else "provider_error"),
+            )
+        payload = response.json()
+        if not _provider_model_list_payload_is_authoritative(provider, payload):
+            raise ProviderCredentialValidationError("Provider model discovery returned an invalid response")
+        return _normalize_provider_model_ids(provider, payload)
     except ProviderCredentialValidationError:
         raise
     except httpx.TimeoutException as exc:

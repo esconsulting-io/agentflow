@@ -202,7 +202,18 @@ class PostgreSQLDatabase(
             self.engine = engine
             self._async_session_factory = session_factory
 
-            install_connection_metrics(engine.sync_engine)
+            pool_id = install_connection_metrics(
+                engine.sync_engine,
+                pool_settings={
+                    "retained_size": self.config.pool_size,
+                    "max_overflow": self.config.max_overflow,
+                    "timeout_seconds": self.config.pool_timeout,
+                    "recycle_seconds": self.config.pool_recycle,
+                    "pre_ping": self.config.pool_pre_ping,
+                    "lifo": self.config.pool_use_lifo,
+                    "pgbouncer_mode": self.config.pgbouncer_mode,
+                },
+            )
 
             # Note: Tables are created by Alembic migrations, not auto-creation
             # This prevents conflicts between SQLAlchemy auto-creation and Alembic migrations
@@ -212,7 +223,9 @@ class PostgreSQLDatabase(
                 f"(pool_size={self.config.pool_size}, max_overflow={self.config.max_overflow}, "
                 f"pool_timeout={self.config.pool_timeout}, pool_recycle={self.config.pool_recycle}, "
                 f"pool_pre_ping={self.config.pool_pre_ping}, pool_use_lifo={self.config.pool_use_lifo}, "
-                f"pgbouncer_mode={self.config.pgbouncer_mode})"
+                f"pgbouncer_mode={self.config.pgbouncer_mode})",
+                event="database.pool.initialized",
+                data={"pool_id": pool_id},
             )
 
         except Exception as e:

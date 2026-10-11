@@ -542,8 +542,16 @@ class Application:
 
         # Close all tenant database connections
         from framework.database.connection import close_database
+        from framework.knowledge.vectordb.pgvector_db import close_shared_pools
 
-        await close_database()
+        try:
+            await close_database()
+        finally:
+            try:
+                await close_shared_pools()
+            except Exception:
+                # A stuck borrower was already terminated; later shutdown steps must still run.
+                logger.warning("Shared vector pools did not drain cleanly; terminated", exc_info=True)
         logger.debug("All database connections closed")
 
         self._initialized = False
