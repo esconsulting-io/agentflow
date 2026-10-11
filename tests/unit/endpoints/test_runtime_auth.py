@@ -1657,29 +1657,11 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
         role=ExecutionType.SUB_AGENT,
         to_dict=lambda: {"name": "GymStudioReport", "role": "sub_agent"},
     )
-    registry = SimpleNamespace(
-        list_active_agents=AsyncMock(
-            return_value=[
-                SimpleNamespace(
-                    id=agent_id,
-                    name=agent.name,
-                    is_system_agent=False,
-                    prompt_chips=None,
-                )
-            ]
-        ),
-        get_agents_by_id=AsyncMock(
-            return_value=SimpleNamespace(
-                agents_by_id={agent_id: agent},
-                errors_by_id={},
-                tool_counts_by_agent_id={agent_id: 0},
-            )
-        ),
-    )
+    registry = object()
     monkeypatch.setattr(meta, "get_agent_registry", lambda: registry)
-    monkeypatch.setattr(meta, "get_database", AsyncMock(return_value=object()))
-    monkeypatch.setattr(meta, "count_skills_by_agent_ids", AsyncMock(return_value={agent_id: 0}))
-    monkeypatch.setattr(meta, "get_agent_display_name_overrides", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        meta, "list_agent_catalog", AsyncMock(return_value=[(agent, {"id": agent_id, **agent.to_dict()})])
+    )
     parent_id = "b5f1b616-12ec-4f92-9b06-03e83a0f3a41"
     parent = SimpleNamespace(_db_agent_id=parent_id, name="ParentAgent", role=ExecutionType.AGENT)
     load_agent = AsyncMock(side_effect=lambda target_id: parent if target_id == parent_id else agent)

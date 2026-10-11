@@ -45,6 +45,7 @@ from framework.services.agent_resource_tool_requirements import (
     expand_required_tool_ids,
     resolve_agent_tool_snapshot,
 )
+from framework.services.agent_tool_assignment_service import session_scope
 from framework.services.execution_guard import acquire_locks, relationship_lock_key, relationship_lock_keys
 from framework.services.knowledge_base_assignments import validate_knowledge_base_ids
 from framework.services.prompt_config_service import (
@@ -803,10 +804,12 @@ class SubAgentService:
         parent_agent_id: str,
         include_system_agents: bool = True,
         include_disabled: bool = False,
+        *,
+        session: AsyncSession | None = None,
     ) -> list[tuple[AgentConfig, bool]]:
         """List sub-agent relationships assigned to a parent agent."""
         db = await get_database()
-        async with db.async_session_factory() as session:
+        async with session_scope(db, session) as scoped_session:
             stmt = (
                 select(AgentModel, AgentSubagents.is_active)
                 .join(AgentModel, AgentModel.id == AgentSubagents.child_id)
@@ -820,14 +823,14 @@ class SubAgentService:
                 stmt = stmt.where(AgentSubagents.is_active.is_(True))
             if not include_system_agents:
                 stmt = stmt.where(AgentModel.is_system_agent.is_(False))
-            result = await session.execute(stmt)
+            result = await scoped_session.execute(stmt)
             return [(agent_model_to_config(agent), bool(enabled)) for agent, enabled in result.fetchall()]
 
     @staticmethod
-    async def list_unassigned_agents() -> list[AgentConfig]:
+    async def list_unassigned_agents(*, session: AsyncSession | None = None) -> list[AgentConfig]:
         """Tenant-local parentless agents for the authorized admin settings catalog."""
         db = await get_database()
-        async with db.async_session_factory() as session:
+        async with session_scope(db, session) as scoped_session:
             active_parent = (
                 select(AgentSubagents.child_id)
                 .where(
@@ -836,7 +839,7 @@ class SubAgentService:
                 )
                 .exists()
             )
-            result = await session.execute(
+            result = await scoped_session.execute(
                 select(AgentModel).where(AgentModel.is_active.is_(True), ~active_parent).order_by(AgentModel.id)
             )
             agents = [agent_model_to_config(row) for row in result.scalars().all()]

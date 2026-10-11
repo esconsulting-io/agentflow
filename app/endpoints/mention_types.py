@@ -266,14 +266,14 @@ async def _guard_unreferenced_definition(db: Any, definition: MentionDefinition)
     )
 
 
-async def _get_agent_mention_config(db: Any, agent_id: str) -> AgentConfig:
+async def _get_agent_mention_config(db: Any, agent_id: str, *, session: Any = None) -> AgentConfig:
     """Read live mention assignments without constructing the agent's tool runtime."""
     try:
         validated_id = validate_exact_non_empty_string(agent_id, "agent_id", required=True)
     except ValueError:
         raise HTTPException(status_code=400, detail="Agent ID is required") from None
     assert validated_id is not None
-    agent = await db.get_agent(validated_id)
+    agent = await db.get_agent(validated_id, session=session)
     if agent is None or not agent.is_active:
         raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
     return agent
@@ -286,9 +286,15 @@ def _agent_mention_type_keys(agent: AgentConfig) -> list[str] | None:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
-async def _list_agent_mention_types(db: Any, agent: AgentConfig) -> list[MentionDefinition]:
-    definitions = await list_mention_types(db, enabled_only=False)
+async def _list_agent_mention_types(db: Any, agent: AgentConfig, *, session: Any = None) -> list[MentionDefinition]:
+    definitions = await list_mention_types(db, enabled_only=False, session=session)
     mention_type_keys = _agent_mention_type_keys(agent)
+    return await _select_agent_mention_types(definitions, mention_type_keys)
+
+
+async def _select_agent_mention_types(
+    definitions: list[MentionDefinition], mention_type_keys: list[str] | None
+) -> list[MentionDefinition]:
     if mention_type_keys is None:
         return [definition for definition in definitions if definition.is_enabled]
 
@@ -612,8 +618,10 @@ async def get_agent_mention_manifest(
 ):
     await set_request_tool_context(current_user=current_user, credentials=credentials)
     db = await get_database()
-    agent = await _get_agent_mention_config(db, id)
-    definitions = await filter_available_mention_definitions(await _list_agent_mention_types(db, agent))
+    async with db.async_session_factory() as session:
+        agent = await _get_agent_mention_config(db, id, session=session)
+        definitions = await _list_agent_mention_types(db, agent, session=session)
+    definitions = await filter_available_mention_definitions(definitions)
     return {
         "agent_id": id,
         "mention_types": [mention_type_to_dict(definition, include_source_config=False) for definition in definitions],
