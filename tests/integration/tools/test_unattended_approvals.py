@@ -81,7 +81,10 @@ def _external_send_tool(executed: list[bool]) -> Tool:
 class _Run:
     """One tool call in an unattended run, consumed in the background like a workflow turn."""
 
-    def __init__(self, tool: Tool, arguments: dict[str, Any], request_context: RuntimeContext) -> None:
+    def __init__(
+        self, tool: Tool, arguments: dict[str, Any], request_context: RuntimeContext, **run_kwargs: Any
+    ) -> None:
+        self._run_kwargs = run_kwargs
         self.events: list[Event] = []
         self.required = asyncio.Event()
         self._tool = tool
@@ -105,6 +108,7 @@ class _Run:
             input=json.dumps(self._arguments),
             stream=True,
             verbose=False,
+            **self._run_kwargs,
         ):
             self.events.append(event)
             if event.type == EventType.APPROVAL_REQUIRED:
@@ -405,6 +409,58 @@ async def test_a_grant_never_covers_a_non_overridable_tool_a_changed_tool_or_ano
     )
     await run.finished(timeout=30)
     assert locked == []
+
+
+@pytest.mark.asyncio
+async def test_a_grant_covers_a_tool_the_run_reaches_through_a_sub_agent(processing_tenant: str) -> None:
+    """CRM writes live on a sub-agent (RecordsAgent): the owner's grant reaches its tools; non-overridable stays."""
+    executed: list[str] = []
+    tool = _registered_update_tool(f"update_field_{uuid.uuid4().hex[:6]}", executed, ApprovalConfig(enabled=True))
+    locked: list[str] = []
+    non_overridable = _registered_update_tool(
+        f"delete_records_{uuid.uuid4().hex[:6]}", locked, ApprovalConfig(enabled=True, policy_overridable=False)
+    )
+    granted = await _effective(
+        processing_tenant,
+        [_grant(tool, by="auth0|owner"), _grant(non_overridable, by="auth0|owner")],
+        "auth0|owner",
+    )
+    assert granted == [tool.name]
+    delegated = _automated(owner_pre_authorized_tools=[tool.name, non_overridable.name]).for_child_agent()
+
+    run = _Run(tool, {"record_id": "opp-21"}, delegated)
+    await run.start()
+    await run.finished(timeout=30)
+    assert EventType.APPROVAL_REQUIRED not in [event.type for event in run.events]
+    assert executed == ["opp-21"]
+
+    blocked = _Run(non_overridable, {"record_id": "opp-22"}, delegated)
+    await blocked.start()
+    _, request = await _pending_request(blocked)
+    await get_approval_manager().respond_to_approval(
+        request.id, status=ApprovalStatus.DENIED, approver_id=_OWNER, reason="keep it"
+    )
+    await blocked.finished(timeout=30)
+    assert locked == []
+
+
+@pytest.mark.asyncio
+async def test_a_never_policy_waives_no_approval_source_in_an_unattended_run() -> None:
+    """The approval may come from the agent's tool config rather than the tool: 'never' still cannot waive it."""
+    executed: list[str] = []
+    run = _Run(
+        _delete_tool(executed, None),
+        {"record_id": "opp-23"},
+        _automated(tool_approval_policies="never"),
+        approval_config_override=ApprovalConfig(enabled=True),
+    )
+    await run.start()
+    _, request = await _pending_request(run)
+    await get_approval_manager().respond_to_approval(
+        request.id, status=ApprovalStatus.DENIED, approver_id=_OWNER, reason="keep it"
+    )
+    await run.finished(timeout=30)
+    assert executed == []
 
 
 @pytest.mark.asyncio
