@@ -619,6 +619,7 @@ class SubAgentService:
                 raise PermissionError("Cannot change MainAgent parent assignments")
 
         if agent.is_system_agent and updates.keys() - {
+            "memory_policy",
             "enable_reflection",
             "max_reflection_attempts",
             "reflection_model",

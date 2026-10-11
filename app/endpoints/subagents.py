@@ -934,8 +934,8 @@ async def update_sub_agent(
     """
     Update a sub-agent.
 
-    System sub-agents accept tenant-owned parent and resource assignments; their
-    code-managed configuration remains immutable.
+    System sub-agents accept tenant-owned memory and reflection preferences, parent
+    assignments, and resource assignments; their code-managed configuration remains immutable.
     """
     try:
         await _require_sub_agent_control_plane_admin(current_user)
