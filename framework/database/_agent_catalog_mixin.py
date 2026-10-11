@@ -1170,6 +1170,22 @@ class _AgentCatalogMixin:
         the same inactive-row representation the detach path leaves behind, so the
         opt-out survives the next bootstrap's ``ON CONFLICT DO NOTHING`` reseed.
         """
+        await self.assign_guardrails_if_absent_in_session(
+            session, [agent_id], [guardrail_id], is_active=is_active, assignment_source=assignment_source
+        )
+
+    async def assign_guardrails_if_absent_in_session(
+        self,
+        session: AsyncSession,
+        agent_ids: list[str],
+        guardrail_ids: list[str],
+        *,
+        is_active: bool = True,
+        assignment_source: str = SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
+    ) -> None:
+        """Snapshot a bounded batch of default bindings without changing opt-outs."""
+        if not agent_ids or not guardrail_ids:
+            return
         self._invalidate_guardrail_plan_cache_after_commit(session)
         await session.execute(
             text(
@@ -1181,18 +1197,18 @@ class _AgentCatalogMixin:
                     created_by_user_id, updated_by_user_id
                 )
                 SELECT
-                    :agent_id, g.id, gen_random_uuid(), g.slug, g.label, g.description,
+                    a.agent_id, g.id, gen_random_uuid(), g.slug, g.label, g.description,
                     g.stage, g.execution_mode, g.evaluator_type, g.policy, g.model,
                     g.allowed_models, g.config, g.replacement_message, g.cadence,
                     :is_active, :assignment_source, NULL, NULL
-                FROM guardrails g
-                WHERE g.id = CAST(:guardrail_id AS uuid) AND g.is_active = true
+                FROM guardrails g CROSS JOIN unnest(CAST(:agent_ids AS text[])) a(agent_id)
+                WHERE g.id = ANY(CAST(:guardrail_ids AS uuid[])) AND g.is_active = true
                 ON CONFLICT (agent_id, guardrail_id) DO NOTHING
                 """
             ),
             {
-                "agent_id": agent_id,
-                "guardrail_id": guardrail_id,
+                "agent_ids": sorted(set(agent_ids)),
+                "guardrail_ids": sorted(set(guardrail_ids)),
                 "is_active": is_active,
                 "assignment_source": assignment_source,
             },

@@ -592,6 +592,23 @@ class _ContentCatalogMixin:
                                 THEN guardrails.cadence ELSE EXCLUDED.default_cadence END,
                             is_active = true,
                             updated_at = CURRENT_TIMESTAMP
+                        WHERE (guardrails.slug, guardrails.label, guardrails.description,
+                               guardrails.stage, guardrails.execution_mode, guardrails.evaluator_type,
+                               guardrails.allowed_models, guardrails.default_policy, guardrails.default_model,
+                               guardrails.default_config, guardrails.default_replacement_message,
+                               guardrails.default_cadence, guardrails.is_active)
+                            IS DISTINCT FROM
+                              (EXCLUDED.slug, EXCLUDED.label, EXCLUDED.description,
+                               EXCLUDED.stage, EXCLUDED.execution_mode, EXCLUDED.evaluator_type,
+                               EXCLUDED.allowed_models, EXCLUDED.default_policy, EXCLUDED.default_model,
+                               EXCLUDED.default_config, EXCLUDED.default_replacement_message,
+                               EXCLUDED.default_cadence, true)
+                           OR (NOT guardrails.is_custom AND
+                               (guardrails.policy, guardrails.model, guardrails.config,
+                                guardrails.replacement_message, guardrails.cadence)
+                               IS DISTINCT FROM
+                               (EXCLUDED.default_policy, EXCLUDED.default_model, EXCLUDED.default_config,
+                                EXCLUDED.default_replacement_message, EXCLUDED.default_cadence))
                         """
                     ),
                     {
@@ -614,7 +631,21 @@ class _ContentCatalogMixin:
             guardrail = await self.get_db_guardrail(id=id)
             if guardrail is None:
                 raise RuntimeError(f"Upserted guardrail {id!r} not found")
-            if previous is not None:
+            snapshot_fields = (
+                "slug",
+                "label",
+                "description",
+                "stage",
+                "execution_mode",
+                "evaluator_type",
+                "policy",
+                "model",
+                "allowed_models",
+                "config",
+                "replacement_message",
+                "cadence",
+            )
+            if previous is not None and any(previous[field] != guardrail[field] for field in snapshot_fields):
                 await self._refresh_system_default_guardrail_instances(id, previous)
             return guardrail
         except SQLAlchemyError as e:

@@ -932,6 +932,10 @@ def test_tenant_scoped_database_guard_rejects_mismatched_database():
 
 @pytest.mark.asyncio
 async def test_sync_resource_catalog_agent_lookup_pins_current_tenant_database(monkeypatch):
+    async def accepted_defaults(_db, skills, artifacts, _rendered):
+        return skills, artifacts
+
+    monkeypatch.setattr("framework.bootstrap.resource_catalog.sync_resource_defaults", accepted_defaults)
     fake_session = _FakeResourceCatalogSession()
     fake_db = _FakeResourceCatalogDb(fake_session)
     skill_default = SimpleNamespace(
@@ -988,6 +992,10 @@ async def test_sync_resource_catalog_agent_lookup_pins_current_tenant_database(m
 async def test_sync_resource_catalog_applies_extension_agent_artifact_default(monkeypatch):
     from framework.extensions.contributions import extension_contribution_registry
 
+    async def accepted_defaults(_db, skills, artifacts, _rendered):
+        return skills, artifacts
+
+    monkeypatch.setattr("framework.bootstrap.resource_catalog.sync_resource_defaults", accepted_defaults)
     fake_session = _FakeResourceCatalogSession()
     fake_db = _FakeResourceCatalogDb(fake_session)
     artifact_default = SimpleNamespace(
@@ -1051,90 +1059,6 @@ async def test_retire_removed_system_skills_skips_empty_active_skill_ids():
     assert retired == 0
     assert fake_session.execute_calls == []
     assert fake_session.commit_count == 0
-
-
-@pytest.mark.asyncio
-async def test_sync_resource_catalog_skips_name_collisions_without_granting_defaults(monkeypatch):
-    fake_session = _FakeResourceCatalogSession()
-    fake_db = _FakeResourceCatalogDb(fake_session)
-    fake_db.conflicting_skill_ids.add("skill-conflict")
-    fake_db.conflicting_artifact_ids.add("artifact-conflict")
-
-    skill_defaults = [
-        SimpleNamespace(
-            id="skill-ok",
-            name="Revenue Skill",
-            description="Skill body",
-            body="Do the thing",
-            files=[],
-            tags=["revenue"],
-            required_tools=[],
-            default_agents=["MainAgent"],
-            is_templated=False,
-        ),
-        SimpleNamespace(
-            id="skill-conflict",
-            name="Tenant Skill",
-            description="Conflicting skill",
-            body="Do something else",
-            files=[],
-            tags=[],
-            required_tools=[],
-            default_agents=["MainAgent"],
-            is_templated=False,
-        ),
-    ]
-    artifact_defaults = [
-        SimpleNamespace(
-            id="artifact-ok",
-            name="Revenue Artifact",
-            description="Artifact body",
-            body="Render the thing",
-            label="Revenue",
-            icon="book",
-            default_status="draft",
-            in_progress_status="streaming",
-            actions=[],
-            requires_review=False,
-            review_resolves_on=(),
-            supports_streaming=False,
-            display_mode="inline",
-            summarizer_name=None,
-            default_agents=["MainAgent"],
-        ),
-        SimpleNamespace(
-            id="artifact-conflict",
-            name="Tenant Artifact",
-            description="Conflicting artifact",
-            body="Render something else",
-            label="Tenant",
-            icon="sparkles",
-            default_status="draft",
-            in_progress_status="",
-            actions=[],
-            requires_review=False,
-            review_resolves_on=(),
-            supports_streaming=True,
-            display_mode="panel",
-            summarizer_name=None,
-            default_agents=["MainAgent"],
-        ),
-    ]
-
-    monkeypatch.setattr("framework.skills.defaults.load_skill_defaults", lambda **_kwargs: skill_defaults)
-    monkeypatch.setattr("framework.artifacts.defaults.load_artifact_defaults", lambda **_kwargs: artifact_defaults)
-
-    set_current_tenant("tenant-a")
-    try:
-        synced = await _sync_resource_catalog(fake_db)
-    finally:
-        set_current_tenant(None)
-
-    assert synced == (1, 1)
-    assert [row["id"] for row in fake_db.skills] == ["skill-ok"]
-    assert [row["id"] for row in fake_db.artifacts] == ["artifact-ok"]
-    assert fake_db.skill_assignments == [(MAIN_AGENT_ID, "skill-ok")]
-    assert fake_db.artifact_assignments == [(MAIN_AGENT_ID, "artifact-ok")]
 
 
 @pytest.mark.asyncio

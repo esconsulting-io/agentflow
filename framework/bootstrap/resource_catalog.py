@@ -1,0 +1,160 @@
+"""Set-based convergence of bundled resources; tenant choices stay authoritative."""
+
+import json
+from typing import Any, Literal
+
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from framework.artifacts.defaults import ArtifactDefault
+from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
+from framework.logging.enhanced_logger import get_logger
+from framework.skills.defaults import SkillDefault
+
+logger = get_logger()
+_BATCH_SIZE = 256
+
+
+async def _upsert_defaults(
+    session: AsyncSession, table: Literal["skills", "artifacts"], rows: list[dict[str, Any]], preserved: set[str]
+) -> set[str]:
+    if not rows:
+        return set()
+    columns = tuple(rows[0])
+    updated = tuple(column for column in columns if column not in preserved | {"id"})
+    assignments = ", ".join(f"{column} = EXCLUDED.{column}" for column in updated)
+    current = ", ".join(f"{table}.{column}" for column in updated)
+    proposed = ", ".join(f"EXCLUDED.{column}" for column in updated)
+    for offset in range(0, len(rows), _BATCH_SIZE):
+        await session.execute(
+            text(f"""
+                INSERT INTO {table} ({", ".join(columns)})
+                SELECT {", ".join("desired." + column for column in columns)}
+                FROM jsonb_populate_recordset(NULL::{table}, CAST(:rows AS jsonb)) desired
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM {table} existing
+                    WHERE existing.name = desired.name AND existing.id != desired.id)
+                ON CONFLICT (id) DO UPDATE SET {assignments}, updated_at = CURRENT_TIMESTAMP
+                WHERE ({current}) IS DISTINCT FROM ({proposed})
+            """),
+            {"rows": json.dumps(rows[offset : offset + _BATCH_SIZE])},
+        )
+    result = await session.execute(
+        text(f"SELECT id::text, name FROM {table} WHERE id = ANY(CAST(:ids AS uuid[]))"),
+        {"ids": [row["id"] for row in rows]},
+    )
+    actual = {row.id: row.name for row in result}
+    accepted = {row["id"] for row in rows if actual.get(row["id"]) == row["name"]}
+    for row in rows:
+        if row["id"] not in accepted:
+            logger.warning(f"Skipping system {table} default '{row['name']}' because a tenant row uses that name")
+    return accepted
+
+
+async def sync_resource_defaults(
+    db: Any,
+    skills: list[SkillDefault],
+    artifacts: list[ArtifactDefault],
+    rendered: dict[str, tuple[str, dict[str, str]]],
+) -> tuple[list[SkillDefault], list[ArtifactDefault]]:
+    try:
+        return await _sync_resource_defaults(db, skills, artifacts, rendered)
+    except IntegrityError as exc:
+        if sqlstate(exc) != PG_UNIQUE_VIOLATION:
+            raise
+        # A tenant create of the same name committed after the insert's
+        # snapshot. Rerun once: the name check now sees that row and skips only
+        # the colliding default instead of failing every default with it.
+        logger.warning("Retrying system resource convergence after a concurrent same-name tenant create")
+    return await _sync_resource_defaults(db, skills, artifacts, rendered)
+
+
+async def _sync_resource_defaults(
+    db: Any,
+    skills: list[SkillDefault],
+    artifacts: list[ArtifactDefault],
+    rendered: dict[str, tuple[str, dict[str, str]]],
+) -> tuple[list[SkillDefault], list[ArtifactDefault]]:
+    if not skills and not artifacts:
+        return [], []
+    skill_rows = [
+        {
+            "id": default.id,
+            "name": default.name,
+            "description": default.description,
+            "body": rendered.get(default.id, (default.body, default.files))[0],
+            "tags": default.tags,
+            "required_tools": default.required_tools,
+            "is_system_skill": True,
+            "enabled": True,
+            "is_active": True,
+        }
+        for default in skills
+    ]
+    artifact_rows = [
+        {
+            "id": default.id,
+            "name": default.name,
+            "description": default.description,
+            "body": default.body,
+            "label": default.label,
+            "icon": default.icon,
+            "default_status": default.default_status,
+            "in_progress_status": default.in_progress_status,
+            "actions": default.actions,
+            "requires_review": default.requires_review,
+            "review_resolves_on": list(default.review_resolves_on),
+            "supports_streaming": default.supports_streaming,
+            "display_mode": default.display_mode,
+            "summarizer_name": default.summarizer_name,
+            "render_spec": None,
+            "example_content": None,
+            "mdx_source": None,
+            "example_data": None,
+            "available": True,
+            "is_active": True,
+        }
+        for default in artifacts
+    ]
+    async with db.async_session_factory() as session:
+        # Serialize competing resource convergers; release before resource
+        # grants/provider work. CRUD writers remain protected by unique names.
+        from framework.services.execution_guard import acquire_locks
+
+        await acquire_locks(session, ["catalog:resources"])
+        skill_ids = await _upsert_defaults(session, "skills", skill_rows, {"enabled"})
+        artifact_ids = await _upsert_defaults(session, "artifacts", artifact_rows, {"available"})
+        files = [
+            {"skill_id": default.id, "path": path, "content": content}
+            for default in skills
+            if default.id in skill_ids
+            for path, content in rendered.get(default.id, (default.body, default.files))[1].items()
+        ]
+        if skill_ids:
+            await session.execute(
+                text("""
+                    DELETE FROM skill_files f WHERE f.skill_id = ANY(CAST(:ids AS uuid[]))
+                    AND NOT EXISTS (
+                        SELECT 1 FROM jsonb_to_recordset(CAST(:files AS jsonb))
+                            AS desired(skill_id uuid, path text, content text)
+                        WHERE desired.skill_id = f.skill_id AND desired.path = f.path)
+                """),
+                {"ids": list(skill_ids), "files": json.dumps(files)},
+            )
+        for offset in range(0, len(files), _BATCH_SIZE):
+            await session.execute(
+                text("""
+                    INSERT INTO skill_files (skill_id, path, content)
+                    SELECT skill_id, path, content FROM jsonb_to_recordset(CAST(:files AS jsonb))
+                        AS desired(skill_id uuid, path text, content text)
+                    ON CONFLICT (skill_id, path) DO UPDATE SET content = EXCLUDED.content
+                    WHERE skill_files.content IS DISTINCT FROM EXCLUDED.content
+                """),
+                {"files": json.dumps(files[offset : offset + _BATCH_SIZE])},
+            )
+        await session.commit()
+    return (
+        [default for default in skills if default.id in skill_ids],
+        [default for default in artifacts if default.id in artifact_ids],
+    )
