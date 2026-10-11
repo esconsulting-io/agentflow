@@ -1,0 +1,189 @@
+"""Authorized catalog pages count documents only in the selected page."""
+
+from datetime import datetime, timedelta, timezone
+import uuid
+
+from fastapi import Request
+import pytest
+import sqlalchemy as sa
+
+import app.endpoints.knowledge_bases.list_get as endpoint
+from framework.database.base import DatabaseConfig
+from framework.database.migration_models import KnowledgeBaseModel
+from framework.database.postgresql import PostgreSQLDatabase
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+
+
+@pytest.mark.asyncio
+async def test_authorized_kb_page_preserves_counts_and_bounds_chunk_reads(
+    requires_database: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = PostgreSQLDatabase(DatabaseConfig(database_type="postgresql", connection_string=requires_database))
+    await db.initialize()
+    assert db.engine is not None
+    prefix = f"page-{uuid.uuid4().hex}"
+    ids = [uuid.uuid4() for _ in range(34)]
+    now = datetime.now(timezone.utc)
+    captured: list[tuple[object, dict[str, object]]] = []
+
+    def capture(_conn, _cursor, statement, _parameters, context, _many):
+        if "chunk_count" in statement and "knowledge_bases" in statement:
+            captured.append((context.compiled.statement, context.compiled_parameters[0]))
+
+    async def get_database():
+        return db
+
+    sa.event.listen(db.engine.sync_engine, "before_cursor_execute", capture)
+    try:
+        async with db.async_session_factory() as session:
+            session.add_all(
+                [
+                    KnowledgeBaseModel(
+                        id=id_,
+                        name=f"{prefix}-{index:02}",
+                        config={},
+                        is_public=index != 30,
+                        available=index != 31,
+                        is_active=index != 32,
+                        created_at=now - timedelta(minutes=index if index < 30 else -index),
+                        owner_provider="fixture" if index == 33 else None,
+                        owner_scope_type="team" if index == 33 else None,
+                        owner_scope_id="other-team" if index == 33 else None,
+                    )
+                    for index, id_ in enumerate(ids)
+                ]
+            )
+            await session.flush()
+            for id_ in ids:
+                await session.execute(
+                    sa.text("""
+                    INSERT INTO kb_documents
+                        (id, kb_id, document_id, chunk_index, content, source_file, s3_key)
+                    SELECT :prefix || '-' || :kb_id || '-' || i,
+                        CAST(:kb_id AS uuid), :prefix || '-doc-' || (i % 2), i,
+                        'Fixture content', 'fixture.txt', 'fixture/catalog.txt'
+                    FROM generate_series(1, 300) i
+                """),
+                    {"prefix": prefix, "kb_id": str(id_)},
+                )
+            await session.commit()
+            await session.execute(sa.text("ANALYZE knowledge_bases"))
+            await session.execute(sa.text("ANALYZE kb_documents"))
+            await session.commit()
+
+        monkeypatch.setattr(endpoint, "get_database", get_database)
+        principal = authenticated_principal_fixture(
+            user_id=canonical_test_user_id("auth0|kb-page-reader"),
+            tenant_name="kb-page-test",
+            token_scopes=[],
+        )
+        request = Request({"type": "http", "headers": []})
+        result = await endpoint.list_knowledge_bases(
+            request,
+            principal,
+            include_unavailable=False,
+            limit=2,
+            offset=1,
+            search=prefix,
+        )
+        assert [row["id"] for row in result] == [str(ids[1]), str(ids[2])]
+        assert all(row["chunk_count"] == 300 and row["document_count"] == 2 for row in result)
+        assert len(captured) == 1
+        statement, params = captured.pop()
+        async with db.async_session_factory() as session:
+            plan = (
+                await session.execute(sa.text("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + str(statement)), params)
+            ).scalar_one()[0]["Plan"]
+
+        def chunk_rows(node):
+            own = (
+                node.get("Actual Rows", 0) * node.get("Actual Loops", 0)
+                if node.get("Relation Name") == "kb_documents"
+                else 0
+            )
+            return own + sum(chunk_rows(child) for child in node.get("Plans", []))
+
+        assert chunk_rows(plan) <= 600
+        empty = await endpoint.list_knowledge_bases(
+            request,
+            principal,
+            include_unavailable=False,
+            limit=2,
+            offset=100,
+            search=prefix,
+        )
+        assert empty == []
+    finally:
+        sa.event.remove(db.engine.sync_engine, "before_cursor_execute", capture)
+        async with db.async_session_factory() as session:
+            await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id.in_(ids)))
+            await session.commit()
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_kb_pages_with_tied_created_at_are_stable_and_disjoint(
+    requires_database: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """KBs sharing one created_at (system KBs are seeded in one transaction) page by id."""
+    db = PostgreSQLDatabase(DatabaseConfig(database_type="postgresql", connection_string=requires_database))
+    await db.initialize()
+    prefix = f"tie-{uuid.uuid4().hex}"
+    # Insert in ascending id order so heap order is the reverse of the expected page order.
+    ids = sorted(uuid.uuid4() for _ in range(9))
+    created_at = datetime.now(timezone.utc)
+
+    async def get_database():
+        return db
+
+    try:
+        async with db.async_session_factory() as session:
+            for index, id_ in enumerate(ids):
+                session.add(
+                    KnowledgeBaseModel(
+                        id=id_, name=f"{prefix}-{index:02}", config={}, is_public=True, created_at=created_at
+                    )
+                )
+                await session.flush()
+            await session.execute(
+                sa.text("""
+                    INSERT INTO kb_documents (id, kb_id, document_id, chunk_index, content, source_file, s3_key)
+                    SELECT :prefix || '-' || k.id || '-' || i, k.id, :prefix || '-doc-' || (i % 2), i,
+                        'Fixture content', 'fixture.txt', 'fixture/catalog.txt'
+                    FROM knowledge_bases k, generate_series(1, 4) i
+                    WHERE k.name LIKE :prefix || '-%'
+                """),
+                {"prefix": prefix},
+            )
+            await session.commit()
+            await session.execute(sa.text("ANALYZE knowledge_bases"))
+            await session.execute(sa.text("ANALYZE kb_documents"))
+            await session.commit()
+
+        monkeypatch.setattr(endpoint, "get_database", get_database)
+        principal = authenticated_principal_fixture(
+            user_id=canonical_test_user_id("auth0|kb-page-reader"),
+            tenant_name="kb-page-test",
+            token_scopes=[],
+        )
+        request = Request({"type": "http", "headers": []})
+
+        async def traverse(limit: int) -> list[str]:
+            seen: list[str] = []
+            for offset in range(0, len(ids) + limit, limit):
+                page = await endpoint.list_knowledge_bases(
+                    request, principal, include_unavailable=False, limit=limit, offset=offset, search=prefix
+                )
+                assert all(row["chunk_count"] == 4 and row["document_count"] == 2 for row in page)
+                seen.extend(row["id"] for row in page)
+            return seen
+
+        expected = [str(id_) for id_ in sorted(ids, reverse=True)]
+        for limit in (2, 4, len(ids)):
+            assert await traverse(limit) == expected
+            assert await traverse(limit) == expected
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id.in_(ids)))
+            await session.commit()
+        await db.close()
