@@ -128,7 +128,9 @@ def resolve_deno_tool_registration(
         raise DenoToolRegistrationError("network_allowlist conflicts with JSDoc-derived @allowNet hosts")
     resolved_network = api_network or inferred_network
 
-    resolved_supports_async = supports_async or inferred.is_async
+    # JavaScript async controls Promise completion, not permission to run the
+    # tool as a background job. Background capability is explicitly declared.
+    resolved_supports_async = supports_async
 
     return ResolvedDenoToolRegistration(
         sandbox_mode="deno",

@@ -1736,42 +1736,50 @@ async def _discover_mcp_server(
             credential_scope=credential_scope,
             allowed_credential_scopes=server.allowed_credential_scopes,
         )
-        if credential_scope == "user":
-            require_user_principal(current_user, detail="User MCP discovery requires a user principal.")
-        user_id = current_user.user_id if credential_scope == "user" else None
-        credential = await McpService.get_runtime_credential(
-            server_id=server.id,
-            credential_scope=credential_scope,
-            user_id=user_id,
-        )
-        if credential is None:
-            raise McpServiceError(f"MCP {credential_scope} credential is not configured for server '{server.name}'")
-        # A grant already flipped to needs_reauth must surface the structured
-        # reauth signal regardless of token expiry, not a generic
-        # credential-inactive error.
-        if credential.auth_type == "oauth" and credential.status == "needs_reauth":
-            raise McpReauthRequiredError(
+        credential: McpCredentialRecord | None = None
+        user_id = None
+        if server.auth_type == "none":
+            # No-auth servers have no credential row, just like runtime calls.
+            headers = {}
+            if server.tenant_context_header:
+                headers[server.tenant_context_header] = current_user.tenant_name
+        else:
+            if credential_scope == "user":
+                require_user_principal(current_user, detail="User MCP discovery requires a user principal.")
+            user_id = current_user.user_id if credential_scope == "user" else None
+            credential = await McpService.get_runtime_credential(
                 server_id=server.id,
-                server_name=server.name,
                 credential_scope=credential_scope,
+                user_id=user_id,
             )
-        # Proactively refresh an expiring oauth credential before connecting, the
-        # same locked refresh the runtime path uses.
-        if credential.auth_type == "oauth" and oauth_token_needs_refresh(credential):
-            credential = await refresh_oauth_credential(
-                server=server,
-                credential=credential,
-                reason="discover_pre_call",
+            if credential is None:
+                raise McpServiceError(f"MCP {credential_scope} credential is not configured for server '{server.name}'")
+            # A grant already flipped to needs_reauth must surface the structured
+            # reauth signal regardless of token expiry, not a generic
+            # credential-inactive error.
+            if credential.auth_type == "oauth" and credential.status == "needs_reauth":
+                raise McpReauthRequiredError(
+                    server_id=server.id,
+                    server_name=server.name,
+                    credential_scope=credential_scope,
+                )
+            # Proactively refresh an expiring oauth credential before connecting,
+            # using the same locked refresh as the runtime path.
+            if credential.auth_type == "oauth" and oauth_token_needs_refresh(credential):
+                credential = await refresh_oauth_credential(
+                    server=server,
+                    credential=credential,
+                    reason="discover_pre_call",
+                )
+            headers = headers_for_credential(
+                credential,
+                credential_scope=credential_scope,
+                supports_async=False,
+                tenant_id=current_user.tenant_name,
+                tenant_context_header=server.tenant_context_header,
             )
-        headers = headers_for_credential(
-            credential,
-            credential_scope=credential_scope,
-            supports_async=False,
-            tenant_id=current_user.tenant_name,
-            tenant_context_header=server.tenant_context_header,
-        )
         try:
-            if credential.auth_type == "oauth" and user_id is not None:
+            if credential is not None and credential.auth_type == "oauth" and user_id is not None:
                 if credential.oauth_grant_id is None:
                     raise McpServiceError("OAuth credential is missing its grant identity")
                 discovery = await McpService.discover_server_for_user(
@@ -1787,7 +1795,7 @@ async def _discover_mcp_server(
             # needs_reauth and surface the structured reauth signal (409). A 403
             # is a permission decision, not a dead token, so it falls through to
             # the generic redacted 422 below.
-            if credential.auth_type == "oauth" and exc.status_code == 401:
+            if credential is not None and credential.auth_type == "oauth" and exc.status_code == 401:
                 if credential.oauth_grant_id is None:
                     raise McpServiceError("OAuth credential is missing its grant identity") from exc
                 marked = await McpService.set_oauth_grant_needs_reauth(

@@ -48,7 +48,8 @@ function client(integrationId: string) {
       throw new Error("integration.client requires a custom API integration");
     }
     const base = new URL(connection.base_url);
-    const url = new URL(
+    // An empty path calls the saved endpoint exactly; child paths join below it.
+    const url = path === "" ? new URL(base.href) : new URL(
       path.replace(/^\//, ""),
       base.href.replace(/\/$/, "") + "/",
     );
@@ -85,9 +86,7 @@ function client(integrationId: string) {
       default:
         throw new Error("Unsupported integration authentication method");
     }
-    const body = options.body === undefined
-      ? undefined
-      : JSON.stringify(options.body);
+    const body = options.body === undefined ? undefined : JSON.stringify(options.body);
     if (body !== undefined) headers.set("Content-Type", "application/json");
     let response: Response;
     try {
@@ -114,14 +113,11 @@ function client(integrationId: string) {
   return {
     request,
     get: <T = unknown>(path: string) => request<T>(path),
-    post: <T = unknown>(path: string, body?: unknown) =>
-      request<T>(path, { method: "POST", body }),
-    put: <T = unknown>(path: string, body?: unknown) =>
-      request<T>(path, { method: "PUT", body }),
+    post: <T = unknown>(path: string, body?: unknown) => request<T>(path, { method: "POST", body }),
+    put: <T = unknown>(path: string, body?: unknown) => request<T>(path, { method: "PUT", body }),
     patch: <T = unknown>(path: string, body?: unknown) =>
       request<T>(path, { method: "PATCH", body }),
-    delete: <T = unknown>(path: string) =>
-      request<T>(path, { method: "DELETE" }),
+    delete: <T = unknown>(path: string) => request<T>(path, { method: "DELETE" }),
   };
 }
 

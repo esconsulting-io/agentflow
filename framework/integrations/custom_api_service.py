@@ -37,6 +37,8 @@ from framework.services.tenant_external_api_key_service import (
 from framework.services.tool_service import ToolService
 from framework.utils.datetime_utils import utc_now_naive
 
+_UNSET = object()
+
 
 @dataclass(frozen=True, slots=True)
 class CustomApiIntegrationRecord:
@@ -263,6 +265,7 @@ class CustomApiIntegrationService:
         base_url: str,
         auth_header_name: str | None,
         user_id: str,
+        test_path: str | None | object = _UNSET,
     ) -> CustomApiIntegrationRecord | None:
         if not isinstance(expected_revision, int) or isinstance(expected_revision, bool) or expected_revision < 1:
             raise ValueError("expected_revision must be a positive integer")
@@ -297,6 +300,9 @@ class CustomApiIntegrationService:
             row.description = description
             row.base_url = base_url
             row.auth_header_name = header
+            if test_path is not _UNSET:
+                _, validated_path = validate_custom_api_test_config(cast(str, row.test_method), cast(Any, test_path))
+                row.test_path = validated_path
             row.revision = current_revision + 1
             row.updated_by_user_id = user_id
             await session.commit()
