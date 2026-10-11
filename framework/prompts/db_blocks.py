@@ -252,7 +252,7 @@ async def load_db_prompt_blocks(
             blocks = cached_blocks
         else:
             db = await get_database()
-            rows = await db.list_prompt_blocks(agent_name=None, include_all_owned=True)
+            rows = await db.list_prompt_blocks(agent_name=None, include_all_owned=True, include_previous=False)
             blocks = [prompt_block_data_to_dict(row, include_body=True) for row in rows]
             _validate_prompt_block_rows(blocks)
             if cache_key is not None:

@@ -4383,6 +4383,7 @@ class PostgreSQLDatabase(
         owner_agent_id: str | None = None,
         include_all_owned: bool = False,
         include_body: bool = True,
+        include_previous: bool = True,
     ) -> list[PromptBlockData]:
         try:
             async with self.async_session_factory() as session:
@@ -4393,6 +4394,8 @@ class PostgreSQLDatabase(
                 )
                 if not include_body:
                     stmt = stmt.options(defer(PromptBlock.body, raiseload=True))
+                if not include_previous:
+                    stmt = stmt.options(defer(PromptBlock.previous, raiseload=True))
                 if include_all_owned and (agent_name is not None or owner_agent_id is not None):
                     raise ValueError("include_all_owned cannot be combined with agent filters")
                 if not include_all_owned:
@@ -4412,7 +4415,10 @@ class PostgreSQLDatabase(
                     else:
                         stmt = stmt.where(or_(shared_target, PromptBlock.owner_agent_id == owner_agent_id))
                 result = await session.execute(stmt)
-                return [self._prompt_block_to_data(row, include_body=include_body) for row in result.scalars().all()]
+                return [
+                    self._prompt_block_to_data(row, include_body=include_body, include_previous=include_previous)
+                    for row in result.scalars().all()
+                ]
         except SQLAlchemyError as e:
             logger.error(f"Failed to list prompt blocks for agent_name={agent_name!r}: {e}")
             raise
@@ -4676,7 +4682,9 @@ class PostgreSQLDatabase(
             updated_at=db_config.updated_at,
         )
 
-    def _prompt_block_to_data(self, db_block: PromptBlock, *, include_body: bool = True) -> PromptBlockData:
+    def _prompt_block_to_data(
+        self, db_block: PromptBlock, *, include_body: bool = True, include_previous: bool = True
+    ) -> PromptBlockData:
         return PromptBlockData(
             id=str(db_block.id),
             name=db_block.name,
@@ -4691,7 +4699,7 @@ class PostgreSQLDatabase(
             agents=list(db_block.agents or []),
             owner_agent_id=db_block.owner_agent_id,
             body=db_block.body if include_body else None,
-            previous=dict(db_block.previous) if isinstance(db_block.previous, dict) else None,
+            previous=dict(db_block.previous) if include_previous and isinstance(db_block.previous, dict) else None,
             enabled=bool(db_block.enabled),
             revision=db_block.revision,
             created_by_user_id=db_block.created_by_user_id,
