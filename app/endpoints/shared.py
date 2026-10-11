@@ -776,8 +776,79 @@ class ToolAgentInfo(BaseModel):
     name: str
 
 
+class ToolInfo(BaseModel):
+    """Tool information response model.
+
+    ``display_name`` is server-resolved (decorator label → humanized
+    snake_case → Title Case). No tenant override for tools today. See
+    :mod:`framework.agents.display_name`.
+    """
+
+    id: str
+    name: str
+    display_name: str
+    description: str | None = None
+    parameters: dict[str, Any] = Field(default_factory=dict)
+    parameter_type_hints: dict[str, str] = Field(default_factory=dict)
+    group: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    icon: str | None = None
+    icon_type: str | None = None
+    icon_url: str | None = None
+    icon_display: str | None = None
+    icon_variant: str | None = None
+    icon_color: str | None = None
+    animation_type: str | None = None
+    timeline_source: str | None = None
+    show_in_timeline: bool = True
+    show_in_panel: bool = False
+    runtime_visibility: Literal["always", "goal_mode", "direct_only"] = "always"
+    examples: list[dict[str, Any]] = Field(default_factory=list)
+    requires_approval: bool | None = None
+    execution_timeout: float | None = None
+    execution_timeout_overridden: bool = False
+    enabled: bool
+    # Per-agent tool listings set ``assignment_enabled`` to the ``agent_tools`` row's
+    # ``is_active`` (the per-agent selection), so the client can tell a per-agent
+    # disabled assignment apart from a catalog-disabled tool. ``enabled`` stays the
+    # conflated ``assignment.is_active AND tool.is_active``. Global catalog surfaces,
+    # which have no per-agent assignment, leave this None.
+    assignment_enabled: bool | None = None
+    # Per-agent listings can include persisted assignments that are intentionally
+    # retained for settings but are absent from the agent's current runtime.
+    runtime_available: bool = True
+    auth: Literal["user", "service", "internal"] | None = None
+    supports_async: StrictBool = False
+    client_dependencies: list[str] = Field(default_factory=list)
+    integration_dependencies: list[dict[str, Any]] = Field(default_factory=list)
+    integration_availability: ToolIntegrationAvailabilityInfo | None = None
+    has_credentials: bool = False
+    source: Literal["system", "mcp_server", "toolkit", "custom"]
+    # Auth0 user ID of the creator for ``source == "custom"`` tools (null for
+    # system/MCP/toolkit tools). The SPA uses this plus ``source`` to decide
+    # whether to offer the delete affordance (creator or tenant admin only).
+    created_by_user_id: str | None = None
+    default_for_new_agent: bool = False
+    required_for: list[str] = Field(default_factory=list)
+    agents: list[ToolAgentInfo] = Field(default_factory=list)
+    # For ``source == "mcp_server"`` tools: which connected MCP server the tool came from.
+    # ``mcp_server_id`` is the ``mcp_servers`` UUID (stable, for grouping/filtering);
+    # ``mcp_server_name`` is its resolved display name (e.g. "Linear") for the UI.
+    # Both are null for non-MCP tools.
+    mcp_server_id: str | None = None
+    mcp_server_name: str | None = None
+    revision: int = 1
+    version: int = 1
+    updated_at: str | None = None
+
+
 class ToolSummary(BaseModel):
-    """Settings index metadata; executable schemas and examples belong to detail."""
+    """Settings index metadata; executable schemas and examples belong to detail.
+
+    Deliberately not a base class of ``ToolInfo``: pydantic emits inherited
+    fields first, which would reorder every existing ``ToolInfo`` response.
+    Each field here must exist on ``ToolInfo`` with the same type.
+    """
 
     id: str
     name: str
@@ -797,47 +868,6 @@ class ToolSummary(BaseModel):
     agents: list[ToolAgentInfo] = Field(default_factory=list)
     mcp_server_id: str | None = None
     mcp_server_name: str | None = None
-
-
-class ToolInfo(ToolSummary):
-    """Tool information response model.
-
-    ``display_name`` is server-resolved (decorator label → humanized
-    snake_case → Title Case). No tenant override for tools today. See
-    :mod:`framework.agents.display_name`.
-    """
-
-    parameters: dict[str, Any] = Field(default_factory=dict)
-    parameter_type_hints: dict[str, str] = Field(default_factory=dict)
-    icon_type: str | None = None
-    icon_url: str | None = None
-    icon_display: str | None = None
-    animation_type: str | None = None
-    timeline_source: str | None = None
-    show_in_timeline: bool = True
-    show_in_panel: bool = False
-    runtime_visibility: Literal["always", "goal_mode", "direct_only"] = "always"
-    examples: list[dict[str, Any]] = Field(default_factory=list)
-    execution_timeout: float | None = None
-    execution_timeout_overridden: bool = False
-    # Per-agent tool listings set ``assignment_enabled`` to the ``agent_tools`` row's
-    # ``is_active`` (the per-agent selection), so the client can tell a per-agent
-    # disabled assignment apart from a catalog-disabled tool. ``enabled`` stays the
-    # conflated ``assignment.is_active AND tool.is_active``. Global catalog surfaces,
-    # which have no per-agent assignment, leave this None.
-    assignment_enabled: bool | None = None
-    # Per-agent listings can include persisted assignments that are intentionally
-    # retained for settings but are absent from the agent's current runtime.
-    runtime_available: bool = True
-    auth: Literal["user", "service", "internal"] | None = None
-    supports_async: StrictBool = False
-    client_dependencies: list[str] = Field(default_factory=list)
-    integration_dependencies: list[dict[str, Any]] = Field(default_factory=list)
-    integration_availability: ToolIntegrationAvailabilityInfo | None = None
-    has_credentials: bool = False
-    revision: int = 1
-    version: int = 1
-    updated_at: str | None = None
 
 
 class ResourceAvailabilityUpdate(BaseModel):

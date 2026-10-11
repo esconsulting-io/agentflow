@@ -2585,3 +2585,70 @@ async def test_tool_summaries_describe_runtime_less_rows_like_the_full_list(monk
     assert [tool.model_dump() for tool in summaries] == [
         {key: getattr(tool, key) for key in management.ToolSummary.model_fields} for tool in legacy
     ]
+
+
+# The order ``ToolInfo`` had before the catalog summary existed. Pydantic
+# serializes (and documents in OpenAPI) fields in declaration order, so this is
+# the key order of every existing tool response.
+_TOOL_INFO_FIELD_ORDER = (
+    "id",
+    "name",
+    "display_name",
+    "description",
+    "parameters",
+    "parameter_type_hints",
+    "group",
+    "tags",
+    "icon",
+    "icon_type",
+    "icon_url",
+    "icon_display",
+    "icon_variant",
+    "icon_color",
+    "animation_type",
+    "timeline_source",
+    "show_in_timeline",
+    "show_in_panel",
+    "runtime_visibility",
+    "examples",
+    "requires_approval",
+    "execution_timeout",
+    "execution_timeout_overridden",
+    "enabled",
+    "assignment_enabled",
+    "runtime_available",
+    "auth",
+    "supports_async",
+    "client_dependencies",
+    "integration_dependencies",
+    "integration_availability",
+    "has_credentials",
+    "source",
+    "created_by_user_id",
+    "default_for_new_agent",
+    "required_for",
+    "agents",
+    "mcp_server_id",
+    "mcp_server_name",
+    "revision",
+    "version",
+    "updated_at",
+)
+
+
+def test_tool_info_keeps_its_field_order():
+    assert tuple(management.ToolInfo.model_fields) == _TOOL_INFO_FIELD_ORDER
+
+    tool = management.ToolInfo(id="tool-1", name="lookup", display_name="Lookup", enabled=True, source="system")
+    assert tuple(tool.model_dump()) == _TOOL_INFO_FIELD_ORDER
+    assert tuple(management.ToolInfo.model_json_schema()["properties"]) == _TOOL_INFO_FIELD_ORDER
+
+
+def test_tool_summary_fields_are_a_typed_subset_of_tool_info():
+    full = management.ToolInfo.model_fields
+
+    assert set(management.ToolSummary.model_fields) <= set(full)
+    for name, field in management.ToolSummary.model_fields.items():
+        assert field.annotation == full[name].annotation, name
+        assert field.is_required() == full[name].is_required(), name
+        assert field.get_default(call_default_factory=True) == full[name].get_default(call_default_factory=True), name
