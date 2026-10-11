@@ -25,10 +25,11 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, HTTPException, Path, Security
 
 from app.endpoints.catalog_scope import get_catalog_inspection_principal
-from app.endpoints.shared import get_agent_registry
+from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
+from app.endpoints.shared import get_agent_by_id, get_agent_registry
 from framework.agents.agent import Agent
 from framework.artifacts import list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
@@ -46,10 +47,26 @@ from framework.tools.integration_dependencies import integration_dependencies_to
 router = APIRouter(tags=["manifests"])
 
 
-@router.get("/agents/{name}/manifest", dependencies=[Depends(get_catalog_inspection_principal)])
+# Read-only; a delegated workflow token (the automation owner's, agent-chat scope) may read it so the API can
+# validate automations against the agent's real catalog. The machine principal is bound to its token's tenant,
+# and the catalog inspection principal binds the verified catalog scope (ownership) for every caller.
+_MANIFEST_READER = Security(get_catalog_inspection_principal, scopes=[MACHINE_AGENT_CHAT_SCOPE])
+
+
+@router.get("/agents/{name}/manifest", dependencies=[_MANIFEST_READER])
 async def get_agent_manifest(name: str = Path(..., description="Agent name, e.g. MainAgent")) -> dict:
     """Return the content catalog assigned to ``name`` via the junction tables."""
-    agent = await _resolve_agent(name)
+    return await _manifest(await _resolve_agent(name))
+
+
+@router.get("/agents/by-id/{agent_id}/manifest", dependencies=[_MANIFEST_READER])
+async def get_agent_manifest_by_id(agent_id: str = Path(..., description="The agent ID")) -> dict:
+    """The same catalog, addressed by agent ID (automations store the agent's ID)."""
+    return await _manifest(await get_agent_by_id(agent_id))
+
+
+async def _manifest(agent: Agent) -> dict:
+    name = agent.name
     agent_id = _require_db_agent_id(agent, name)
     db = await get_database()
     return {
