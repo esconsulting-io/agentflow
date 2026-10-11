@@ -115,6 +115,7 @@
     "GET /api/v1/knowledge-bases/{id}/summary",
     "GET /api/v1/memories/{memory_id}",
     "GET /api/v1/scopes/options",
+    "GET /api/v1/tenant/guardrails/{guardrail_id}",
     "GET /api/v1/toolkits/{module_name}/export",
     "GET /api/v1/wiki/managed/pages/{page_id}"
   ]
