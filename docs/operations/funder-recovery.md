@@ -9,6 +9,17 @@ separate ownership contract.
 
 ## Safety contract
 
+- Disabling `AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED` disables chat cap
+  enforcement, not durable accounting. Chat and Responses still require an
+  active durable authority, captured request prices and a funder binding before
+  dispatch. Already bound calls may continue when Redis admission is unavailable;
+  recovery retains their hold if the provider outcome is unknown. Missing
+  authority or failed request estimation blocks dispatch even with the flag off.
+- A previously dispatched, unbound unknown attempt with no saved hold cannot be
+  repaired by rerunning budget activation. Its outcome needs provider evidence or
+  an explicitly reviewed treatment of that unknown exposure. Do not infer a free
+  call from a timeout or zero reservation, reset its policy, or extend migration
+  `0231_legacy_attempt_cutoff` to include new calls.
 - A committed settled/rejected transition and its budget delivery intent share one
   PostgreSQL transaction. Only explicitly enrolled attempts produce new intents.
 - Delivery uses captured exact USD budget amounts, currently at par with execution

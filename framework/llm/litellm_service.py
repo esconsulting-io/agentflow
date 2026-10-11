@@ -4347,7 +4347,6 @@ async def arm_provider_dispatch_accounting(
         event="chat_budget_admission_started",
         data=budget_log_data,
     )
-    from framework.budget.funder_admission import log_unenforced_budget
     from framework.budget.funder_authority import AuthorityUnavailable
     from framework.budget.funder_first_use import ensure_runtime_fence
     from framework.budget.funder_runtime import recover_runtime_authority, runtime_authority
@@ -4362,14 +4361,15 @@ async def arm_provider_dispatch_accounting(
                 get_async_session, admission_authority, context=funding.context, instant=funding.captured_at
             )
     except AuthorityUnavailable as exc:
-        if enforce_budget:
-            logger.warning(
-                "Provider budget admission blocked",
-                event="chat_budget_admission_blocked",
-                data={**budget_log_data, "reason": str(exc)},
-            )
-            raise BudgetEnforcementUnavailable(str(exc)) from exc
-        log_unenforced_budget(tenant_id=tenant_id, reason=str(exc))
+        # The rollout switch controls caps, not durable accounting. Without
+        # enrollment an uncertain provider outcome cannot retain a hold and
+        # would hard-stop recovery of every paid operation in this pool.
+        logger.warning(
+            "Provider budget admission blocked",
+            event="chat_budget_admission_blocked",
+            data={**budget_log_data, "reason": str(exc)},
+        )
+        raise BudgetEnforcementUnavailable(str(exc)) from exc
     reservations = _budget_reservation_identities(budget_reservations)
     if charge_plan is None:
         raise LLMUsageAccountingError("Provider dispatch evidence requires a captured charge plan")
@@ -4484,15 +4484,12 @@ async def arm_provider_dispatch_accounting(
             )
             reservation_ceiling = canonical_decimal(price_snapshot.ceiling_usd)
         except AuthorityUnavailable as exc:
-            if enforce_budget:
-                logger.warning(
-                    "Provider budget admission blocked",
-                    event="chat_budget_admission_blocked",
-                    data={**budget_log_data, "reason": str(exc)},
-                )
-                raise BudgetEnforcementUnavailable(str(exc)) from exc
-            log_unenforced_budget(tenant_id=tenant_id, reason=str(exc))
-            admission_fence = None
+            logger.warning(
+                "Provider budget admission blocked",
+                event="chat_budget_admission_blocked",
+                data={**budget_log_data, "reason": str(exc)},
+            )
+            raise BudgetEnforcementUnavailable(str(exc)) from exc
     release_payload = (
         {
             "usage_event_key": usage_event_key,
@@ -4561,13 +4558,6 @@ async def arm_provider_dispatch_accounting(
                 data={**budget_log_data, "attempt_id": attempt.attempt_id, "reason": str(exc)},
             )
             raise BudgetEnforcementUnavailable(str(exc)) from exc
-    elif not enforce_budget:
-        from framework.budget.funder_admission import claim_unenforced_attempt
-
-        if attempt is None:
-            raise LLMUsageAccountingError("Provider attempt was not durably prepared")
-        async with tenant_context(tenant_id):
-            await claim_unenforced_attempt(get_async_session, attempt)
     logger.info(
         "Provider budget admission permitted dispatch; provider completion is not yet confirmed",
         event="chat_budget_dispatch_permitted",

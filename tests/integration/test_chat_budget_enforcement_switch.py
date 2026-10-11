@@ -9,13 +9,12 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.budget.funder_admission import admit_prepared_attempt, claim_unenforced_attempt
 from framework.budget.funder_authority import AuthorityConflict, AuthorityUnavailable
 from framework.budget.funder_delivery import deliver_funder_events
 from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
 from framework.budget.funder_rebuild import rebuild_funder
-from tests.integration.test_durable_attempt_evidence import insert_llm_usage_event_in_session, record
+from tests.integration.test_durable_attempt_evidence import record
 from tests.integration.test_funder_admission import prepared
 from tests.integration.test_funder_recovery import expire_operator_lease, recovery_stack
 
@@ -55,8 +54,12 @@ async def test_unenforced_chat_reserves_and_settles_exactly_once(monkeypatch, lo
             )
 
 
-async def test_unenforced_budget_failure_dispatches_and_rebuild_retains_charge(monkeypatch):
-    from framework.budget import funder_admission
+@pytest.mark.parametrize("outcome", ["settled", "unknown"])
+async def test_unenforced_budget_failure_rebuild_retains_outcome_and_allows_embeddings(monkeypatch, outcome):
+    from config import settings as config
+    from framework.budget import funder_admission, funder_runtime
+    from framework.llm import litellm_service as llm
+    from framework.observability.usage_context import LLMUsageContext
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         logger = MagicMock()
@@ -71,11 +74,70 @@ async def test_unenforced_budget_failure_dispatches_and_rebuild_retains_charge(m
             assert await session.scalar(sa.text("SELECT phase FROM provider_attempt_evidence")) == "dispatchable"
             assert await session.scalar(sa.text("SELECT reconciled_at IS NULL FROM funder_authorities"))
             assert await session.scalar(sa.text("SELECT count(*) FROM funder_attempt_bindings")) == 1
-        await record(attempt)
+        if outcome == "settled":
+            await record(attempt)
+        else:
+            assert (
+                await llm._record_failed_provider_attempt(
+                    tenant_id=attempt.tenant_id,
+                    context=LLMUsageContext(budget_context=context),
+                    model="openai/gpt-5.4-mini",
+                    usage_event_key=attempt.usage_event_key,
+                    duration_ms=15000,
+                    error_type="Timeout",
+                    operation="chat_completion",
+                    stream=False,
+                    reasoning_effort=None,
+                    provider_started=True,
+                    provider_request_id=None,
+                    budget_reservations=None,
+                    provider_dispatch_attempt=attempt,
+                )
+                is False
+            )
         await expire_operator_lease(sessions)
         target = await rebuild_funder(sessions, authority, fence, actor="qa", reason="unenforced budget recovery")
         state = await authority.read(target)
-        assert (state.settled_usd, state.reserved_usd) == (Decimal("0.25"), 0)
+        expected = (Decimal("0.25"), Decimal(0), 0) if outcome == "settled" else (Decimal(0), Decimal(1), 1)
+        assert (state.settled_usd, state.reserved_usd, state.active_attempts) == expected
+        monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
+        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(llm.config_settings, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", False)
+        model = "bedrock/amazon.titan-embed-text-v2:0"
+        embedding = await llm.arm_provider_dispatch_accounting(
+            tenant_id=attempt.tenant_id,
+            model=model,
+            usage_event_key=uuid.uuid4().hex,
+            budget_reservations=None,
+            operation="embedding",
+            charge_plan=llm.ProviderChargePlan(
+                installation_id=None,
+                provider="bedrock",
+                operation="embedding",
+                billing_scope_id="local-development",
+                credential_version_id="local-development",
+                effective_at=llm.datetime.now(llm.timezone.utc),
+                request_dimensions={},
+                rate_card=llm._code_catalog_rate_card(model=model, provider="bedrock", operation="embedding"),
+            ),
+            request_params={"input": "Copper Lantern"},
+            context=LLMUsageContext(budget_context=context),
+        )
+        async with sessions() as session:
+            phases = (
+                (await session.execute(sa.text("SELECT phase FROM provider_attempt_evidence ORDER BY created_at")))
+                .scalars()
+                .all()
+            )
+            assert phases == [outcome, "dispatchable"]
+            assert await session.scalar(sa.text("SELECT count(*) FROM funder_attempt_bindings")) == 2
+            assert await session.scalar(sa.text("SELECT count(*) FROM llm_usage_events")) == 0
+        assert embedding is not None and embedding.price_snapshot is not None
+        assert embedding.price_snapshot.model_name == model
+        state = await authority.read(target)
+        assert state.settled_usd == expected[0]
+        assert state.reserved_usd == expected[1] + embedding.price_snapshot.ceiling_usd
+        assert state.active_attempts == expected[2] + 1
 
 
 async def test_user_denial_does_not_skip_redis_when_unenforced(monkeypatch):
@@ -184,15 +246,27 @@ async def test_over_cap_accounting_then_enforce_and_raise_cap_without_rebuild(mo
         assert all(e["accounting_recovery_required"] is False for e in permitted)
 
 
-async def test_unbound_dispatch_fences_ready_authority_and_claims_only_once(monkeypatch):
+@pytest.mark.parametrize("track_legacy", [False, True])
+async def test_unbound_dispatch_is_rejected_without_poisoning_ready_authority(monkeypatch, track_legacy):
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
+        async with sessions() as session:
+            await session.execute(
+                sa.text("UPDATE funder_authorities SET track_legacy=:legacy, reconciled_at=now()"),
+                {"legacy": track_legacy},
+            )
+            await session.commit()
+            baseline = (
+                await session.execute(
+                    sa.text("SELECT track_legacy, legacy_dirty, status, reconciled_at FROM funder_authorities")
+                )
+            ).one()
         attempt = await prepared(context)
         results = await asyncio.gather(
             claim_unenforced_attempt(sessions, attempt),
             claim_unenforced_attempt(sessions, attempt),
             return_exceptions=True,
         )
-        assert sum(result is None for result in results) == 1
+        assert sum(isinstance(result, AuthorityUnavailable) for result in results) == 2
         assert sum(isinstance(result, AuthorityConflict) for result in results) == 1
         async with sessions() as session:
             row = (
@@ -200,30 +274,21 @@ async def test_unbound_dispatch_fences_ready_authority_and_claims_only_once(monk
                     sa.text("SELECT track_legacy, legacy_dirty, status, reconciled_at FROM funder_authorities")
                 )
             ).one()
-            assert tuple(row) == (True, True, "rebuilding", None)
-            assert await session.scalar(sa.text("SELECT phase FROM provider_attempt_evidence")) == "dispatchable"
-        await record(attempt)
-        async with sessions() as session:
-            assert await session.scalar(sa.text("SELECT phase FROM provider_attempt_evidence")) == "settled"
+            assert tuple(row) == tuple(baseline)
+            assert await session.scalar(sa.text("SELECT phase FROM provider_attempt_evidence")) == "rejected"
             assert (
                 await session.scalar(
-                    sa.text("SELECT count(*) FROM persistence_outbox WHERE handler='record_llm_usage'")
+                    sa.text("SELECT count(*) FROM provider_attempt_transitions WHERE phase='dispatchable'")
                 )
-                == 1
+                == 0
             )
-            payload = await session.scalar(
-                sa.text("SELECT payload FROM persistence_outbox WHERE handler='record_llm_usage'")
-            )
-            await insert_llm_usage_event_in_session(session, LlmUsageOutboxPayload.decode(payload))
-            await session.commit()
-        await expire_operator_lease(sessions)
-        target = await rebuild_funder(sessions, authority, fence, actor="qa", reason="unbound rollout charge")
-        assert (await authority.read(target)).settled_usd == Decimal("0.25")
+        state = await authority.read(fence)
+        assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (0, 0, 0)
 
 
 @pytest.mark.parametrize("enforce", [False, True])
 @pytest.mark.parametrize("operation", ["chat_completion", "responses_api", "embedding"])
-async def test_chat_dispatch_boundary_honors_switch_for_missing_authority(monkeypatch, enforce, operation):
+async def test_missing_authority_never_dispatches_even_when_caps_are_unenforced(monkeypatch, enforce, operation):
     from framework.budget import funder_admission, funder_runtime
     from framework.llm import litellm_service as llm
     from framework.observability.usage_context import LLMUsageContext
@@ -259,33 +324,18 @@ async def test_chat_dispatch_boundary_honors_switch_for_missing_authority(monkey
             "context": LLMUsageContext(budget_context=context),
             "operation": operation,
         }
-        if enforce or operation == "embedding":
-            with pytest.raises(llm.BudgetEnforcementUnavailable, match="not enrolled"):
-                await llm.arm_provider_dispatch_accounting(**kwargs)
-            async with sessions() as session:
-                assert await session.scalar(sa.text("SELECT count(*) FROM provider_attempt_evidence")) == 0
-        else:
-            attempt = await llm.arm_provider_dispatch_accounting(**kwargs)
-            assert attempt is not None
-            assert logger.warning.call_args.kwargs["event"] == "chat_budget_would_block"
-            assert logger.warning.call_args.kwargs["data"]["reason"] == "not enrolled"
-            await record(attempt)
-            async with sessions() as session:
-                assert await session.scalar(sa.text("SELECT phase FROM provider_attempt_evidence")) == "settled"
+        with pytest.raises(llm.BudgetEnforcementUnavailable, match="not enrolled"):
+            await llm.arm_provider_dispatch_accounting(**kwargs)
+        async with sessions() as session:
+            assert await session.scalar(sa.text("SELECT count(*) FROM provider_attempt_evidence")) == 0
         events = {call.kwargs["event"]: call.kwargs["data"] for call in dispatch_logger.method_calls}
         expected_enforced = enforce or operation == "embedding"
-        result_event = "chat_budget_admission_blocked" if expected_enforced else "chat_budget_dispatch_permitted"
-        for event in ("chat_budget_admission_started", result_event):
+        for event in ("chat_budget_admission_started", "chat_budget_admission_blocked"):
             assert events[event]["chat_budget_enforcement_enabled"] is enforce
             assert events[event]["enforced"] is expected_enforced
             assert events[event]["usage_event_key"] == kwargs["usage_event_key"]
             assert events[event]["tenant_id"] == "es268-disposable"
-        if expected_enforced:
-            assert "chat_budget_dispatch_permitted" not in events
-        else:
-            assert "chat_budget_admission_blocked" not in events
-            assert events[result_event]["redis_reservation_recorded"] is False
-            assert events[result_event]["accounting_recovery_required"] is True
+        assert "chat_budget_dispatch_permitted" not in events
 
 
 async def test_zero_priced_chat_binds_without_forcing_authority_rebuild(monkeypatch):
