@@ -475,7 +475,6 @@ class PGVectorDB(HybridSearchMixin):
         Deterministic neighbor fetch using the chunk id pattern '<prefix>_<index>'.
         Computes neighbor ids and fetches them in a single query.
         """
-        await self._ensure_pool()
         # Parse prefix and center index
         center_index = None
         ids: list[str] = []
@@ -500,6 +499,7 @@ class PGVectorDB(HybridSearchMixin):
             ids = []
         if not ids:
             return []
+        await self._ensure_pool()
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
                 f"""
@@ -549,8 +549,6 @@ class PGVectorDB(HybridSearchMixin):
                 details={"first_dim": embedding_dim},
             )
 
-        await self._bootstrap()
-
         # Build canonical ID mapping for all documents
         canonical_ids = []
         records = []
@@ -598,6 +596,8 @@ class PGVectorDB(HybridSearchMixin):
                     embedding_dim,
                 )
             )
+
+        await self._bootstrap()
 
         # Upsert + per-field UPDATEs share one transaction so the row's
         # main embedding and title/field embeddings stay aligned. Without
@@ -1347,8 +1347,6 @@ class PGVectorDB(HybridSearchMixin):
         Returns:
             List of (document, score) tuples from keyword search
         """
-        await self._ensure_pool()
-
         if not query or not query.strip():
             return []
 
@@ -1389,6 +1387,7 @@ class PGVectorDB(HybridSearchMixin):
 
         results: list[tuple[Document, float]] = []
 
+        await self._ensure_pool()
         async with self._pool.acquire() as conn:
             try:
                 rows = await conn.fetch(sql, *params)
