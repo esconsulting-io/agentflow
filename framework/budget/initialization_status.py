@@ -1,12 +1,12 @@
 """Bounded, read-only initialization evidence for one verified budget context."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import date
 import hashlib
 import json
-from typing import Literal
+from typing import Any, Literal
 
 import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
@@ -85,16 +85,6 @@ async def inspect_budget_initialization(
     if context.funder_subject.subject_type == "tenant" and context.funder_subject.subject_id != tenant:
         raise ValueError("Budget context does not belong to the active tenant")
 
-    def outcome(
-        policy: PolicyState | None,
-        authority: AuthorityState,
-        reason: Reason,
-        live: Literal["verified", "unavailable", "not_checked"] = "not_checked",
-    ) -> BudgetInitializationStatus:
-        return BudgetInitializationStatus(
-            tenant, environment, subject, context.policy_template_id, period_start, policy, authority, live, reason
-        )
-
     try:
         async with asyncio.timeout(10), sessions() as session:
             await session.execute(sa.text("SET TRANSACTION READ ONLY"))
@@ -126,7 +116,55 @@ async def inspect_budget_initialization(
             if getattr(getattr(exc, "orig", None), "sqlstate", None) == "42501"
             else "database_unavailable"
         )
-        return outcome(None, "unavailable", reason)
+        return BudgetInitializationStatus(
+            tenant,
+            environment,
+            subject,
+            context.policy_template_id,
+            period_start,
+            None,
+            "unavailable",
+            "not_checked",
+            reason,
+        )
+
+    return await inspect_initialization_row(
+        context=context, environment=environment, period_start=period_start, row=row, live_reader=live_reader
+    )
+
+
+async def inspect_initialization_row(
+    *,
+    context: BudgetContext,
+    environment: str,
+    period_start: date,
+    row: Mapping[str, Any],
+    live_reader: LiveReader | None = None,
+) -> BudgetInitializationStatus:
+    """Interpret a verified tenant-bound row using the shared inspection contract.
+
+    Bounded operator inventory batches SQL before invoking this interpreter;
+    provider admission and worker callers retain the single-context accessor.
+    """
+    tenant = get_current_tenant()
+    require_tenant(tenant)
+    assert tenant is not None
+    shard = TenantShardIdentity.from_tenant_database(environment=environment, tenant_database=tenant)
+    if environment != shard.environment or type(period_start) is not date or period_start.day != 1:
+        raise ValueError("Initialization inspection requires exact environment and first-of-month date")
+    subject = canonical_budget_subject_key(context)
+    if context.funder_subject.subject_type == "tenant" and context.funder_subject.subject_id != tenant:
+        raise ValueError("Budget context does not belong to the active tenant")
+
+    def outcome(
+        policy: PolicyState | None,
+        authority: AuthorityState,
+        reason: Reason,
+        live: Literal["verified", "unavailable", "not_checked"] = "not_checked",
+    ) -> BudgetInitializationStatus:
+        return BudgetInitializationStatus(
+            tenant, environment, subject, context.policy_template_id, period_start, policy, authority, live, reason
+        )
 
     state: AuthorityState = row["status"] if row["status"] is not None else "absent"
     if state not in {"absent", "rebuilding", "active", "retired"}:

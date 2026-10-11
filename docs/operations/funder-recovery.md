@@ -3,8 +3,9 @@
 This is recovery infrastructure, **not paid-surface activation**. ES-271 must enroll
 attempts before admission, consume the exact generation returned by recovery, and
 prove dispatch gating. Deploying this change neither initializes Redis balances nor
-changes which authority admits ordinary chat. Never invoke initialization/rebuild
-implicitly during deploy, application startup, or a missing-key read.
+changes which authority admits ordinary chat. Never invoke these operator recovery commands implicitly during deploy or a
+missing-key read. The automatic initialization lane described below has a
+separate ownership contract.
 
 ## Safety contract
 
@@ -168,3 +169,98 @@ not spare capacity: preserve delivery intents and retry the same evidence after
 capacity recovers. See [the authority contract](../funder-redis-authority.md) for
 the isolated pressure test and ES-271 cutover boundary. Do not delete financial
 keys, reset balances, or drain the mixed outbox to relieve memory pressure.
+
+## Budget initialization inventory and explicit repair (ES-438)
+
+Normal bootstrap persists genuinely absent registered policy templates. The
+financial worker enrolls missing canonical tenant authority and resumes work it
+owns. It does not take over an operator-owned run. Chat success in one context
+therefore does not establish authority readiness for another context, and adding
+a priced model does not require re-running budget activation.
+
+The `inventory` action inspects one explicitly named tenant/environment/UTC month.
+It includes the canonical unscoped tenant context even when no authority exists.
+It also pages saved local authority keys; it does **not** discover external
+accounts or invent a scoped identity from a stored hash. An unverifiable context
+has a blocker rather than a healthy empty result.
+
+```sh
+# Read-only: optional --subject SUBJECT_KEY instead of paging.
+python scripts/recover_funder_authority.py inventory --tenant TENANT \
+  --environment dev --period YYYY-MM-01 --limit 100
+
+# Continue only the same tenant, environment and period.
+python scripts/recover_funder_authority.py inventory --tenant TENANT \
+  --environment dev --period YYYY-MM-01 --limit 100 --cursor RETURNED_CURSOR
+```
+
+Output is JSON with `schema_version: 1`, exact `target`, per-context diagnostic,
+`coverage_gaps`, and `next_cursor`. Policy presence, durable authority state, and
+live Redis verification are separate fields. `ready` is an observation, not a
+reservation, approval token or promise of enforcement headroom. A complete
+inspection exits 0 even if a context is unready. Missing schema/access or an
+invalid target exits nonzero and never becomes an empty healthy inventory.
+
+Inventory uses read-only PostgreSQL transactions and bounded Redis reads. It
+creates no policy, authority, receipt or lease and retires nothing. Page size is
+1..100; database statement count is independent of page size (one additional
+batched read for saved scope owners). Redis concurrency is at most two; each live
+check has a three-second bound. SQL sessions close before Redis I/O.
+
+`repair` requires the exact subject, actor and incident reason. It repeats the
+current checks, verifies the configured environment, tenant context and physical
+database name, and requires existing recovery-role membership. It never creates
+roles, grants privileges, zeros a balance, deletes financial Redis state, drains
+a mixed outbox, changes caps, or reprices historical charges.
+
+```sh
+# Historical enrollment needs separately verified writer quiescence.
+python scripts/recover_funder_authority.py repair --tenant TENANT \
+  --environment dev --period YYYY-MM-01 --subject SUBJECT_KEY \
+  --actor OPERATOR --reason INCIDENT --confirm-legacy-writers-quiesced
+
+# An absent scoped authority also requires a canonical BudgetContext manifest.
+python scripts/recover_funder_authority.py repair --tenant TENANT \
+  --environment dev --period YYYY-MM-01 --subject SUBJECT_KEY \
+  --context-file /secure/context.json --actor OPERATOR --reason INCIDENT \
+  --confirm-legacy-writers-quiesced
+
+# Resume the reported run within its unexpired lease using the same actor.
+python scripts/recover_funder_authority.py repair --tenant TENANT \
+  --environment dev --period YYYY-MM-01 --subject SUBJECT_KEY \
+  --run-id REPORTED_RUN_UUID --actor SAME_OPERATOR --reason INCIDENT
+```
+
+A context file is one bounded (32 KiB) JSON serialization of `BudgetContext`.
+Use the loaded extension's canonical context for the exact persisted scope path,
+including `funderSubject`, `policyTemplateId`, `overridePath` and any
+`allowanceOverrideScope`, `allowanceOverrideUsd` (exact decimal string) and
+`allowanceSourceVersion`. Display names do not authorize ownership. The command
+re-resolves that path through the extension, compares its financial identity and
+source version, and validates the saved cap owner and funding definition. A file
+alone cannot authorize a missing owner or a foreign tenant. Existing authority
+rows can supply identity only when their saved owner and extension definition
+still agree; an unverifiable target needs a verified manifest or remains blocked.
+
+Repair initializes only a genuinely absent selected policy through the shared
+initializer. Retained versions without an active pointer are inconsistent and
+refused. It uses existing cutover/rebuild/resume fences, preserving ledger
+history, saved caps, accounting receipts, generation ownership and unknown
+exposure hard stops. An already compatible, verified active authority is a no-op. The automatic
+reconciler actor name is reserved and cannot be used to create operator work.
+No `reconcile_missing` bypass is used by this operator action.
+
+New-action exit codes: 0 verified completion/no-op (or complete inventory), 2
+checkpointed and **closed** with `resume_run_id`, 3 explicit refusal, 4 inaccessible
+target or failure. Argument-parser errors also exit 2 but occur before a run and
+carry no resume ID. Old action exit behavior is unchanged. Expired, foreign or
+conflicting runs are refused by `repair`; inspect them and follow the existing
+explicit rebuild procedure instead of editing leases or letting the worker take
+over operator ownership.
+
+Deploying this code and approving a live tenant repair are separate operations.
+Use inventory first, retain its bounded diagnostics, resolve blockers, and obtain
+approval for the specific live mutation. Preview smoke tests do not establish
+that a stuck tenant was repaired. For rollback, revert the application code while
+preserving policy versions, ledger evidence, recovery rows and Redis keys; no
+schema downgrade, stamp manipulation or destructive reset is part of this change.

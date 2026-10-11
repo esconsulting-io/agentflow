@@ -16,9 +16,10 @@ import uuid
 
 import sqlalchemy as sa
 
+from framework.budget.context import BudgetContext
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority, usd_units
 from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
-from framework.budget.identity import TenantShardIdentity
+from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
 from framework.database.connection import get_current_tenant
 
 LEASE_SECONDS = 600
@@ -205,6 +206,70 @@ async def initialize_funder(
     await rebuild_funder(sessions, authority, fence, actor=actor, reason=reason, initial=True)
 
 
+async def _lock_repair_context(
+    session: Any,
+    fence: FunderFence,
+    context: BudgetContext,
+    owner_digest: str | None,
+) -> None:
+    """Operator precondition under scope -> policy -> authority lock order.
+
+    Existing worker/recovery callers retain their captured-fence contract. The
+    explicit repair caller additionally fences the inspected owner document.
+    """
+    from framework.billing.canonical_json import canonical_json_digest
+    from framework.budget.policy import require_single_funder_policy
+    from framework.budget.policy_store import get_active_budget_policy_in_session
+    from framework.extensions.budget_context import resolve_scoped_budget_funding
+    from framework.services.scoped_config_override_service import ScopedConfigOverrideService
+
+    if canonical_budget_subject_key(context) != fence.subject_key:
+        raise AuthorityUnavailable("Repair context subject changed")
+    scope = context.allowance_override_scope or (context.override_path[-1] if context.override_path else None)
+    if scope is not None:
+        await ScopedConfigOverrideService._lock(session, scope.provider, scope.scope_type, scope.scope_id)
+        document = await session.scalar(
+            sa.text("""SELECT override_document FROM scoped_config_overrides
+            WHERE provider=:provider AND scope_type=:type AND scope_id=:id"""),
+            {"provider": scope.provider, "type": scope.scope_type, "id": scope.scope_id},
+        )
+        if document is None or owner_digest is None or canonical_json_digest(document) != owner_digest:
+            raise AuthorityUnavailable("Repair cap owner changed after inspection")
+        definition = resolve_scoped_budget_funding(scope=scope, document=document.get("budget", {}))
+        if (
+            context.funder_subject.identity_key not in {subject.identity_key for subject in definition.subjects}
+            or definition.policy_template_id != context.policy_template_id
+            or definition.allowance_override_usd != context.allowance_override_usd
+        ):
+            raise AuthorityUnavailable("Repair scoped funding changed after inspection")
+    await session.execute(
+        sa.text("SELECT policy_id FROM budget_policy_active WHERE policy_id=:policy FOR UPDATE"),
+        {"policy": context.policy_template_id},
+    )
+    policy = await get_active_budget_policy_in_session(session, policy_id=context.policy_template_id)
+    require_single_funder_policy(policy.document)
+    cap = (
+        context.allowance_override_usd
+        if context.allowance_override_usd is not None
+        else policy.document.monthly_cap_usd
+    )
+    if cap != fence.cap_usd:
+        raise AuthorityUnavailable("Repair policy cap changed after inspection")
+
+
+def _require_repair_authority(row: Any, fence: FunderFence, context: BudgetContext) -> None:
+    scope = context.allowance_override_scope or (context.override_path[-1] if context.override_path else None)
+    if (
+        row["generation"] != fence.generation
+        or row["status"] not in {"active", "rebuilding"}
+        or row["policy_template_id"] != context.policy_template_id
+        or row["has_cap_override"] != (context.allowance_override_usd is not None)
+        or (row["cap_scope_provider"], row["cap_scope_type"], row["cap_scope_id"])
+        != ((scope.provider, scope.scope_type, scope.scope_id) if scope else (None, None, None))
+    ):
+        raise AuthorityUnavailable("Repair authority changed after inspection")
+
+
 async def rebuild_funder(
     sessions: SessionFactory,
     authority: FunderRedisAuthority,
@@ -215,6 +280,8 @@ async def rebuild_funder(
     initial: bool = False,
     resume_run_id: uuid.UUID | None = None,
     max_pages: int = MAX_PAGES,
+    expected_context: BudgetContext | None = None,
+    expected_cap_owner_digest: str | None = None,
 ) -> FunderFence:
     """Freeze enrollment, replay a stable cutoff, publish blocked, audit, then open.
 
@@ -235,11 +302,15 @@ async def rebuild_funder(
     if resume_run_id is not None:
         async with bounded_session(sessions) as session:
             await require_recovery_role(session)
+            if expected_context is not None:
+                await _lock_repair_context(session, fence, expected_context, expected_cap_owner_digest)
             checkpoint = (
                 (
                     await session.execute(
                         sa.text("""
                     SELECT r.*, a.lease_until, a.policy_digest, a.cap_usd, a.environment, a.shard_key,
+                        a.status, a.policy_template_id, a.has_cap_override,
+                        a.cap_scope_provider, a.cap_scope_type, a.cap_scope_id,
                         clock_timestamp() AS database_now
                     FROM funder_rebuild_runs r JOIN funder_authorities a USING(subject_key, period_start)
                     WHERE r.run_id=:run AND a.tenant_name=:tenant AND a.subject_key=:subject
@@ -254,6 +325,10 @@ async def rebuild_funder(
             )
         if checkpoint is None:
             raise AuthorityUnavailable("Resume requires the current unexpired rebuild lease")
+        if expected_context is not None:
+            _require_repair_authority(checkpoint, fence, expected_context)
+            if checkpoint["actor"] != actor:
+                raise AuthorityUnavailable("Repair resume actor differs from retained run")
         if (checkpoint["environment"], checkpoint["shard_key"], checkpoint["policy_digest"], checkpoint["cap_usd"]) != (
             fence.shard.environment,
             fence.shard.tenant_shard_key,
@@ -269,12 +344,15 @@ async def rebuild_funder(
     else:
         async with bounded_session(sessions) as session:
             await require_recovery_role(session)
+            if expected_context is not None:
+                await _lock_repair_context(session, fence, expected_context, expected_cap_owner_digest)
             current = (
                 (
                     await session.execute(
                         sa.text("""
                 SELECT generation, epoch, policy_digest, cap_usd, environment, shard_key,
                     track_legacy, include_unscoped, legacy_revision, legacy_dirty,
+                    status, policy_template_id, has_cap_override, cap_scope_provider, cap_scope_type, cap_scope_id,
                     lease_until > clock_timestamp() AS leased
                 FROM funder_authorities WHERE subject_key=:subject AND period_start=:period
                     AND tenant_name=:tenant FOR UPDATE
@@ -285,6 +363,8 @@ async def rebuild_funder(
                 .mappings()
                 .one()
             )
+            if expected_context is not None:
+                _require_repair_authority(current, fence, expected_context)
             if current["leased"] and not current["legacy_dirty"]:
                 raise AuthorityUnavailable("A funder rebuild lease is already held")
             if initial and (current["epoch"] != 0 or current["generation"] != fence.generation):

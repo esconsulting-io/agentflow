@@ -86,6 +86,7 @@ async def cutover_funder(
     cap_scope: ScopeRef | None = None,
     reconcile_missing: bool = False,
     max_pages: int = 100,
+    expected_cap_owner_digest: str | None = None,
 ) -> FunderFence:
     """Provision one reviewed funder/month without discarding accounting.
 
@@ -142,6 +143,11 @@ async def cutover_funder(
                     WHERE provider=:provider AND scope_type=:type AND scope_id=:id"""),
                 {"provider": cap_scope.provider, "type": cap_scope.scope_type, "id": cap_scope.scope_id},
             )
+            if expected_cap_owner_digest is not None:
+                from framework.billing.canonical_json import canonical_json_digest
+
+                if document is None or canonical_json_digest(document) != expected_cap_owner_digest:
+                    raise AuthorityUnavailable("Cutover cap owner changed after inspection")
             definition = resolve_scoped_budget_funding(scope=cap_scope, document=(document or {}).get("budget") or {})
             subjects = {
                 canonical_budget_subject_key_for(subject, context_provider=cap_scope.provider)
