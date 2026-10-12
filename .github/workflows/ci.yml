@@ -347,6 +347,8 @@ jobs:
         run: uv sync --locked
 
       - name: Run pyright (regression gate)
+        env:
+          NODE_OPTIONS: --max-old-space-size=3072
         run: |
           BASELINE=0
           # || true: pyright exits non-zero when errors exist; without this,
