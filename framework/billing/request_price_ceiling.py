@@ -1,4 +1,4 @@
-"""Request-sized chat reservations and bounded embedding reservations.
+"""Request-sized chat reservations and bounded embedding/rerank reservations.
 
 Chat admission is an estimate, not a promise that actual spend cannot exceed
 the hold or cap. Settlement always records the entire actual charge.
@@ -23,6 +23,10 @@ def price_request_reservation(
 ) -> AttemptPriceSnapshot:
     if snapshot.operation == "chat_completion":
         return estimate_chat_reservation(snapshot, input_tokens=input_tokens, request_params=request_params)
+    if snapshot.operation == "rerank":
+        if snapshot.provider != "cohere":
+            raise AuthorityUnavailable("This rerank provider has no certified admission bound")
+        return estimate_cohere_rerank_reservation(snapshot, request_params=request_params)
     if snapshot.operation != "embedding" or type(context_window) is not int or context_window <= 0:
         raise AuthorityUnavailable("This provider operation has no certified admission bound")
     inputs = request_params.get("input")
@@ -46,6 +50,40 @@ def price_request_reservation(
     ceiling = (rate * context_window * count).quantize(Decimal("0.00000001"), rounding=ROUND_CEILING)
     if ceiling <= 0:
         raise AuthorityUnavailable("Embedding admission requires a positive captured price ceiling")
+    usd_units(ceiling)
+    return replace(snapshot, conservative=True, ceiling_usd=ceiling)
+
+
+def estimate_cohere_rerank_reservation(
+    snapshot: AttemptPriceSnapshot, *, request_params: Mapping[str, Any]
+) -> AttemptPriceSnapshot:
+    """Bound Cohere search units, including automatic splitting of long documents.
+
+    Cohere prices one search per 100 chunks of at most 500 query/document
+    tokens (https://cohere.com/pricing). UTF-8 bytes conservatively bound text
+    tokens; repeating the query in each chunk must also fit that allowance.
+    A long query uses the conservative one-byte-per-chunk bound.
+    This reserves a ceiling; settlement requires the provider's search units.
+    """
+    query, documents = request_params.get("query"), request_params.get("documents")
+    if snapshot.provider != "cohere" or snapshot.operation != "rerank":
+        raise AuthorityUnavailable("This rerank provider has no certified admission bound")
+    if not isinstance(query, str) or not query or not isinstance(documents, list) or not 1 <= len(documents) <= 1000:
+        raise AuthorityUnavailable("Rerank admission requires a query and a bounded document collection")
+    if any(not isinstance(document, str) or not document for document in documents):
+        raise AuthorityUnavailable("Rerank admission requires non-empty text documents")
+    if not snapshot.rates or any(rate.meter != "search_queries" or rate.unit != "query" for rate in snapshot.rates):
+        raise AuthorityUnavailable("Rerank request contains an unsupported billable meter")
+    try:
+        capacity = max(1, 500 - len(query.encode("utf-8")))
+        chunks = sum(max(1, (len(document.encode("utf-8")) + capacity - 1) // capacity) for document in documents)
+    except UnicodeError as exc:
+        raise AuthorityUnavailable("Rerank admission requires valid UTF-8 text") from exc
+    search_units = (chunks + 99) // 100
+    rate = max(rate.unit_price / rate.unit_size for rate in snapshot.rates)
+    ceiling = (rate * search_units).quantize(Decimal("0.00000001"), rounding=ROUND_CEILING)
+    if ceiling <= 0:
+        raise AuthorityUnavailable("Rerank admission requires a positive captured price ceiling")
     usd_units(ceiling)
     return replace(snapshot, conservative=True, ceiling_usd=ceiling)
 

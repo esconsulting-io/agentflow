@@ -192,7 +192,7 @@ async def arm(context, *, ceiling=None):
     )
 
 
-async def record(attempt, *, context=None):
+async def record(attempt, *, context=None, model="openai/gpt-5.4-mini"):
     charge = ExecutionCharge(
         source="provider_receipt",
         source_reference="receipt:" + attempt.usage_event_key,
@@ -211,7 +211,7 @@ async def record(attempt, *, context=None):
     return await llm.record_llm_usage_event(
         tenant_id=attempt.tenant_id,
         context=LLMUsageContext(budget_context=context),
-        model="openai/gpt-5.4-mini",
+        model=model,
         input_tokens=10,
         output_tokens=2,
         cached_tokens=0,

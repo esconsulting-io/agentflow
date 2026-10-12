@@ -6,10 +6,10 @@ from datetime import datetime
 import json
 import logging
 import time
-from typing import Any, Literal, TypeAlias, cast
+from typing import Annotated, Any, Literal, TypeAlias, cast
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Security
+from fastapi import APIRouter, Depends, HTTPException, Query, Security
 from fastapi.responses import JSONResponse
 import litellm
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_serializer, model_validator
@@ -59,6 +59,7 @@ from framework.llm.model_registry import (
     supports_top_p,
     supports_vision,
 )
+from framework.llm.operation_catalog import DEFAULT_RERANKER_MODEL, RERANK_MODEL_NAMES, SUPPORTED_RERANK_MODEL_IDS
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.provider_model_access import (
     PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
@@ -1094,6 +1095,7 @@ def _require_supported_llm_provider(provider: str) -> None:
 def _api_key_provider_options() -> list[APIKeyProviderOption]:
     llm_provider_names = {
         "anthropic": "Anthropic",
+        "cohere": "Cohere",
         "bedrock": "Amazon Bedrock",
         "google": "Google Gemini",
         "openai": "OpenAI",
@@ -1230,7 +1232,7 @@ def _model_option_from_id(
 ) -> LLMModelOption:
     provider = get_model_provider(model_id, default="unknown")
     spec = get_model_spec(model_id)
-    name = spec.name if spec else model_id.split("/", 1)[-1]
+    name = spec.name if spec else RERANK_MODEL_NAMES.get(model_id, model_id.split("/", 1)[-1])
     availability = resolve_model_access_availability(
         model_id,
         provider_access=provider_access,
@@ -1292,8 +1294,33 @@ async def _model_options_for_tenant(
     tenant_id: str,
     *,
     refresh_bedrock: bool = False,
+    category: Literal["rerank"] | None = None,
 ) -> tuple[list[LLMModelOption], list[LLMModelOption]]:
     service = get_tenant_llm_service()
+    if category == "rerank":
+        # A rerank picker needs only its operation's credential probe. Unrelated
+        # Bedrock discovery must not prevent editing this search-only setting.
+        model_ids = sorted(SUPPORTED_RERANK_MODEL_IDS)
+        policy = await service.get_model_policy(tenant_id)
+        access = await resolve_provider_model_access(
+            tenant_id=tenant_id,
+            model_ids=model_ids,
+            credential_mode="active",
+            deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
+        )
+        options = []
+        for model_id in model_ids:
+            option = _annotate_model_access(
+                _model_option_from_id(model_id),
+                provider_access=access.get(model_id),
+                require_provider_access=True,
+            )
+            if not policy.is_model_enabled(model_id):
+                option = option.model_copy(
+                    update={"available": False, "availability_reason": "This rerank model is disabled or not allowed."}
+                )
+            options.append(option)
+        return options, []
     supported_model_ids = get_supported_byo_model_ids()
     if refresh_bedrock:
         discovered_model_ids = {
@@ -1316,6 +1343,7 @@ async def _model_options_for_tenant(
         for model_id in credential_candidates
         if (
             model_id in SUPPORTED_EMBEDDING_MODEL_IDS
+            or model_id in SUPPORTED_RERANK_MODEL_IDS
             or is_model_catalog_candidate(model_id)
             or is_catalog_model(model_id)
             or model_id in discovered_model_ids
@@ -1325,7 +1353,9 @@ async def _model_options_for_tenant(
     }
     agentflow_catalog_models = [
         _model_option_from_id(model_id)
-        for model_id in dict.fromkeys([*get_model_access_catalog_ids(), *SUPPORTED_EMBEDDING_MODEL_IDS])
+        for model_id in dict.fromkeys(
+            [*get_model_access_catalog_ids(), *SUPPORTED_EMBEDDING_MODEL_IDS, *sorted(SUPPORTED_RERANK_MODEL_IDS)]
+        )
     ]
     byo_credential_models = [
         _model_option_from_id(model_id) for model_id in sorted(credential_model_ids, key=display_order)
@@ -1354,7 +1384,7 @@ async def _model_options_for_tenant(
             _annotate_model_access(
                 option,
                 provider_access=platform_access_by_model.get(option.id),
-                require_provider_access=option.category == "embedding",
+                require_provider_access=option.category in {"embedding", "rerank"},
             )
             for option in agentflow_catalog_models
         ],
@@ -1362,7 +1392,7 @@ async def _model_options_for_tenant(
             _annotate_model_access(
                 option,
                 provider_access=byo_access_by_model.get(option.id),
-                require_provider_access=option.category == "embedding",
+                require_provider_access=option.category in {"embedding", "rerank"},
             )
             for option in byo_credential_models
         ],
@@ -1408,6 +1438,7 @@ def _model_test_plan(
     if provider == BEDROCK_PROVIDER_ID:
         supported &= set(additional_supported_model_ids or ())
     test_models = {
+        "cohere": DEFAULT_RERANKER_MODEL,
         "openai": "openai/gpt-5.4-nano",
         "anthropic": "anthropic/claude-haiku-4-5-20251001",
         "google": "gemini/gemini-2.5-flash",
@@ -1722,8 +1753,9 @@ async def set_llm_reflection_default(
 
 @router.get("/config/model-options", response_model=LLMModelOptionsResponse)
 async def get_llm_model_options(
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
     refresh: bool = False,
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    category: Annotated[Literal["rerank"] | None, Query()] = None,
 ):
     """Return the AgentFlow chat catalog plus non-chat BYO credential models."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
@@ -1732,6 +1764,7 @@ async def get_llm_model_options(
         catalog_options, credential_options = await _model_options_for_tenant(
             current_user.tenant_name,
             refresh_bedrock=refresh,
+            category=category,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e

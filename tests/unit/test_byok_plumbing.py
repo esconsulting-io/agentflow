@@ -1852,21 +1852,21 @@ class TestBudgetGating:
             await embedder.embed_query("test query")
             mock_budget.assert_awaited_once_with("budget-tenant")
 
-    @pytest.mark.usefixtures("reviewed_rerank_test_price")
     async def test_rerank_calls_budget_check(self):
+        from litellm.types.rerank import RerankResponse
+
         from framework.knowledge.base.document import Document
         from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
 
-        reranker = LiteLLMReranker(model="cohere/rerank-english-v3.0")
+        reranker = LiteLLMReranker(model="cohere/rerank-v4.0-fast")
         docs = [Document(content="doc 1"), Document(content="doc 2")]
         current_tenant_id.set("budget-tenant")
 
-        mock_rerank_response = MagicMock()
-        mock_rerank_response.results = [
-            SimpleNamespace(index=0, relevance_score=0.9),
-            SimpleNamespace(index=1, relevance_score=0.7),
-        ]
-        mock_rerank_response.usage = SimpleNamespace(prompt_tokens=3)
+        mock_rerank_response = RerankResponse(
+            id="rerank-budget-test",
+            results=[{"index": 0, "relevance_score": 0.9}, {"index": 1, "relevance_score": 0.7}],
+            meta={"billed_units": {"search_units": 1}},
+        )
 
         with (
             patch(

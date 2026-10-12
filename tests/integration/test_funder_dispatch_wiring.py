@@ -309,7 +309,14 @@ async def test_failed_input_estimate_never_creates_attempt_or_hold(monkeypatch, 
             return token_result
 
         monkeypatch.setattr(llm.litellm, "token_counter", count)
-        with pytest.raises(llm.BudgetEnforcementUnavailable, match="input token"):
+        with pytest.raises(
+            llm.BudgetEnforcementUnavailable,
+            match=(
+                "could not estimate request input tokens"
+                if isinstance(token_result, Exception)
+                else "positive input token estimate"
+            ),
+        ):
             await llm.arm_provider_dispatch_accounting(
                 tenant_id="es268-disposable",
                 model="openai/gpt-5.4-mini",

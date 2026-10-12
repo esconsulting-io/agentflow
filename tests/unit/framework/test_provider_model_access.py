@@ -115,6 +115,57 @@ async def test_candidate_anthropic_credentials_use_provider_auth_and_verify_requ
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("payload", "error_message"),
+    [
+        ({"models": [{"name": "rerank-v4.0-fast"}]}, None),
+        (
+            {"models": [{"name": "rerank-v4.0-fast"}], "next_page_token": "remaining-models"},
+            "Cohere model discovery returned an incomplete response",
+        ),
+        (
+            {"models": [{"name": "rerank-v4.0-fast"}], "next_page_token": False},
+            "Cohere model discovery returned an incomplete response",
+        ),
+        (
+            {"models": [{"name": " rerank-v4.0-fast"}]},
+            "Cohere model discovery returned invalid model names",
+        ),
+    ],
+)
+async def test_candidate_cohere_credentials_require_complete_native_inventory(
+    payload: dict, error_message: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Never enable a priced reranker from malformed or partial provider evidence."""
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=payload)
+
+    class InventoryClient(httpx.AsyncClient):
+        def __init__(self, **kwargs):
+            super().__init__(transport=httpx.MockTransport(respond), **kwargs)
+
+    client = InventoryClient()
+    monkeypatch.setattr("framework.llm.provider_model_access.get_provider_metadata_client", lambda _url: client)
+    validation = validate_candidate_provider_credentials(
+        provider="cohere", api_key="test-cohere-key", model_ids=["cohere/rerank-v4.0-fast"]
+    )
+    async with client:
+        if error_message is None:
+            await validation
+        else:
+            with pytest.raises(ProviderCredentialValidationError, match=error_message) as error:
+                await validation
+            assert error.value.code == "provider_error"
+
+    assert len(requests) == 1
+    assert str(requests[0].url) == "https://api.cohere.com/v1/models?endpoint=rerank&page_size=1000"
+    assert requests[0].headers["Authorization"] == "Bearer test-cohere-key"
+
+
+@pytest.mark.asyncio
 async def test_candidate_openrouter_credentials_require_authenticated_key_endpoint() -> None:
     calls: list[str] = []
 

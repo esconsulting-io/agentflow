@@ -1356,9 +1356,13 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
     assert unpriced_byo_model["available"] is True
     assert unpriced_byo_model["pricing_mode"] == "rate_card"
     actual_agentflow_ids = [model["id"] for model in body["agentflow_catalog_models"]]
-    assert set(actual_agentflow_ids) == expected_model_access_ids | set(llm.SUPPORTED_EMBEDDING_MODEL_IDS)
+    assert set(actual_agentflow_ids) == (
+        expected_model_access_ids | set(llm.SUPPORTED_EMBEDDING_MODEL_IDS) | set(llm.SUPPORTED_RERANK_MODEL_IDS)
+    )
     assert actual_agentflow_ids == list(
-        dict.fromkeys([*expected_model_access_order, *llm.SUPPORTED_EMBEDDING_MODEL_IDS])
+        dict.fromkeys(
+            [*expected_model_access_order, *llm.SUPPORTED_EMBEDDING_MODEL_IDS, *sorted(llm.SUPPORTED_RERANK_MODEL_IDS)]
+        )
     )
     no_tools_model = next(
         model for model in body["agentflow_catalog_models"] if model["id"] == "openrouter/example/no-tools"
@@ -1527,7 +1531,10 @@ def test_model_options_check_access_per_scope_without_billing_reads(monkeypatch,
     body = response.json()
     platform = {model["id"]: model for model in body["agentflow_catalog_models"]}
     byo = {model["id"]: model for model in body["byo_credential_models"]}
-    assert set(platform) == set(model_ids) | set(llm.SUPPORTED_EMBEDDING_MODEL_IDS)
+    expected_platform_ids = (
+        set(model_ids) | set(llm.SUPPORTED_EMBEDDING_MODEL_IDS) | set(llm.SUPPORTED_RERANK_MODEL_IDS)
+    )
+    assert set(platform) == expected_platform_ids
     assert set(byo) == set(model_ids) | {titan}
     assert platform["bedrock/amazon.titan-embed-text-v2:0"]["category"] == "embedding"
     assert platform[titan]["available"] is (titan_access is True)
@@ -1546,7 +1553,7 @@ def test_model_options_check_access_per_scope_without_billing_reads(monkeypatch,
     assert access_probe.await_count == 2
     assert {call.kwargs["credential_mode"] for call in access_probe.await_args_list} == {"platform", "byo"}
     assert {call.kwargs["credential_mode"]: set(call.kwargs["model_ids"]) for call in access_probe.await_args_list} == {
-        "platform": set(model_ids) | set(llm.SUPPORTED_EMBEDDING_MODEL_IDS),
+        "platform": expected_platform_ids,
         "byo": set(model_ids) | {titan},
     }
 
