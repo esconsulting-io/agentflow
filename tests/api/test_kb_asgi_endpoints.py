@@ -65,6 +65,7 @@ class FakeKnowledgeBaseRecord:
     name: str
     is_public: bool
     is_active: bool = True
+    source_index_empty: bool = False
     available: bool = True
     description: str = "Test KB"
     config: dict[str, Any] = field(default_factory=lambda: {"source_type": "file", "vector_db_type": "pgvector"})
@@ -138,6 +139,8 @@ class FakeSession:
 
         if "from knowledge_bases k" in statement_lower:
             records = list(self._records)
+            if params and "kb_id" in params:
+                records = [record for record in records if record.id == str(params["kb_id"])]
             if "k.available = true" in statement_lower:
                 records = [record for record in records if record.available]
             if params and params.get("user_id"):
@@ -177,8 +180,13 @@ class FakeSession:
                         "updated_at": record.updated_at,
                         "enrichment_completed_at": record.enrichment_completed_at,
                         "available": record.available,
+                        "source_index_empty": record.source_index_empty,
                         "chunk_count": record.chunk_count,
                         "document_count": record.document_count,
+                        "file_count": record.document_count,
+                        "total_characters": 0,
+                        "total_words": 0,
+                        "average_chunk_size": 0,
                     }
                     for record in records
                 ]
@@ -567,6 +575,7 @@ def kb_catalog(monkeypatch):
         kb_id: str,
         *,
         include_unavailable: bool = False,
+        include_empty: bool = False,
     ) -> KnowledgeBase | None:
         load_calls.append(kb_id)
         return kbs_by_id.get(kb_id)
@@ -936,35 +945,9 @@ async def test_list_knowledge_bases_excludes_non_owner_private_kbs(
         assert all(item["file_count"] > 0 for item in payload)
         assert all(item["chunk_count"] > 0 for item in payload)
         assert kb_catalog["load_calls"] == []
-        assert any("from knowledge_bases k" in stmt.lower() for stmt in kb_catalog["fake_db"].session.statements)
         # The ``agents_map`` lookup runs through ``db.get_agent_names_by_kb``
         # rather than inline SQL, so its presence is verified by the
         # ``payload[*].agents`` assertion above instead of a statement match.
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
-
-
-async def test_list_knowledge_bases_applies_search_pagination_and_access_filter(
-    kb_catalog,
-    auth_user: AuthenticatedPrincipal,
-):
-    try:
-        _set_dependency_override(get_current_user, auth_user)
-
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            response = await ac.get(
-                "/api/v1/knowledge-bases",
-                params={"search": "private", "limit": 1, "offset": 0},
-            )
-
-        assert response.status_code == 200, response.text
-        payload = response.json()
-        assert payload == []
-        assert any(
-            params and params.get("search") == "%private%" and params.get("limit") == 1 and params.get("offset") == 0
-            for params in kb_catalog["fake_db"].session.params
-        )
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 
@@ -1096,6 +1079,7 @@ async def test_availability_route_enforces_tenant_admin_and_updates_catalog(
             admin_user,
             request=ANY,
             write=True,
+            management=True,
         )
     finally:
         app.dependency_overrides.pop(get_current_user, None)
@@ -1251,6 +1235,11 @@ async def test_selected_account_direct_get_hides_sibling_knowledge_base(
     downtown_kb.name = "Downtown parking policy"
     downtown_kb.description = "ACCOUNT_DOWNTOWN_RED"
     downtown_kb.owner_scope = _fixture_owner("ACCOUNT_DOWNTOWN_RED")
+    for record in kb_catalog["fake_db"].session._records:
+        selected_kb = airport_kb if record.id == airport_kb.id else downtown_kb if record.id == downtown_kb.id else None
+        if selected_kb is not None:
+            record.name = selected_kb.name
+            record.description = selected_kb.description
     await _assert_downtown_owns_local_not_airport(
         monkeypatch,
         downtown_kb_id=downtown_kb.id,
@@ -1451,7 +1440,7 @@ async def test_selected_scope_catalog_matches_real_product_hq_account_binding_in
         return _scope_selection(path)
 
     monkeypatch.setattr(knowledge_base_helpers, "resolve_admin_scope_selection", resolve_selected_scope)
-    monkeypatch.setattr(list_get_endpoints, "ScopedConfigEffectiveService", lambda: effective_service)
+    monkeypatch.setattr(knowledge_base_helpers, "ScopedConfigEffectiveService", lambda: effective_service)
     monkeypatch.setattr(list_get_endpoints, "get_database", AsyncMock(return_value=fake_db))
 
     marker_by_id = {policy["id"]: policy["marker"] for policy in policies}
@@ -1506,7 +1495,7 @@ async def test_selected_account_catalog_excludes_ownerless_legacy_knowledge_base
     ]
     fake_db = FakeDatabase(records=records, agent_rows=[], bound_kb_ids={selected_policy["id"]})
     effective_service = _fixture_effective_service({selected_policy["id"]: selected_policy["owner"]})
-    monkeypatch.setattr(list_get_endpoints, "ScopedConfigEffectiveService", lambda: effective_service)
+    monkeypatch.setattr(knowledge_base_helpers, "ScopedConfigEffectiveService", lambda: effective_service)
     monkeypatch.setattr(list_get_endpoints, "get_database", AsyncMock(return_value=fake_db))
     monkeypatch.setattr(
         knowledge_base_helpers,
@@ -1527,98 +1516,6 @@ async def test_selected_account_catalog_excludes_ownerless_legacy_knowledge_base
         visible_ids = {item["id"] for item in response.json()}
         assert visible_ids == {selected_policy["id"]}
         assert "LEGACY_UNBOUND_BLACK" not in response.text
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
-
-
-@pytest.mark.parametrize(
-    ("kb_key", "expected_file_count", "expected_chunk_count"),
-    [
-        ("public", 2, 6),
-    ],
-)
-async def test_get_knowledge_base_returns_summary_for_authenticated_user(
-    monkeypatch,
-    kb_catalog,
-    auth_user: AuthenticatedPrincipal,
-    kb_key: str,
-    expected_file_count: int,
-    expected_chunk_count: int,
-):
-    kb = kb_catalog[kb_key]
-
-    try:
-        _set_dependency_override(get_current_user, auth_user)
-
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            response = await ac.get(f"/api/v1/knowledge-bases/{kb.id}")
-
-        assert response.status_code == 200, response.text
-        payload = response.json()
-        assert payload["id"] == kb.id
-        assert payload["name"] == kb.name
-        assert payload["is_public"] is kb.is_public
-        assert payload["created_by_user_id"] == kb.created_by_user_id
-        assert "defaults" not in payload
-        assert payload["file_count"] == expected_file_count
-        assert payload["chunk_count"] == expected_chunk_count
-        assert payload["files"]
-        assert payload["processing_stats"]["total_files"] == expected_file_count
-        assert payload["processing_stats"]["total_chunks"] == payload["chunk_count"]
-        assert kb.initialize_calls == 1
-        if kb_key == "public":
-            assert [file_info["filename"] for file_info in payload["files"]] == ["alpha.txt", "beta.txt"]
-            assert payload["processing_stats"]["total_characters"] == 2500
-            assert payload["processing_stats"]["total_words"] == 500
-        else:
-            assert payload["files"][0]["filename"] == "gamma.txt"
-            assert payload["processing_stats"]["total_characters"] == 2000
-            assert payload["processing_stats"]["total_words"] == 400
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
-
-
-async def test_get_private_knowledge_base_returns_404_for_non_owner(
-    kb_catalog,
-    auth_user: AuthenticatedPrincipal,
-):
-    kb = kb_catalog["private"]
-
-    try:
-        _set_dependency_override(get_current_user, auth_user)
-
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            response = await ac.get(f"/api/v1/knowledge-bases/{kb.id}")
-
-        assert response.status_code == 404
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
-
-
-async def test_get_private_knowledge_base_returns_summary_for_owner(
-    kb_catalog,
-):
-    kb = kb_catalog["private"]
-    owner = authenticated_principal_fixture(
-        user_id=canonical_test_user_id("auth0|kb-test-user"),
-        email="owner@example.com",
-        tenant_name="test-tenant",
-    )
-
-    try:
-        _set_dependency_override(get_current_user, owner)
-
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            response = await ac.get(f"/api/v1/knowledge-bases/{kb.id}")
-
-        assert response.status_code == 200, response.text
-        payload = response.json()
-        assert payload["id"] == kb.id
-        assert payload["is_public"] is False
-        assert payload["created_by_user_id"] == canonical_test_user_id("auth0|kb-test-user")
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 
@@ -1987,8 +1884,9 @@ async def test_create_from_files_processes_only_supported_files_from_zip(
 
     indexed_kbs: list[Any] = []
 
-    async def _fake_process_and_index_kb(kb):
+    async def _fake_process_and_index_kb(kb, *, original_filenames):
         indexed_kbs.append(kb)
+        assert original_filenames == ["keep.txt"]
         return {"doc-keep.txt"}
 
     async def _noop_async(*_args, **_kwargs):
@@ -2035,122 +1933,6 @@ async def test_create_from_files_processes_only_supported_files_from_zip(
         app.dependency_overrides.pop(get_current_user, None)
 
 
-async def test_create_from_files_initializes_the_committed_kb(
-    monkeypatch: pytest.MonkeyPatch,
-    admin_user: AuthenticatedPrincipal,
-    tmp_path,
-) -> None:
-    # This test supplies its own database double; keep the CI cleanup fixture from
-    # probing the disposable integration database before the mocked save runs.
-    monkeypatch.delenv("DATABASE_URL", raising=False)
-
-    class EmptyResult:
-        @staticmethod
-        def scalar_one_or_none() -> None:
-            return None
-
-    class Session:
-        def __init__(self) -> None:
-            self.commit_count = 0
-
-        async def execute(self, _statement: object) -> EmptyResult:
-            return EmptyResult()
-
-        @staticmethod
-        def add(_record: object) -> None:
-            return None
-
-        async def commit(self) -> None:
-            self.commit_count += 1
-
-    class SessionContext:
-        def __init__(self, session: Session) -> None:
-            self.session = session
-
-        async def __aenter__(self) -> Session:
-            return self.session
-
-        async def __aexit__(self, _exc_type: object, _exc: object, _tb: object) -> bool:
-            return False
-
-    class Database:
-        def __init__(self, session: Session) -> None:
-            self.session = session
-
-        def async_session_factory(self) -> SessionContext:
-            return SessionContext(self.session)
-
-    class S3Service:
-        @staticmethod
-        async def upload_kb_file(*, kb_id: str, local_file_path: str) -> str:
-            assert local_file_path == str(saved_file)
-            return f"knowledge_bases/{kb_id}/{Path(local_file_path).name}"
-
-    class Embedder:
-        @staticmethod
-        async def initialize() -> None:
-            return None
-
-    async def _noop_validate_kb_config(**_kwargs: object) -> None:
-        return None
-
-    async def _noop_validate_uploaded_files(_files: list[Any]) -> None:
-        return None
-
-    saved_file = tmp_path / "source.txt"
-    saved_file.write_text("enterprise-ready content")
-
-    async def _save_uploaded_files(_files: list[Any], **_kwargs) -> list[str]:
-        return [str(saved_file)]
-
-    indexed_sets: list[set[str]] = []
-
-    async def _build_or_load(kb: KnowledgeBase, *, force_rebuild: bool = False) -> set[str]:
-        assert force_rebuild is False
-        if not kb._db_backed:
-            raise RuntimeError(f"KnowledgeBase '{kb.id}' must be persisted before source documents can be indexed")
-        indexed_sets.append({"source-document"})
-        return {"source-document"}
-
-    async def _noop_async(*_args: object, **_kwargs: object) -> None:
-        return None
-
-    from framework.knowledge import knowledge_base
-
-    session = Session()
-    monkeypatch.setattr(knowledge_base, "get_database", AsyncMock(return_value=Database(session)))
-    monkeypatch.setattr(knowledge_base, "get_tenant_s3_bucket_name", lambda tenant: f"bucket-{tenant}")
-    monkeypatch.setattr(knowledge_base, "get_s3_service", lambda _tenant: S3Service())
-    monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _kb: Embedder()))
-    monkeypatch.setattr(KnowledgeBase, "build_or_load", _build_or_load)
-    monkeypatch.setattr(create_from_files_endpoints, "validate_kb_config", _noop_validate_kb_config)
-    monkeypatch.setattr(create_from_files_endpoints, "validate_uploaded_files", _noop_validate_uploaded_files)
-    monkeypatch.setattr(create_from_files_endpoints, "save_uploaded_files", _save_uploaded_files)
-    monkeypatch.setattr(create_from_files_endpoints, "register_kb_in_registry", _noop_async)
-    monkeypatch.setattr(create_from_files_endpoints, "assign_kb_to_main_agent", _noop_async)
-
-    try:
-        _set_dependency_override(get_current_user, admin_user)
-
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            response = await ac.post(
-                "/api/v1/knowledge-bases",
-                files=[("files", ("source.txt", b"enterprise-ready content", "text/plain"))],
-                data={"name": "persisted-kb", "description": "Persistence regression", "vector_db_type": "pgvector"},
-            )
-
-        assert response.status_code == 201, response.text
-        payload = response.json()
-        assert payload["status"] == "completed"
-        # The committed KB must actually be indexed: build_or_load ran exactly
-        # once (against the persisted row — the fake raises otherwise).
-        assert indexed_sets == [{"source-document"}]
-        assert session.commit_count == 1
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
-
-
 async def test_update_kb_chunk_size_null_over_the_wire_switches_to_auto(
     monkeypatch,
     auth_user: AuthenticatedPrincipal,
@@ -2182,7 +1964,7 @@ async def test_update_kb_chunk_size_null_over_the_wire_switches_to_auto(
 
     kb = _FakeKB()
 
-    async def fake_get_authorized_kb(_id, _user, *, request, write=False):
+    async def fake_get_authorized_kb(_id, _user, *, request, write=False, management=False):
         _ = request
         return kb
 

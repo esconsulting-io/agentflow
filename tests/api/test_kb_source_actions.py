@@ -1,0 +1,215 @@
+"""Wire validation and authorization of retries from retained source generations."""
+
+from unittest.mock import AsyncMock
+from uuid import UUID, uuid4
+
+from httpx import ASGITransport, AsyncClient
+import pytest
+
+from app.asgi import app
+from app.endpoints import budget as budget_endpoints
+from app.endpoints.knowledge_bases import helpers, source_actions
+from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, get_current_user
+from framework.budget.context import BudgetContext, BudgetSubject
+from framework.knowledge.source_files import SourceGenerationConflict, SourceVersion
+from framework.knowledge.source_jobs import SourceJobSubmission
+from framework.plugins import ScopeOption, ScopePath, ScopeRef
+from framework.plugins.contracts import PluginProviderUnavailableError
+from tests.api.test_kb_asgi_endpoints import (
+    _set_dependency_override,
+    auth_user as auth_user,
+    kb_catalog as kb_catalog,
+)
+from tests.fixtures.principals import authenticated_principal_fixture
+
+pytestmark = [pytest.mark.api, pytest.mark.asyncio]
+
+
+@pytest.fixture
+def owner(kb_catalog, auth_user):
+    return authenticated_principal_fixture(
+        user_id=kb_catalog["public"].created_by_user_id,
+        tenant_name=auth_user.tenant_name,
+        runtime_budget_context=auth_user.runtime_budget_context,
+    )
+
+
+async def _post_retry(kb, principal, payload, *, headers=None):
+    _set_dependency_override(get_current_user, principal)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            return await client.post(f"/api/v1/knowledge-bases/{kb.id}/sources/retry", json=payload, headers=headers)
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+def _target():
+    return {"document_id": "supplier-file", "generation": str(uuid4())}
+
+
+async def test_retry_returns_queued_job_and_new_generation_with_original_funding(kb_catalog, owner, monkeypatch):
+    kb = kb_catalog["public"]
+    target = _target()
+    admitted = SourceVersion(document_id=target["document_id"], generation=uuid4())
+    submission = SourceJobSubmission(job_id=str(uuid4()), versions=(admitted,))
+    submit = AsyncMock(return_value=submission)
+    monkeypatch.setattr(source_actions, "submit_failed_source_retry_job", submit)
+    response = await _post_retry(kb, owner, {"sources": [target]})
+    assert response.status_code == 202, response.text
+    assert response.json() == {
+        "kb_id": kb.id,
+        "job_id": submission.job_id,
+        "files_queued": 1,
+        "status": "queued",
+        "sources": [admitted.model_dump(mode="json")],
+    }
+    submit.assert_awaited_once_with(
+        kb_id=UUID(kb.id),
+        versions=[SourceVersion(document_id=target["document_id"], generation=UUID(target["generation"]))],
+        user_id=owner.user_id,
+        tenant_id=owner.tenant_name,
+        budget_context=owner.runtime_budget_context,
+        denied_document_ids=(),
+        denied_file_names=(),
+    )
+
+
+@pytest.mark.parametrize("funding_available", [True, False])
+async def test_retry_resolves_verified_selected_account_funding_before_queueing(
+    kb_catalog, owner, monkeypatch, funding_available
+):
+    """An admin-selected account retry must not spend the principal's default tenant budget."""
+    kb = kb_catalog["public"]
+    kb.owner_scope = ScopeRef(provider="fake", scope_type="account", scope_id="athens")
+    path = ScopePath(segments=(ScopeOption(ref=kb.owner_scope, display_name="Athens"),))
+    admin = owner.model_copy(update={"token_scopes": ("agentflow:admin",)})
+    resolve_scope = AsyncMock(return_value=("fake", path))
+    monkeypatch.setattr(helpers, "resolve_admin_scope_selection", resolve_scope)
+    monkeypatch.setattr(budget_endpoints, "resolve_admin_scope_selection", resolve_scope)
+    funded = BudgetContext(
+        provider="fake", funder_subject=BudgetSubject(provider="fake", subject_type="account", subject_id="athens")
+    )
+    resolve_funding = AsyncMock(
+        return_value=funded,
+        side_effect=None if funding_available else PluginProviderUnavailableError("Funding provider unavailable"),
+    )
+    monkeypatch.setattr(budget_endpoints, "resolve_budget_context", resolve_funding)
+    submit = AsyncMock(
+        return_value=SourceJobSubmission(
+            job_id=str(uuid4()), versions=(SourceVersion(document_id="supplier-file", generation=uuid4()),)
+        )
+    )
+    monkeypatch.setattr(source_actions, "submit_failed_source_retry_job", submit)
+    response = await _post_retry(
+        kb,
+        admin,
+        {"sources": [_target()]},
+        headers={
+            "x-agentflow-scope-provider": "fake",
+            "x-agentflow-scope-type": "account",
+            "x-agentflow-scope-id": "athens",
+        },
+    )
+    resolve_funding.assert_awaited_once()
+    assert resolve_funding.await_args.kwargs["scope_path"] == path
+    assert resolve_funding.await_args.kwargs["tenant_name"] == owner.tenant_name
+    if funding_available:
+        assert response.status_code == 202, response.text
+        assert submit.await_args.kwargs["budget_context"] == funded
+        assert submit.await_args.kwargs["budget_context"] != owner.runtime_budget_context
+    else:
+        assert response.status_code == 503, response.text
+        assert response.json()["detail"] == "Budget scope resolution is temporarily unavailable."
+        submit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("rejection", ["public_non_owner", "budget_unavailable"])
+async def test_retry_rejects_before_queue_admission(kb_catalog, auth_user, owner, monkeypatch, rejection):
+    kb = kb_catalog["public"]
+    principal = auth_user
+    if rejection == "budget_unavailable":
+        principal = owner.model_copy(update={"runtime_budget_context": None})
+    submit = AsyncMock(
+        return_value=SourceJobSubmission(
+            job_id=str(uuid4()), versions=(SourceVersion(document_id="unused", generation=uuid4()),)
+        )
+    )
+    monkeypatch.setattr(source_actions, "submit_failed_source_retry_job", submit)
+    response = await _post_retry(kb, principal, {"sources": [_target()]})
+    if rejection == "public_non_owner":
+        assert response.status_code == 404
+        assert response.json()["detail"] == f"Knowledge base '{kb.id}' not found"
+    else:
+        assert response.status_code == 503
+        assert response.json()["detail"] == {
+            "code": "source_retry_budget_unavailable",
+            "message": "Budget context is unavailable for retry.",
+        }
+    submit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("invalid", ["empty", "duplicate", "id_number", "id_whitespace", "generation_hex", "extra"])
+async def test_retry_rejects_malformed_selection_at_the_http_boundary(kb_catalog, owner, monkeypatch, invalid):
+    kb = kb_catalog["public"]
+    target = _target()
+    payload = {"sources": [target]}
+    if invalid == "empty":
+        payload["sources"] = []
+    elif invalid == "duplicate":
+        payload["sources"] = [target, target]
+    elif invalid == "id_number":
+        target["document_id"] = 42
+    elif invalid == "id_whitespace":
+        target["document_id"] = " supplier-file"
+    elif invalid == "generation_hex":
+        target["generation"] = UUID(target["generation"]).hex
+    else:
+        target["object_key"] = "knowledge_bases/other/private.txt"
+    submit = AsyncMock(
+        return_value=SourceJobSubmission(
+            job_id=str(uuid4()), versions=(SourceVersion(document_id="unused", generation=uuid4()),)
+        )
+    )
+    monkeypatch.setattr(source_actions, "submit_failed_source_retry_job", submit)
+    response = await _post_retry(kb, owner, payload)
+    assert response.status_code == 422, response.text
+    submit.assert_not_awaited()
+
+
+async def test_retry_carries_signed_file_denials_to_atomic_admission(kb_catalog, owner, monkeypatch):
+    kb = kb_catalog["public"]
+    kb.owner_scope = ScopeRef(provider="fake", scope_type="account", scope_id="athens")
+    principal = owner.model_copy(
+        update={
+            "token_use": RUNTIME_SESSION_TOKEN_USE,
+            "runtime_provider": "fake",
+            "runtime_scope_path": ({"provider": "fake", "scopeType": "account", "scopeId": "athens"},),
+            "runtime_context": {
+                "effectiveConfigDetail": {
+                    "resourceDecisions": [
+                        {
+                            "version": "v1",
+                            "registered": True,
+                            "strategy": "partitioned",
+                            "resource_type": "managed_file",
+                            "resource_id": resource_id,
+                            "binding_action": "remove",
+                            "enabled": False,
+                            "binding_document": {},
+                            "scope_type": "account",
+                            "scope_id": "athens",
+                        }
+                        for resource_id in (f"{kb.id}/denied-doc", "denied.md", f"{uuid4()}/foreign-doc")
+                    ]
+                }
+            },
+        }
+    )
+    message = "Sources changed, are unavailable, or cannot be retried. Reload the file list."
+    submit = AsyncMock(side_effect=SourceGenerationConflict(message))
+    monkeypatch.setattr(source_actions, "submit_failed_source_retry_job", submit)
+    response = await _post_retry(kb, principal, {"sources": [_target()]})
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == {"code": "source_retry_conflict", "message": message}
+    assert submit.await_args.kwargs["denied_document_ids"] == ("denied-doc", "denied.md")
+    assert submit.await_args.kwargs["denied_file_names"] == ("denied.md",)

@@ -1,42 +1,28 @@
 """Knowledge Base Document Management Endpoints"""
 
+import hashlib
+import mimetypes
 from pathlib import Path as PathLib
 import uuid as _uuid
 
-from fastapi import Depends, File, HTTPException, Path, Request, UploadFile
+from fastapi import Depends, File, Form, HTTPException, Path, Request, UploadFile
+from pydantic import ValidationError
 
+from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentUploadResponse
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from framework.execution.scoped_runtime import runtime_managed_file_is_enabled
-from framework.services.s3_service import get_s3_service
-
-
-def _remove_deleted_document_source_path(
-    source_paths: list[str],
-    doc_info: dict,
-    document_id: str,
-) -> list[str]:
-    """Remove only the persisted source path tied to a deleted document."""
-    exact_refs = {document_id, str(doc_info.get("source_file") or ""), str(doc_info.get("s3_key") or "")}
-    exact_refs.discard("")
-
-    exact_filtered = [path for path in source_paths if path not in exact_refs]
-    if len(exact_filtered) != len(source_paths):
-        return exact_filtered
-
-    basename_refs = {PathLib(ref).name for ref in exact_refs if PathLib(ref).name}
-    basename_matches = [path for path in source_paths if PathLib(path).name in basename_refs]
-    if len(basename_matches) == 1:
-        match = basename_matches[0]
-        return [path for path in source_paths if path != match]
-    if len(basename_matches) > 1:
-        logger.warning(
-            f"Not removing source path for deleted document '{document_id}' because basename "
-            f"matches {len(basename_matches)} persisted source paths."
-        )
-    return source_paths
+from framework.batch.job_store import BatchJobAlreadyExists
+from framework.execution.scoped_runtime import (
+    runtime_denied_managed_file_document_ids,
+    runtime_denied_managed_file_names,
+    runtime_managed_file_is_enabled,
+)
+from framework.knowledge.source_files import SourceFileInput, SourceGenerationConflict, SourceVersion
+from framework.knowledge.source_jobs import submit_uploaded_source_job
+from framework.services.s3_service import build_s3_key, get_s3_service
+from framework.utils.async_tasks import await_cancellation_safe
 
 
 @router.get("/{id}/documents")
@@ -83,112 +69,105 @@ async def list_kb_documents(
     }
 
 
-@router.delete("/{id}/documents/{document_id}")
-async def delete_kb_document(
-    request: Request,
-    id: str = Path(..., description="Knowledge base ID"),
-    document_id: str = Path(..., description="Document ID to delete"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-):
-    """
-    Delete a specific document from a knowledge base.
-
-    Removes all chunks for the document. For PGVector KBs, also deletes
-    from S3 if possible.
-    """
-    kb = await get_authorized_kb_from_database(id, current_user, request=request, write=True)
-
-    if kb.vector_db_type != "pgvector":
-        raise HTTPException(status_code=400, detail="Document deletion only supported for PGVector knowledge bases")
-
-    if not kb._initialized:
-        await kb.initialize()
-
-    doc_info = await kb.vector_db.get_document_info(document_id)
-    if not doc_info:
-        raise HTTPException(status_code=404, detail=f"Document '{document_id}' not found in knowledge base")
-    if not runtime_managed_file_is_enabled(
-        current_user,
-        kb_id=str(kb.id),
-        document_id=document_id,
-        resource_name=str(doc_info.get("filename") or doc_info.get("source_file") or document_id),
-    ):
-        raise HTTPException(status_code=404, detail=f"Document '{document_id}' not found in knowledge base")
-
-    # Delete chunks from database
-    deleted_count = await kb.vector_db.delete_document_chunks(document_id)
-
-    # Try to delete from S3 if S3 key exists
-    s3_deleted = False
-    s3_key = doc_info.get("s3_key")
-    if s3_key:
-        try:
-            s3_service = get_s3_service(current_user.tenant_name)
-            s3_deleted = await s3_service.delete_file(s3_key)
-            logger.info(f"Deleted S3 file: {s3_key}")
-        except OSError as e:
-            logger.warning(f"Failed to delete S3 file {s3_key}: {e}")
-
-    kb.source_paths = _remove_deleted_document_source_path(kb.source_paths, doc_info, document_id)
-    if kb._db_backed:
-        await kb.save_to_database()
-
-    return {
-        "message": f"Document '{document_id}' deleted",
-        "kb_id": id,
-        "document_id": document_id,
-        "chunks_deleted": deleted_count,
-        "s3_deleted": s3_deleted,
-        "s3_key": s3_key,
-    }
-
-
 @router.post("/{id}/documents", status_code=202, response_model=KnowledgeBaseDocumentUploadResponse)
 async def upload_kb_documents(
     request: Request,
     id: str = Path(..., description="Knowledge base ID"),
     files: list[UploadFile] = File(...),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    replacement: str | None = Form(None),
 ):
     """Upload documents to an existing knowledge base.
 
     Files are saved to S3 and a background ingestion job is created.
     Poll GET /api/v1/batches/{job_id} for progress.
     """
-    kb = await get_authorized_kb_from_database(id, current_user, request=request, write=True)
+    kb = await get_authorized_kb_from_database(id, current_user, request=request, write=True, management=True)
+    current_user = await get_execution_principal(request, current_user)
 
     from framework.utils.file_utils import save_uploaded_files, validate_uploaded_files
 
+    if current_user.runtime_budget_context is None:
+        raise HTTPException(status_code=503, detail="Budget context is unavailable for document ingestion.")
+
+    if kb.source_type != "file" or kb.vector_db_type != "pgvector":
+        raise HTTPException(status_code=400, detail="File updates require a file-backed PostgreSQL knowledge base.")
+    target = None
+    if replacement is not None:
+        from app.endpoints.knowledge_bases.source_actions import SourceRetryTarget
+
+        try:
+            parsed = SourceRetryTarget.model_validate_json(replacement)
+            target = SourceVersion(document_id=parsed.document_id, generation=_uuid.UUID(parsed.generation))
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail="Use the exact retained source ID and generation.") from exc
+        if len(files) != 1:
+            raise HTTPException(status_code=422, detail="Choose exactly one replacement file.")
     await validate_uploaded_files(files)
-    saved_files = await save_uploaded_files(files, tenant=current_user.tenant_name, kb_id=kb.id)
-
     s3_service = get_s3_service(current_user.tenant_name)
-    s3_keys: list[str] = []
-    for file_path in saved_files:
-        s3_key = await s3_service.upload_kb_file(kb_id=kb.id, local_file_path=file_path)
-        s3_keys.append(s3_key)
+    saved_files = await save_uploaded_files(files, tenant=current_user.tenant_name, kb_id=kb.id)
+    staged_keys: list[str] = []
+    compensate = True
+    try:
+        for index, file_path in enumerate(saved_files):
+            unique_path = PathLib(file_path).with_name(f"{_uuid.uuid4().hex}{PathLib(file_path).suffix}")
+            PathLib(file_path).rename(unique_path)
+            saved_files[index] = str(unique_path)
+        sources = []
+        for file_path, upload in zip(saved_files, files, strict=True):
+            key = build_s3_key("knowledge_bases", kb.id, PathLib(file_path).name)
+            staged_keys.append(key)
+            await s3_service.upload_kb_file(kb.id, file_path, original_filename=upload.filename)
+            with open(file_path, "rb") as original:
+                checksum = hashlib.file_digest(original, "sha256").hexdigest()
+            sources.append(
+                SourceFileInput(
+                    document_id=str(_uuid.uuid4()),
+                    object_key=key,
+                    source_file=key,
+                    original_filename=upload.filename,
+                    media_type=mimetypes.guess_type(upload.filename or "")[0],
+                    size_bytes=PathLib(file_path).stat().st_size,
+                    checksum_sha256=checksum,
+                )
+            )
+        # A cancelled request or a lost commit acknowledgement cannot prove
+        # rollback. Preserve these exact objects if admission's outcome is unknown.
+        compensate = False
+        try:
+            submission = await submit_uploaded_source_job(
+                kb_id=_uuid.UUID(kb.id),
+                sources=sources,
+                replacement=target,
+                user_id=current_user.user_id,
+                tenant_id=current_user.tenant_name,
+                budget_context=current_user.runtime_budget_context,
+                denied_document_ids=tuple(runtime_denied_managed_file_document_ids(current_user, kb_id=kb.id)),
+                denied_file_names=tuple(runtime_denied_managed_file_names(current_user)),
+            )
+        except (SourceGenerationConflict, BatchJobAlreadyExists, ValueError):
+            compensate = True
+            raise
+    except SourceGenerationConflict as exc:
+        raise HTTPException(status_code=409, detail={"code": "source_upload_conflict", "message": str(exc)}) from exc
+    finally:
+        try:
+            if compensate and staged_keys:
 
-    job_id = f"kb_ingest_{_uuid.uuid4().hex[:12]}"
+                async def clean_rejected_objects() -> None:
+                    try:
+                        await s3_service.delete_kb_files(kb_id=kb.id, s3_keys=staged_keys)
+                    except Exception as exc:  # noqa: BLE001 - preserve the admission failure; report cleanup separately
+                        logger.warning(f"Rejected source cleanup failed for KB {kb.id}: {type(exc).__name__}")
 
-    from framework.batch.job_store import JobMetadata, create_job
-    from framework.database.connection import get_current_tenant
-
-    await create_job(
-        job_id=job_id,
-        user_id=current_user.user_id,
-        items=[{"s3_key": key} for key in s3_keys],
-        metadata=JobMetadata(
-            operation="kb_ingest",
-            config={"kb_id": kb.id},
-            tenant_id=get_current_tenant(),
-        ),
-    )
-
-    logger.info(f"Created KB ingest job {job_id} for KB '{kb.name}' with {len(s3_keys)} files")
+                await await_cancellation_safe(clean_rejected_objects())
+        finally:
+            for file_path in saved_files:
+                PathLib(file_path).unlink(missing_ok=True)
 
     return {
         "kb_id": kb.id,
-        "job_id": job_id,
-        "files_queued": len(s3_keys),
+        "job_id": submission.job_id,
+        "files_queued": len(submission.versions),
         "status": "queued",
     }
