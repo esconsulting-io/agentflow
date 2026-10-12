@@ -612,10 +612,13 @@ async def create_kb_from_files(
 
         await validate_uploaded_files(all_files)
 
-        try:
-            image_text_config = await default_file_image_text_config(current_user.tenant_name)
-        except TenantModelPolicyError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        file_source_config: dict[str, Any] = {}
+        if any(Path(cast(str, file_obj.filename)).suffix.lower() == ".pdf" for file_obj in all_files):
+            try:
+                image_text_config = await default_file_image_text_config(current_user.tenant_name)
+            except TenantModelPolicyError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            file_source_config = {"file": {"image_text": image_text_config.model_dump()}}
 
         # Save uploaded files
         saved_files = await save_uploaded_files(
@@ -688,7 +691,7 @@ async def create_kb_from_files(
                     name=name,
                     source_type="archive" if archive is not None or archive_bytes is not None else "files",
                     settings=settings,
-                    source_processing_config={"file": {"image_text": image_text_config.model_dump()}},
+                    source_processing_config=file_source_config,
                     manifests=manifests,
                     runtime_context={
                         "tenant_id": current_user.tenant_name,
@@ -785,7 +788,7 @@ async def create_kb_from_files(
             is_public=True,
             created_by_user_id=current_user.user_id,
             tenant=current_user.tenant_name,
-            source_config={"file": {"image_text": image_text_config.model_dump()}},
+            source_config=file_source_config,
             owner_scope=selected_scope_path[-1] if selected_scope_path is not None else None,
             kb_id=str(target_kb_id),
         )

@@ -1477,7 +1477,10 @@ async def test_unavailable_image_default_rejects_before_staging_or_creation(monk
     monkeypatch.setattr(create_from_files, "save_uploaded_files", save)
     monkeypatch.setattr(create_from_files, "create_kb_instance", construct)
     with pytest.raises(HTTPException) as error:
-        await _call_create_kb_from_files(idempotency_key="image-default-unavailable")
+        await _call_create_kb_from_files(
+            idempotency_key="image-default-unavailable",
+            files=[UploadFile(filename="source.pdf", file=io.BytesIO(b"pdf source"))],
+        )
     assert error.value.status_code == 422
     assert error.value.detail == reason
     select.assert_awaited_once_with("test")
