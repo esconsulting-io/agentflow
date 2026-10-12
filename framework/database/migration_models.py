@@ -1642,6 +1642,7 @@ class KnowledgeBaseModel(Base):
     enrichment_completed_at = Column(DateTime(timezone=True), nullable=True)
     available = Column(Boolean, default=True, nullable=False, server_default=sa.text("true"))
     is_active = Column(Boolean, default=True, nullable=False)
+    source_index_empty = Column(Boolean, nullable=False, server_default=sa.text("false"))
     extra_metadata = Column(postgresql.JSONB)
     owner_provider = Column(String(64), nullable=True)
     owner_scope_type = Column(String(64), nullable=True)
@@ -1654,6 +1655,7 @@ class KnowledgeBaseModel(Base):
 
     # Indexes
     __table_args__ = (
+        CheckConstraint("NOT (source_index_empty AND is_active)", name="ck_knowledge_bases_empty_index_inactive"),
         Index("idx_knowledge_bases_is_active", "is_active"),
         Index("idx_knowledge_bases_available_active", "available", "is_active"),
         Index("idx_knowledge_bases_created_at", "created_at"),
@@ -1924,6 +1926,50 @@ class KBCreationResourceLedgerModel(Base):
             name="ck_kb_creation_resource_status",
         ),
         Index("idx_kb_creation_resource_cleanup", "status", "updated_at"),
+    )
+
+
+class KBSourceFileModel(Base):
+    """Durable source custody and publication fence, independent of extracted chunks."""
+
+    __tablename__ = "kb_source_files"
+
+    kb_id = Column(
+        postgresql.UUID(as_uuid=True), ForeignKey("knowledge_bases.id", ondelete="CASCADE"), primary_key=True
+    )
+    document_id = Column(String(255), primary_key=True)
+    object_key = Column(String(1000), nullable=False)
+    source_file = Column(String(500), nullable=False)
+    original_filename = Column(String(255), nullable=True)
+    media_type = Column(String(255), nullable=True)
+    size_bytes = Column(BigInteger, nullable=True)
+    checksum_sha256 = Column(String(64), nullable=True)
+    state = Column(String(32), nullable=False)
+    generation = Column(postgresql.UUID(as_uuid=True), nullable=False, default=uuid.uuid4)
+    processing_fingerprint = Column(String(64), nullable=False)
+    published_generation = Column(postgresql.UUID(as_uuid=True), nullable=True)
+    error_message = Column(String(1000), nullable=True)
+    replaces_document_id = Column(String(255), nullable=True)
+    replaces_generation = Column(postgresql.UUID(as_uuid=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("kb_id", "object_key", name="uq_kb_source_files_object_key"),
+        CheckConstraint(
+            "state IN ('uploaded', 'queued', 'processing', 'indexed', 'empty', 'failed', 'removed')",
+            name="ck_kb_source_files_state",
+        ),
+        CheckConstraint("size_bytes IS NULL OR size_bytes >= 0", name="ck_kb_source_files_size"),
+        CheckConstraint(
+            "checksum_sha256 IS NULL OR checksum_sha256 ~ '^[0-9a-f]{64}$'", name="ck_kb_source_files_checksum"
+        ),
+        CheckConstraint("processing_fingerprint ~ '^[0-9a-f]{64}$'", name="ck_kb_source_files_processing_fingerprint"),
+        CheckConstraint(
+            "(replaces_document_id IS NULL) = (replaces_generation IS NULL) "
+            "AND (replaces_document_id IS NULL OR replaces_document_id <> document_id)",
+            name="ck_kb_source_files_replacement",
+        ),
     )
 
 
