@@ -27,6 +27,10 @@ Document -> Source Parser -> Chunker -> Embedder -> VectorDB (PGVector)
 Query -> Query Processor -> Search Orchestrator -> Result Fusion -> Response
 ```
 
+Retrieval fusion deduplicates only repeated hits for the same stored `Document.id`, which PGVector preserves in both
+semantic and keyword results. Separate stored chunks remain separate evidence even when their text, document name or
+chunk index matches. Do not use content hashes, text similarity or document metadata as retrieval deduplication keys.
+
 ### Subdirectories
 ```
 framework/knowledge/
@@ -57,7 +61,106 @@ framework/knowledge/
 - **Web**: `sources/url.py`, `sources/website.py`, `sources/url_metadata_extractor.py`
 - **Generic**: `sources/file.py` — universal file handling
 
+Native Word extraction retains paragraphs, nested tables and selected block content controls in document order.
+Nested cell blocks retain their row/column coordinates; unused control properties are not document content.
+Existing indexes missing these blocks require an explicit managed-source rebuild from the retained original bytes.
+Reading or searching does not repair them. Inline content controls, text boxes and Office images remain separate
+source-completeness work; this native-reader change does not certify rendered Office fidelity.
+
+File previews return sample chunks and deterministic configuration suggestions without an automatic LLM suggestion
+call. The creation UI's explicit AI Suggest action owns generated configuration. Semantic chunking and optional
+image transcription remain separate provider-backed operations; a recursive native-only preview does not use them.
+
+Native PowerPoint extraction retains slide text, grouped text and tables, and excludes speaker notes. An explicit
+managed-source rebuild advances source generations and re-reads the retained original bytes before publishing the
+new content. Existing indexed notes remain until that rebuild; reading or searching does not remove them.
+
+KB ingestion must request `extract_file_document(..., full_source=True)` so XLSX/XLS sources include every worksheet
+row. The default 1,000-row extraction bound belongs to previews. Existing indices created with that bound require
+an explicit source reindex; reading or searching the KB does not repair missing rows. Verify late-sheet facts after
+reindexing. Complete extraction can increase memory and provider work, which the live capacity evaluation must measure.
+
+Uploaded HTML/HTM uses the shared HTML extractor in full-document mode. It retains all document sections, repeated
+content, table captions, empty columns and publisher-provided image alt text while excluding scripts, styles and
+navigation. It does not fetch external assets or infer facts from images without alt text. The extracted Markdown is
+the canonical saved source text, and automatic HTML chunking uses Markdown headings. Website/URL extraction retains
+its main-section selection and duplicate-removal behavior. Raw-markup HTML indexes require explicit reindexing;
+searches and reads do not rebuild them. Images without readable embedded/alt text, merged HTML table layouts and
+very large HTML documents remain completeness/capacity evaluation work.
+
+New file-upload KBs pin a `source_config.file.image_text` processing policy. Version `pdf-region-v2` transcribes distinct
+visible PDF image regions through the tenant-accounted vision service. It preserves native text and physical page
+boundaries. Rendered crops include masks, page rotation and overlays; only byte-identical renders share a provider call.
+Regions render at up to 300 DPI, bounded by 3,072 pixels per side and 4M pixels total. The distinct-region budget is
+checked before any provider dispatch. Page/region/bbox, image hash and usage receipt accompany each image occurrence;
+chunks carry receipts only for their physical page. Provider work is sequential and bounded by `max_regions` (64 by
+default). Long files with repeated logos or notices therefore do not consume one call per page. No image is excluded
+based on its size. Truncated, refused or unreadable output fails the file instead of publishing partial evidence.
+Distinct region renders are captured once in an anonymous temporary file, then their exact checksummed bytes are
+sent to vision. Re-rendering can produce different pixels after earlier renders on the same page even when the
+original is unchanged. The capture file closes on completion, extraction failure and cancellation; captures are
+not durable transcription checkpoints. Managed PDF originals now retain successful image transcriptions in immutable
+objects under the KB-owned prefix. Receipts bind tenant, KB, document, original key/checksum, exact image policy,
+transcription prompt hash and rendered image hash, retaining the original usage event. An explicit retry or reindex
+loads matching receipts after budget preflight; failures never become cached transcriptions. Invalid receipts stop
+ingestion. Conditional creates preserve a concurrent winner, and cancellation drains the storage write before returning.
+A cold attempt uses one prefix listing, at most U model calls and U receipt writes; a warm attempt uses one listing,
+up to U receipt reads with concurrency at most four, and provider calls/writes only for missing results (U is distinct
+images, bounded by the pinned budget). S3 has no multi-object read. Cached transcriptions do not publish chunks or
+replace the original; the complete-source publication transaction remains authoritative. Whole-KB deletion owns
+these objects; per-source reclamation and storage growth remain required recovery/capacity measurements.
+
+Explicitly pinned `pdf-page-v1` indexes retain their whole-page rendering, prompt and `max_pages` budget until a settings
+update and source reindex. Opt-in `pdf-region-v3` expands an image crop to retain complete intersecting native words,
+including newly exposed words, within the visible unrotated page bounds. Its prompt omits signatures and decorative
+marks while requiring readable document text; unreadable document text still rejects the source. Both region policies
+use `max_regions` and reject `max_pages`; the page policy rejects `max_regions`. All policies scope image receipts to
+their chunk's physical page. Render size, transcription prompt and output limits are versioned behavior: change the
+policy version when changing those contracts. The exact version and prompt hash also prevent reuse of a transcription
+from a different policy.
+
+Opt-in `pdf-region-v4` retains v3's complete-word crops with a separate table-aware transcription prompt. It requests
+all visible table columns, preserves deliberate ellipses, distinguishes covered cells from illegible characters and
+omits decorative signatures. Its model must be supplied explicitly; it has no implicit model default. The existing
+v2/v3 prompt bytes, policy defaults and receipt identities remain unchanged. The live five-case qualification applies
+only to the tested prompt with Claude Sonnet 4.6; it does not certify full-document ingestion or other model choices.
+
+The file-KB update endpoint accepts an explicit `image_text` policy: omission preserves the policy, null disables image
+transcription, and a changed policy marks the index for an explicit rebuild. Non-file sources reject this setting.
+The edit form uses the shared dropdown to choose native-only, image regions, regions with surrounding text or whole
+pages, plus table-aware regions. The existing model picker offers catalog-declared vision models and shows the exact
+saved selection. A model change is a processing-policy change requiring an explicit rebuild, just like the image
+limit or mode. Native-only mode hides the model and image limit. Changing these settings never silently rebuilds an index
+or changes the server's new-upload default (`pdf-region-v2`). Office-image extraction remains separate work.
+Pending or failed rebuilds allow revised settings to be saved. Unsaved changes hide the rebuild action and prevent
+dispatch with an obsolete saved policy; an active rebuild still disables saving until it finishes.
+
+Existing KBs without this policy remain native-only until an explicit settings update and source reindex. Previews and
+original-download reads do not invoke vision. Durable upload admission pins server-owned processing defaults separately
+from request identity, so an identical replay keeps its original policy across default changes.
+
+Image-aware file ingestion retains the complete extracted text in an immutable object under the KB's owned storage
+prefix before publishing chunks. Every chunk carries the same `kb_source_text` receipt, bound to the document ID,
+original object/checksum and processing fingerprint. The existing atomic chunk transaction publishes that reference
+with the searchable generation. Full-document tools read the saved UTF-8 text with size/checksum validation and do
+not transcribe again. Missing, inconsistent or corrupt receipts fail clearly; image-aware indexes built before this
+receipt require an explicit reindex. File permissions are checked before extraction-integrity diagnostics or storage
+reads. Originals and source inventory remain separate from extracted-text objects.
+Unpublished or retired extraction objects remain under the KB-owned prefix for whole-KB cleanup; do not delete an
+object on an ambiguous publication failure. Generation-level reclamation and storage-growth measurements remain
+required recovery/capacity work. This policy currently covers PDF images. Live retry reuse has been demonstrated for one publisher PDF; Office image
+extraction, interrupted-provider recovery and broader source-completeness/capacity checks remain required before adoption.
+
 ## Search Features
+Agent file discovery uses `list_knowledge_bases(documents_for=KB_ID)`: at most 20 retained sources per page, with
+literal case-insensitive `filename_query` and `after_document_id` for a returned continuation cursor. The normal
+no-argument KB catalog stays compact. KB access and managed-file decisions apply before file names, totals or
+cursors are returned. Discovery reads the source inventory without storage, extraction or embedding calls.
+Copy a returned `source` unchanged into `retrieval(source=...)` to search that file, or into `read_kb_document`
+for a bounded read. Source-scoped searches use the stored `document_id` column before ranking; JSON metadata copies
+cannot redirect them. The reader accepts canonical source URIs up to 4096 characters, including encoded document
+IDs; workspace file paths keep their separate limit. A filename or matching title does not establish originality.
+
 - **Hybrid retrieval**: semantic + keyword search with configurable alpha weighting
 - **BM25**: PostgreSQL full-text search (replaced rank-bm25 library)
 - **Result fusion**: RRF, alpha blending, multiple ranking strategies
@@ -93,6 +196,19 @@ Response: { documents: [{ id, content, metadata, score? }], total_results, searc
 - `KBSearchRequest`, `MultiKBSearchRequest`, `AgentKBSearchRequest`, and chat `RetrievalOptions` use strict
   Pydantic models (`extra="forbid"`): removed fields such as per-request `reranker_model` fail validation.
 - `filters_sql` is rejected; use structured `metadata_filters` instead.
+- Metadata filters preserve JSON scalar types: `false`, `0`, and `"0"` are distinct; `1` and `1.0` compare numerically.
+  A missing key does not match value conditions, including `$ne` and `$nin`; `$exists` tests key presence even for
+  JSON null. `$in: [null, ""]` selects present empty values, while `$nin: []` selects present keys. Logical negation
+  uses Boolean results, so `$not` can match missing keys. Ranges compare numbers numerically and strings lexically;
+  canonical ISO calendar dates sort chronologically. Date values are not truncated, numeric strings are not coerced,
+  and arrays do not implicitly match their elements. Each field name selects its exact stored key: `date`,
+  `created_date`, and `modified_date` are independent. Use an explicit `$or` to search multiple fields. Timestamp
+  strings retain their offsets and compare lexically; no timezone or calendar-day interpretation is implicit.
+  Array/object operands, nonfinite numbers, malformed operators and invalid fields are rejected. Metadata discovery
+  marks unsupported field names unavailable and offers calendar-date controls only for canonical ISO date samples.
+  `framework/knowledge/metadata_filters.py` owns validation, memory evaluation and SQL compilation. Filters run before
+  ranking and LIMIT; `tests/integration/knowledge/test_metadata_typed_filters.py` proves exact stored chunk identities.
+
 - `alpha` and `vector_weight` are aliases for the vector contribution. If both are present they must match;
   `keyword_weight` must be the complementary weight so the pair sums to `1.0`.
 - KB list/get responses include an `agents` array populated from active `agent_knowledge_bases` assignments.

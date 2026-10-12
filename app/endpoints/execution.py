@@ -2374,6 +2374,8 @@ _PREWARM_CLAIM_SECONDS = 270
 async def _build_prewarm_request_context(
     *,
     user_id: str,
+    agent_name: str,
+    owner_agent_id: str | None,
     budget_context: BudgetContext | None,
 ) -> RuntimeContext:
     """Build the request context that produces the agent-static cacheable prefix.
@@ -2397,8 +2399,14 @@ async def _build_prewarm_request_context(
     prompt_configs = await _load_prompt_configs(user_id)
     if prompt_configs:
         request_context.prompt_configs = prompt_configs
-    all_db_prompt_blocks = await load_db_prompt_blocks(None, include_disabled=True, include_all_dynamic_overrides=False)
-    prompt_block_overrides = registered_prompt_block_overrides(all_db_prompt_blocks)
+    db_prompt_blocks = await load_db_prompt_blocks(
+        agent_name,
+        owner_agent_id=owner_agent_id,
+        include_disabled=True,
+        include_all_dynamic_overrides=False,
+    )
+    request_context.set_db_prompt_block_rows(db_prompt_blocks)
+    prompt_block_overrides = registered_prompt_block_overrides(db_prompt_blocks)
     if prompt_block_overrides:
         request_context.set_prompt_block_overrides(prompt_block_overrides)
     return request_context
@@ -2473,6 +2481,8 @@ async def prewarm_agent_cache(
 
     request_context = await _build_prewarm_request_context(
         user_id=current_user.user_id,
+        agent_name=agent.name,
+        owner_agent_id=agent._db_agent_id,
         budget_context=current_user.runtime_budget_context,
     )
     system_messages = agent._build_system_messages(request_context=request_context)

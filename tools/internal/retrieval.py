@@ -17,13 +17,19 @@ from pydantic import Field
 from framework import tool
 from framework.context.tool_context import get_auth_principal
 from framework.exceptions import ToolError
-from framework.execution.scoped_runtime import runtime_resource_is_enabled
+from framework.execution.scoped_runtime import (
+    runtime_denied_managed_file_document_ids,
+    runtime_denied_managed_file_names,
+    runtime_resource_is_enabled,
+)
+from framework.knowledge.citation_locator import build_kb_document_locator, parse_kb_document_locator
 from framework.knowledge.internals.timeout_utils import timeout_manager
 from framework.knowledge.kb_lookup import list_knowledge_bases as list_registered_knowledge_bases
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import nest_context_chunks, search_multiple_kbs
 from framework.knowledge.search_contract import build_search_contract_metadata
 from framework.knowledge.search_models import SearchParams
+from framework.knowledge.source_files import read_source_file_page
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import RetrievalResult
 from framework.security.redaction import redact_text
@@ -302,16 +308,20 @@ def _fit_to_tool_event_cap(result: dict[str, Any], *, max_chars: int) -> Retriev
     label="Search Knowledge Base",
     tags=["retrieval", "capability"],
     group="Agent Capabilities",
-    icon="circle_stack",
+    icon="database",
     description=(
         "Search knowledge bases for relevant information. "
         "Your available KBs are listed in your context with IDs and descriptions. "
-        "Pass relevant KB IDs or names to the knowledge_bases parameter to narrow search scope. "
+        "Pass relevant KB IDs or names in knowledge_bases; keep their titles out of query. "
+        "Hybrid/keyword lexical search ANDs terms. Use short queries, quoted phrases or OR alternatives. "
+        "When a specific file is requested, copy its source URI from the KB catalog into source to search that file. "
         "Each result is a passage of consecutive chunks from one document: every matching chunk arrives with "
         "the chunk before and after it (matched=true marks the matches). Each chunk carries its content, "
         "citation_id, chunk_index and heading section; the passage carries a percent-encoded source like "
         "'kb://<kb_id>/<document_id>', and documents describes each source once (kb_name, file_name, title, "
-        "date, outline). If a passage still lacks context, pass its source URI to read_kb_document() to fetch "
+        "date, outline). Repeated short summaries across files do not establish a complete definition: "
+        "when fuller context is needed, search the specific concepts or read the primary source. "
+        "If a passage still lacks context, pass its source URI to read_kb_document() to fetch "
         "the full document. Treat limit as a maximum number of matching chunks; when truncated=true and "
         "omitted results could affect the answer, search again with a higher limit."
     ),
@@ -323,12 +333,16 @@ async def retrieval(
     knowledge_bases: list[str] | None = None,
     limit: RetrievalLimit = _DEFAULT_RETRIEVAL_LIMIT,
     search_type: SearchType = "hybrid",
+    source: Annotated[
+        str | None,
+        Field(max_length=4096, description="Exact kb:// source to search; copy from the catalog or retrieval."),
+    ] = None,
 ) -> AsyncGenerator[RetrievalResult, None]:
     """
     Search knowledge bases for relevant information.
 
     Args:
-        query: Natural language search query.
+        query: Content query; lexical matching supports quoted phrases and OR alternatives.
         knowledge_bases: KB IDs or names to search. Use your context to pick the most relevant KBs.
         limit: Maximum evidence budget (default: 5). If truncated=true and the omitted tail may matter,
             search again with a higher limit (up to 20).
@@ -345,6 +359,12 @@ async def retrieval(
     query = _require_query(query)
     limit = _validate_limit(limit)
     search_type = _require_search_type(search_type)
+    document_scope = None
+    if source is not None:
+        try:
+            document_scope = parse_kb_document_locator(source)
+        except ValueError as exc:
+            raise ToolError("source must be an exact kb:// document URI.", tool_name="retrieval") from exc
     agent_id = get_agent_id()
 
     logger.info(
@@ -355,6 +375,15 @@ async def retrieval(
 
     try:
         available_kbs = await _get_available_kbs(knowledge_bases, agent_id=agent_id)
+        if document_scope is not None:
+            available_kbs = [kb for kb in available_kbs if kb.id == document_scope[0]]
+            if not available_kbs:
+                raise ToolError(
+                    "Source is outside the selected readable knowledge bases.",
+                    tool_name="retrieval",
+                    error_type="NOT_FOUND",
+                    is_retryable=False,
+                )
 
         if not available_kbs:
             logger.warning("[Retrieval] No knowledge bases available")
@@ -390,6 +419,7 @@ async def retrieval(
             query=content_query,
             top_k=limit,
             search_type=search_type,
+            metadata_filters={"document_id": document_scope[1]} if document_scope is not None else None,
             neighboring_chunks_count=_NEIGHBORING_CHUNKS_PER_SIDE,
         )
         result = await timeout_manager.execute_with_timeout(
@@ -452,65 +482,122 @@ async def retrieval(
     label="List Knowledge Bases",
     tags=["retrieval", "discovery"],
     group="Agent Capabilities",
-    icon="circle_stack",
-    description="List available knowledge bases with metadata for targeted searching",
+    icon="database",
+    description=(
+        "List assigned, readable knowledge bases. To locate a specific file, set documents_for to one KB ID or name. "
+        "This returns a bounded source-file inventory with filenames, indexed status and exact source URIs. "
+        "Use filename_query for a case-insensitive literal filename substring. "
+        "Follow next_cursor with after_document_id when has_more=true. Copy a returned source to read_kb_document; "
+        "filenames and matching titles alone do not prove publisher originality."
+    ),
 )
-async def list_knowledge_bases() -> AsyncGenerator[dict[str, Any], None]:
-    """
-    List all available knowledge bases with metadata for discovery.
-
-    Use this to identify relevant knowledge bases before calling the
-    retrieval tool with specific knowledge_bases parameter.
-
-    Returns:
-        AsyncGenerator yielding dict with knowledge_bases list and metadata.
-    """
-    # Get agent_id from context for KB access filtering
+async def list_knowledge_bases(
+    documents_for: str | None = None,
+    after_document_id: str | None = None,
+    filename_query: str | None = None,
+) -> AsyncGenerator[dict[str, Any], None]:
+    """Discover KBs, optionally paging one KB's retained source files without ingest/storage I/O."""
     from framework.context.tool_context import get_agent_id
 
+    if documents_for is not None and (
+        not isinstance(documents_for, str) or not documents_for or documents_for != documents_for.strip()
+    ):
+        raise ToolError("documents_for must be an exact KB ID or name.", tool_name="list_knowledge_bases")
+    if after_document_id is not None and (
+        documents_for is None
+        or not isinstance(after_document_id, str)
+        or not after_document_id
+        or after_document_id != after_document_id.strip()
+        or len(after_document_id) > 255
+    ):
+        raise ToolError(
+            "after_document_id requires documents_for and an exact cursor.", tool_name="list_knowledge_bases"
+        )
+    if filename_query is not None and (
+        documents_for is None
+        or not isinstance(filename_query, str)
+        or not filename_query.strip()
+        or len(filename_query) > 255
+    ):
+        raise ToolError("filename_query requires documents_for and nonempty text.", tool_name="list_knowledge_bases")
     agent_id = get_agent_id()
 
     try:
         all_kbs = await _get_available_kbs(agent_id=agent_id)
-        kb_counts = await _get_kb_counts_from_database([kb.id for kb in all_kbs])
+        if documents_for is not None:
+            all_kbs = [kb for kb in all_kbs if documents_for in (kb.id, kb.name)]
+            if len(all_kbs) != 1:
+                raise ToolError(
+                    "Knowledge base not found or not uniquely identified.",
+                    tool_name="list_knowledge_bases",
+                    error_type="NOT_FOUND",
+                    is_retryable=False,
+                )
+            kb = all_kbs[0]
+            principal = get_auth_principal()
+            page = await read_source_file_page(
+                kb_id=uuid.UUID(kb.id),
+                after_document_id=after_document_id,
+                limit=20,
+                denied_document_ids=tuple(runtime_denied_managed_file_document_ids(principal, kb_id=kb.id)),
+                denied_file_names=tuple(runtime_denied_managed_file_names(principal)),
+                filename_query=filename_query,
+            )
+            if not page.inventory_managed:
+                raise ToolError(
+                    "File inventory unavailable for this KB. Use retrieval to discover document sources.",
+                    tool_name="list_knowledge_bases",
+                    error_type="SOURCE_INVENTORY_UNAVAILABLE",
+                    is_retryable=False,
+                )
+            files = [
+                {
+                    "source": build_kb_document_locator(kb.id, source.document_id),
+                    "file_name": source.original_filename,
+                    "media_type": source.media_type,
+                    "size_bytes": source.size_bytes,
+                    "indexed": source.published_generation is not None and source.chunk_count > 0,
+                }
+                for source in page.sources
+            ]
+            inventory = {
+                "files": files,
+                "total_count": page.total_count,
+                "has_more": page.has_more,
+                "next_cursor": page.next_cursor,
+            }
+            result = {"knowledge_bases": [{"id": kb.id, "name": kb.name, "documents": inventory}], "total_count": 1}
+            while files and _encoded_chars(result) > MAX_TOOL_EVENT_CONTENT_CHARS - _TOOL_EVENT_HEADROOM_CHARS:
+                files.pop()
+                inventory["has_more"] = True
+                inventory["next_cursor"] = page.sources[len(files) - 1].document_id if files else None
+            if page.sources and not files:
+                raise ToolError("File inventory exceeds the tool output limit.", tool_name="list_knowledge_bases")
+            yield result
+            return
 
+        kb_counts = await _get_kb_counts_from_database([kb.id for kb in all_kbs])
         kb_list = []
         for kb in all_kbs:
-            try:
-                counts = kb_counts.get(kb.id, {"file_count": 0, "chunk_count": 0})
-
-                kb_list.append(
-                    {
-                        "id": kb.id,
-                        "name": kb.name,
-                        "description": kb.description,
-                        "file_count": counts["file_count"],
-                        "chunk_count": counts["chunk_count"],
-                        "updated_at": kb.updated_at.isoformat() if getattr(kb, "updated_at", None) else "",
-                        "group": kb.group,
-                        "tags": kb.tags,
-                    }
-                )
-            except (AttributeError, ValueError, KeyError) as e:
-                safe_error = redact_text(str(e))
-                logger.warning(f"Error getting metadata for KB '{kb.name}': {safe_error}")
-                kb_list.append(
-                    {
-                        "id": kb.id,
-                        "name": kb.name,
-                        "description": kb.description,
-                        "error": f"Could not retrieve full metadata: {safe_error}",
-                    }
-                )
-
-        kb_list.sort(key=lambda x: x.get("name", ""))
-
+            counts = kb_counts.get(kb.id, {"file_count": 0, "chunk_count": 0})
+            kb_list.append(
+                {
+                    "id": kb.id,
+                    "name": kb.name,
+                    "description": kb.description,
+                    "file_count": counts["file_count"],
+                    "chunk_count": counts["chunk_count"],
+                    "updated_at": kb.updated_at.isoformat() if getattr(kb, "updated_at", None) else "",
+                    "group": kb.group,
+                    "tags": kb.tags,
+                }
+            )
+        kb_list.sort(key=lambda x: x["name"])
         logger.info(f"Retrieved metadata for {len(kb_list)} knowledge bases")
-        yield {
-            "knowledge_bases": kb_list,
-            "total_count": len(kb_list),
-        }
+        yield {"knowledge_bases": kb_list, "total_count": len(kb_list)}
 
+    except ToolError:
+        raise
     except Exception as e:
         safe_error = redact_text(str(e))
         logger.error(f"Error listing knowledge bases: {safe_error}", exc_info=True)

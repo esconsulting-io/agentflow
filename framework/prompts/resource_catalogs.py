@@ -30,6 +30,27 @@ _ARTIFACT_INSTRUCTION = (
     "still call load_artifact_spec if you are genuinely unsure of a tag's schema."
 )
 
+_KNOWLEDGE_BASE_INSTRUCTION = (
+    "Search relevant assigned KBs for information, data, policies, procedures, and documentation. "
+    "Retry keyword search when evidence is incomplete. "
+    "Ground claims and citations in returned evidence; state gaps. "
+    "Label advice separately without implying the source prescribes it."
+)
+
+_KNOWLEDGE_BASE_CHUNK_CITATION = (
+    'For <cite type="kb" ... />, copy id=citation_id, url=passage.source, '
+    "file=documents[source].file_name, and chunk_index from the same returned chunk. "
+    "Never mix identities across chunks or sources."
+)
+
+_KNOWLEDGE_BASE_DOCUMENT_ACCESS = (
+    "Locate files with list_knowledge_bases(documents_for=KB_ID). "
+    "Pass a returned source unchanged to read_kb_document. "
+    "Verify the requested file; a matching title does not prove originality. "
+    "Copy its Citation unchanged into <cite> (type=kb_document; no id/chunk_index); never guess line ranges. "
+    "Read further for missing facts; partial reads cannot prove absence."
+)
+
 
 def render_skill_catalog(skills: Sequence[Skill]) -> str:
     lines = ["<available_skills>", f"  <instructions>{escape(_SKILL_INSTRUCTION)}</instructions>"]
@@ -65,7 +86,12 @@ def render_artifact_catalog(artifacts: Sequence[Artifact]) -> str:
 
 
 def render_knowledge_base_catalog(catalog: Sequence[KnowledgeBase], *, include_doc_access: bool) -> str:
-    lines: list[str] = []
+    if not catalog:
+        raise PromptBlockEmpty()
+    lines = [
+        f"  <instructions>{escape(_KNOWLEDGE_BASE_INSTRUCTION)}</instructions>",
+        f"  <chunk_citations>{escape(_KNOWLEDGE_BASE_CHUNK_CITATION)}</chunk_citations>",
+    ]
     for knowledge_base in catalog:
         lines.extend(
             (
@@ -80,9 +106,7 @@ def render_knowledge_base_catalog(catalog: Sequence[KnowledgeBase], *, include_d
     if include_doc_access:
         lines.append(
             "<knowledge_base_full_doc_access>"
-            "Each chunk returned by `retrieval` includes a percent-encoded `source` field like "
-            "`kb://<kb_id>/<document_id>`. To fetch the FULL source document for a chunk "
-            "that lacks context, call `read_kb_document` with that `source` verbatim."
+            f"{escape(_KNOWLEDGE_BASE_DOCUMENT_ACCESS)}"
             "</knowledge_base_full_doc_access>"
         )
     return "\n".join(lines)

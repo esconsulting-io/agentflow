@@ -1794,7 +1794,7 @@ async def _prepare_agent_chat_run(
         request_context.set_memory_policy(request.memory_policy.model_dump())
     if archival_recall_matches:
         request_context.set_archival_recall_items(build_archival_recall_items(archival_recall_matches))
-    raw_prompt_block_overrides = registered_prompt_block_overrides(all_db_prompt_blocks)
+    raw_prompt_block_overrides = registered_prompt_block_overrides(db_prompt_blocks)
     prompt_block_overrides = render_prompt_block_templates(
         raw_prompt_block_overrides,
         agent_name=agent.name,
