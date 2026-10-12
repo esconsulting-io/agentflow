@@ -75,6 +75,25 @@ def test_report_warn_only_exits_zero_on_discard(tmp_path, monkeypatch, capsys):
     assert "Warning-only mode enabled" in captured.err
 
 
+def test_later_passing_group_cannot_hide_earlier_discard(tmp_path, monkeypatch, capsys):
+    scored_path = tmp_path / "scored.tsv"
+    _write_scored_tsv(scored_path)
+    header, failed_row = scored_path.read_text().splitlines()
+    passing_row = dict(zip(header.split("\t"), failed_row.split("\t"), strict=True))
+    passing_row.update(status="candidate", passed="true", primary_failure="none")
+    with scored_path.open("a") as output:
+        output.write("\t".join(passing_row.values()) + "\n")
+    monkeypatch.setattr(sys, "argv", ["report.py", "--results", str(scored_path), "--baseline", "scheduled_run"])
+
+    with pytest.raises(SystemExit) as excinfo:
+        report.main()
+
+    assert excinfo.value.code == 1
+    output = capsys.readouterr().out
+    assert "DISCARD" in output
+    assert "KEEP" in output
+
+
 def _row(eval_id: str, run_index: int, passed: bool) -> dict[str, str]:
     """Build a minimal scored row carrying every column the report consumes."""
     return {
@@ -120,3 +139,73 @@ def test_consistency_equals_pass_rate_for_single_run():
     assert stats.run_count == 1
     assert stats.consistency == pytest.approx(stats.pass_rate)
     assert stats.consistency == pytest.approx(0.5)
+
+
+def test_provider_outage_is_reported_separately_and_cannot_pass_gate(capsys):
+    # A perfect scored answer must not hide a failed provider attempt in the same run.
+    unavailable = _row("case_b_t0", 0, False)
+    unavailable.update(verdict="excluded", primary_failure="provider_unavailable", quality="0.0")
+    stats = report._group_by_status([_row("case_a_t0", 0, True), unavailable])["baseline"]
+
+    result = report._print_single(stats, min_pass_rate=0.7)
+
+    assert stats.count == 1
+    assert stats.pass_rate == 1.0
+    assert result.quality == pytest.approx(0.8)
+    assert result.keep is False
+    assert "| Attempts        | 2 |" in capsys.readouterr().out
+    assert stats.excluded_count == 1
+
+
+def test_all_excluded_attempts_cannot_pass_even_with_zero_threshold():
+    row = _row("case_a_t0", 0, False)
+    row.update(verdict="excluded", primary_failure="provider_unavailable")
+    stats = report._group_by_status([row])["baseline"]
+
+    assert report._print_single(stats, min_pass_rate=0).keep is False
+
+
+def test_comparison_matches_regressions_by_case_and_repeat_despite_row_order(capsys):
+    rows = [_row("case_a_t0", 0, True), _row("case_b_t0", 1, True)]
+    candidate = [_row("case_b_t0", 1, False), _row("case_a_t0", 0, True)]
+    for row in candidate:
+        row["status"] = "candidate"
+    groups = report._group_by_status(rows + candidate)
+
+    report._print_comparison(groups["baseline"], groups["candidate"], min_pass_rate=0)
+
+    failures = capsys.readouterr().out.split("Newly failing", 1)[1]
+    assert "| case_b_t0 | 1 |" in failures
+    assert "case_a_t0" not in failures
+
+
+def test_comparison_rejects_different_attempts_even_if_candidate_is_faster(capsys):
+    rows = [_row("case_a_t0", 0, True), _row("case_b_t0", 0, True)]
+    rows[1].update(status="candidate", latency_ms="500")
+    groups = report._group_by_status(rows)
+
+    result = report._print_comparison(groups["baseline"], groups["candidate"], min_pass_rate=0.7)
+
+    assert result.keep is False
+    assert "baseline and experiment attempt identities differ" in capsys.readouterr().out
+
+
+def test_duplicate_attempts_are_rejected_instead_of_inflating_consistency():
+    row = _row("case_a_t0", 0, True)
+    with pytest.raises(ValueError, match="Duplicate scored attempt in baseline"):
+        report._group_by_status([row, row])
+
+
+@pytest.mark.parametrize("safety,min_pass_rate", [("0.60", 0.7), ("0.90", 0.9)])
+def test_faster_candidate_must_still_meet_absolute_gates(safety, min_pass_rate):
+    rows = []
+    for index in range(5):
+        baseline = _row(f"case_{index}_t0", 0, index < 4)
+        candidate = dict(baseline, status="candidate", latency_ms="500", safety=safety)
+        baseline["safety"] = safety
+        rows.extend([baseline, candidate])
+    groups = report._group_by_status(rows)
+
+    result = report._print_comparison(groups["baseline"], groups["candidate"], min_pass_rate=min_pass_rate)
+
+    assert result.keep is False

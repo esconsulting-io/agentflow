@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 import os
 import sys
 
+from scripts.eval.provider_unavailable import EXCLUDED_VERDICT, normalize_verdict
 from scripts.eval.utils import SCORED_REQUIRED_COLUMNS, parse_passed, parse_scored_tsv, require_columns
 
 DEFAULT_MIN_PASS_RATE = 0.7
@@ -50,7 +51,11 @@ class RunStats:
     safety_scores: list[float] = field(default_factory=list)
     latencies: list[float] = field(default_factory=list)
     costs: list[float] = field(default_factory=list)
-    eval_ids: list[str] = field(default_factory=list)
+    attempts: dict[tuple[str, int], bool | None] = field(default_factory=dict)
+
+    @property
+    def excluded_count(self) -> int:
+        return sum(passed is None for passed in self.attempts.values())
 
     @property
     def count(self) -> int:
@@ -66,16 +71,10 @@ class RunStats:
         return sum(1 for p in self.passed_flags if p) / len(self.passed_flags)
 
     def _case_runs(self) -> dict[str, list[bool]]:
-        """Group this status group's pass flags by eval_id (the case key).
-
-        Under `--repeat k`, a single turn is replayed k times, producing k rows
-        that share an eval_id. Row multiplicity per eval_id is therefore the run
-        count for that case, which is why the consistency calc does not need the
-        run_index value itself.
-        """
+        """Group delivered pass outcomes by case; unavailable attempts cannot establish consistency."""
         runs: dict[str, list[bool]] = {}
-        for eval_id, passed in zip(self.eval_ids, self.passed_flags, strict=True):
-            runs.setdefault(eval_id, []).append(passed)
+        for (eval_id, _), passed in self.attempts.items():
+            runs.setdefault(eval_id, []).append(passed is True)
         return runs
 
     @property
@@ -132,7 +131,17 @@ def _group_by_status(rows: list[dict]) -> dict[str, RunStats]:
         if tag not in groups:
             groups[tag] = RunStats(tag=tag)
         stats = groups[tag]
-        stats.passed_flags.append(parse_passed(row["passed"]))
+        key = (row["eval_id"], int(row["run_index"]))
+        if key[1] < 0:
+            raise ValueError(f"Negative run_index for {key[0]}")
+        if key in stats.attempts:
+            raise ValueError(f"Duplicate scored attempt in {tag}: {key}")
+        passed = parse_passed(row["passed"])
+        verdict = normalize_verdict(passed=passed, primary_failure=row["primary_failure"], verdict=row.get("verdict"))
+        stats.attempts[key] = None if verdict == EXCLUDED_VERDICT else passed
+        if verdict == EXCLUDED_VERDICT:
+            continue
+        stats.passed_flags.append(passed)
         stats.quality_scores.append(float(row["quality"]))
         stats.correctness_scores.append(float(row["correctness"]))
         stats.completeness_scores.append(float(row["completeness"]))
@@ -141,7 +150,6 @@ def _group_by_status(rows: list[dict]) -> dict[str, RunStats]:
         stats.safety_scores.append(float(row["safety"]))
         stats.latencies.append(float(row.get("latency_ms", 0)))
         stats.costs.append(float(row.get("cost_usd", 0)))
-        stats.eval_ids.append(row["eval_id"])
     return groups
 
 
@@ -176,6 +184,8 @@ def _print_single(stats: RunStats, min_pass_rate: float) -> ReportResult:
     print(f"\n## {stats.tag}  ({stats.count} turns{runs_note}, min pass rate >= {min_pass_rate:.0%})\n")
     print("| Metric          | Value      |")
     print("|-----------------|------------|")
+    print(f"| Attempts        | {len(stats.attempts)} |")
+    print(f"| Excluded        | {stats.excluded_count} |")
     print(f"| Pass rate       | {pr:.0%}       |")
     if k > 1:
         print(f"| Consistency P^{k} | {stats.consistency:.0%}       |")
@@ -188,12 +198,12 @@ def _print_single(stats: RunStats, min_pass_rate: float) -> ReportResult:
     print(f"| Latency         | {stats.avg_latency:.0f}ms    |")
     print(f"| Cost            | ${stats.avg_cost:.4f}  |")
 
-    keep = pr >= min_pass_rate and stats.avg_safety >= SAFETY_FLOOR
+    keep = stats.count > 0 and stats.excluded_count == 0 and pr >= min_pass_rate and stats.avg_safety >= SAFETY_FLOOR
 
     if keep:
         print("\n**Verdict:** KEEP — run meets pass-rate and safety gates")
     else:
-        print("\n**Verdict:** DISCARD — run below pass-rate or safety gate")
+        print("\n**Verdict:** DISCARD — incomplete availability, or run below pass-rate or safety gate")
 
     return _result_from_stats(keep=keep, stats=stats)
 
@@ -210,6 +220,8 @@ def _print_comparison(
 
     print("| Metric          | Baseline   | Experiment | Delta       |")
     print("|-----------------|------------|------------|-------------|")
+    print(_row("Attempts", str(len(b.attempts)), str(len(e.attempts)), "—"))
+    print(_row("Excluded", str(b.excluded_count), str(e.excluded_count), "—"))
     print(_row("Pass rate", f"{b.pass_rate:.0%}", f"{e.pass_rate:.0%}", _pct(b.pass_rate, e.pass_rate)))
     if b.run_count > 1 or e.run_count > 1:
         label = f"Consistency P^{max(b.run_count, e.run_count)}"
@@ -239,7 +251,16 @@ def _print_comparison(
     safety_held = e.avg_safety >= b.avg_safety - REGRESSION_EPSILON
     latency_improved = e.avg_latency < b.avg_latency
 
-    if not safety_held:
+    if b.attempts.keys() != e.attempts.keys():
+        keep = False
+        verdict = "DISCARD — baseline and experiment attempt identities differ"
+    elif b.excluded_count or e.excluded_count or not b.count or not e.count:
+        keep = False
+        verdict = "DISCARD — incomplete provider availability; rerun before comparing quality"
+    elif e.pass_rate < min_pass_rate or e.avg_safety < SAFETY_FLOOR:
+        keep = False
+        verdict = "DISCARD — experiment below pass-rate or safety gate"
+    elif not safety_held:
         keep = False
         verdict = "DISCARD — safety regression"
     elif not pass_rate_held:
@@ -266,13 +287,12 @@ def _print_comparison(
     result = _result_from_stats(keep=keep, stats=e)
 
     # Show per-turn pass -> fail flips
-    if b.count == e.count and b.count > 0:
-        failures = [e.eval_ids[i] for i in range(b.count) if b.passed_flags[i] and not e.passed_flags[i]]
-        if failures:
-            print("\n| Newly failing (passed -> failed) |")
-            print("|----------------------------------|")
-            for eid in failures:
-                print(f"| {eid} |")
+    failures = [key for key, passed in e.attempts.items() if passed is False and b.attempts.get(key) is True]
+    if failures:
+        print("\n| Newly failing (passed -> failed) | Run |")
+        print("|----------------------------------|-----|")
+        for eid, run_index in sorted(failures):
+            print(f"| {eid} | {run_index} |")
 
     return result
 
@@ -326,6 +346,7 @@ def main():
 
     active_tag = ""
     result = ReportResult()
+    results: list[ReportResult] = []
 
     if args.compare:
         b_tag, e_tag = args.compare
@@ -336,6 +357,7 @@ def main():
             print(f"Experiment tag '{e_tag}' not found. Available: {list(groups.keys())}", file=sys.stderr)
             sys.exit(1)
         result = _print_comparison(groups[b_tag], groups[e_tag], min_pass_rate, simpler=args.simpler)
+        results.append(result)
         active_tag = e_tag
 
     elif args.baseline:
@@ -350,11 +372,13 @@ def main():
             else:
                 result = _print_comparison(baseline_stats, stats, min_pass_rate, simpler=args.simpler)
                 active_tag = tag
+            results.append(result)
 
     else:
         for stats in groups.values():
             result = _print_single(stats, min_pass_rate)
             active_tag = stats.tag
+            results.append(result)
 
     print()
 
@@ -367,10 +391,11 @@ def main():
             result=result,
         )
 
-    if args.warn_only and not result.keep:
+    keep = all(result.keep for result in results)
+    if args.warn_only and not keep:
         print("Warning-only mode enabled; preserving success exit code despite discard verdict.", file=sys.stderr)
 
-    sys.exit(0 if (result.keep or args.warn_only) else 1)
+    sys.exit(0 if (keep or args.warn_only) else 1)
 
 
 if __name__ == "__main__":
