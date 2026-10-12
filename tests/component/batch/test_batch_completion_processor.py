@@ -11,10 +11,24 @@ import pytest
 from framework.batch import job_store, processor as processor_module
 from framework.batch.job_store import BatchJobClaimLost, BatchJobOwnership
 from framework.batch.processor import process_batch_job, process_kb_ingest_job, process_tool_job
+from framework.budget.context import budget_context_scope, get_current_budget_context
+from framework.budget.providers import tenant_budget_context
 from framework.llm.task_executor import OperationConfig
 from framework.models.executable import Event, EventType
 from framework.tools.runtime_context import ToolRuntimeSnapshot
 from tests.fixtures.batch_jobs import make_batch_job_ownership
+
+
+def _kb_job_status(job_id: str) -> dict:
+    return {
+        "id": job_id,
+        "metadata": {
+            "operation": "kb_ingest",
+            "tenant_id": "tenant_a",
+            "config": {"kb_id": "kb_1"},
+            "budget_context": tenant_budget_context("tenant_a").model_dump(mode="json", by_alias=True),
+        },
+    }
 
 
 def _pending_from_payload(request_payload: dict) -> list[SimpleNamespace]:
@@ -795,6 +809,7 @@ async def test_process_kb_ingest_job_uses_pending_item_checkpoints():
     ]
 
     with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(side_effect=_kb_job_status)),
         patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
         patch("framework.batch.processor.set_tenant_context") as set_tenant_context,
         patch("framework.batch.processor.get_pending_items", new=_pending_fetcher(pending_items)),
@@ -835,6 +850,7 @@ async def test_process_kb_ingest_job_finalizes_terminal_checkpoint_without_repro
     )
 
     with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(side_effect=_kb_job_status)),
         patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
         patch("framework.batch.processor.get_pending_items", new=AsyncMock(return_value=[])),
         patch("framework.batch.processor.count_item_statuses", new=AsyncMock(return_value={"completed": 2})),
@@ -863,6 +879,7 @@ async def test_process_kb_ingest_job_fails_without_item_checkpoints():
     )
 
     with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(side_effect=_kb_job_status)),
         patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
         patch("framework.batch.processor.get_pending_items", new=AsyncMock(return_value=[])),
         patch("framework.batch.processor.count_item_statuses", new=AsyncMock(return_value={})),
@@ -898,6 +915,7 @@ async def test_process_kb_ingest_job_stops_when_lease_is_lost():
     ]
 
     with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(side_effect=_kb_job_status)),
         patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
         patch("framework.batch.processor.get_pending_items", new=_pending_fetcher(pending_items)),
         patch("framework.batch.processor.count_item_statuses", new=AsyncMock(return_value={"completed": 1})),
@@ -924,6 +942,7 @@ async def test_process_kb_ingest_job_terminalizes_claim_when_setup_fails():
     mark_failed = AsyncMock()
 
     with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(side_effect=_kb_job_status)),
         patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=ownership)),
         patch("framework.batch.processor.mark_failed", new=mark_failed),
         patch(
@@ -935,3 +954,73 @@ async def test_process_kb_ingest_job_terminalizes_claim_when_setup_fails():
         await process_kb_ingest_job("kb_job_setup_failure", {"kb_id": "kb_1"}, tenant_id="tenant_a")
 
     mark_failed.assert_awaited_once_with(ownership, "database unavailable")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["kb_ingest", "kb_refresh", "kb_reindex"])
+@pytest.mark.parametrize("invalid_snapshot", [None, {"provider": "missing-funder"}])
+async def test_kb_worker_rejects_invalid_funding_before_index_mutation(monkeypatch, operation, invalid_snapshot):
+    """Old or malformed jobs fail closed before extraction or provider calls."""
+    ownership = make_batch_job_ownership("kb-funding-invalid")
+    job = _kb_job_status(ownership.job_id)
+    job["metadata"].update(operation=operation, budget_context=invalid_snapshot)
+    load_kb = AsyncMock()
+    runner = AsyncMock()
+    mark_failed = AsyncMock()
+    monkeypatch.setattr(processor_module, "get_status", AsyncMock(return_value=job))
+    monkeypatch.setattr(processor_module, "mark_processing", AsyncMock(return_value=ownership))
+    monkeypatch.setattr(processor_module, "mark_failed", mark_failed)
+    monkeypatch.setattr("framework.knowledge.knowledge_base.KnowledgeBase.load_from_database", load_kb)
+    if operation != "kb_ingest":
+        monkeypatch.setattr(f"framework.knowledge.refresh.process_{operation}_job", runner)
+    with pytest.raises(ValueError, match="no valid trusted funding context"):
+        if operation == "kb_ingest":
+            await process_kb_ingest_job(ownership.job_id, {"kb_id": "kb_1"}, "tenant_a")
+        else:
+            await processor_module.process_kb_index_job(
+                job_id=ownership.job_id, request_payload={"kb_id": "kb_1"}, tenant_id="tenant_a", operation=operation
+            )
+    load_kb.assert_not_awaited()
+    runner.assert_not_awaited()
+    mark_failed.assert_awaited_once_with(ownership, "KB job has no valid trusted funding context")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["kb_ingest", "kb_refresh", "kb_reindex"])
+async def test_kb_worker_restores_persisted_funding_and_resets_ambient_context(monkeypatch, operation):
+    """A provider inside each job sees its original funder, regardless of worker state."""
+    ownership = make_batch_job_ownership("kb-funding-valid")
+    funding = tenant_budget_context("shared-funding-pool")
+    ambient = tenant_budget_context("unrelated-worker")
+    job = _kb_job_status(ownership.job_id)
+    job["metadata"].update(operation=operation, budget_context=funding.model_dump(mode="json", by_alias=True))
+    seen = []
+
+    async def funded_work(**_kwargs):
+        seen.append(get_current_budget_context())
+        return {"document_id": "new-document"}
+
+    monkeypatch.setattr(processor_module, "get_status", AsyncMock(return_value=job))
+    monkeypatch.setattr(processor_module, "mark_processing", AsyncMock(return_value=ownership))
+    monkeypatch.setattr(processor_module, "refresh_processing_lease", AsyncMock(side_effect=_renew))
+    monkeypatch.setattr(
+        processor_module, "get_pending_items", _pending_fetcher([SimpleNamespace(index=0, data={"s3_key": "new.txt"})])
+    )
+    monkeypatch.setattr(processor_module, "count_item_statuses", AsyncMock(return_value={"completed": 1}))
+    monkeypatch.setattr(processor_module, "save_results", AsyncMock())
+    monkeypatch.setattr(processor_module, "mark_completed", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        "framework.knowledge.knowledge_base.KnowledgeBase.load_from_database",
+        AsyncMock(return_value=SimpleNamespace(_initialized=True, add_content=funded_work)),
+    )
+    if operation != "kb_ingest":
+        monkeypatch.setattr(f"framework.knowledge.refresh.process_{operation}_job", funded_work)
+    with budget_context_scope(ambient):
+        if operation == "kb_ingest":
+            await process_kb_ingest_job(ownership.job_id, {"kb_id": "kb_1"}, "tenant_a")
+        else:
+            await processor_module.process_kb_index_job(
+                job_id=ownership.job_id, request_payload={"kb_id": "kb_1"}, tenant_id="tenant_a", operation=operation
+            )
+        assert get_current_budget_context() == ambient
+    assert seen == [funding]

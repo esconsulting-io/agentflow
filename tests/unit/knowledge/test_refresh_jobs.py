@@ -8,6 +8,7 @@ from fastapi import HTTPException, Request
 import pytest
 
 from app.endpoints.knowledge_bases import refresh as refresh_endpoint
+from framework.budget.providers import tenant_budget_context
 from framework.knowledge import refresh
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -349,6 +350,8 @@ async def test_published_index_validation_failure_terminalizes_and_requires_retr
 
 @pytest.mark.asyncio
 async def test_duplicate_refresh_submit_returns_active_durable_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(refresh, "get_current_tenant", lambda: "tenant-a")
+
     class _Result:
         def first(self) -> SimpleNamespace:
             return SimpleNamespace(id="existing-job", status="processing", operation="kb_refresh")
@@ -383,6 +386,7 @@ async def test_duplicate_refresh_submit_returns_active_durable_job(monkeypatch: 
         kb=kb,
         user_id="user-a",
         tenant_id="tenant-a",
+        budget_context=tenant_budget_context("tenant-a"),
     )
 
     assert submission.job_id == "existing-job"
