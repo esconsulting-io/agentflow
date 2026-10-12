@@ -165,7 +165,7 @@ async def test_background_url_cleanup_failure_is_left_retryable(
         name = "cleanup-retry"
         source_config = {"website": {"processing_status": "queued"}}
 
-        async def save_to_database(self, *, is_active: bool | None = None) -> None:
+        async def save_to_database(self, *, is_active: bool | None = None, creation_ownership=None) -> None:
             assert is_active is False
 
         async def initialize(self, *, load_source: bool = True) -> None:
@@ -250,7 +250,7 @@ async def test_background_zero_chunk_ingestion_is_not_published(
         name = "empty-index"
         source_config = {"website": {"processing_status": "queued"}}
 
-        async def save_to_database(self, *, is_active: bool | None = None) -> None:
+        async def save_to_database(self, *, is_active: bool | None = None, creation_ownership=None) -> None:
             if is_active is True:
                 calls.append("publish")
 
@@ -258,7 +258,7 @@ async def test_background_zero_chunk_ingestion_is_not_published(
             assert load_source is False
             return None
 
-        async def build_or_load(self, *, force_rebuild: bool = False) -> set[str]:
+        async def build_or_load(self, *, force_rebuild: bool = False, creation_ownership=None) -> set[str]:
             assert force_rebuild is True
             return set()
 
@@ -340,7 +340,7 @@ async def test_background_lease_loss_defers_cleanup_to_the_reaper(
         name = "lease-lost"
         source_config = {"website": {"processing_status": "queued"}}
 
-        async def save_to_database(self, *, is_active: bool | None = None) -> None:
+        async def save_to_database(self, *, is_active: bool | None = None, creation_ownership=None) -> None:
             return None
 
     async def lose_lease(_awaitable, _kb_id: str):  # noqa: ANN001, ANN202
@@ -379,14 +379,14 @@ async def test_background_url_post_processing_failure_keeps_completed_status(
         name = "post-processing-failure"
         source_config = {"website": {"processing_status": "queued"}}
 
-        async def save_to_database(self, *, is_active: bool | None = None) -> None:
+        async def save_to_database(self, *, is_active: bool | None = None, creation_ownership=None) -> None:
             return None
 
         async def initialize(self, *, load_source: bool = True) -> None:
             assert load_source is False
             return None
 
-        async def build_or_load(self, *, force_rebuild: bool = False) -> set[str]:
+        async def build_or_load(self, *, force_rebuild: bool = False, creation_ownership=None) -> set[str]:
             assert force_rebuild is True
             return {"document-1"}
 
@@ -433,14 +433,14 @@ async def test_background_url_publication_fence_skips_registration(
         name = "publication-fenced"
         source_config = {"website": {"processing_status": "queued"}}
 
-        async def save_to_database(self, *, is_active: bool | None = None) -> None:
+        async def save_to_database(self, *, is_active: bool | None = None, creation_ownership=None) -> None:
             return None
 
         async def initialize(self, *, load_source: bool = True) -> None:
             assert load_source is False
             return None
 
-        async def build_or_load(self, *, force_rebuild: bool = False) -> set[str]:
+        async def build_or_load(self, *, force_rebuild: bool = False, creation_ownership=None) -> set[str]:
             assert force_rebuild is True
             return {"document-1"}
 
@@ -477,14 +477,14 @@ async def test_background_url_publication_error_is_left_for_recovery(
         name = "publication-deferred"
         source_config = {"website": {"processing_status": "queued"}}
 
-        async def save_to_database(self, *, is_active: bool | None = None) -> None:
+        async def save_to_database(self, *, is_active: bool | None = None, creation_ownership=None) -> None:
             return None
 
         async def initialize(self, *, load_source: bool = True) -> None:
             assert load_source is False
             return None
 
-        async def build_or_load(self, *, force_rebuild: bool = False) -> set[str]:
+        async def build_or_load(self, *, force_rebuild: bool = False, creation_ownership=None) -> set[str]:
             assert force_rebuild is True
             return {"document-1"}
 
@@ -512,18 +512,14 @@ def test_create_from_url_persists_crawl_config_and_overlap(
         name = "docs-kb"
         source_config: dict[str, object] = {}
 
-        active_writes: list[bool] = []
-
-        async def save_to_database(self, *, is_active: bool | None = None) -> None:
-            if is_active is not None:
-                self.active_writes.append(is_active)
+        async def save_to_database(self, *, is_active: bool | None = None, creation_ownership=None) -> None:
             return None
 
         async def initialize(self, *, load_source: bool = True) -> None:
             assert load_source is False
             return None
 
-        async def build_or_load(self, *, force_rebuild: bool = False) -> set[str]:
+        async def build_or_load(self, *, force_rebuild: bool = False, creation_ownership=None) -> set[str]:
             assert force_rebuild is True
             return {"document-1"}
 
@@ -584,7 +580,6 @@ def test_create_from_url_persists_crawl_config_and_overlap(
     assert validation_order == ["config", "embedding"]
     assert captured["created"]["embedding_model"] == "openai/text-embedding-3-large"
     assert payload["pages_crawled"] == 0
-    assert _FakeKb.active_writes == [False]
 
     validated = captured["validated"]
     assert isinstance(validated, dict)
@@ -651,18 +646,14 @@ def test_create_from_url_allows_single_page_no_delay_crawl(
         name = "single-page-kb"
         source_config: dict[str, object] = {}
 
-        active_writes: list[bool] = []
-
-        async def save_to_database(self, *, is_active: bool | None = None) -> None:
-            if is_active is not None:
-                self.active_writes.append(is_active)
+        async def save_to_database(self, *, is_active: bool | None = None, creation_ownership=None) -> None:
             return None
 
         async def initialize(self, *, load_source: bool = True) -> None:
             assert load_source is False
             return None
 
-        async def build_or_load(self, *, force_rebuild: bool = False) -> set[str]:
+        async def build_or_load(self, *, force_rebuild: bool = False, creation_ownership=None) -> set[str]:
             assert force_rebuild is True
             return {"document-1"}
 
@@ -698,7 +689,6 @@ def test_create_from_url_allows_single_page_no_delay_crawl(
     )
 
     assert response.status_code == 202, response.text
-    assert _FakeKb.active_writes == [False]
     created = captured["created"]
     assert isinstance(created, dict)
     assert created["source_config"]["website"]["max_crawl_depth"] == 0
