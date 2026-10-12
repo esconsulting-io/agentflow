@@ -351,7 +351,7 @@ jobs:
           BASELINE=0
           # || true: pyright exits non-zero when errors exist; without this,
           # set -e kills the step before we can parse and print diagnostics.
-          OUTPUT=$(uv run pyright --outputjson 2>/dev/null || true)
+          OUTPUT=$(uv run pyright --outputjson || true)
           if [ -z "$OUTPUT" ]; then
             echo "::error::Pyright produced no JSON output (possible crash)."
             exit 1
