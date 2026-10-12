@@ -183,3 +183,10 @@ def test_answer_calibration_does_not_award_unmeasured_routing_credit():
     assert answer_semantic_score(verdict(routing=1.0)) == 100
     assert answer_semantic_passed(v, audit_citation_identity(CITATION, [PROJECTION], citations_required=True))
     assert not answer_semantic_passed(v, audit_citation_identity(CITATION, [], citations_required=True))
+
+
+def test_required_information_cannot_pass_despite_perfect_dimension_scores():
+    audit = audit_citation_identity(CITATION, [PROJECTION], citations_required=True)
+    incomplete = verdict(missing_requirements=["Invoice-period boundaries"])
+    assert answer_semantic_score(incomplete) == 100
+    assert not answer_semantic_passed(incomplete, audit)
