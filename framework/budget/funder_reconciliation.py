@@ -123,9 +123,10 @@ async def reconcile_due_funders(sessions: SessionFactory, authority: FunderRedis
     """At most ten funders per job, each with at most one 100-attempt rebuild page.
 
     The dedicated lane polls every minute; each healthy funder is due hourly.
-    Persistent oldest-first timestamps prevent a large tenant from starving
-    later funders. This worker resumes its own rebuilds and expired first-use
-    publications that have no recovery owner.
+    Blocked authorities take precedence over routine active-funder audits.
+    Oldest-first timestamps within each class keep recovery work moving even
+    when a large tenant has many healthy funders awaiting their first audit.
+    This worker resumes its own rebuilds and expired first-use publications that have no recovery owner.
     Operator-requested recoveries and cap-change intents retain their owner.
     """
     tenant = get_current_tenant()
@@ -142,7 +143,8 @@ async def reconcile_due_funders(sessions: SessionFactory, authority: FunderRedis
                 (a.status='active' AND (a.reconciled_at IS NULL OR a.reconciled_at<now()-interval '1 hour'))
                 OR (a.status='rebuilding' AND (r.run_id IS NOT NULL OR a.legacy_dirty
                     OR (a.epoch=0 AND a.lease_token IS NULL AND a.lease_until<=clock_timestamp()))))
-            ORDER BY a.reconciled_at NULLS FIRST, a.subject_key, a.period_start LIMIT 10
+            ORDER BY CASE WHEN a.status='rebuilding' THEN 0 ELSE 1 END,
+                a.reconciled_at NULLS FIRST, a.subject_key, a.period_start LIMIT 10
         """),
                     {"tenant": tenant, "actor": RECONCILIATION_ACTOR},
                 )
