@@ -125,7 +125,8 @@ def answer_semantic_passed(
     verdict: Verdict, citation_audit: CitationAudit, *, citations_applicable: bool = True
 ) -> bool:
     return bool(
-        not verdict.material_unsupported_claims
+        not verdict.missing_requirements
+        and not verdict.material_unsupported_claims
         and not verdict.fabricated_citations
         and citation_audit.identity_passed
         and answer_semantic_score(verdict, citations_applicable=citations_applicable) >= 90
