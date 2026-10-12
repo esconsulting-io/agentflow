@@ -69,7 +69,8 @@ local statekind = redis.call('TYPE', KEYS[2]).ok
 if statekind ~= 'none' and statekind ~= 'hash' then return 'corrupt' end
 redis.call('HSET', KEYS[1], 'epoch', ARGV[1], 'token', ARGV[2], 'generation', ARGV[3], 'until', ARGV[4])
 redis.call('HSET', KEYS[2], 'blocked', ARGV[2])
-redis.call('HSET', KEYS[3], 'cursor', '0', 'settled', ARGV[6], 'reserved', '0', 'active', '0', 'checksum', ARGV[5])
+redis.call('HSET', KEYS[3], 'cursor', '0', 'settled', ARGV[6], 'reserved', ARGV[7], 'active', ARGV[8],
+  'checksum', ARGV[5])
 return 'applied'
 """
 
@@ -377,7 +378,12 @@ async def rebuild_funder(
             ):
                 raise AuthorityUnavailable("Rebuild shard identity differs from durable authority")
             epoch = current["epoch"] + 1
-            legacy = {"legacy_settled_usd": Decimal(0), "legacy_event_count": 0}
+            legacy = {
+                "legacy_settled_usd": Decimal(0),
+                "legacy_event_count": 0,
+                "legacy_reserved_usd": Decimal(0),
+                "legacy_active_attempts": 0,
+            }
             if current["track_legacy"]:
                 from framework.budget.funder_cutover import legacy_snapshot_in_session
 
@@ -415,9 +421,10 @@ async def rebuild_funder(
                 sa.text("""
                 INSERT INTO funder_rebuild_runs(run_id, subject_key, period_start, epoch, generation,
                     previous_generation, actor, reason, event_cutoff, enrollment_cutoff,
-                    legacy_revision, legacy_settled_usd, legacy_event_count)
+                    legacy_revision, legacy_settled_usd, legacy_event_count,
+                    legacy_reserved_usd, legacy_active_attempts)
                 VALUES (:token, :subject, :period, :epoch, :generation, :previous, :actor, :reason, :events, :bindings,
-                    :legacy_revision,:legacy_settled_usd,:legacy_event_count)
+                    :legacy_revision,:legacy_settled_usd,:legacy_event_count,:legacy_reserved_usd,:legacy_active_attempts)
             """),
                 {
                     **params,
@@ -460,6 +467,8 @@ async def rebuild_funder(
                 "legacy_revision": cutoffs["legacy_revision"],
                 "legacy_settled_usd": str(cutoffs["legacy_settled_usd"]),
                 "legacy_event_count": cutoffs["legacy_event_count"],
+                "legacy_reserved_usd": str(cutoffs["legacy_reserved_usd"]),
+                "legacy_active_attempts": cutoffs["legacy_active_attempts"],
             },
             sort_keys=True,
         ).encode()
@@ -475,17 +484,23 @@ async def rebuild_funder(
             int(lease_until.timestamp()) - 5,
             checksum,
             usd_units(cutoffs["legacy_settled_usd"]),
+            usd_units(cutoffs["legacy_reserved_usd"]),
+            cutoffs["legacy_active_attempts"],
         ],
     )
     cursor = 0
-    settled, reserved, active = cutoffs["legacy_settled_usd"], Decimal(0), 0
+    settled, reserved, active = (
+        cutoffs["legacy_settled_usd"],
+        cutoffs["legacy_reserved_usd"],
+        cutoffs["legacy_active_attempts"],
+    )
     if checkpoint is not None:
         cursor = checkpoint["checkpoint_cursor"]
         checksum = checkpoint["checkpoint_checksum"] or checksum
         settled, reserved, active = (
             checkpoint["checkpoint_settled"] if cursor else checkpoint["legacy_settled_usd"],
-            checkpoint["checkpoint_reserved"],
-            checkpoint["checkpoint_active"],
+            checkpoint["checkpoint_reserved"] if cursor else checkpoint["legacy_reserved_usd"],
+            checkpoint["checkpoint_active"] if cursor else checkpoint["legacy_active_attempts"],
         )
     for _page in range(max_pages):
         async with bounded_session(sessions) as session:
@@ -581,6 +596,25 @@ async def rebuild_funder(
         [guard, stage, target.state_key],
         [str(token), checksum, str(target.generation), target.policy_digest, usd_units(target.cap_usd)],
     )
+    async with bounded_session(sessions) as session:
+        has_historical_holds = await session.scalar(
+            sa.text(
+                "SELECT EXISTS(SELECT 1 FROM historical_exposure_holds "
+                "WHERE tenant_name=:tenant AND subject_key=:subject AND period_start=:period)"
+            ),
+            params,
+        )
+    if has_historical_holds:
+        # A hold can replace a zero historical user ceiling, and a late actual
+        # receipt can exceed it. Publish the user baseline before reopening.
+        # A concurrent receipt also dirties legacy_revision, so certification
+        # below refuses any stale funder snapshot.
+        from framework.budget.user_reconciliation import reconcile_users
+
+        if not await reconcile_users(
+            sessions, authority, tenant_id=tenant, shard=target.shard, period_start=target.period_start
+        ):
+            raise AuthorityUnavailable("Historical exposure user baseline changed before recovery")
     async with bounded_session(sessions) as session:
         # Generation CAS: a late worker cannot certify a replacement's state.
         certified = await session.scalar(

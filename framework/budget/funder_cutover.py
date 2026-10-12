@@ -11,6 +11,7 @@ from framework.budget.funder_delivery import SessionFactory, bounded_session, fe
 from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key_for
 from framework.budget.policy import exact_usd
 from framework.database.connection import get_current_tenant
+from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
 
 
@@ -22,12 +23,15 @@ async def legacy_snapshot_in_session(
     Only unenrolled history is included. New enrolled attempts remain entirely
     in the existing delivery/rebuild protocol. Migration 0231 records the fixed
     cohort whose historical unknown exposure was explicitly accepted. All other
-    unresolved calls still fail closed. Recorded charges are never excluded.
+    unresolved calls still fail closed unless a privileged operator has retained
+    their approved exposure as a separate hold. Recorded charges are never excluded.
     """
     params = {"tenant": tenant, "subject": subject, "period": period, "unscoped": include_unscoped}
-    unresolved = await session.scalar(
-        sa.text("""
-        SELECT EXISTS(SELECT 1 FROM provider_attempt_evidence p
+    unresolved = (
+        (
+            await session.execute(
+                sa.text("""
+        SELECT p.attempt_id,p.phase FROM provider_attempt_evidence p
             LEFT JOIN funder_attempt_bindings b ON b.attempt_id=p.attempt_id
             LEFT JOIN llm_usage_events u ON u.provider_attempt_id=p.attempt_id
             WHERE p.tenant_name=:tenant
@@ -35,12 +39,31 @@ async def legacy_snapshot_in_session(
                 AND coalesce(p.budget_period_start,date_trunc('month',p.created_at AT TIME ZONE 'UTC')::date)=:period
                 AND b.attempt_id IS NULL
                 AND NOT EXISTS(SELECT 1 FROM legacy_attempt_cutoff c WHERE c.attempt_id=p.attempt_id)
+                AND NOT EXISTS(SELECT 1 FROM historical_exposure_holds h WHERE h.attempt_id=p.attempt_id
+                    AND h.tenant_name=:tenant AND h.subject_key=:subject AND h.period_start=:period
+                    AND h.evidence_digest=p.evidence_digest)
                 AND (p.phase IN ('dispatchable','unknown') OR
-                     (p.phase='settled' AND u.provider_attempt_id IS NULL)))
+                     (p.phase='settled' AND u.provider_attempt_id IS NULL))
+            ORDER BY p.attempt_id LIMIT 21
     """),
-        params,
+                params,
+            )
+        )
+        .mappings()
+        .all()
     )
     if unresolved:
+        get_logger().warning(
+            "Historical provider outcomes require explicit resolution",
+            event="historical_provider_outcomes_unresolved",
+            data={
+                "tenant": tenant,
+                "subject": subject,
+                "period": period.isoformat(),
+                "attempt_ids": [str(row["attempt_id"]) for row in unresolved[:20]],
+                "sample_truncated": len(unresolved) > 20,
+            },
+        )
         raise AuthorityUnavailable("Historical provider outcomes remain unresolved; cutover retains the hard stop")
     row = (
         (
@@ -62,11 +85,30 @@ async def legacy_snapshot_in_session(
         .mappings()
         .one()
     )
-    snapshot = dict(row)
+    holds = (
+        (
+            await session.execute(
+                sa.text("""
+        SELECT coalesce(sum(h.exposure_usd),0) AS legacy_reserved_usd, count(*) AS legacy_active_attempts
+        FROM historical_exposure_holds h JOIN provider_attempt_evidence p USING(attempt_id)
+        WHERE h.tenant_name=:tenant AND h.subject_key=:subject AND h.period_start=:period
+            AND h.evidence_digest=p.evidence_digest
+            AND (p.phase IN ('dispatchable','unknown') OR (p.phase='settled' AND NOT EXISTS(
+                SELECT 1 FROM llm_usage_events u WHERE u.provider_attempt_id=p.attempt_id)))
+    """),
+                params,
+            )
+        )
+        .mappings()
+        .one()
+    )
+    snapshot = {**dict(row), **dict(holds)}
     # Only the budget checkpoint uses counter precision; historical receipts
     # remain unchanged, including after a later signed correction and rebuild.
     snapshot["legacy_settled_usd"] = exact_usd(Decimal(row["legacy_settled_usd"]))
-    usd_units(snapshot["legacy_settled_usd"])
+    usd_units(snapshot["legacy_settled_usd"] + snapshot["legacy_reserved_usd"])
+    if snapshot["legacy_active_attempts"] > 10000:
+        raise AuthorityUnavailable("Historical exposure exceeds the active-attempt limit")
     return snapshot
 
 

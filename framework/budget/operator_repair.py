@@ -499,7 +499,7 @@ async def repair_budget(
     if status.reason not in {"policy_missing", "authority_absent", "authority_rebuilding", "live_unavailable"}:
         raise RepairRefused(status.reason)
     unscoped = selected.funder_subject.subject_type == "tenant"
-    if row["status"] == "rebuilding" and resume_run_id is None:
+    if row["status"] == "rebuilding" and row["lease_valid"] and resume_run_id is None:
         raise RepairRefused("resume_ownership_mismatch")
     if resume_run_id is not None and row["status"] is None:
         raise RepairRefused("resume_ownership_mismatch")
@@ -588,3 +588,20 @@ async def repair_budget(
         "reserved_usd": str(state.reserved_usd),
         "active_attempts": state.active_attempts,
     }
+
+
+async def historical_recovery_fence(
+    sessions: SessionFactory, target: InventoryTarget, *, subject: str, context: BudgetContext | None = None
+) -> FunderFence:
+    """Resolve an existing authority through the same trusted operator boundary."""
+    target.verify_binding()
+    require_sha256_digest(subject, field_name="subject")
+    selected, row = await _verified_context(sessions, target, subject, context)
+    if row["status"] is None or not row["track_legacy"] or row["status"] == "retired":
+        raise RepairRefused("historical_authority_unavailable")
+    if row["include_unscoped"] != (selected.funder_subject.subject_type == "tenant"):
+        raise RepairRefused("historical_scope_mismatch")
+    fence = fence_from_row(row)
+    if fence.shard != target.shard:
+        raise RepairRefused("target_binding_mismatch")
+    return fence

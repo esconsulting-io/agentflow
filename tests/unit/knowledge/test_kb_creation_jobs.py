@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -270,6 +271,33 @@ def _patch_worker_happy_path(monkeypatch, tmp_path, settings: dict) -> tuple[str
     monkeypatch.setattr(creation, "publish_operation", AsyncMock())
     monkeypatch.setattr(creation, "finalize_ready_operation", AsyncMock())
     return operation_id, target_kb_id, kb, create_kwargs
+
+
+@pytest.mark.parametrize("exceeded", [False, True])
+async def test_budget_failure_retains_inputs_and_reports_recovery_instead_of_generic_cleanup(
+    monkeypatch, tmp_path, exceeded
+) -> None:
+    from framework.llm.litellm_service import BudgetEnforcementUnavailable, TenantBudgetExceeded
+
+    operation_id, _, _, _ = _patch_worker_happy_path(
+        monkeypatch, tmp_path, {"name": "Budget QA", "source_type": "file"}
+    )
+    error = (
+        TenantBudgetExceeded(tenant_id="tenant-1", current_spend=Decimal("2"), limit=Decimal("1"))
+        if exceeded
+        else BudgetEnforcementUnavailable("private financial details")
+    )
+    monkeypatch.setattr(creation_runtime, "rebuild_provisional_kb", AsyncMock(side_effect=error))
+    monkeypatch.setattr(creation, "get_operation", AsyncMock(return_value={"status": "processing"}))
+    monkeypatch.setattr(creation, "fail_operation", AsyncMock())
+    monkeypatch.setattr(creation, "compensate_operation", AsyncMock())
+    await creation.process_kb_creation_job(operation_id=operation_id, tenant_id="tenant-1", job_id="budget-job")
+    category = "budget_exceeded" if exceeded else "budget_unavailable"
+    assert creation.fail_operation.await_args.kwargs["category"] == category
+    assert creation.fail_operation.await_args.kwargs["retain_inputs"] is True
+    assert "private financial details" not in creation.SAFE_ERROR_MESSAGES[category]
+    creation.compensate_operation.assert_awaited_once()
+    creation.publish_operation.assert_not_awaited()
 
 
 async def test_worker_generates_description_for_published_kb_from_original_filenames(monkeypatch, tmp_path) -> None:

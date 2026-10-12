@@ -140,6 +140,76 @@ can remain: this command retires only a completed run's immediate predecessor.
 Safe abandoned-generation reclamation, closed-period archival, and representative
 replay capacity are explicit ES-274 pre-activation gates, not completed here.
 
+## Historical unbound timeouts (ES-475)
+
+Migration `0252_historical_exposure_holds` provides an append-only approval record
+for an **unknown**, unbound attempt in an existing authority that tracks legacy
+history. Deployment creates the schema; it does not approve exposure or unblock
+tenants. New dispatches must already have captured prices and bindings. A bound
+timeout keeps its original reservation and can be recovered without stopping all
+remaining capacity. This operator path handles older calls that lack that contract.
+
+First use `blockers` with the same deployed extension configuration, exact tenant,
+environment, month and subject as `inventory`. It returns bounded, read-only pages
+of attempt IDs, evidence digests, phases and captured ceilings. It prints neither
+prompts nor credentials. Continue with `--after-attempt-id` when reported.
+
+```sh
+python scripts/recover_funder_authority.py blockers --tenant TENANT \
+  --environment ENVIRONMENT --period YYYY-MM-01 --subject SUBJECT_KEY --limit 100
+```
+
+Seek provider outcome/usage evidence first. An unknown outcome, zero captured
+ceiling or current catalog rate is insufficient to authorize zero spend. If an
+exact outcome cannot be recovered, a financially authorized operator must approve
+a **positive exposure amount** and record the decision reference and reason.
+This is accepted financial risk, not a measured charge or guaranteed upper bound.
+The software cannot determine that historical amount automatically. Do not use
+an arbitrary token amount merely to restore service.
+
+The following template mutates accounting state and requires explicit operational
+approval. Substitute the inspected generation, attempt and digest, and the
+independently approved amount; no amount is prescribed here.
+
+```sh
+python scripts/recover_funder_authority.py hold-exposure --tenant TENANT \
+  --environment ENVIRONMENT --period YYYY-MM-01 --subject SUBJECT_KEY \
+  --generation INSPECTED_GENERATION_UUID --attempt-id ATTEMPT_UUID \
+  --evidence-digest INSPECTED_EVIDENCE_DIGEST --exposure-usd APPROVED_POSITIVE_USD \
+  --actor OPERATOR --reason INCIDENT --approval-reference APPROVAL_REFERENCE \
+  --confirm-exposure-approved
+```
+
+The PostgreSQL login must have recovery membership. The database rechecks the
+tenant, environment, subject, month, generation, immutable evidence and absence
+of a binding, receipt or fixed legacy cutoff. Exact retries return `existing`;
+conflicting approvals fail. Preserve the original inspected generation for a
+lost-reply retry. The record cannot be edited/deleted or enrolled as a new dispatch.
+This action marks the authority rebuilding and makes no Redis or provider calls.
+
+After every blocker has valid treatment, use the existing exact-target `repair`
+command. A live lease must be resumed by its owner. An expired rebuilding lease
+allows a fresh fenced run; never edit its timestamps. Recovery seeds reserved
+exposure and active-attempt counts alongside unchanged recorded spend, refreshes
+the historical user baseline, and verifies the generation/revision before opening
+remaining capacity. An interrupted run remains closed and is safely resumable.
+
+A late measured receipt invalidates the old snapshot. The next fenced rebuild
+replaces its hold with the full actual charge exactly once, even if that charge
+exceeds the approved amount. A proven terminal no-spend transition likewise
+releases the hold through recovery, never through timeout age. The original
+unknown transition and approval remain in the audit. Hold amounts themselves
+are never presented as measured usage in cost reports.
+
+Monitor `historical_provider_outcomes_unresolved` (at most 20 sampled attempt IDs
+plus a truncation flag), `historical_provider_exposure_retained`, expired leases,
+and outstanding historical holds. KB creation now returns `budget_unavailable`
+with recovery guidance, or `budget_exceeded` for insufficient capacity, while
+retaining source inputs and cleaning provisional resources as before.
+
+Application rollback preserves this schema/audit. Old code continues refusing
+unresolved history; do not downgrade/re-upgrade the Alembic stamp or delete holds.
+
 ## Verification and alerts
 
 Run read-only queries in the verified tenant database. Do not log credentials or

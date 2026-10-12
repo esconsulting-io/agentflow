@@ -51,6 +51,43 @@ def test_inventory_does_not_require_operator_mutation_fields():
     assert args.actor is None and args.reason is None
 
 
+@pytest.mark.parametrize("omitted", ["--approval-reference", "--confirm-exposure-approved", "--generation"])
+def test_historical_hold_requires_complete_explicit_approval(omitted):
+    import uuid
+
+    arguments = [
+        "hold-exposure",
+        "--tenant",
+        "tenant",
+        "--environment",
+        "test",
+        "--period",
+        "2026-10-01",
+        "--subject",
+        "a" * 64,
+        "--actor",
+        "operator",
+        "--reason",
+        "approved risk",
+        "--attempt-id",
+        str(uuid.uuid4()),
+        "--evidence-digest",
+        "b" * 64,
+        "--generation",
+        str(uuid.uuid4()),
+        "--exposure-usd",
+        "0.1",
+        "--approval-reference",
+        "finance:QA",
+        "--confirm-exposure-approved",
+    ]
+    assert cli.parse_args(arguments).exposure_usd > 0
+    index = arguments.index(omitted)
+    del arguments[index : index + (1 if omitted == "--confirm-exposure-approved" else 2)]
+    with pytest.raises(SystemExit):
+        cli.parse_args(arguments)
+
+
 def test_context_file_rejects_hidden_normalization(tmp_path):
     from framework.budget.operator_repair import load_context_file
 

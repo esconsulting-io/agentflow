@@ -71,6 +71,10 @@ SAFE_ERROR_MESSAGES = {
     "source_unavailable": "The source could not be read. Check access and retry.",
     "validation_failed": "The knowledge base did not pass readiness validation.",
     "processing_failed": "Creation could not finish. Retry after cleanup completes.",
+    "budget_unavailable": ("Budget accounting needs recovery. Ask an administrator to restore it before retrying."),
+    "budget_exceeded": (
+        "The available budget is insufficient. Increase the budget or wait for capacity before retrying."
+    ),
     "cleanup_delayed": "Cleanup is taking longer than expected. No incomplete knowledge base is available.",
     "retention_expired": "Retained inputs expired. Submit the source again.",
     "cancelled": "Creation was cancelled and its partial resources were removed.",
@@ -2167,7 +2171,17 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
         return
     except Exception as exc:  # noqa: BLE001 - terminalization and compensation must cover every dependency.
         diagnostic_ref = uuid.uuid4().hex
-        category = "empty_source" if str(exc) == "empty_source" else "processing_failed"
+        from framework.llm.litellm_service import BudgetEnforcementUnavailable, TenantBudgetExceeded
+
+        category = (
+            "budget_unavailable"
+            if isinstance(exc, BudgetEnforcementUnavailable)
+            else "budget_exceeded"
+            if isinstance(exc, TenantBudgetExceeded)
+            else "empty_source"
+            if str(exc) == "empty_source"
+            else "processing_failed"
+        )
         logger.error(
             "Durable knowledge-base creation failed",
             event="knowledge_base_creation_failed",

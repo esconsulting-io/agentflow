@@ -257,6 +257,25 @@ async def test_unresolved_provider_history_refuses_before_policy_creation(monkey
         assert await snapshot_state(sessions, authority) == before
 
 
+async def test_approved_exposure_recovers_expired_rebuilding_authority_without_run_id(monkeypatch):
+    from framework.budget.operator_repair import historical_recovery_fence
+    from tests.integration.test_historical_exposure import apply_hold, stuck_attempt
+
+    async with operator_stack(monkeypatch) as (sessions, _, context, fence, authority, target):
+        await historical_event(sessions, fence, "7")
+        attempt = await stuck_attempt(sessions, context, fence)
+        inspected = await historical_recovery_fence(sessions, target, subject=fence.subject_key)
+        assert inspected == fence
+        await apply_hold(sessions, inspected, attempt)
+        # Existing MT-style rebuilding state has no live owner to resume.
+        result = await apply(sessions, authority, target, fence)
+        assert result["status"] == "complete"
+        assert Decimal(result["settled_usd"]) == Decimal("7")
+        assert Decimal(result["reserved_usd"]) == Decimal("0.1")
+        row = (await snapshot_state(sessions, authority))[0]["funder_authorities"][0]
+        assert row["cap_usd"] == 100
+
+
 async def test_cli_inventory_json_and_real_database_binding(monkeypatch, capsys):
     import os
     from types import SimpleNamespace

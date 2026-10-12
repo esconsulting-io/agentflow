@@ -31,13 +31,16 @@ async def _snapshot(sessions: SessionFactory, fence: FunderFence) -> dict[str, A
                     sa.text("""
             SELECT a.generation, a.epoch, a.policy_digest, a.cap_usd, a.status, a.replay_cutoff,
                 coalesce(s.enrollment,0) AS enrollment, coalesce(s.event_sequence,0) AS event_sequence,
-                coalesce(s.settled,0)+coalesce(r.legacy_settled_usd,0) AS settled, coalesce(s.reserved,0) AS reserved,
-                coalesce(s.active,0) AS active, coalesce(s.preparing,false) AS preparing,
+                coalesce(s.settled,0)+coalesce(r.legacy_settled_usd,0) AS settled,
+                coalesce(s.reserved,0)+coalesce(r.legacy_reserved_usd,0) AS reserved,
+                coalesce(s.active,0)+coalesce(r.legacy_active_attempts,0) AS active,
+                coalesce(s.preparing,false) AS preparing,
                 EXISTS(SELECT 1 FROM funder_delivery_events d JOIN funder_attempt_bindings b USING(attempt_id)
                     WHERE b.subject_key=a.subject_key AND b.period_start=a.period_start
                         AND d.sequence>a.replay_cutoff AND d.delivered_generation IS NULL) AS pending
             FROM funder_authorities a
-            LEFT JOIN LATERAL (SELECT legacy_settled_usd FROM funder_rebuild_runs
+            LEFT JOIN LATERAL (SELECT legacy_settled_usd,legacy_reserved_usd,legacy_active_attempts
+                FROM funder_rebuild_runs
                 WHERE subject_key=a.subject_key AND period_start=a.period_start AND generation=a.generation
                     AND completed_at IS NOT NULL AND legacy_revision=a.legacy_revision
                 ORDER BY epoch DESC LIMIT 1) r ON true
