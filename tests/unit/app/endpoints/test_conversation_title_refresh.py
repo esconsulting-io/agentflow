@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from starlette.requests import Request
 
 from app.endpoints import conversations
 from framework.services.conversation_title_service import ConversationTitleService
@@ -34,6 +35,7 @@ async def test_title_endpoint_regenerates_existing_title_only_when_forced(monkey
     assert await service.get_title("conv_refresh") == "Giraffe Short Story"
     result = await conversations.generate_conversation_title(
         conversations.ConversationTitleGenerateRequest(seed_message="Elephant habitat", force=force),
+        http_request=Request({"type": "http", "headers": []}),
         conversation_id="conv_refresh",
         current_user=user,
     )

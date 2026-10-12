@@ -20,7 +20,7 @@ from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
 
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import knowledge_base_binding_target, selected_knowledge_base_creation_scope
+from app.endpoints.knowledge_bases.helpers import knowledge_base_binding_target, selected_knowledge_base_operation_scope
 from app.endpoints.knowledge_bases.idempotency import require_idempotency_key
 from app.endpoints.knowledge_bases.processors import (
     parse_field_alphas,
@@ -511,7 +511,7 @@ async def create_kb_from_files(
     from framework.knowledge.creation import creation_operations_enabled
 
     operations_enabled = creation_operations_enabled()
-    selected_scope_path, current_user = await selected_knowledge_base_creation_scope(request, current_user)
+    selected_scope_path, current_user = await selected_knowledge_base_operation_scope(request, current_user)
     if selected_scope_path is not None and not operations_enabled:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
