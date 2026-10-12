@@ -74,6 +74,7 @@ async def test_multi_kb_search_serializes_the_fused_contract() -> None:
                 description="integration seam KB",
                 tenant=TENANT,
                 vector_db_type="pgvector",
+                source_paths=["notes.txt"],
                 is_public=True,
                 created_by_user_id="integration-seams",
             )
@@ -82,6 +83,7 @@ async def test_multi_kb_search_serializes_the_fused_contract() -> None:
 
         async with get_async_session() as session:
             for kb_id, content in zip(kb_ids, contents.values(), strict=True):
+                document_id = uuid.uuid4().hex
                 await session.execute(
                     sa.text(
                         """
@@ -92,9 +94,9 @@ async def test_multi_kb_search_serializes_the_fused_contract() -> None:
                         """
                     ),
                     {
-                        "id": f"{kb_id}:{uuid.uuid4().hex}:0",
+                        "id": f"{kb_id}:{document_id}:0",
                         "kb_id": kb_id,
-                        "document_id": uuid.uuid4().hex,
+                        "document_id": document_id,
                         "content": content,
                         "metadata": '{"chunk_index": 0, "file_name": "notes.txt"}',
                         "source_file": "notes.txt",
