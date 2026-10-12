@@ -155,6 +155,8 @@ def test_provider_outage_is_reported_separately_and_cannot_pass_gate(capsys):
     assert result.keep is False
     assert "| Attempts        | 2 |" in capsys.readouterr().out
     assert stats.excluded_count == 1
+    assert stats.consistency == 1.0
+    assert stats.run_count == 1
 
 
 def test_all_excluded_attempts_cannot_pass_even_with_zero_threshold():
