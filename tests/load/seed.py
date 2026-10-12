@@ -22,7 +22,7 @@ import os
 from pathlib import Path
 import sys
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 
@@ -81,6 +81,45 @@ async def write_turns(conversation_id: str, *, turns: int, started_at: datetime)
         )
 
 
+async def seed_source_inventory() -> str:
+    """Create database-only inventory state; object-storage downloads are provider-bound."""
+    import sqlalchemy as sa
+
+    from framework.database.connection import get_async_session
+    from framework.knowledge.knowledge_base import KnowledgeBase
+    from framework.knowledge.source_files import SourceFileInput, register_source_files_in_session
+
+    name = "Load test source inventory"
+    async with get_async_session() as session:
+        existing = await session.scalar(sa.text("SELECT id FROM knowledge_bases WHERE name=:name"), {"name": name})
+    if existing is not None:
+        return str(existing)
+    kb = KnowledgeBase(
+        name=name,
+        description="Database-only load fixture; no object-storage proof",
+        tenant=os.environ["TENANT"],
+        is_public=True,
+    )
+    await kb.save_to_database()
+    async with get_async_session() as session:
+        await register_source_files_in_session(
+            session,
+            kb_id=UUID(kb.id),
+            state="uploaded",
+            sources=[
+                SourceFileInput(
+                    document_id="load-inventory",
+                    object_key=f"knowledge_bases/{kb.id}/load-inventory.txt",
+                    source_file="load-inventory.txt",
+                    original_filename="load-inventory.txt",
+                    media_type="text/plain",
+                )
+            ],
+        )
+        await session.commit()
+    return kb.id
+
+
 async def seed(
     *,
     base_url: str,
@@ -91,6 +130,7 @@ async def seed(
     api_only: bool,
 ) -> dict[str, Any]:
     """Seed the tenant and return the dataset manifest."""
+    inventory_kb_id = None if api_only else await seed_source_inventory()
     created = 0
     seeded_objects = []
     async with httpx.AsyncClient(base_url=base_url, headers=headers, timeout=60) as client:
@@ -129,6 +169,7 @@ async def seed(
         "turns_per_conversation": 0 if api_only else turns,
         "seeded_objects": seeded_objects,
         "budget_authority": "enrolled",
+        "source_inventory_kb_id": inventory_kb_id,
     }
 
 

@@ -8,9 +8,14 @@
   "provider_bound": [
     "^/api/v1/llm/config$",
     "^/api/v1/llm/config/model-options$",
-    "^/api/v1/models$"
+    "^/api/v1/models$",
+    "^/api/v1/documents/download$"
   ],
+  "fixtures": {
+    "inventory_kb_id": {"path": "/api/v1/knowledge-bases?search=Load%20test%20source%20inventory", "field": "id"}
+  },
   "path_params": [
+    {"pattern": "^/api/v1/knowledge-bases/[^/]+/sources$", "param": "id", "fixture": "inventory_kb_id"},
     {"pattern": "^/api/v1/(tenant/)?agents?/", "param": "id", "fixture": "agent_id"},
     {"pattern": "^/api/v1/agents/", "param": "name", "fixture": "agent_name"},
     {"pattern": "", "param": "subagent_id", "fixture": "subagent_id"},

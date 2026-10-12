@@ -68,7 +68,9 @@
     "list_tools_api_v1_agent__id__tools_get": 6.0,
     "list_universal_attachments_api_v1_attachments_get": 2.0,
     "search_agent_mention_type_options_api_v1_agents__id__mentions__id_or_key__search_get": 7.0,
-    "search_mention_type_options_api_v1_mention_types__id_or_key__search_get": 2.0
+    "search_mention_type_options_api_v1_mention_types__id_or_key__search_get": 2.0,
+    "list_knowledge_base_sources_api_v1_knowledge_bases__id__sources_get": 2.0,
+    "list_knowledge_bases_api_v1_knowledge_bases_get": 2.0
   },
   "uncovered": [
     "GET /api/v1/admin/budget/templates/{policy_id}",

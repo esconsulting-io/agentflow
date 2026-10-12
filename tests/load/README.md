@@ -306,3 +306,14 @@ Optional repository settings:
 | `vars.LOAD_PROFILES_ENVIRONMENT` | `env` tag on Datadog metrics (default `ci`) |
 | `vars.DD_SITE` | Datadog site (default `datadoghq.com`) |
 | `secrets.LOAD_PROFILES_DD_API_KEY` | When set, default-branch runs are sent to Datadog |
+
+The disposable seed includes a database-only retained-source inventory fixture. It exercises
+`GET /api/v1/knowledge-bases/{id}/sources` without embeddings or object-storage calls.
+The fixture is explicitly recorded in the dataset manifest; it does not prove original-file storage.
+Original downloads are provider-bound and validated separately by the original-file API/integration
+suite, rather than treated as an unconfigured route in this database load profile.
+
+The seeded KB catalog and source inventory each have a two-checkout budget: catalog data plus
+one batched agent-assignment lookup, and authorized KB lookup plus one source-inventory query,
+respectively. Both are independent of returned row count. The first local fixture run measured
+two checkouts and two queries for both routes, with all 30 load requests per route successful.
