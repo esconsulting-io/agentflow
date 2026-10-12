@@ -10,10 +10,7 @@ from enum import Enum
 from typing import Any
 
 from framework.knowledge.base import Document
-
-# Re-export the operator sets actually accepted by the SQL compilation
-# layer so the validator below and the compiler can't drift.
-from framework.knowledge.mixins.metadata_filtering import _MEMBERSHIP_OPS, _RANGE_OPS
+from framework.knowledge.metadata_filters import validate_metadata_filters
 from framework.knowledge.search_config import validate_search_config
 
 
@@ -23,67 +20,6 @@ class SearchType(Enum):
     SEMANTIC = "semantic"
     KEYWORD = "keyword"
     HYBRID = "hybrid"
-
-
-_METADATA_LOGICAL_OPERATORS = frozenset({"$and", "$or", "$not"})
-# Operators accepted at the field-condition level. Range ops
-# (``$gte``/``$lte``/``$gt``/``$lt``) compose numeric/date bounds;
-# membership ops (``$eq``/``$ne``/``$in``/``$nin``/``$exists``) compose
-# equality and presence. Both backends — the in-memory filter in
-# ``framework/knowledge/mixins/metadata_filtering.py`` and the PGVector
-# SQL compiler in ``framework/knowledge/vectordb/pgvector_db.py`` — accept
-# the same union, so the validator can fail fast against either.
-_METADATA_FIELD_OPERATORS = _RANGE_OPS | _MEMBERSHIP_OPS
-_MAX_METADATA_FILTER_DEPTH = 8
-_MAX_METADATA_FILTER_LIST_LENGTH = 100
-
-
-def _validate_metadata_filters(
-    node: Any,
-    *,
-    depth: int = 0,
-    in_field_condition: bool = False,
-) -> None:
-    """Reject malformed metadata-filter trees before they reach SQL compilation."""
-    if depth > _MAX_METADATA_FILTER_DEPTH:
-        raise ValueError(f"metadata_filters nesting cannot exceed {_MAX_METADATA_FILTER_DEPTH} levels")
-
-    if isinstance(node, list):
-        if len(node) > _MAX_METADATA_FILTER_LIST_LENGTH:
-            raise ValueError(f"metadata_filters lists cannot exceed {_MAX_METADATA_FILTER_LIST_LENGTH} items")
-        for item in node:
-            _validate_metadata_filters(item, depth=depth + 1, in_field_condition=False)
-        return
-
-    if not isinstance(node, dict):
-        return
-
-    for key, value in node.items():
-        if key in ("$and", "$or"):
-            if in_field_condition:
-                raise ValueError(f"metadata filter operator {key} is only valid as a logical operator")
-            if not isinstance(value, list):
-                raise ValueError(f"metadata filter operator {key} expects a list")
-            _validate_metadata_filters(value, depth=depth + 1, in_field_condition=False)
-            continue
-
-        if key == "$not":
-            if in_field_condition:
-                raise ValueError("metadata filter operator $not is only valid as a logical operator")
-            if not isinstance(value, dict):
-                raise ValueError("metadata filter operator $not expects a dict")
-            _validate_metadata_filters(value, depth=depth + 1, in_field_condition=False)
-            continue
-
-        if key.startswith("$"):
-            if not in_field_condition or key not in _METADATA_FIELD_OPERATORS:
-                allowed = sorted(_METADATA_LOGICAL_OPERATORS | _METADATA_FIELD_OPERATORS)
-                raise ValueError(f"Unsupported metadata filter operator {key!r}. Allowed operators: {allowed}")
-            _validate_metadata_filters(value, depth=depth + 1, in_field_condition=False)
-            continue
-
-        if isinstance(value, dict | list):
-            _validate_metadata_filters(value, depth=depth + 1, in_field_condition=True)
 
 
 class ResultSource(Enum):
@@ -151,6 +87,8 @@ class SearchParams:
 
     # Filtering
     metadata_filters: dict[str, Any] | None = None
+    # Runtime-owned access restrictions, separate from user metadata conditions.
+    denied_resource_ids: list[str] | None = None
 
     # Fusion tuning
     alpha: float = 0.5  # semantic/keyword balance (0=keyword, 1=semantic)
@@ -194,8 +132,8 @@ class SearchParams:
         if self.rrf_k <= 0:
             raise ValueError("rrf_k must be positive")
 
-        if self.metadata_filters:
-            _validate_metadata_filters(self.metadata_filters)
+        if self.metadata_filters is not None:
+            validate_metadata_filters(self.metadata_filters)
 
         if self.precomputed_queries is not None:
             if not isinstance(self.precomputed_queries, list) or not self.precomputed_queries:

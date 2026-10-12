@@ -14,12 +14,14 @@ import uuid
 import pytest
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
+from framework.context.tool_context import current_auth_principal
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import SearchError
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.knowledge.search_models import SearchParams
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [
     pytest.mark.integration,
@@ -155,10 +157,41 @@ async def _drop_test_table(database: PGVectorDB) -> None:
 
 
 @pytest.mark.asyncio
-async def test_live_semantic_mmr_uses_candidates_beyond_final_top_k() -> None:
+@pytest.mark.parametrize("principal_mode", [None, "authenticated", "scoped-denial"])
+async def test_live_semantic_mmr_uses_candidates_beyond_final_top_k(principal_mode: str | None) -> None:
+    """Authenticated selection retains eligible candidates beyond the final result limit."""
     database = await _fresh_database()
     query_embedding = [1.0, 0.0, *([0.0] * (_EMBEDDING_DIM - 2))]
+    principal_token = current_auth_principal.set(None)
     try:
+        if principal_mode is not None:
+            current_auth_principal.set(
+                authenticated_principal_fixture(
+                    user_id=canonical_test_user_id(str(uuid.uuid4())),
+                    tenant_name="tenant-a",
+                    runtime_provider="external",
+                    runtime_scope_path=({"provider": "external", "scopeType": "account", "scopeId": "account-1"},),
+                    runtime_context={
+                        "effectiveConfigDetail": {
+                            "resourceDecisions": [
+                                {
+                                    "version": "v1",
+                                    "resource_type": "managed_file",
+                                    "resource_id": f"{database.kb_id}/denied",
+                                    "strategy": "partitioned",
+                                    "binding_action": "remove",
+                                    "enabled": False,
+                                    "scope_type": "account",
+                                    "scope_id": "account-1",
+                                    "registered": True,
+                                }
+                            ]
+                            if principal_mode == "scoped-denial"
+                            else []
+                        }
+                    },
+                )
+            )
         await _seed_documents(
             database,
             ["primary topic", "near duplicate", "distinct topic", "secondary topic"],
@@ -169,7 +202,15 @@ async def test_live_semantic_mmr_uses_candidates_beyond_final_top_k() -> None:
                 [0.9, 0.4, *([0.0] * (_EMBEDDING_DIM - 2))],
             ],
         )
+        if principal_mode == "scoped-denial":
+            await _seed_documents(
+                database,
+                ["denied topic"],
+                [query_embedding],
+                document_id="denied",
+            )
         kb = KnowledgeBase(name="live-mmr", description="test", source_paths=[], tenant="tenant-a")
+        kb._id = database.kb_id
         kb._vector_db = database
         kb._embedder = _DeterministicEmbedder(query_embedding)
         kb._initialized = True
@@ -187,6 +228,7 @@ async def test_live_semantic_mmr_uses_candidates_beyond_final_top_k() -> None:
 
         assert [document.content for document in results] == ["primary topic", "distinct topic"]
     finally:
+        current_auth_principal.reset(principal_token)
         await _drop_test_table(database)
 
 
@@ -260,7 +302,7 @@ async def test_live_reranker_preserves_candidates_for_semantic_mmr() -> None:
 
 
 @pytest.mark.asyncio
-async def test_live_multi_kb_neighbors_use_the_kb_that_supplied_the_winner() -> None:
+async def test_live_multi_kb_neighbors_remain_with_each_distinct_source() -> None:
     database_a = await _fresh_database()
     database_b = await _fresh_database()
     try:
@@ -296,18 +338,23 @@ async def test_live_multi_kb_neighbors_use_the_kb_that_supplied_the_winner() -> 
             knowledge_bases=[kb_a, kb_b],
             params=SearchParams(
                 query="target",
-                top_k=1,
+                top_k=3,
                 search_type="keyword",
                 enable_mmr=False,
                 neighboring_chunks_count=1,
             ),
-            limit=1,
+            limit=3,
         )
 
-        contents = [result["chunk"]["content"] for result in response["results"]]
-        assert contents == ["target shared answer from B", "neighbor only in B"]
-        assert all(result["kb_id"] == str(kb_b.id) for result in response["results"])
-        assert all(result["kb_name"] == "kb-b" for result in response["results"])
+        by_content = {result["chunk"]["content"]: result for result in response["results"]}
+        assert len(response["results"]) == len(by_content) == 5
+        for kb, contents in (
+            (kb_a, ["target target target distractor from A", "target shared answer from A", "neighbor only in A"]),
+            (kb_b, ["target shared answer from B", "neighbor only in B"]),
+        ):
+            for content in contents:
+                assert by_content[content]["kb_id"] == str(kb.id)
+                assert by_content[content]["kb_name"] == kb.name
     finally:
         await _drop_test_table(database_a)
         await _drop_test_table(database_b)
@@ -353,21 +400,23 @@ async def test_live_multi_query_rrf_uses_the_request_rrf_k() -> None:
 
 
 @pytest.mark.asyncio
-async def test_live_cross_kb_rrf_uses_the_request_rrf_k() -> None:
+@pytest.mark.parametrize("search_type", ["keyword", "hybrid"])
+async def test_live_cross_kb_rrf_preserves_distinct_stored_sources_and_request_k(search_type: str) -> None:
     database_a = await _fresh_database()
     database_b = await _fresh_database()
+    query_embedding = [1.0, 0.0, *([0.0] * (_EMBEDDING_DIM - 2))]
     try:
         await _seed_document(
             database_a,
-            document_id="a-document",
-            document_uuid="a-document-uuid",
-            contents=["target result A"],
+            document_id="shared-policy",
+            document_uuid="shared-document-uuid",
+            contents=["target policy requires manager approval"],
         )
         await _seed_document(
             database_b,
-            document_id="b-document",
-            document_uuid="b-document-uuid",
-            contents=["target result B"],
+            document_id="shared-policy",
+            document_uuid="shared-document-uuid",
+            contents=["target policy requires manager approval"],
         )
         kb_a = KnowledgeBase(name="rrf-kb-a", description="test", source_paths=[], tenant="tenant-a")
         kb_a._vector_db = database_a
@@ -375,14 +424,23 @@ async def test_live_cross_kb_rrf_uses_the_request_rrf_k() -> None:
         kb_b = KnowledgeBase(name="rrf-kb-b", description="test", source_paths=[], tenant="tenant-a")
         kb_b._vector_db = database_b
         kb_b._initialized = True
+        embedder = _DeterministicEmbedder(query_embedding)
+        kb_a._embedder = kb_b._embedder = embedder
 
         response = await search_multiple_kbs(
             knowledge_bases=[kb_a, kb_b],
-            params=SearchParams(query="target", top_k=2, search_type="keyword", rrf_k=1, enable_mmr=False),
+            params=SearchParams(query="target policy", top_k=2, search_type=search_type, rrf_k=1, enable_mmr=False),
             limit=2,
         )
 
         assert [result["score"] for result in response["results"]] == [0.5, 0.5]
+        assert {result["chunk"]["id"] for result in response["results"]} == {
+            f"{database_a.kb_id}:shared-document-uuid:0",
+            f"{database_b.kb_id}:shared-document-uuid:0",
+        }
+        assert all(
+            result["chunk"]["content"] == "target policy requires manager approval" for result in response["results"]
+        )
     finally:
         await _drop_test_table(database_a)
         await _drop_test_table(database_b)
