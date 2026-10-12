@@ -71,10 +71,11 @@ class RunStats:
         return sum(1 for p in self.passed_flags if p) / len(self.passed_flags)
 
     def _case_runs(self) -> dict[str, list[bool]]:
-        """Group delivered pass outcomes by case; unavailable attempts cannot establish consistency."""
+        """Group delivered pass outcomes; excluded attempts are availability evidence."""
         runs: dict[str, list[bool]] = {}
         for (eval_id, _), passed in self.attempts.items():
-            runs.setdefault(eval_id, []).append(passed is True)
+            if passed is not None:
+                runs.setdefault(eval_id, []).append(passed)
         return runs
 
     @property
@@ -188,7 +189,7 @@ def _print_single(stats: RunStats, min_pass_rate: float) -> ReportResult:
     print(f"| Excluded        | {stats.excluded_count} |")
     print(f"| Pass rate       | {pr:.0%}       |")
     if k > 1:
-        print(f"| Consistency P^{k} | {stats.consistency:.0%}       |")
+        print(f"| Delivered P^{k} | {stats.consistency:.0%}       |")
     print(f"| Quality (trend) | {stats.avg_quality:.3f}      |")
     print(f"| Correctness     | {stats.avg_correctness:.3f}      |")
     print(f"| Completeness    | {stats.avg_completeness:.3f}      |")
@@ -224,7 +225,7 @@ def _print_comparison(
     print(_row("Excluded", str(b.excluded_count), str(e.excluded_count), "—"))
     print(_row("Pass rate", f"{b.pass_rate:.0%}", f"{e.pass_rate:.0%}", _pct(b.pass_rate, e.pass_rate)))
     if b.run_count > 1 or e.run_count > 1:
-        label = f"Consistency P^{max(b.run_count, e.run_count)}"
+        label = f"Delivered P^{max(b.run_count, e.run_count)}"
         print(
             _row(
                 label,
