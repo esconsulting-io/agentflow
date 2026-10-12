@@ -94,8 +94,21 @@ async def snapshot_state(sessions, authority):
             for table in tables
         }
     keys = sorted([key async for key in authority.redis.scan_iter()])
-    redis = {key: (await authority.redis.dump(key), await authority.redis.pttl(key)) for key in keys}
+    redis = {key: (await authority.redis.dump(key), await authority.redis.pexpiretime(key)) for key in keys}
     return rows, redis
+
+
+async def test_financial_snapshot_distinguishes_expiry_changes_from_elapsed_time(monkeypatch):
+    import asyncio
+
+    async with operator_stack(monkeypatch) as (sessions, _, _, fence, authority, _):
+        key = f"{fence.prefix}:qa-expiring-counter"
+        await authority.redis.set(key, "retained", px=60000)
+        before = await snapshot_state(sessions, authority)
+        await asyncio.sleep(0.02)
+        assert await snapshot_state(sessions, authority) == before
+        await authority.redis.pexpireat(key, before[1][key][1] + 10000)
+        assert await snapshot_state(sessions, authority) != before
 
 
 async def apply(sessions, authority, target, fence, **kwargs):

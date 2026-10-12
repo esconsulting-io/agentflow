@@ -75,6 +75,8 @@ async def reconcile_users(
                         date_trunc('month',p.created_at AT TIME ZONE 'UTC')::date)=:period
                     AND p.evidence #>> '{dispatch_evidence,funding,principal_type}'='human'
                     AND p.phase IN ('dispatchable','unknown','settled')
+                    AND NOT EXISTS(SELECT 1 FROM historical_exposure_exclusions x WHERE x.attempt_id=p.attempt_id
+                        AND x.tenant_name=:tenant AND x.period_start=:period AND x.evidence_digest=p.evidence_digest)
                     AND NOT EXISTS(SELECT 1 FROM funder_attempt_bindings b WHERE b.attempt_id=p.attempt_id)
                     AND NOT EXISTS(SELECT 1 FROM llm_usage_events u WHERE u.provider_attempt_id=p.attempt_id)
                     """

@@ -121,6 +121,7 @@ async def isolated_attempts(monkeypatch, *, link=True, pool_size=3, legacy_cutof
         def upgrade_historical_exposure(sync):
             with Operations.context(MigrationContext.configure(sync)):
                 importlib.import_module("migrations.versions.0252_historical_exposure_holds").upgrade()
+                importlib.import_module("migrations.versions.0253_historical_exclusions").upgrade()
 
         await conn.run_sync(upgrade_historical_exposure)
     sessions = async_sessionmaker(engine, expire_on_commit=False)

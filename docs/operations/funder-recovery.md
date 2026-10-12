@@ -20,6 +20,14 @@ separate ownership contract.
   an explicitly reviewed treatment of that unknown exposure. Do not infer a free
   call from a timeout or zero reservation, reset its policy, or extend migration
   `0231_legacy_attempt_cutoff` to include new calls.
+- A new provider timeout fails that call, not the entire funding pool. Its
+  durable binding retains the captured request ceiling as reserved exposure;
+  other chat and embedding calls can use the remaining capacity. Reconciliation
+  and a projection rebuild preserve that reservation without requiring a
+  historical exclusion. Repeated unresolved calls can consume the cap or active
+  attempt capacity; timeout alone does not authorize releasing their exposure.
+  A later receipt settles the actual cost once, while an authoritative no-spend
+  outcome releases the hold through the ordinary delivery lane.
 - A committed settled/rejected transition and its budget delivery intent share one
   PostgreSQL transaction. Only explicitly enrolled attempts produce new intents.
 - Delivery uses captured exact USD budget amounts, currently at par with execution
@@ -144,8 +152,9 @@ replay capacity are explicit ES-274 pre-activation gates, not completed here.
 
 Migration `0252_historical_exposure_holds` provides an append-only approval record
 for an **unknown**, unbound attempt in an existing authority that tracks legacy
-history. Deployment creates the schema; it does not approve exposure or unblock
-tenants. New dispatches must already have captured prices and bindings. A bound
+history. Generic schema migrations do not approve particular historical exposure.
+Installation-specific approved repairs belong in the owning extension migration lineage.
+New dispatches must already have captured prices and bindings. A bound
 timeout keeps its original reservation and can be recovered without stopping all
 remaining capacity. This operator path handles older calls that lack that contract.
 
@@ -161,11 +170,50 @@ python scripts/recover_funder_authority.py blockers --tenant TENANT \
 
 Seek provider outcome/usage evidence first. An unknown outcome, zero captured
 ceiling or current catalog rate is insufficient to authorize zero spend. If an
-exact outcome cannot be recovered, a financially authorized operator must approve
-a **positive exposure amount** and record the decision reference and reason.
+exact outcome cannot be recovered and a hold is chosen, a financially authorized
+operator must approve a **positive exposure amount** and record the decision reference and reason.
 This is accepted financial risk, not a measured charge or guaranteed upper bound.
 The software cannot determine that historical amount automatically. Do not use
 an arbitrary token amount merely to restore service.
+
+An alternative in migration `0253_historical_exclusions` is an explicitly
+approved **unreserved exclusion** for one inspected historical unknown, unbound
+attempt. This accepts financial uncertainty without a hold: available capacity
+can be overstated until actual usage evidence arrives. It is not a zero charge,
+no-spend outcome, or deletion of history. No new bound call is eligible.
+
+```sh
+python scripts/recover_funder_authority.py exclude-exposure --tenant TENANT \
+  --environment ENVIRONMENT --period YYYY-MM-01 --subject SUBJECT_KEY \
+  --generation INSPECTED_GENERATION_UUID --attempt-id ATTEMPT_UUID \
+  --evidence-digest INSPECTED_EVIDENCE_DIGEST --actor OPERATOR --reason INCIDENT \
+  --approval-reference APPROVAL_REFERENCE --confirm-exposure-unreserved
+```
+
+There is no amount argument. The immutable exclusion is mutually exclusive with
+a positive hold. It marks the same authority dirty for fenced recovery; the
+normal hourly lane can start a fresh run after the old lease expires. Verify
+`active` authority and successful tenant-default chat and KB creation afterward.
+The original unknown outcome stays unresolved in the audit. Any later actual
+receipt still fences recovery and is counted in full, including above the cap.
+Other historical calls require individual approval. Application rollback retains the audit;
+older code does not honor exclusions and may close admission on reconciliation.
+
+### Installation-owned deployment repairs
+
+An extension can record an already approved, exact-attempt exclusion in its own
+migration lineage after Core migration `0253_historical_exclusions`. Customer
+database names, record IDs and incident approvals belong in that extension,
+while the shared audit and recovery contracts remain in Core. The repair must
+verify environment, funder, month and evidence digest, capture the locked current
+generation, and preserve original evidence, caps and recorded spend.
+
+The exclusion trigger marks the authority dirty. The dedicated recovery lane
+polls every minute and rebuilds eligible expired worker-owned authorities; the
+migration does not publish Redis state itself. Verify active authority and the
+original failing chat/KB journey after the composed API/worker release. Reapply
+and application rollback must preserve the immutable audit. Any later actual
+charge is counted in full.
 
 The following template mutates accounting state and requires explicit operational
 approval. Substitute the inspected generation, attempt and digest, and the
@@ -187,8 +235,9 @@ conflicting approvals fail. Preserve the original inspected generation for a
 lost-reply retry. The record cannot be edited/deleted or enrolled as a new dispatch.
 This action marks the authority rebuilding and makes no Redis or provider calls.
 
-After every blocker has valid treatment, use the existing exact-target `repair`
-command. A live lease must be resumed by its owner. An expired rebuilding lease
+After every blocker has valid treatment, the normal recovery lane can resume its
+owned dirty authority. The existing exact-target `repair` command remains available
+for operator-owned work. A live lease must be resumed by its owner. An expired rebuilding lease
 allows a fresh fenced run; never edit its timestamps. Recovery seeds reserved
 exposure and active-attempt counts alongside unchanged recorded spend, refreshes
 the historical user baseline, and verifies the generation/revision before opening

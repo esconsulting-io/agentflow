@@ -202,3 +202,44 @@ async def test_wrong_environment_refuses_before_extension_or_database_work(monke
         await cli.run(args)
     database.assert_not_awaited()
     extensions.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        [],
+        ["--confirm-exposure-unreserved", "--exposure-usd", "0"],
+        ["--confirm-exposure-unreserved", "--confirm-exposure-approved"],
+    ],
+    ids=["missing-confirmation", "amount-not-allowed", "conflicting-confirmation"],
+)
+def test_unreserved_exclusion_requires_its_own_confirmation_and_rejects_an_amount(extra):
+    import uuid
+
+    arguments = [
+        "exclude-exposure",
+        "--tenant",
+        "tenant",
+        "--environment",
+        "test",
+        "--period",
+        "2026-10-01",
+        "--subject",
+        "a" * 64,
+        "--actor",
+        "operator",
+        "--reason",
+        "accepted uncertainty",
+        "--attempt-id",
+        str(uuid.uuid4()),
+        "--evidence-digest",
+        "b" * 64,
+        "--generation",
+        str(uuid.uuid4()),
+        "--approval-reference",
+        "qa:approved",
+    ]
+    assert cli.parse_args(arguments + ["--confirm-exposure-unreserved"]).exposure_usd is None
+    with pytest.raises(SystemExit) as error:
+        cli.parse_args(arguments + extra)
+    assert error.value.code == 2

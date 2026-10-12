@@ -597,16 +597,18 @@ async def rebuild_funder(
         [str(token), checksum, str(target.generation), target.policy_digest, usd_units(target.cap_usd)],
     )
     async with bounded_session(sessions) as session:
-        has_historical_holds = await session.scalar(
+        has_historical_treatment = await session.scalar(
             sa.text(
                 "SELECT EXISTS(SELECT 1 FROM historical_exposure_holds "
+                "WHERE tenant_name=:tenant AND subject_key=:subject AND period_start=:period "
+                "UNION ALL SELECT 1 FROM historical_exposure_exclusions "
                 "WHERE tenant_name=:tenant AND subject_key=:subject AND period_start=:period)"
             ),
             params,
         )
-    if has_historical_holds:
-        # A hold can replace a zero historical user ceiling, and a late actual
-        # receipt can exceed it. Publish the user baseline before reopening.
+    if has_historical_treatment:
+        # Holds and exclusions change historical user reservations; later actual
+        # receipts change spend. Publish the user baseline before reopening.
         # A concurrent receipt also dirties legacy_revision, so certification
         # below refuses any stale funder snapshot.
         from framework.budget.user_reconciliation import reconcile_users

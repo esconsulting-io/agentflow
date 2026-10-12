@@ -1,8 +1,9 @@
 """Explicit privileged treatment of historical uncertainty, never measured spend.
 
-The operator supplies an independently approved exposure amount. Zero ceilings,
-timeouts and current catalog prices cannot authorize an amount or a write-off.
-This records a hold only; the existing fenced rebuild publishes usable capacity.
+The operator supplies an independently approved exposure amount or explicitly
+accepts leaving an inspected unknown call unreserved. Zero ceilings, timeouts
+and current catalog prices cannot authorize either decision. The existing fenced
+rebuild publishes usable capacity; late actual charges remain fully accountable.
 """
 
 from decimal import Decimal
@@ -57,6 +58,9 @@ async def list_historical_blockers(
                 AND NOT EXISTS(SELECT 1 FROM legacy_attempt_cutoff c WHERE c.attempt_id=p.attempt_id)
                 AND NOT EXISTS(SELECT 1 FROM historical_exposure_holds h WHERE h.attempt_id=p.attempt_id
                     AND h.subject_key=:subject AND h.period_start=:period AND h.evidence_digest=p.evidence_digest)
+                AND NOT EXISTS(SELECT 1 FROM historical_exposure_exclusions x WHERE x.attempt_id=p.attempt_id
+                    AND x.tenant_name=:tenant AND x.environment=:environment AND x.subject_key=:subject
+                    AND x.period_start=:period AND x.evidence_digest=p.evidence_digest)
                 AND (CAST(:after AS uuid) IS NULL OR p.attempt_id>CAST(:after AS uuid))
             ORDER BY p.attempt_id LIMIT :limit
         """),
@@ -85,16 +89,17 @@ async def list_historical_blockers(
     ]
 
 
-async def hold_historical_exposure(
+async def _retain_historical_treatment(
     sessions: SessionFactory,
     fence: FunderFence,
     *,
     attempt_id: uuid.UUID,
     expected_evidence_digest: str,
-    exposure_usd: Decimal,
+    exposure_usd: Decimal | None,
     actor: str,
     reason: str,
     approval_reference: str,
+    excluded: bool = False,
 ) -> str:
     tenant = _target(fence)
     if type(attempt_id) is not uuid.UUID:
@@ -104,11 +109,22 @@ async def hold_historical_exposure(
         _operator_text(value)
         if len(value) > 512:
             raise ValueError("Operator audit fields must not exceed 512 characters")
-    if type(exposure_usd) is not Decimal or not exposure_usd.is_finite() or exposure_usd <= 0:
+    if not excluded and (type(exposure_usd) is not Decimal or not exposure_usd.is_finite() or exposure_usd <= 0):
         raise ValueError("Approved exposure must be a positive finite exact Decimal")
-    if exact_usd(exposure_usd) != exposure_usd:
+    if exposure_usd is not None and exact_usd(exposure_usd) != exposure_usd:
         raise ValueError("Approved exposure exceeds counter precision")
-    usd_units(exposure_usd)
+    if exposure_usd is not None:
+        usd_units(exposure_usd)
+    conflict_query = (
+        "SELECT EXISTS(SELECT 1 FROM historical_exposure_holds WHERE attempt_id=:attempt)"
+        if excluded
+        else "SELECT EXISTS(SELECT 1 FROM historical_exposure_exclusions WHERE attempt_id=:attempt)"
+    )
+    existing_query = (
+        "SELECT * FROM historical_exposure_exclusions WHERE attempt_id=:attempt"
+        if excluded
+        else "SELECT * FROM historical_exposure_holds WHERE attempt_id=:attempt"
+    )
     params = {
         "attempt": attempt_id,
         "tenant": tenant,
@@ -140,15 +156,9 @@ async def hold_historical_exposure(
         )
         if attempt is None or attempt["evidence_digest"] != expected_evidence_digest:
             raise AuthorityConflict("Historical attempt evidence changed or is absent")
-        existing = (
-            (
-                await session.execute(
-                    sa.text("SELECT * FROM historical_exposure_holds WHERE attempt_id=:attempt"), params
-                )
-            )
-            .mappings()
-            .one_or_none()
-        )
+        if await session.scalar(sa.text(conflict_query), params):
+            raise AuthorityConflict("Historical attempt already has a different exposure treatment")
+        existing = (await session.execute(sa.text(existing_query), params)).mappings().one_or_none()
         if existing is not None:
             expected = {
                 "tenant_name": tenant,
@@ -157,11 +167,12 @@ async def hold_historical_exposure(
                 "period_start": fence.period_start,
                 "generation": fence.generation,
                 "evidence_digest": expected_evidence_digest,
-                "exposure_usd": exposure_usd,
                 "actor": actor,
                 "reason": reason,
                 "approval_reference": approval_reference,
             }
+            if not excluded:
+                expected["exposure_usd"] = exposure_usd
             if any(existing[key] != value for key, value in expected.items()):
                 raise AuthorityConflict("Historical attempt already has a different exposure approval")
             return "existing"
@@ -193,25 +204,80 @@ async def hold_historical_exposure(
             fence.shard.tenant_shard_key,
         ):
             raise AuthorityUnavailable("Historical exposure authority changed after inspection")
-        await session.execute(
-            sa.text("""INSERT INTO historical_exposure_holds(attempt_id,tenant_name,environment,
+        if excluded:
+            await session.execute(
+                sa.text("""INSERT INTO historical_exposure_exclusions(attempt_id,tenant_name,
+                environment,subject_key,period_start,generation,evidence_digest,actor,reason,approval_reference)
+                VALUES(:attempt,:tenant,:environment,:subject,:period,:generation,:digest,:actor,:reason,:approval)"""),
+                params,
+            )
+        else:
+            await session.execute(
+                sa.text("""INSERT INTO historical_exposure_holds(attempt_id,tenant_name,environment,
             subject_key,period_start,generation,evidence_digest,exposure_usd,actor,reason,approval_reference)
             VALUES(:attempt,:tenant,:environment,:subject,:period,:generation,:digest,:amount,:actor,:reason,:approval)
         """),
-            params,
-        )
+                params,
+            )
         await session.commit()
     get_logger().info(
-        "Approved historical provider exposure retained; fenced recovery is required",
-        event="historical_provider_exposure_retained",
+        "Historical provider exposure treatment recorded; fenced recovery is required",
+        event="historical_provider_exposure_excluded" if excluded else "historical_provider_exposure_retained",
         data={
             "tenant": tenant,
             "environment": fence.shard.environment,
             "subject": fence.subject_key,
             "period": fence.period_start.isoformat(),
             "attempt_id": str(attempt_id),
-            "exposure_usd": str(exposure_usd),
+            **({"exposure_usd": str(exposure_usd)} if not excluded else {"uncertain_exposure_unreserved": True}),
             "actor": redact_text(actor, max_chars=512),
         },
     )
     return "applied"
+
+
+async def hold_historical_exposure(
+    sessions: SessionFactory,
+    fence: FunderFence,
+    *,
+    attempt_id: uuid.UUID,
+    expected_evidence_digest: str,
+    exposure_usd: Decimal,
+    actor: str,
+    reason: str,
+    approval_reference: str,
+) -> str:
+    return await _retain_historical_treatment(
+        sessions,
+        fence,
+        attempt_id=attempt_id,
+        expected_evidence_digest=expected_evidence_digest,
+        exposure_usd=exposure_usd,
+        actor=actor,
+        reason=reason,
+        approval_reference=approval_reference,
+    )
+
+
+async def exclude_historical_exposure(
+    sessions: SessionFactory,
+    fence: FunderFence,
+    *,
+    attempt_id: uuid.UUID,
+    expected_evidence_digest: str,
+    actor: str,
+    reason: str,
+    approval_reference: str,
+) -> str:
+    """Explicit acceptance of unreserved historical uncertainty; never a measured zero charge."""
+    return await _retain_historical_treatment(
+        sessions,
+        fence,
+        attempt_id=attempt_id,
+        expected_evidence_digest=expected_evidence_digest,
+        exposure_usd=None,
+        actor=actor,
+        reason=reason,
+        approval_reference=approval_reference,
+        excluded=True,
+    )

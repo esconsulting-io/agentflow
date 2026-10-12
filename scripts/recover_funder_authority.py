@@ -51,7 +51,7 @@ async def run(args: argparse.Namespace) -> None:
     # financial-only worker paths that do not start the ASGI application.
     from framework.extensions import load_configured_extensions
 
-    if args.action in {"inventory", "repair", "blockers", "hold-exposure"}:
+    if args.action in {"inventory", "repair", "blockers", "hold-exposure", "exclude-exposure"}:
         target = InventoryTarget(args.tenant, args.environment, args.period)
         if target.environment != config.settings.ENVIRONMENT:
             raise RepairRefused("target_binding_mismatch")
@@ -62,16 +62,20 @@ async def run(args: argparse.Namespace) -> None:
         await run_funder_recovery_worker(REDIS_URL, lambda: (args.tenant,))
         return
     async with tenant_context(args.tenant):
-        if args.action in {"inventory", "repair", "blockers", "hold-exposure"}:
+        if args.action in {"inventory", "repair", "blockers", "hold-exposure", "exclude-exposure"}:
             target.verify_binding()
         database = await get_database()
         sessions = database.async_session_factory
-        if args.action in {"inventory", "repair", "blockers", "hold-exposure"}:
+        if args.action in {"inventory", "repair", "blockers", "hold-exposure", "exclude-exposure"}:
             target = InventoryTarget(args.tenant, args.environment, args.period)
             await verify_database_binding(sessions, target)
             context = load_context_file(args.context_file) if args.context_file else None
-            if args.action in {"blockers", "hold-exposure"}:
-                from framework.budget.historical_exposure import hold_historical_exposure, list_historical_blockers
+            if args.action in {"blockers", "hold-exposure", "exclude-exposure"}:
+                from framework.budget.historical_exposure import (
+                    exclude_historical_exposure,
+                    hold_historical_exposure,
+                    list_historical_blockers,
+                )
 
                 fence = await historical_recovery_fence(sessions, target, subject=args.subject, context=context)
                 if args.action == "blockers":
@@ -87,24 +91,38 @@ async def run(args: argparse.Namespace) -> None:
                     }
                 else:
                     fence = replace(fence, generation=args.generation)
-                    status = await hold_historical_exposure(
-                        sessions,
-                        fence,
-                        attempt_id=args.attempt_id,
-                        expected_evidence_digest=args.evidence_digest,
-                        exposure_usd=args.exposure_usd,
-                        actor=args.actor,
-                        reason=args.reason,
-                        approval_reference=args.approval_reference,
-                    )
+                    if args.action == "exclude-exposure":
+                        status = await exclude_historical_exposure(
+                            sessions,
+                            fence,
+                            attempt_id=args.attempt_id,
+                            expected_evidence_digest=args.evidence_digest,
+                            actor=args.actor,
+                            reason=args.reason,
+                            approval_reference=args.approval_reference,
+                        )
+                    else:
+                        status = await hold_historical_exposure(
+                            sessions,
+                            fence,
+                            attempt_id=args.attempt_id,
+                            expected_evidence_digest=args.evidence_digest,
+                            exposure_usd=args.exposure_usd,
+                            actor=args.actor,
+                            reason=args.reason,
+                            approval_reference=args.approval_reference,
+                        )
                     result = {
                         "schema_version": 1,
                         "target": {**target.payload(), "subject": args.subject},
                         "attempt_id": str(args.attempt_id),
                         "status": status,
-                        "exposure_usd": str(args.exposure_usd),
                         "requires_fenced_repair": True,
                     }
+                    if args.action == "hold-exposure":
+                        result["exposure_usd"] = str(args.exposure_usd)
+                    else:
+                        result["uncertain_exposure_unreserved"] = True
                 print(json.dumps(result, sort_keys=True))
                 return
             async with FunderRedisAuthority.connect(REDIS_URL, max_connections=2) as authority:
@@ -245,6 +263,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "repair",
             "blockers",
             "hold-exposure",
+            "exclude-exposure",
         ),
     )
     parser.add_argument("--tenant", required=True)
@@ -276,6 +295,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--exposure-usd", type=Decimal)
     parser.add_argument("--approval-reference")
     parser.add_argument("--confirm-exposure-approved", action="store_true")
+    parser.add_argument("--confirm-exposure-unreserved", action="store_true")
     args = parser.parse_args(argv)
     if not 1 <= args.limit <= 100:
         parser.error("limit must be 1..100")
@@ -296,7 +316,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("scoped cap cutover requires the exact cap-owning scope")
     if args.action in {"resume", "retire"} and args.run_id is None:
         parser.error("resume/retire requires run-id")
-    if args.action in {"inventory", "repair", "blockers", "hold-exposure"}:
+    if args.action in {"inventory", "repair", "blockers", "hold-exposure", "exclude-exposure"}:
         try:
             if args.environment is None or args.period is None:
                 raise ValueError("inventory/repair requires environment and period")
@@ -325,7 +345,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                 raise ValueError("inventory does not accept mutation fields or context-file")
             if args.action == "repair" and args.cursor:
                 raise ValueError("repair requires one exact subject, not a cursor")
-            if args.action in {"repair", "hold-exposure"}:
+            if args.action in {"repair", "hold-exposure", "exclude-exposure"}:
                 for value in (args.actor, args.reason):
                     if not value or value != value.strip() or len(value) > 512:
                         raise ValueError("actor/reason must be exact bounded strings")
@@ -367,9 +387,27 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                 raise ValueError("approval-reference must be an exact bounded string")
         except ValueError as exc:
             parser.error(str(exc))
+    elif args.action == "exclude-exposure":
+        if (
+            not all((args.attempt_id, args.evidence_digest, args.generation, args.approval_reference))
+            or not args.confirm_exposure_unreserved
+            or args.exposure_usd is not None
+            or args.confirm_exposure_approved
+        ):
+            parser.error(
+                "exclude-exposure requires exact attempt evidence and --confirm-exposure-unreserved, without an amount"
+            )
+        try:
+            require_sha256_digest(args.evidence_digest, field_name="attempt evidence")
+            if args.approval_reference != args.approval_reference.strip() or len(args.approval_reference) > 512:
+                raise ValueError("approval-reference must be an exact bounded string")
+        except ValueError as exc:
+            parser.error(str(exc))
     elif any(value is not None and value is not False for value in hold_fields):
         parser.error("exposure approval fields only apply to hold-exposure")
-    if args.action in {"blockers", "hold-exposure"} and (
+    if args.confirm_exposure_unreserved and args.action != "exclude-exposure":
+        parser.error("unreserved exposure confirmation only applies to exclude-exposure")
+    if args.action in {"blockers", "hold-exposure", "exclude-exposure"} and (
         not args.subject or args.cursor or args.run_id or args.confirm_legacy_writers_quiesced or args.max_pages != 100
     ):
         parser.error("historical exposure requires one exact subject and does not rebuild or cut over")
@@ -403,7 +441,7 @@ def main() -> None:
             print({"status": "checkpointed_closed", "resume_run_id": str(pending.run_id)})
         raise SystemExit(2) from pending
     except Exception as exc:
-        if args.action not in {"inventory", "repair", "blockers", "hold-exposure"}:
+        if args.action not in {"inventory", "repair", "blockers", "hold-exposure", "exclude-exposure"}:
             raise
         refusal = isinstance(exc, (RepairRefused, PermissionError, ValueError, AuthorityUnavailable, AuthorityConflict))
         code = getattr(getattr(exc, "orig", None), "sqlstate", None)

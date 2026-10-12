@@ -271,14 +271,20 @@ async def test_blocker_keyset_pages_are_readonly_and_unapproved_unknown_still_bl
             await rebuild_funder(sessions, authority, fence, actor="qa", reason="one unapproved attempt remains")
 
 
-async def test_late_receipt_during_hold_publication_refuses_stale_open(monkeypatch):
+@pytest.mark.parametrize("treatment", ["hold", "exclude"])
+async def test_late_receipt_during_historical_treatment_publication_refuses_stale_open(monkeypatch, treatment):
     from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
     from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
     from framework.budget import funder_rebuild as rebuild
 
     async with cutover_stack(monkeypatch) as (sessions, _, context, fence, authority):
         attempt = await stuck_attempt(sessions, context, fence)
-        await apply_hold(sessions, fence, attempt)
+        if treatment == "hold":
+            await apply_hold(sessions, fence, attempt)
+        else:
+            from tests.integration.test_historical_exposure_exclusion import exclude
+
+            await exclude(sessions, fence, attempt)
         run_script = rebuild._run_script
 
         async def receipt_during_publish(authority_arg, script, keys, args):

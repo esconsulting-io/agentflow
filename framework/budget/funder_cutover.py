@@ -23,8 +23,8 @@ async def legacy_snapshot_in_session(
     Only unenrolled history is included. New enrolled attempts remain entirely
     in the existing delivery/rebuild protocol. Migration 0231 records the fixed
     cohort whose historical unknown exposure was explicitly accepted. All other
-    unresolved calls still fail closed unless a privileged operator has retained
-    their approved exposure as a separate hold. Recorded charges are never excluded.
+    unresolved calls still fail closed unless a privileged operator has recorded
+    a positive hold or an explicit unreserved exclusion. Recorded charges are never excluded.
     """
     params = {"tenant": tenant, "subject": subject, "period": period, "unscoped": include_unscoped}
     unresolved = (
@@ -42,6 +42,9 @@ async def legacy_snapshot_in_session(
                 AND NOT EXISTS(SELECT 1 FROM historical_exposure_holds h WHERE h.attempt_id=p.attempt_id
                     AND h.tenant_name=:tenant AND h.subject_key=:subject AND h.period_start=:period
                     AND h.evidence_digest=p.evidence_digest)
+                AND NOT EXISTS(SELECT 1 FROM historical_exposure_exclusions x WHERE x.attempt_id=p.attempt_id
+                    AND x.tenant_name=:tenant AND x.subject_key=:subject AND x.period_start=:period
+                    AND x.evidence_digest=p.evidence_digest)
                 AND (p.phase IN ('dispatchable','unknown') OR
                      (p.phase='settled' AND u.provider_attempt_id IS NULL))
             ORDER BY p.attempt_id LIMIT 21
