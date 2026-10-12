@@ -1862,6 +1862,14 @@ async def test_create_from_files_rejects_unsafe_zip_member(monkeypatch, admin_us
 async def test_create_from_files_processes_only_supported_files_from_zip(
     monkeypatch, admin_user: AuthenticatedPrincipal
 ):
+    from framework.knowledge.sources.image_text import PdfRegionImageTextConfig
+
+    monkeypatch.setattr(
+        create_from_files_endpoints,
+        "default_file_image_text_config",
+        AsyncMock(return_value=PdfRegionImageTextConfig(model="anthropic/claude-sonnet-4-6")),
+    )
+
     async def _noop_validate_kb_config(**_kwargs):
         return None
 

@@ -79,6 +79,14 @@ def _stage(kb, tmp_path, inputs):
 
 @pytest.fixture
 def pipeline(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from framework.knowledge.sources.image_text import PdfRegionImageTextConfig
+
+    monkeypatch.setattr(
+        "app.endpoints.knowledge_bases.create_from_files.default_file_image_text_config",
+        AsyncMock(return_value=PdfRegionImageTextConfig(model="anthropic/claude-sonnet-4-6")),
+    )
     stored = {}
     uploads = []
     embedding_calls = []
@@ -247,7 +255,7 @@ async def test_standard_upload_creation_retains_every_original_for_management_pr
             assert snapshot["config"]["source_paths"] == []
             assert snapshot["config"]["chunkless_source_paths"] == []
             assert snapshot["config"]["source_config"]["file"]["image_text"]["version"] == "pdf-region-v2"
-            assert snapshot["config"]["source_config"]["file"]["image_text"]["model"] == "openai/gpt-5.4-mini"
+            assert snapshot["config"]["source_config"]["file"]["image_text"]["model"] == "anthropic/claude-sonnet-4-6"
             fresh = await KnowledgeBase.load_from_database(kb_id)
             assert fresh is not None
             try:

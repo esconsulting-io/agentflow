@@ -10,8 +10,6 @@ from uuid import uuid4
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL
-
 
 class PdfPageImageTextConfig(BaseModel):
     """Persist the original whole-page policy for explicitly pinned indexes."""
@@ -19,7 +17,7 @@ class PdfPageImageTextConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     version: Literal["pdf-page-v1"] = "pdf-page-v1"
-    model: str = Field(default_factory=lambda: DEFAULT_ENRICHMENT_LLM_MODEL, min_length=1)
+    model: str = Field(min_length=1)
     max_pages: int = Field(default=64, ge=1, le=1000)
 
 
@@ -29,7 +27,7 @@ class PdfRegionImageTextConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     version: Literal["pdf-region-v2", "pdf-region-v3"] = "pdf-region-v2"
-    model: str = Field(default_factory=lambda: DEFAULT_ENRICHMENT_LLM_MODEL, min_length=1)
+    model: str = Field(min_length=1)
     max_regions: int = Field(default=64, ge=1, le=1000)
 
 
@@ -144,6 +142,40 @@ _DETAIL_REGION_TRANSCRIPTION_PROMPT = (
     "pixels. Transcribe the original region once in its original layout; repeated views are not additional lines or "
     "rows."
 )
+
+
+async def default_file_image_text_config(tenant_id: str) -> PdfRegionImageTextConfig:
+    """Choose and pin a verified tenant vision model once, before admitting ingestion."""
+    from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL
+    from framework.llm.model_registry import get_model_category, sort_model_ids_for_display, supports_vision
+    from framework.llm.provider_model_access import resolve_scope_provider_access
+    from framework.services.tenant_llm_service import (
+        TenantModelPolicyError,
+        get_available_chat_model_ids,
+        get_tenant_llm_service,
+    )
+
+    service = get_tenant_llm_service()
+    policy = await service.get_model_policy(tenant_id)
+    candidates = sort_model_ids_for_display(
+        model
+        for model in (policy.allowed_models if policy.uses_byo else get_available_chat_model_ids(policy))
+        if policy.is_model_enabled(model) and get_model_category(model) == "chat" and supports_vision(model)
+    )
+    access = (
+        await resolve_scope_provider_access(
+            service, tenant_id=tenant_id, model_ids=candidates, credential_mode="byo" if policy.uses_byo else "platform"
+        )
+        if candidates
+        else {}
+    )
+    available = [model for model in candidates if access[model].accessible is True]
+    if not available:
+        raise TenantModelPolicyError(
+            "No available vision model could be verified for image processing. Check model access or retry."
+        )
+    model = DEFAULT_ENRICHMENT_LLM_MODEL if DEFAULT_ENRICHMENT_LLM_MODEL in available else available[0]
+    return PdfRegionImageTextConfig(model=model)
 
 
 def file_image_text_config(source_config: dict[str, Any]) -> ImageTextConfig | None:

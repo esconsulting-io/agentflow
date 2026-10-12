@@ -14,6 +14,7 @@ from fastapi import HTTPException, Request, Response, UploadFile
 import pytest
 
 from app.endpoints.knowledge_bases import create_from_files
+from framework.knowledge.sources.image_text import PdfRegionImageTextConfig
 from framework.utils.file_utils import ZipExtractionError, safe_extract_zip
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -21,8 +22,14 @@ pytestmark = [pytest.mark.unit]
 
 
 @pytest.fixture(autouse=True)
-def _stub_storage_retention_preflight(monkeypatch: pytest.MonkeyPatch):
+def _stub_creation_external_preflight(monkeypatch: pytest.MonkeyPatch):
     """Endpoint tests isolate request behavior from the separately tested S3 policy read."""
+
+    monkeypatch.setattr(
+        create_from_files,
+        "default_file_image_text_config",
+        AsyncMock(return_value=PdfRegionImageTextConfig(model="anthropic/claude-sonnet-4-6")),
+    )
 
     async def _validate(_service, *, retention_days: int | None = None) -> None:
         del retention_days
@@ -1451,3 +1458,28 @@ async def test_replay_after_publish_returns_name_conflict_not_operation_envelope
     assert exc_info.value.status_code == 400
     assert "already exists" in exc_info.value.detail
     begin.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operations_enabled", [False, True])
+async def test_unavailable_image_default_rejects_before_staging_or_creation(monkeypatch, operations_enabled):
+    from framework.knowledge import creation
+    from framework.services.tenant_llm_service import TenantModelPolicyError
+
+    reason = "No available vision model could be verified for image processing."
+    select = AsyncMock(side_effect=TenantModelPolicyError(reason))
+    save = AsyncMock()
+    construct = AsyncMock()
+    monkeypatch.setattr(creation, "creation_operations_enabled", lambda: operations_enabled)
+    monkeypatch.setattr(create_from_files, "validate_kb_config", AsyncMock())
+    monkeypatch.setattr(create_from_files, "validate_kb_embedding_model", AsyncMock())
+    monkeypatch.setattr(create_from_files, "default_file_image_text_config", select)
+    monkeypatch.setattr(create_from_files, "save_uploaded_files", save)
+    monkeypatch.setattr(create_from_files, "create_kb_instance", construct)
+    with pytest.raises(HTTPException) as error:
+        await _call_create_kb_from_files(idempotency_key="image-default-unavailable")
+    assert error.value.status_code == 422
+    assert error.value.detail == reason
+    select.assert_awaited_once_with("test")
+    save.assert_not_awaited()
+    construct.assert_not_called()

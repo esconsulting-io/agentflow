@@ -272,6 +272,7 @@ async def test_chunk_size_null_on_already_auto_kb_is_not_a_reindex(monkeypatch: 
     ],
 )
 async def test_image_policy_is_explicit_persisted_and_requires_reindex_only_when_changed(monkeypatch, candidate):
+    monkeypatch.setattr(update_endpoint, "resolve_tenant_model", AsyncMock())
     kb = _FakeUpdateKB(source_type="file")
     current = {"version": "pdf-region-v2", "model": "openai/gpt-5.4-mini", "max_regions": 64}
     kb.source_config = {"file": {"image_text": current, "other_setting": "retain"}, "unrelated": "retain"}
@@ -327,3 +328,30 @@ def test_catalog_row_exposes_reindex_flag_from_source_config() -> None:
     }
 
     assert list_get_endpoint._serialize_catalog_row(row)["requires_reindex"] is True
+
+
+@pytest.mark.asyncio
+async def test_unavailable_explicit_image_model_preserves_existing_configuration(monkeypatch):
+    from fastapi import HTTPException
+
+    from framework.services.tenant_llm_service import TenantModelPolicyError
+
+    kb = _FakeUpdateKB(source_type="file")
+    existing = {"file": {"image_text": {"version": "pdf-region-v2", "model": "openai/gpt-5.4-mini"}}}
+    kb.source_config = existing
+    resolve = AsyncMock(side_effect=TenantModelPolicyError("Selected model is unavailable."))
+    monkeypatch.setattr(update_endpoint, "resolve_tenant_model", resolve)
+    body = UpdateKnowledgeBaseRequest.model_validate(
+        {
+            "description": "Must not persist",
+            "image_text": {"version": "pdf-region-v2", "model": "anthropic/claude-sonnet-4-6"},
+        }
+    )
+    with pytest.raises(HTTPException) as error:
+        await _run_update(monkeypatch, kb, body)
+    assert error.value.status_code == 422
+    assert error.value.detail == "Selected model is unavailable."
+    assert kb.source_config is existing
+    assert kb.description == "Test knowledge base"
+    assert kb.saved is False
+    resolve.assert_awaited_once_with("syncly", "anthropic/claude-sonnet-4-6", allow_fallback=False, require_vision=True)

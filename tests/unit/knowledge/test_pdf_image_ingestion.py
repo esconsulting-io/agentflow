@@ -124,7 +124,12 @@ async def test_page_budget_rejects_the_whole_source_before_any_provider_dispatch
     _pdf(path, image_pages=2)
     service = _model(monkeypatch)
     with pytest.raises(IndexingError, match="1-page image processing budget"):
-        [document async for document in _source(path, policy=PdfPageImageTextConfig(max_pages=1)).load()]
+        [
+            document
+            async for document in _source(
+                path, policy=PdfPageImageTextConfig(max_pages=1, model="openai/gpt-5.4-mini")
+            ).load()
+        ]
     assert service.create_chat_completion.await_count == 0
 
 
@@ -205,7 +210,7 @@ async def test_region_deduplication_preserves_rotated_clipped_and_overlaid_image
     ("policy", "prompt_sha256"),
     [
         (
-            PdfRegionImageTextConfig(version="pdf-region-v3"),
+            PdfRegionImageTextConfig(version="pdf-region-v3", model="openai/gpt-5.4-mini"),
             "16a1c67e886939f7a830764ee123580bf55e43755ed3bfcfe12ff9fafe966adf",
         ),
         (
@@ -269,7 +274,12 @@ async def test_distinct_region_budget_rejects_before_any_provider_call(tmp_path,
         document.save(path)
     service = _model(monkeypatch)
     with pytest.raises(IndexingError, match="2-region image processing budget"):
-        [document async for document in _source(path, policy=PdfRegionImageTextConfig(max_regions=2)).load()]
+        [
+            document
+            async for document in _source(
+                path, policy=PdfRegionImageTextConfig(max_regions=2, model="openai/gpt-5.4-mini")
+            ).load()
+        ]
     assert service.create_chat_completion.await_count == 0
 
 
@@ -397,8 +407,8 @@ async def test_processing_versions_reject_ambiguous_budget_units(policy):
 @pytest.mark.parametrize(
     "policy",
     [
-        PdfRegionImageTextConfig(),
-        PdfRegionImageTextConfig(version="pdf-region-v3"),
+        PdfRegionImageTextConfig(model="openai/gpt-5.4-mini"),
+        PdfRegionImageTextConfig(version="pdf-region-v3", model="openai/gpt-5.4-mini"),
         PdfTableRegionImageTextConfig(model="anthropic/claude-sonnet-4-6"),
         PdfDetailRegionImageTextConfig(model="anthropic/claude-sonnet-4-6"),
     ],

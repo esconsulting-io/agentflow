@@ -226,7 +226,7 @@ async def test_corrupt_receipt_fails_without_spending_on_a_silent_replacement(
         "tenant_id": "syncly",
         "kb_id": "kb-a",
         "source": source_record(path),
-        "config": PdfRegionImageTextConfig(),
+        "config": PdfRegionImageTextConfig(model="openai/gpt-5.4-mini"),
     }
     first = ImageTextCache(**kwargs)
     await first.transcribe(b"pixels")
@@ -260,7 +260,7 @@ async def test_concurrent_create_keeps_the_winner_and_its_usage_receipt(tmp_path
         "tenant_id": "syncly",
         "kb_id": "kb-a",
         "source": source_record(path),
-        "config": PdfRegionImageTextConfig(),
+        "config": PdfRegionImageTextConfig(model="openai/gpt-5.4-mini"),
     }
     winner = await ImageTextCache(**kwargs).transcribe(b"pixels")
     loser = await ImageTextCache(**kwargs).transcribe(b"pixels")
@@ -279,7 +279,7 @@ async def test_warm_retry_lists_once_and_bounds_reads_without_new_model_calls(tm
         "tenant_id": "syncly",
         "kb_id": "kb-a",
         "source": source_record(path),
-        "config": PdfRegionImageTextConfig(),
+        "config": PdfRegionImageTextConfig(model="openai/gpt-5.4-mini"),
     }
     first = ImageTextCache(**kwargs)
     pixels = [f"pixels-{index}".encode() for index in range(count)]

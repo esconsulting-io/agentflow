@@ -37,6 +37,7 @@ from config.settings import (
     DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
 )
 from framework.billing.provider_billing_identity import byo_billing_scope_id
+from framework.llm import provider_model_access
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_catalog import get_model_catalog_provenance
 from framework.llm.model_registry import (
@@ -65,7 +66,7 @@ from framework.llm.provider_model_access import (
     PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
     ProviderCredentialValidationError,
     ProviderModelAccess,
-    resolve_provider_model_access,
+    resolve_scope_provider_access,
     validate_candidate_provider_credentials,
 )
 from framework.llm.response_formats import strict_json_schema
@@ -83,7 +84,6 @@ from framework.services.bedrock_llm import (
     BEDROCK_PROVIDER_ID,
     BEDROCK_REGION_KEY,
     BedrockCredentialPayload,
-    BedrockModelDiscoveryError,
     validate_bedrock_auth_mode,
     validate_bedrock_region,
     validate_bedrock_secret_value,
@@ -94,7 +94,6 @@ from framework.services.tenant_external_api_key_service import (
 )
 from framework.services.tenant_llm_service import (
     SUPPORTED_EMBEDDING_MODEL_IDS,
-    TenantLLMService,
     TenantModelPolicyError,
     get_supported_byo_model_ids,
     get_supported_provider_ids,
@@ -1008,58 +1007,6 @@ class LLMModelOptionsResponse(BaseModel):
     byo_credential_models: list[LLMModelOption]
 
 
-async def _resolve_scope_provider_access(
-    service: TenantLLMService,
-    *,
-    tenant_id: str,
-    model_ids: list[str],
-    credential_mode: Literal["platform", "byo"],
-) -> dict[str, ProviderModelAccess]:
-    access = await resolve_provider_model_access(
-        tenant_id=tenant_id,
-        model_ids=model_ids,
-        credential_mode=credential_mode,
-        deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
-    )
-    bedrock_model_ids = [
-        model_id for model_id in model_ids if get_model_provider(model_id, default="") == BEDROCK_PROVIDER_ID
-    ]
-    if not bedrock_model_ids:
-        return access
-    try:
-        accessible_ids = await service.get_bedrock_accessible_model_ids(
-            tenant_id,
-            model_ids=bedrock_model_ids,
-            credential_mode=credential_mode,
-            deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
-        )
-    except (BedrockModelDiscoveryError, RuntimeError, ValueError):
-        access.update(
-            {
-                model_id: ProviderModelAccess(
-                    accessible=None,
-                    reason="Bedrock access could not be verified for this exact inference target.",
-                )
-                for model_id in bedrock_model_ids
-            }
-        )
-        return access
-    access.update(
-        {
-            model_id: ProviderModelAccess(
-                accessible=model_id in accessible_ids,
-                reason=(
-                    None
-                    if model_id in accessible_ids
-                    else "Bedrock did not list this exact inference target for the resolved credentials and region."
-                ),
-            )
-            for model_id in bedrock_model_ids
-        }
-    )
-    return access
-
-
 class TestAPIKeyRequest(BaseModel):
     """Request to test API key validity"""
 
@@ -1167,7 +1114,7 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
     ]
     credential_mode: Literal["platform", "byo"] = policy.mode
     candidate_model_ids = [option.id for option in candidate_options]
-    provider_access_by_model = await _resolve_scope_provider_access(
+    provider_access_by_model = await resolve_scope_provider_access(
         tenant_service,
         tenant_id=tenant_id,
         model_ids=candidate_model_ids,
@@ -1302,7 +1249,7 @@ async def _model_options_for_tenant(
         # Bedrock discovery must not prevent editing this search-only setting.
         model_ids = sorted(SUPPORTED_RERANK_MODEL_IDS)
         policy = await service.get_model_policy(tenant_id)
-        access = await resolve_provider_model_access(
+        access = await provider_model_access.resolve_provider_model_access(
             tenant_id=tenant_id,
             model_ids=model_ids,
             credential_mode="active",
@@ -1366,13 +1313,13 @@ async def _model_options_for_tenant(
         platform_access_by_model,
         byo_access_by_model,
     ) = await asyncio.gather(
-        _resolve_scope_provider_access(
+        resolve_scope_provider_access(
             service,
             tenant_id=tenant_id,
             model_ids=platform_model_ids,
             credential_mode="platform",
         ),
-        _resolve_scope_provider_access(
+        resolve_scope_provider_access(
             service,
             tenant_id=tenant_id,
             model_ids=byo_model_ids,
