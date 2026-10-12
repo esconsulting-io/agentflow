@@ -19,7 +19,7 @@ from framework.utils.file_utils import (
 pytestmark = pytest.mark.unit
 
 
-@pytest.mark.parametrize("extension", [".jpg", ".jpeg", ".png", ".webp", ".epub", ".msg", ".rtf"])
+@pytest.mark.parametrize("extension", [".jpg", ".jpeg", ".png", ".webp", ".epub", ".msg", ".rtf", ".ppt"])
 @pytest.mark.asyncio
 async def test_upload_rejects_types_without_an_extraction_path(extension: str) -> None:
     upload = UploadFile(filename=f"source{extension}", file=BytesIO(b"\x89PNG binary payload"))
@@ -28,6 +28,15 @@ async def test_upload_rejects_types_without_an_extraction_path(extension: str) -
         await validate_single_file(upload)
 
     assert exc_info.value.status_code == 415
+
+
+@pytest.mark.parametrize("filename", ["a" * 252 + ".txt", "report\x00.txt", "report\n.txt", "report\x7f.txt"])
+@pytest.mark.asyncio
+async def test_upload_rejects_names_that_cannot_enter_exact_source_custody(filename):
+    upload = UploadFile(filename=filename, file=BytesIO(b"Supplier evidence"))
+    with pytest.raises(HTTPException) as exc_info:
+        await validate_single_file(upload)
+    assert exc_info.value.status_code == 400
 
 
 def test_source_zip_extraction_skips_unextractable_members(tmp_path: Path) -> None:
@@ -69,9 +78,10 @@ async def test_validate_single_file_sizes_file_handle_backed_upload(tmp_path: Pa
 
 
 @pytest.mark.asyncio
-async def test_validate_then_save_round_trips_exact_bytes(tmp_path: Path) -> None:
+@pytest.mark.parametrize("filename", ["large.txt", "a" * 251 + ".txt", "résumé_" * 35 + ".txt"])
+async def test_validate_then_save_round_trips_exact_bytes(tmp_path: Path, filename: str) -> None:
     payload = b"x" * (2 * 1024 * 1024 + 17)
-    upload = UploadFile(filename="large.txt", file=BytesIO(payload))
+    upload = UploadFile(filename=filename, file=BytesIO(payload))
     kb_dir = tmp_path / "kb-a"
     kb_dir.mkdir()
 
@@ -79,6 +89,7 @@ async def test_validate_then_save_round_trips_exact_bytes(tmp_path: Path) -> Non
     saved_path = await save_uploaded_file(upload, kb_dir)
 
     assert saved_path.read_bytes() == payload
+    assert saved_path.suffix == ".txt"
 
 
 @pytest.mark.asyncio
