@@ -2169,7 +2169,7 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
                         await _run_with_lease_heartbeat(
                             get_s3_service(tenant_id).download_file(
                                 manifest.object_key,
-                                local_file_path=str(download_dir / f"{uuid.uuid4().hex}{path.suffix}"),
+                                local_file_path=str(download_dir / f"{manifest.id}{path.suffix}"),
                             ),
                             operation_id,
                             tenant_id,
