@@ -121,6 +121,7 @@ async def test_background_url_safety_failure_cleans_up_queued_kb(
             return None
 
     class _FakeKb:
+        source_type = "website"
         id = "00000000-0000-0000-0000-000000000002"
         name = "background-unsafe-redirect"
         source_config = {"website": {"processing_status": "queued"}}
@@ -161,6 +162,7 @@ async def test_background_url_cleanup_failure_is_left_retryable(
             return None
 
     class _FakeKb:
+        source_type = "website"
         id = "00000000-0000-0000-0000-000000000008"
         name = "cleanup-retry"
         source_config = {"website": {"processing_status": "queued"}}
@@ -200,6 +202,7 @@ async def test_background_empty_website_removes_provisional_kb_and_skips_registr
             return None
 
     class _FakeKb:
+        source_type = "website"
         id = "00000000-0000-0000-0000-000000000006"
         name = "title-only-site"
         source_config = {"website": {"processing_status": "queued"}}
@@ -246,6 +249,7 @@ async def test_background_zero_chunk_ingestion_is_not_published(
             return None
 
     class _FakeKb:
+        source_type = "website"
         id = "00000000-0000-0000-0000-000000000007"
         name = "empty-index"
         source_config = {"website": {"processing_status": "queued"}}
@@ -258,7 +262,9 @@ async def test_background_zero_chunk_ingestion_is_not_published(
             assert load_source is False
             return None
 
-        async def build_or_load(self, *, force_rebuild: bool = False, creation_ownership=None) -> set[str]:
+        async def build_or_load(
+            self, *, force_rebuild: bool = False, allow_partial_website_crawl: bool = False, creation_ownership=None
+        ) -> set[str]:
             assert force_rebuild is True
             return set()
 
@@ -336,6 +342,7 @@ async def test_background_lease_loss_defers_cleanup_to_the_reaper(
             return None
 
     class _FakeKb:
+        source_type = "website"
         id = "00000000-0000-0000-0000-000000000009"
         name = "lease-lost"
         source_config = {"website": {"processing_status": "queued"}}
@@ -375,6 +382,7 @@ async def test_background_url_post_processing_failure_keeps_completed_status(
             return None
 
     class _FakeKb:
+        source_type = "website"
         id = "00000000-0000-0000-0000-000000000003"
         name = "post-processing-failure"
         source_config = {"website": {"processing_status": "queued"}}
@@ -386,7 +394,9 @@ async def test_background_url_post_processing_failure_keeps_completed_status(
             assert load_source is False
             return None
 
-        async def build_or_load(self, *, force_rebuild: bool = False, creation_ownership=None) -> set[str]:
+        async def build_or_load(
+            self, *, force_rebuild: bool = False, allow_partial_website_crawl: bool = False, creation_ownership=None
+        ) -> set[str]:
             assert force_rebuild is True
             return {"document-1"}
 
@@ -429,6 +439,7 @@ async def test_background_url_publication_fence_skips_registration(
             return None
 
     class _FakeKb:
+        source_type = "website"
         id = "00000000-0000-0000-0000-000000000004"
         name = "publication-fenced"
         source_config = {"website": {"processing_status": "queued"}}
@@ -440,7 +451,9 @@ async def test_background_url_publication_fence_skips_registration(
             assert load_source is False
             return None
 
-        async def build_or_load(self, *, force_rebuild: bool = False, creation_ownership=None) -> set[str]:
+        async def build_or_load(
+            self, *, force_rebuild: bool = False, allow_partial_website_crawl: bool = False, creation_ownership=None
+        ) -> set[str]:
             assert force_rebuild is True
             return {"document-1"}
 
@@ -473,6 +486,7 @@ async def test_background_url_publication_error_is_left_for_recovery(
             return None
 
     class _FakeKb:
+        source_type = "website"
         id = "00000000-0000-0000-0000-000000000005"
         name = "publication-deferred"
         source_config = {"website": {"processing_status": "queued"}}
@@ -484,7 +498,9 @@ async def test_background_url_publication_error_is_left_for_recovery(
             assert load_source is False
             return None
 
-        async def build_or_load(self, *, force_rebuild: bool = False, creation_ownership=None) -> set[str]:
+        async def build_or_load(
+            self, *, force_rebuild: bool = False, allow_partial_website_crawl: bool = False, creation_ownership=None
+        ) -> set[str]:
             assert force_rebuild is True
             return {"document-1"}
 
@@ -508,6 +524,7 @@ def test_create_from_url_persists_crawl_config_and_overlap(
     validation_order: list[str] = []
 
     class _FakeKb:
+        source_type = "website"
         id = "11111111-1111-1111-1111-111111111111"
         name = "docs-kb"
         source_config: dict[str, object] = {}
@@ -519,7 +536,9 @@ def test_create_from_url_persists_crawl_config_and_overlap(
             assert load_source is False
             return None
 
-        async def build_or_load(self, *, force_rebuild: bool = False, creation_ownership=None) -> set[str]:
+        async def build_or_load(
+            self, *, force_rebuild: bool = False, allow_partial_website_crawl: bool = False, creation_ownership=None
+        ) -> set[str]:
             assert force_rebuild is True
             return {"document-1"}
 
@@ -642,6 +661,7 @@ def test_create_from_url_allows_single_page_no_delay_crawl(
     captured: dict[str, object] = {}
 
     class _FakeKb:
+        source_type = "website"
         id = "22222222-2222-2222-2222-222222222222"
         name = "single-page-kb"
         source_config: dict[str, object] = {}
@@ -653,7 +673,9 @@ def test_create_from_url_allows_single_page_no_delay_crawl(
             assert load_source is False
             return None
 
-        async def build_or_load(self, *, force_rebuild: bool = False, creation_ownership=None) -> set[str]:
+        async def build_or_load(
+            self, *, force_rebuild: bool = False, allow_partial_website_crawl: bool = False, creation_ownership=None
+        ) -> set[str]:
             assert force_rebuild is True
             return {"document-1"}
 
