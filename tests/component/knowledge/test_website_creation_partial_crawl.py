@@ -74,7 +74,9 @@ def website_kb(monkeypatch):
     return kb, index, vectors, embedder, saved
 
 
-def serve(monkeypatch, *, seed_status=200, robots_disallow=False, unsafe_seed=False):
+def serve(monkeypatch, *, seed_status=200, robots_disallow=False, unsafe_seed=False, links=None):
+    requested = []
+
     async def allow(url):
         if unsafe_seed and url == SEED:
             raise UnsafeUrlError("URL host resolves to a non-public address")
@@ -84,15 +86,18 @@ def serve(monkeypatch, *, seed_status=200, robots_disallow=False, unsafe_seed=Fa
         if url.endswith("robots.txt"):
             text = "User-agent: *\nDisallow: /" if robots_disallow else "User-agent: *\nAllow: /"
             return SimpleNamespace(status=200, url=url, text=text, headers={"content-type": "text/plain"})
+        requested.append(url)
         status = seed_status if url == SEED else 404
         text = (
             "<html><title>Course policies</title><main><p>Guests must follow the course policies.</p>"
-            '<a href="/missing">Missing page</a></main></html>'
+            + ('<a href="/missing">Missing page</a>' if links is None else links)
+            + "</main></html>"
         )
         return SimpleNamespace(status=status, url=url, text=text, headers={"content-type": "text/html"})
 
     monkeypatch.setattr("framework.knowledge.sources.website.assert_url_fetch_allowed", allow)
     monkeypatch.setattr("framework.knowledge.sources.website.fetch_text_with_safe_redirects", fetch)
+    return requested
 
 
 async def test_provisional_creation_indexes_usable_page_and_persists_child_warning(website_kb, monkeypatch):
@@ -163,5 +168,55 @@ async def test_provisional_creation_keeps_fatal_seed_protections(website_kb, mon
 
     assert index == {"published": "Old published evidence"}
     vectors.replace_all_document_chunks.assert_not_awaited()
+    embedder.embed_documents.assert_not_awaited()
+    assert saved == []
+
+
+async def test_refresh_skips_cloudflare_email_links_and_completes_without_warnings(website_kb, monkeypatch):
+    """Utility links must not turn a successful content refresh into a partial crawl."""
+    kb, index, vectors, embedder, saved = website_kb
+    requested = serve(
+        monkeypatch,
+        links=(
+            '<a href="/cdn-cgi/l/email-protection#1234">[email protected]</a>'
+            '<a href="https://example.test/cdn-cgi/l/email-protection#5678">[email protected]</a>'
+            '<a href="//example.test/cdn-cgi/l/email-protection?x=1#abcd">[email protected]</a>'
+        ),
+    )
+
+    result = await _refresh_website(kb, force_rebuild=True)
+
+    assert requested == [SEED]
+    assert result == {"documents_indexed": 1, "chunks_indexed": 1}
+    assert list(index) == [SEED]
+    assert "Guests must follow the course policies." in "\n".join(index[SEED])
+    assert kb.source_config["website_crawl"] == {"warning_count": 0, "warnings": []}
+    vectors.replace_all_document_chunks.assert_awaited_once()
+
+
+async def test_refresh_keeps_content_links_that_contain_cloudflare_path(website_kb, monkeypatch):
+    kb, index, vectors, embedder, saved = website_kb
+    content_url = "https://example.test/docs/cdn-cgi/l/email-protection"
+    requested = serve(monkeypatch, links='<a href="/docs/cdn-cgi/l/email-protection">Content page</a>')
+
+    await _refresh_website(kb, force_rebuild=True)
+
+    assert requested == [SEED, content_url]
+    assert kb.source_config["website_crawl"]["warnings"] == [
+        {"url": content_url, "status_code": 404, "error": "HTTP 404"}
+    ]
+
+
+async def test_explicit_cloudflare_seed_still_fails_instead_of_silently_skipping(website_kb, monkeypatch):
+    kb, index, vectors, embedder, saved = website_kb
+    seed = "https://example.test/cdn-cgi/l/email-protection"
+    kb.source_paths = [seed]
+    requested = serve(monkeypatch)
+
+    with pytest.raises(WebsiteIngestionError, match="HTTP 404"):
+        await rebuild_provisional_kb(kb)
+
+    assert requested == [seed]
+    assert index == {"published": "Old published evidence"}
     embedder.embed_documents.assert_not_awaited()
     assert saved == []
