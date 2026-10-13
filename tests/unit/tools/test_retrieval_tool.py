@@ -1,16 +1,14 @@
 import asyncio
-from datetime import UTC, datetime
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
-from uuid import UUID
 
 import pytest
 
 from framework.exceptions import ToolError
+from framework.knowledge.citation_locator import build_kb_document_locator
 from framework.models.executable import EventType
 from framework.tools.runtime_context import build_tool_runtime_context
-from tests.fixtures.principals import authenticated_principal_fixture
 from tools.internal import retrieval as retrieval_module
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -79,7 +77,7 @@ async def test_retrieval_tool_searches_only_the_returned_source(monkeypatch):
     kb_id = "a343bbf3-04f3-4815-8c35-3851fb98f3e4"
     other_kb_id = "120dc5b0-8cbd-4e07-8e79-79235f39bfc0"
     document_id = "original/原本"
-    source = retrieval_module.build_kb_document_locator(kb_id, document_id)
+    source = build_kb_document_locator(kb_id, document_id)
     kbs = [SimpleNamespace(id=kb_id, name="Publications"), SimpleNamespace(id=other_kb_id, name="Other")]
     monkeypatch.setattr(retrieval_module, "_get_available_kbs", AsyncMock(return_value=kbs))
 
@@ -189,261 +187,6 @@ async def test_retrieval_schema_bounds_limit():
 
     assert limit_schema["minimum"] == retrieval_module._MIN_RETRIEVAL_LIMIT
     assert limit_schema["maximum"] == retrieval_module._MAX_RETRIEVAL_LIMIT
-
-
-async def test_list_knowledge_bases_omits_plumbing_fields(monkeypatch):
-    updated_at = datetime(2026, 7, 5, 12, 30, tzinfo=UTC)
-    kb = SimpleNamespace(
-        id="kb-1",
-        name="Product Docs",
-        description="Canonical product documentation",
-        updated_at=updated_at,
-        vector_db_type="pgvector",
-        reranker_model="reranker",
-        contextual_model="contextual",
-        group="Product",
-        tags=["docs"],
-    )
-    monkeypatch.setattr(retrieval_module, "_get_available_kbs", AsyncMock(return_value=[kb]))
-    monkeypatch.setattr(
-        retrieval_module,
-        "read_source_file_page",
-        AsyncMock(side_effect=AssertionError("Unrequested file inventory read")),
-    )
-    monkeypatch.setattr(
-        retrieval_module,
-        "_get_kb_counts_from_database",
-        AsyncMock(return_value={"kb-1": {"file_count": 2, "chunk_count": 12}}),
-    )
-
-    result = (await _collect(retrieval_module.list_knowledge_bases()))[0]
-
-    assert "timestamp" not in result
-    assert result["total_count"] == 1
-    assert result["knowledge_bases"] == [
-        {
-            "id": "kb-1",
-            "name": "Product Docs",
-            "description": "Canonical product documentation",
-            "file_count": 2,
-            "chunk_count": 12,
-            "updated_at": updated_at.isoformat(),
-            "group": "Product",
-            "tags": ["docs"],
-        }
-    ]
-    assert "vector_db_type" not in result["knowledge_bases"][0]
-    assert "enable_reranking" not in result["knowledge_bases"][0]
-    assert "enable_contextual_retrieval" not in result["knowledge_bases"][0]
-
-
-@pytest.mark.parametrize("source_count", [1, 20])
-async def test_file_catalog_tool_returns_readable_links_in_one_page_call(monkeypatch, source_count):
-    """The real tool schema/runtime must preserve source identity and use bounded I/O at either cardinality."""
-    kb_id = "a343bbf3-04f3-4815-8c35-3851fb98f3e4"
-    kb = SimpleNamespace(id=kb_id, name="Security publications")
-    monkeypatch.setattr(retrieval_module, "_get_available_kbs", AsyncMock(return_value=[kb]))
-    monkeypatch.setattr(
-        retrieval_module, "_get_kb_counts_from_database", AsyncMock(side_effect=AssertionError("Unneeded count query"))
-    )
-    records = [
-        SimpleNamespace(
-            document_id=f"source-{index}",
-            original_filename=f"publication-{index}.pdf",
-            media_type="application/pdf",
-            size_bytes=100,
-            published_generation=UUID(kb_id),
-            chunk_count=3,
-        )
-        for index in range(source_count)
-    ]
-    page_reader = AsyncMock(
-        return_value=SimpleNamespace(
-            sources=records,
-            total_count=source_count + 1,
-            inventory_managed=True,
-            has_more=True,
-            next_cursor=records[-1].document_id,
-        )
-    )
-    monkeypatch.setattr(retrieval_module, "read_source_file_page", page_reader)
-    runtime = build_tool_runtime_context(call_id="catalog-page", agent_id="assigned-agent", tenant_id="tenant-a")
-    events = [
-        event
-        async for event in retrieval_module.list_knowledge_bases.get().run(
-            input=json.dumps(
-                {"documents_for": kb.name, "after_document_id": "previous", "filename_query": "publication"}
-            ),
-            runtime=runtime,
-            stream=False,
-            verbose=False,
-        )
-    ]
-    ends = [event for event in events if event.type == EventType.END]
-    assert len(ends) == 1
-    result = ends[0].content["result"]
-    assert result["knowledge_bases"][0]["id"] == kb_id
-    inventory = result["knowledge_bases"][0]["documents"]
-    assert inventory["files"] == [
-        {
-            "source": f"kb://{kb_id}/source-{index}",
-            "file_name": f"publication-{index}.pdf",
-            "media_type": "application/pdf",
-            "size_bytes": 100,
-            "indexed": True,
-        }
-        for index in range(source_count)
-    ]
-    assert inventory["next_cursor"] == records[-1].document_id
-    assert inventory["has_more"] is True
-    page_reader.assert_awaited_once()
-    assert page_reader.call_args.kwargs["kb_id"] == UUID(kb_id)
-    assert page_reader.call_args.kwargs["limit"] == 20
-    assert page_reader.call_args.kwargs["after_document_id"] == "previous"
-    assert page_reader.call_args.kwargs["filename_query"] == "publication"
-
-
-async def test_file_catalog_rejects_inaccessible_kb_without_reading_inventory(monkeypatch):
-    monkeypatch.setattr(
-        retrieval_module,
-        "_get_available_kbs",
-        AsyncMock(return_value=[SimpleNamespace(id="visible-id", name="Visible")]),
-    )
-    page_reader = AsyncMock(side_effect=AssertionError("Unassigned KB inventory was accessed"))
-    monkeypatch.setattr(retrieval_module, "read_source_file_page", page_reader)
-    with pytest.raises(ToolError) as caught:
-        await _collect(retrieval_module.list_knowledge_bases(documents_for="private-kb"))
-    assert caught.value.error_type == "NOT_FOUND"
-    assert caught.value.is_retryable is False
-    page_reader.assert_not_awaited()
-
-
-async def test_file_catalog_passes_signed_file_denials_before_metadata_paging(monkeypatch):
-    """Dropping either ID or name decisions would expose a denied source link/name in the result."""
-    kb_id = "a343bbf3-04f3-4815-8c35-3851fb98f3e4"
-    principal = authenticated_principal_fixture(
-        user_id="file-catalog-reader",
-        tenant_name="tenant-a",
-        token_use="runtime_session",
-        runtime_provider="fake",
-        runtime_scope_path=({"provider": "fake", "scopeType": "account", "scopeId": "a"},),
-        runtime_context={
-            "effectiveConfigDetail": {
-                "resourceDecisions": [
-                    {
-                        "version": "v1",
-                        "registered": True,
-                        "strategy": "partitioned",
-                        "resource_type": "managed_file",
-                        "resource_id": resource_id,
-                        "binding_action": "remove",
-                        "enabled": False,
-                        "binding_document": {},
-                        "scope_type": "account",
-                        "scope_id": "a",
-                    }
-                    for resource_id in [f"{kb_id}/hidden-id", "secret.pdf"]
-                ]
-            }
-        },
-    )
-    monkeypatch.setattr(retrieval_module, "get_auth_principal", lambda: principal)
-    monkeypatch.setattr(
-        retrieval_module, "_get_available_kbs", AsyncMock(return_value=[SimpleNamespace(id=kb_id, name="Docs")])
-    )
-    records = [
-        SimpleNamespace(
-            document_id=identifier,
-            original_filename=filename,
-            media_type="application/pdf",
-            size_bytes=100,
-            published_generation=UUID(kb_id),
-            chunk_count=1,
-        )
-        for identifier, filename in [
-            ("hidden-id", "private.pdf"),
-            ("hidden-name", "secret.pdf"),
-            ("public", "public.pdf"),
-        ]
-    ]
-
-    async def scoped_inventory(**kwargs):
-        visible = [
-            s
-            for s in records
-            if s.document_id not in kwargs["denied_document_ids"]
-            and s.original_filename not in kwargs["denied_file_names"]
-        ]
-        return SimpleNamespace(
-            sources=visible, total_count=len(visible), inventory_managed=True, has_more=False, next_cursor=None
-        )
-
-    monkeypatch.setattr(retrieval_module, "read_source_file_page", scoped_inventory)
-    result = (await _collect(retrieval_module.list_knowledge_bases(documents_for=kb_id)))[0]
-    inventory = result["knowledge_bases"][0]["documents"]
-    assert inventory["total_count"] == 1
-    assert inventory["files"] == [
-        {
-            "source": f"kb://{kb_id}/public",
-            "file_name": "public.pdf",
-            "media_type": "application/pdf",
-            "size_bytes": 100,
-            "indexed": True,
-        }
-    ]
-
-
-async def test_file_catalog_output_budget_keeps_a_real_continuation_cursor(monkeypatch):
-    """Large escaped IDs must page, not become an unreadable native preview stub or skip omitted files."""
-    kb_id = "a343bbf3-04f3-4815-8c35-3851fb98f3e4"
-    monkeypatch.setattr(retrieval_module, "MAX_TOOL_EVENT_CONTENT_CHARS", 16384)
-    monkeypatch.setattr(
-        retrieval_module, "_get_available_kbs", AsyncMock(return_value=[SimpleNamespace(id=kb_id, name="Docs")])
-    )
-    records = [
-        SimpleNamespace(
-            document_id="d" * 250 + str(index),
-            original_filename="f" * 250,
-            media_type="m" * 250,
-            size_bytes=100,
-            published_generation=UUID(kb_id),
-            chunk_count=1,
-        )
-        for index in range(20)
-    ]
-    monkeypatch.setattr(
-        retrieval_module,
-        "read_source_file_page",
-        AsyncMock(
-            return_value=SimpleNamespace(
-                sources=records,
-                total_count=20,
-                inventory_managed=True,
-                has_more=False,
-                next_cursor=None,
-            )
-        ),
-    )
-    result = (await _collect(retrieval_module.list_knowledge_bases(documents_for=kb_id)))[0]
-    inventory = result["knowledge_bases"][0]["documents"]
-    returned = len(inventory["files"])
-    assert 0 < returned < 20
-    assert inventory["has_more"] is True
-    assert inventory["next_cursor"] == records[returned - 1].document_id
-    assert retrieval_module._encoded_chars(result) <= (
-        retrieval_module.MAX_TOOL_EVENT_CONTENT_CHARS - retrieval_module._TOOL_EVENT_HEADROOM_CHARS
-    )
-
-
-async def test_list_knowledge_bases_raises_tool_error_on_db_failure(monkeypatch):
-    monkeypatch.setattr(
-        retrieval_module,
-        "_get_available_kbs",
-        AsyncMock(side_effect=RuntimeError("database unavailable")),
-    )
-
-    with pytest.raises(ToolError, match="Failed to list knowledge bases"):
-        await _collect(retrieval_module.list_knowledge_bases())
 
 
 async def test_retrieval_returns_each_hit_with_its_neighbouring_chunks(monkeypatch):

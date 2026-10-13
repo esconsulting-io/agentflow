@@ -10,7 +10,6 @@ import json
 import re
 import time
 from typing import Annotated, Any, Literal, cast
-import uuid
 
 from pydantic import Field
 
@@ -18,18 +17,15 @@ from framework import tool
 from framework.context.tool_context import get_auth_principal
 from framework.exceptions import ToolError
 from framework.execution.scoped_runtime import (
-    runtime_denied_managed_file_document_ids,
-    runtime_denied_managed_file_names,
     runtime_resource_is_enabled,
 )
-from framework.knowledge.citation_locator import build_kb_document_locator, parse_kb_document_locator
+from framework.knowledge.citation_locator import parse_kb_document_locator
 from framework.knowledge.internals.timeout_utils import timeout_manager
 from framework.knowledge.kb_lookup import list_knowledge_bases as list_registered_knowledge_bases
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import nest_context_chunks, search_multiple_kbs
 from framework.knowledge.search_contract import build_search_contract_metadata
 from framework.knowledge.search_models import SearchParams
-from framework.knowledge.source_files import read_source_file_page
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import RetrievalResult
 from framework.security.redaction import redact_text
@@ -206,49 +202,6 @@ async def _get_available_kbs(
         all_kbs = [kb for kb in all_kbs if kb.id in kb_filter or kb.name in kb_filter]
 
     return all_kbs
-
-
-async def _get_kb_counts_from_database(kb_ids: list[str]) -> dict[str, dict[str, int]]:
-    """Return authoritative file/chunk counts per KB from kb_documents."""
-    if not kb_ids:
-        return {}
-
-    import sqlalchemy as sa
-
-    from framework.database.connection import get_database
-    from framework.database.migration_models import KBDocumentModel
-
-    kb_uuid_ids: list[uuid.UUID] = []
-    for kb_id in kb_ids:
-        try:
-            kb_uuid_ids.append(uuid.UUID(str(kb_id)))
-        except ValueError:
-            logger.warning(f"Skipping KB with invalid UUID format while counting documents: {kb_id}")
-
-    if not kb_uuid_ids:
-        return {}
-
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa.select(
-                KBDocumentModel.kb_id,
-                sa.func.count().label("chunk_count"),
-                sa.func.count(sa.distinct(KBDocumentModel.source_file)).label("file_count"),
-            )
-            .where(KBDocumentModel.kb_id.in_(kb_uuid_ids))
-            .group_by(KBDocumentModel.kb_id)
-        )
-        rows = result.all()
-
-    counts_by_kb: dict[str, dict[str, int]] = {}
-    for kb_uuid, chunk_count, file_count in rows:
-        counts_by_kb[str(kb_uuid)] = {
-            "chunk_count": int(chunk_count or 0),
-            "file_count": int(file_count or 0),
-        }
-
-    return counts_by_kb
 
 
 def _encoded_chars(value: Any) -> int:
@@ -474,136 +427,5 @@ async def retrieval(
             f"Retrieval failed: {safe_error}",
             tool_name="retrieval",
             error_type="RETRIEVAL_EXECUTION_ERROR",
-            is_retryable=True,
-        ) from e
-
-
-@tool(
-    label="List Knowledge Bases",
-    tags=["retrieval", "discovery"],
-    group="Agent Capabilities",
-    icon="database",
-    description=(
-        "List assigned, readable knowledge bases. To locate a specific file, set documents_for to one KB ID or name. "
-        "This returns a bounded source-file inventory with filenames, indexed status and exact source URIs. "
-        "Use filename_query for a case-insensitive literal filename substring. "
-        "Follow next_cursor with after_document_id when has_more=true. Copy a returned source to read_kb_document; "
-        "filenames and matching titles alone do not prove publisher originality."
-    ),
-)
-async def list_knowledge_bases(
-    documents_for: str | None = None,
-    after_document_id: str | None = None,
-    filename_query: str | None = None,
-) -> AsyncGenerator[dict[str, Any], None]:
-    """Discover KBs, optionally paging one KB's retained source files without ingest/storage I/O."""
-    from framework.context.tool_context import get_agent_id
-
-    if documents_for is not None and (
-        not isinstance(documents_for, str) or not documents_for or documents_for != documents_for.strip()
-    ):
-        raise ToolError("documents_for must be an exact KB ID or name.", tool_name="list_knowledge_bases")
-    if after_document_id is not None and (
-        documents_for is None
-        or not isinstance(after_document_id, str)
-        or not after_document_id
-        or after_document_id != after_document_id.strip()
-        or len(after_document_id) > 255
-    ):
-        raise ToolError(
-            "after_document_id requires documents_for and an exact cursor.", tool_name="list_knowledge_bases"
-        )
-    if filename_query is not None and (
-        documents_for is None
-        or not isinstance(filename_query, str)
-        or not filename_query.strip()
-        or len(filename_query) > 255
-    ):
-        raise ToolError("filename_query requires documents_for and nonempty text.", tool_name="list_knowledge_bases")
-    agent_id = get_agent_id()
-
-    try:
-        all_kbs = await _get_available_kbs(agent_id=agent_id)
-        if documents_for is not None:
-            all_kbs = [kb for kb in all_kbs if documents_for in (kb.id, kb.name)]
-            if len(all_kbs) != 1:
-                raise ToolError(
-                    "Knowledge base not found or not uniquely identified.",
-                    tool_name="list_knowledge_bases",
-                    error_type="NOT_FOUND",
-                    is_retryable=False,
-                )
-            kb = all_kbs[0]
-            principal = get_auth_principal()
-            page = await read_source_file_page(
-                kb_id=uuid.UUID(kb.id),
-                after_document_id=after_document_id,
-                limit=20,
-                denied_document_ids=tuple(runtime_denied_managed_file_document_ids(principal, kb_id=kb.id)),
-                denied_file_names=tuple(runtime_denied_managed_file_names(principal)),
-                filename_query=filename_query,
-            )
-            if not page.inventory_managed:
-                raise ToolError(
-                    "File inventory unavailable for this KB. Use retrieval to discover document sources.",
-                    tool_name="list_knowledge_bases",
-                    error_type="SOURCE_INVENTORY_UNAVAILABLE",
-                    is_retryable=False,
-                )
-            files = [
-                {
-                    "source": build_kb_document_locator(kb.id, source.document_id),
-                    "file_name": source.original_filename,
-                    "media_type": source.media_type,
-                    "size_bytes": source.size_bytes,
-                    "indexed": source.published_generation is not None and source.chunk_count > 0,
-                }
-                for source in page.sources
-            ]
-            inventory = {
-                "files": files,
-                "total_count": page.total_count,
-                "has_more": page.has_more,
-                "next_cursor": page.next_cursor,
-            }
-            result = {"knowledge_bases": [{"id": kb.id, "name": kb.name, "documents": inventory}], "total_count": 1}
-            while files and _encoded_chars(result) > MAX_TOOL_EVENT_CONTENT_CHARS - _TOOL_EVENT_HEADROOM_CHARS:
-                files.pop()
-                inventory["has_more"] = True
-                inventory["next_cursor"] = page.sources[len(files) - 1].document_id if files else None
-            if page.sources and not files:
-                raise ToolError("File inventory exceeds the tool output limit.", tool_name="list_knowledge_bases")
-            yield result
-            return
-
-        kb_counts = await _get_kb_counts_from_database([kb.id for kb in all_kbs])
-        kb_list = []
-        for kb in all_kbs:
-            counts = kb_counts.get(kb.id, {"file_count": 0, "chunk_count": 0})
-            kb_list.append(
-                {
-                    "id": kb.id,
-                    "name": kb.name,
-                    "description": kb.description,
-                    "file_count": counts["file_count"],
-                    "chunk_count": counts["chunk_count"],
-                    "updated_at": kb.updated_at.isoformat() if getattr(kb, "updated_at", None) else "",
-                    "group": kb.group,
-                    "tags": kb.tags,
-                }
-            )
-        kb_list.sort(key=lambda x: x["name"])
-        logger.info(f"Retrieved metadata for {len(kb_list)} knowledge bases")
-        yield {"knowledge_bases": kb_list, "total_count": len(kb_list)}
-
-    except ToolError:
-        raise
-    except Exception as e:
-        safe_error = redact_text(str(e))
-        logger.error(f"Error listing knowledge bases: {safe_error}", exc_info=True)
-        raise ToolError(
-            f"Failed to list knowledge bases: {safe_error}",
-            tool_name="list_knowledge_bases",
-            error_type="KNOWLEDGE_BASE_LIST_ERROR",
             is_retryable=True,
         ) from e
