@@ -207,11 +207,17 @@ retrieval passage is outside this selected agent interface.
 
 The reconciliation passed 116 focused tests on the citation branch and on the
 combined downstream branch, plus 137 focused tests on the older retrieval branch.
-Lint and formatting passed. The final merged backend passed 111 scope, preview and
-retrieval tests; its migration graph has one head and the lockfile check passed.
+Lint and formatting passed. The post-main merge passed 111 scope, preview and retrieval tests. The final combined
+KB-stack/backend integration passed 127 scope/preview/retrieval/catalog tests and
+nine real PostgreSQL setting/capability lifecycle tests. A fresh disposable PostgreSQL
+database upgraded successfully through both histories to the single shared head
+`0258_merge_kb_automatic_search`; installed revision identities remain intact.
+Ruff, formatting and the earlier lockfile check passed.
 The frontend passed 78 final focused tests, policy/UI/lint checks, and typing against
 its existing baseline. The changes are committed and pushed in backend #1829 and
-frontend #3468; #1829 depends on #1827's skill-frontmatter migration. Hosted CI is
+frontend #3468; #1829 is based on the final KB branch (#1821) and also includes
+#1827's skill-frontmatter migration dependency. Frontend hosted build, typing,
+review and all eight unit-test shards passed. Hosted backend CI is
 separate from these local checks. No PR was merged or deployed.
 
 ## Local verification
