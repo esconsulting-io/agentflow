@@ -81,6 +81,45 @@ class Mutation:
 
 MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
+        "M55-kb-search-funding-context",
+        "app/endpoints/knowledge_bases/search.py",
+        "with budget_context_scope(current_user.runtime_budget_context):\n"
+        "            search_results = await kb.search(query=params.query, params=params)",
+        "with budget_context_scope(None):\n"
+        "            search_results = await kb.search(query=params.query, params=params)",
+        "Search Preview embeds queries against the generic auth funder rather than the verified selected funder.",
+        ("tests/unit/endpoints/test_kb_search_budget_context.py",),
+    ),
+    Mutation(
+        "M56-multi-kb-search-funding-context",
+        "app/endpoints/knowledge_bases/search.py",
+        "with budget_context_scope(current_user.runtime_budget_context):\n"
+        "            result = await search_multiple_kbs(",
+        "with budget_context_scope(None):\n            result = await search_multiple_kbs(",
+        "Concurrent multi-KB search loses the resolved funding identity at its embedding and rewrite boundary.",
+        ("tests/unit/endpoints/test_kb_search_budget_context.py",),
+    ),
+    Mutation(
+        "M57-background-title-funding-context",
+        "app/endpoints/conversation_title_generation.py",
+        "with budget_context_scope(budget_context):",
+        "with budget_context_scope(None):",
+        "Background conversation titles fall back to the authentication funder after the chat task handoff.",
+        ("tests/unit/endpoints/test_title_budget_context.py",),
+    ),
+    Mutation(
+        "M58-manual-title-funding-context",
+        "app/endpoints/conversations.py",
+        "with budget_context_scope(current_user.runtime_budget_context):\n"
+        "        title = await title_service.generate_title(payload.seed_message, "
+        "conversation_id, force=payload.force)",
+        "with budget_context_scope(None):\n"
+        "        title = await title_service.generate_title(payload.seed_message, "
+        "conversation_id, force=payload.force)",
+        "Manual title regeneration bills the generic auth funder instead of the verified selected budget.",
+        ("tests/unit/endpoints/test_title_budget_context.py",),
+    ),
+    Mutation(
         "M53-budget-tenant-scope-readiness",
         "framework/budget/initialization_status.py",
         'scoped_owner = context.funder_subject.subject_type != "tenant" or row["cap_scope_provider"] is not None',

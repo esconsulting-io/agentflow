@@ -117,11 +117,11 @@ async def knowledge_base_owner_scope_path(
     return selected_path
 
 
-async def selected_knowledge_base_creation_scope(
+async def selected_knowledge_base_operation_scope(
     request: Request,
     current_user: AuthenticatedPrincipal,
 ) -> tuple[tuple[ScopeRef, ...] | None, AuthenticatedPrincipal]:
-    """Verify creation ownership and bind matching budget/runtime context."""
+    """Verify the selected owner and resolve funding for paid KB operations."""
     if getattr(current_user, "token_use", None) == RUNTIME_SESSION_TOKEN_USE:
         return await knowledge_base_owner_scope_path(request, current_user), current_user
     resolved = await _selected_knowledge_base_scope(request, current_user)
@@ -149,7 +149,9 @@ async def selected_knowledge_base_creation_scope(
         provider_id=provider_id,
         scope_path=scope_path,
     ).model_copy(update={"runtime_budget_context": budget_context})
-    return tuple(segment.ref for segment in scope_path.segments), scoped_principal
+    selected_path = tuple(segment.ref for segment in scope_path.segments)
+    request.state._agentflow_kb_selected_scope_path = selected_path
+    return selected_path, scoped_principal
 
 
 async def prepare_knowledge_base_scope_access(
