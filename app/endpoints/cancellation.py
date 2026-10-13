@@ -24,11 +24,10 @@ from framework.cancellation import (
     cancel_all_calls,
     cancel_call,
     get_active_calls,
-    is_call_active,
     queue_call_cancellation,
     wait_for_call_inactive,
 )
-from framework.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES
+from framework.database.base import CONVERSATION_RUN_OPEN_STATUSES
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_value
@@ -399,8 +398,9 @@ async def cancel_active_runs_for_conversation(
     user_id: str | None = None,
     origin_type: str | None = None,
     settle_timeout_seconds: float = 1.0,
+    require_settled: bool = False,
 ) -> list[str]:
-    """Cancel matching in-flight conversation runs on ``conversation_id``.
+    """Cancel matching open conversation runs, including runs waiting for input.
 
     Used by the regenerate flow: before cascade-replacing a turn's parts
     we must flip the cancel token on any still-running root call so its
@@ -409,45 +409,57 @@ async def cancel_active_runs_for_conversation(
 
     ``origin_type`` limits cancellation to one service-owned run category.
     Returns the list of root_call_ids whose cancellation was requested.
-    Best-effort: we wait briefly for graceful shutdown but do not block
-    the caller indefinitely.
+    ``require_settled`` prevents timeline replacement until cancellation was
+    delivered and every matching root is known inactive. An unregistered
+    queued root is not finished merely because it is absent from the registries.
+    Other callers retain best-effort cancellation.
     """
     runs = await ConversationService.list_runs(
         conversation_id,
-        statuses=tuple(CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES),
+        statuses=CONVERSATION_RUN_OPEN_STATUSES,
     )
     cancelled_root_call_ids: list[str] = []
+    unconfirmed_root_call_ids: list[str] = []
+    runs_without_cancellation_handle: list[str] = []
     for run in runs:
         if origin_type is not None and run.metadata.get("origin_type") != origin_type:
             continue
         root_call_id = (run.root_call_id or "").strip()
         if not root_call_id:
+            if require_settled:
+                runs_without_cancellation_handle.append(run.id)
             continue
         requested = await cancel_call(root_call_id, tenant=tenant, user_id=user_id)
         if requested:
             cancelled_root_call_ids.append(root_call_id)
             await _safe_mark_children_cancelled(root_call_id, tenant=tenant, user_id=user_id)
+        elif require_settled:
+            unconfirmed_root_call_ids.append(root_call_id)
 
-    if not cancelled_root_call_ids:
+    if not cancelled_root_call_ids and not unconfirmed_root_call_ids and not runs_without_cancellation_handle:
         return []
 
     deadline = asyncio.get_running_loop().time() + max(0.0, settle_timeout_seconds)
-    pending = list(cancelled_root_call_ids)
-    while pending and asyncio.get_running_loop().time() < deadline:
-        still_active: list[str] = []
-        for call_id in pending:
-            if await is_call_active(call_id):
-                still_active.append(call_id)
-        pending = still_active
-        if pending:
-            await asyncio.sleep(0.05)
+    pending = unconfirmed_root_call_ids
+    for call_id in cancelled_root_call_ids:
+        if not await wait_for_call_inactive(call_id, timeout=max(0.0, deadline - asyncio.get_running_loop().time())):
+            pending.append(call_id)
 
-    if pending:
+    if pending or runs_without_cancellation_handle:
         logger.warning(
-            "Active conversation runs did not settle after cancellation request",
+            "Conversation runs did not confirm cancellation",
             event="conversation_run_cancellation_not_settled",
-            data={"conversation_id": conversation_id, "root_call_ids": pending},
+            data={
+                "conversation_id": conversation_id,
+                "root_call_ids": pending,
+                "run_ids_without_cancellation_handle": runs_without_cancellation_handle,
+            },
         )
+        if require_settled:
+            raise HTTPException(
+                status_code=409,
+                detail="The previous turn's cancellation is not yet confirmed. Reload the conversation and try again.",
+            )
     return cancelled_root_call_ids
 
 

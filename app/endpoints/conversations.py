@@ -3289,6 +3289,7 @@ async def delete_conversation_messages_from_part(
         conversation_id,
         tenant=current_user.tenant_name,
         user_id=current_user.user_id,
+        require_settled=True,
     )
 
     replaced_count = await ConversationService.mark_parts_replaced_from_seq(conversation_id, part.seq)

@@ -3737,9 +3737,35 @@ def test_delete_conversation_messages_from_part_cascades_from_user_message():
         "conv_delete",
         tenant="tenant-a",
         user_id=canonical_test_user_id("auth0|user_test"),
+        require_settled=True,
     )
     mark_replaced_mock.assert_awaited_once_with("conv_delete", 2)
     invalidate_checkpoint_mock.assert_awaited_once_with("conv_delete")
+
+
+def test_delete_conversation_messages_preserves_parts_when_cancellation_is_unconfirmed():
+    client = TestClient(_build_test_app(_test_user))
+    part = _make_part(part_id="p_user", conversation_id="conv_delete", part_type="user", seq=0, content="Question")
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id="conv_delete")),
+        ),
+        patch.object(conversations.ConversationService, "get_conversation_parts", new=AsyncMock(return_value=[part])),
+        patch.object(
+            conversations,
+            "cancel_active_runs_for_conversation",
+            new=AsyncMock(
+                side_effect=HTTPException(status_code=409, detail="Previous turn cancellation is not confirmed."),
+            ),
+        ),
+        patch.object(conversations.ConversationService, "mark_parts_replaced_from_seq", new=AsyncMock()) as replace,
+    ):
+        response = client.delete("/conversations/conv_delete/parts/p_user")
+    assert response.status_code == 409
+    replace.assert_not_awaited()
 
 
 def test_delete_conversation_messages_from_part_rejects_non_user_part():
