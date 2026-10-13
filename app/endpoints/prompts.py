@@ -771,6 +771,7 @@ async def _build_draft_preview_agent(
         voice=definition.voice,
         style=definition.style,
         verbosity=definition.verbosity,
+        automatic_kb_search=definition.automatic_kb_search,
     )
     agent._db_agent_id = agent_id
     if saved_agent is not None:

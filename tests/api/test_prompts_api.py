@@ -1740,8 +1740,9 @@ async def test_prospective_full_preview_renders_create_draft_in_requested_order(
 
 @pytest.mark.parametrize("preview_kind", ["prospective", "agent", "sub_agent"])
 @pytest.mark.parametrize("invocation_mode", ["direct", "delegated"])
+@pytest.mark.parametrize("automatic_kb_search", [False, True])
 async def test_full_preview_renders_staged_resource_assignments(
-    prompt_api_harness, monkeypatch, preview_kind, invocation_mode
+    prompt_api_harness, monkeypatch, preview_kind, invocation_mode, automatic_kb_search
 ):
     from framework.context.tool_context import get_skills, get_tools
     from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
@@ -1828,6 +1829,7 @@ async def test_full_preview_renders_staged_resource_assignments(
         "skill_ids": skill_ids,
         "artifact_ids": [artifact_id],
         "kb_ids": [kb_id],
+        "automatic_kb_search": automatic_kb_search,
     }
 
     saved = None
@@ -1836,7 +1838,7 @@ async def test_full_preview_renders_staged_resource_assignments(
     else:
         saved_type = SubAgent if preview_kind == "sub_agent" else Agent
         agent_id = prompt_api_harness["subagent_id"] if preview_kind == "sub_agent" else prompt_api_harness["agent_id"]
-        saved = saved_type(name="SavedAgent", memory_policy=MemoryPolicy())
+        saved = saved_type(name="SavedAgent", memory_policy=MemoryPolicy(), automatic_kb_search=not automatic_kb_search)
         saved._db_agent_id = agent_id
         saved_config = saved.config.model_dump()
         monkeypatch.setattr(prompts_endpoints, "get_agent_by_id", AsyncMock(return_value=saved))
@@ -1853,6 +1855,7 @@ async def test_full_preview_renders_staged_resource_assignments(
             if preview_kind == "sub_agent"
             else f"/api/v1/agent/{agent_id}/prompts/full-preview"
         )
+    payload["message"] = "Product documentation question"
     response = await _request("POST", path, json=payload)
 
     assert response.status_code == 200, response.text
@@ -1861,7 +1864,12 @@ async def test_full_preview_renders_staged_resource_assignments(
     assert body["unavailable_sections"] == []
     assert body["invocation_mode"] == invocation_mode
     assert saved_resource_reads == []
-    assert prompt_api_harness["captures"]["kb_calls"] == []
+    kb_calls = prompt_api_harness["captures"]["kb_calls"]
+    if automatic_kb_search:
+        assert len(kb_calls) == 1
+        assert kb_calls[0]["kb_ids"] == [kb_id]
+    else:
+        assert kb_calls == []
     rendered = {block["block_id"]: block["body"] for block in body["rendered_blocks"]}
     assert (
         json.dumps({"skill_ids": skill_ids, "tool_names": ["load_skill", "retrieval"]}) in rendered["catalog_context"]
@@ -1909,6 +1917,7 @@ async def test_full_preview_renders_staged_resource_assignments(
         ({"system_prompt": "Retired free-form prompt"}, "system_prompt"),
         ({"voice": "not-a-supported-voice"}, "voice"),
         ({"tool_ids": ["not-a-uuid"]}, "tool_ids"),
+        *[({"automatic_kb_search": value}, "automatic_kb_search") for value in (None, "true", 1)],
     ],
 )
 async def test_saved_full_preview_rejects_malformed_agent_draft(prompt_api_harness, draft_fields, error_field):

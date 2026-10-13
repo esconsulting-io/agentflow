@@ -2113,6 +2113,7 @@ class AgentPromptPreviewDefinition(BaseModel):
     voice: str
     style: str
     verbosity: str
+    automatic_kb_search: StrictBool = False
     tool_ids: list[str] = Field(default_factory=list)
     kb_ids: list[str] = Field(default_factory=list)
     skill_ids: list[str] = Field(default_factory=list)
