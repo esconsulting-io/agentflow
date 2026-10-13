@@ -248,6 +248,37 @@ async def test_fetch_google_provider_model_ids_uses_header_auth() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tenant_key", [None, "tenant-cohere-key"])
+async def test_cohere_inventory_uses_platform_key_only_without_tenant_key(monkeypatch, tenant_key) -> None:
+    monkeypatch.setenv("COHERE_API_KEY", "platform-cohere-key")
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"models": [{"name": "rerank-v4.0-fast"}]})
+
+    credentials = ResolvedLiteLLMCredentials(
+        params={} if tenant_key is None else {"api_key": tenant_key},
+        billing_scope_id="test-scope",
+        credential_version_id="v1",
+        billing_scope_kind="byo" if tenant_key is not None else "platform",
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        with (
+            patch(
+                "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
+                new=AsyncMock(return_value=credentials),
+            ),
+            patch("framework.llm.provider_model_access.get_provider_metadata_client", return_value=client),
+        ):
+            ids = await _fetch_provider_model_ids(tenant_id="tenant-a", provider="cohere")
+    assert ids == {"rerank-v4.0-fast"}
+    assert len(requests) == 1
+    assert str(requests[0].url) == "https://api.cohere.com/v1/models?endpoint=rerank&page_size=1000"
+    assert requests[0].headers["Authorization"] == f"Bearer {tenant_key or 'platform-cohere-key'}"
+
+
+@pytest.mark.asyncio
 async def test_fetch_openrouter_provider_model_ids_uses_only_canonical_extra_headers() -> None:
     captured: dict[str, object] = {}
 
