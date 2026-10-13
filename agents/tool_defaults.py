@@ -75,7 +75,6 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "get_weather_forecast",
         "get_youtube_transcript",
         "list_directory",
-        "list_knowledge_bases",
         "list_youtube_videos",
         "model_council",
         "model_election",
