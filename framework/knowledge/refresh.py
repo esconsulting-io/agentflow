@@ -360,10 +360,9 @@ async def _refresh_website(kb: KnowledgeBase, *, force_rebuild: bool) -> dict[st
     if not kb._initialized:
         await kb.initialize(load_source=False)
 
-    indexed_document_ids = await kb.build_or_load(force_rebuild=force_rebuild)
-    crawl_errors = list(getattr(getattr(kb, "_source", None), "crawl_errors", []) or [])
-    if crawl_errors:
-        raise ValueError(f"Website recrawl encountered {len(crawl_errors)} errors; existing index preserved")
+    indexed_document_ids = await kb.build_or_load(
+        force_rebuild=force_rebuild, allow_partial_website_crawl=force_rebuild
+    )
     if not indexed_document_ids:
         raise ValueError("Website recrawl produced no documents; existing index preserved")
 
