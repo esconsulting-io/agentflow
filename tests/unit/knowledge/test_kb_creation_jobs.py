@@ -165,11 +165,17 @@ async def test_worker_retains_same_basename_sources_and_removes_owned_downloads(
     operation_id = str(uuid.uuid4())
     target_kb_id = uuid.uuid4()
     attempt_id = str(uuid.uuid4())
-    settings = {"name": "Enterprise KB", "source_type": "file", "vector_db_type": "pgvector"}
+    settings = {
+        "name": "Enterprise KB",
+        "description": "Retained sources",
+        "source_type": "file",
+        "vector_db_type": "pgvector",
+    }
     operation = SimpleNamespace(id=uuid.UUID(operation_id), target_kb_id=target_kb_id, settings=settings)
     source_bytes = b"enterprise readiness"
     manifests = [
         SimpleNamespace(
+            id=uuid.uuid4(),
             object_key=f"temp/kb_creation_operations/operation-1/{number}/source.txt",
             checksum_sha256=creation.hashlib.sha256(source_bytes).hexdigest(),
             source_definition={"storage": "s3", "filename": "source.txt"},
@@ -236,8 +242,13 @@ async def test_worker_retains_same_basename_sources_and_removes_owned_downloads(
     assert len(downloaded_paths) == 2
     assert len({source.object_key for source in retained_sources}) == 2
     assert len({source.document_id for source in retained_sources}) == 2
+    assert [source.object_key for source in retained_sources] == [
+        f"knowledge_bases/{target_kb_id}/{manifest.id}.txt" for manifest in manifests
+    ]
     assert [source.original_filename for source in retained_sources] == ["source.txt", "source.txt"]
     assert creation.publish_operation.await_count == (0 if processing_fails else 1)
+    assert job_store.mark_completed.await_count == (0 if processing_fails else 1)
+    assert creation.fail_operation.await_count == (1 if processing_fails else 0)
     assert all(not path.parent.exists() for path in downloaded_paths)
 
 
