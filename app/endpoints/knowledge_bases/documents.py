@@ -148,7 +148,7 @@ async def upload_kb_documents(
         except (SourceGenerationConflict, BatchJobAlreadyExists, ValueError):
             compensate = True
             raise
-    except SourceGenerationConflict as exc:
+    except (SourceGenerationConflict, BatchJobAlreadyExists) as exc:
         raise HTTPException(status_code=409, detail={"code": "source_upload_conflict", "message": str(exc)}) from exc
     finally:
         try:

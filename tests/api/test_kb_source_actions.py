@@ -1,5 +1,7 @@
 """Wire validation and authorization of retries from retained source generations."""
 
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
@@ -8,8 +10,9 @@ import pytest
 
 from app.asgi import app
 from app.endpoints import budget as budget_endpoints
-from app.endpoints.knowledge_bases import helpers, source_actions
+from app.endpoints.knowledge_bases import documents, helpers, source_actions
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, get_current_user
+from framework.batch.job_store import BatchJobAlreadyExists
 from framework.budget.context import BudgetContext, BudgetSubject
 from framework.knowledge.source_files import SourceGenerationConflict, SourceVersion
 from framework.knowledge.source_jobs import SourceJobSubmission
@@ -23,6 +26,39 @@ from tests.api.test_kb_asgi_endpoints import (
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio]
+
+
+async def test_duplicate_upload_job_returns_conflict_and_compensates_new_objects(owner, monkeypatch, tmp_path):
+    from framework.utils import file_utils
+
+    kb = SimpleNamespace(id=str(uuid4()), source_type="file", vector_db_type="pgvector")
+    original = tmp_path / "source.txt"
+    original.write_bytes(b"New upload")
+    monkeypatch.setattr(documents, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
+    monkeypatch.setattr(documents, "get_execution_principal", AsyncMock(return_value=owner))
+    monkeypatch.setattr(file_utils, "save_uploaded_files", AsyncMock(return_value=[str(original)]))
+    storage = SimpleNamespace(upload_kb_file=AsyncMock(), delete_kb_files=AsyncMock())
+    monkeypatch.setattr(documents, "get_s3_service", lambda _tenant: storage)
+    message = "Source upload job identity is already in use"
+    submit = AsyncMock(side_effect=BatchJobAlreadyExists(message))
+    monkeypatch.setattr(documents, "submit_uploaded_source_job", submit)
+    _set_dependency_override(get_current_user, owner)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                f"/api/v1/knowledge-bases/{kb.id}/documents",
+                files=[("files", ("source.txt", b"New upload", "text/plain"))],
+            )
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == {"code": "source_upload_conflict", "message": message}
+    source = submit.await_args.kwargs["sources"][0]
+    storage.delete_kb_files.assert_awaited_once_with(kb_id=kb.id, s3_keys=[source.object_key])
+    uploaded_path = storage.upload_kb_file.await_args.args[1]
+    assert not Path(uploaded_path).exists()
+    assert not original.exists()
 
 
 @pytest.fixture
