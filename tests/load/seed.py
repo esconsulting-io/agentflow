@@ -135,10 +135,12 @@ async def seed(
 async def refresh_reporting() -> None:
     """Run the normal reporting worker before measuring the worker-free API."""
     from framework.billing.usage_summary import handle_usage_summary_daily
-    from framework.database.connection import close_database, get_current_tenant
+    from framework.database.connection import close_database, tenant_context
 
+    tenant = os.environ["TENANT"]
     try:
-        await handle_usage_summary_daily(get_current_tenant(), {})
+        async with tenant_context(tenant):
+            await handle_usage_summary_daily(tenant, {})
     finally:
         await close_database()
 
