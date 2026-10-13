@@ -88,6 +88,7 @@ def serve(monkeypatch, *, seed_status=200, robots_disallow=False, unsafe_seed=Fa
 
 async def test_provisional_creation_indexes_usable_page_and_persists_child_warning(website_kb, monkeypatch):
     kb, index, vectors, embedder, saved = website_kb
+    index.clear()
     serve(monkeypatch)
     before = build_kb_cache_fingerprint(kb)
 
