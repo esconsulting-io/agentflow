@@ -120,6 +120,8 @@ def test_citations_resolve_only_against_the_exact_delivered_source_identity():
         ("report.docx", "other.docx"),
         ("kb://base/doc", "kb://other/doc"),
         ('chunk_index="7"', 'chunk_index="8"'),
+        ('chunk_index="7"', 'chunk_index="7" start_line="999"'),
+        ('chunk_index="7"', 'chunk_index="7" kb_name="Invented knowledge base"'),
     ):
         assert not audit_citation_identity(
             CITATION.replace(key, value), [PROJECTION], citations_required=True
