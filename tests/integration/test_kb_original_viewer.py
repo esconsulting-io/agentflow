@@ -191,7 +191,7 @@ async def test_removed_document_in_managed_kb_cannot_use_stale_chunks(source_kb,
     assert store.calls == []
 
 
-@pytest.mark.parametrize("failure", ["missing", "outage", "size", "checksum", "head_vs_bytes"])
+@pytest.mark.parametrize("failure", ["missing", "outage", "size", "checksum", "head_vs_bytes", "oversize"])
 async def test_original_download_distinguishes_integrity_from_storage_outage(source_kb, owner, store, failure):
     """Missing/corrupt bytes cannot pass as the admitted original; transient outages remain retryable."""
     kb, database = source_kb
@@ -205,6 +205,14 @@ async def test_original_download_distinguishes_integrity_from_storage_outage(sou
         store.objects[source.object_key] += b"extra"
     elif failure == "checksum":
         store.objects[source.object_key] = b"x" * source.size_bytes
+    elif failure == "oversize":
+        store.head_size = document_viewer.MAX_FILE_SIZE + 1
+        async with get_async_session() as session:
+            await session.execute(
+                sa.text("UPDATE kb_source_files SET size_bytes=:size WHERE kb_id=:kb_id"),
+                {"size": store.head_size, "kb_id": UUID(kb.id)},
+            )
+            await session.commit()
     else:
         store.objects[source.object_key] += b"extra"
         store.head_size = source.size_bytes
@@ -215,6 +223,14 @@ async def test_original_download_distinguishes_integrity_from_storage_outage(sou
             )
             await session.commit()
     response = await _request(owner, kb.id, source.document_id)
+    if failure == "oversize":
+        assert response.status_code == 413, response.text
+        assert response.json()["detail"] == {
+            "code": "kb_source_object_too_large",
+            "message": "Original file exceeds the 100MB read limit.",
+        }
+        assert store.calls == [("HEAD", source.object_key)]
+        return
     assert response.status_code == (503 if failure == "outage" else 409), response.text
     assert response.json()["detail"]["code"] == (
         "kb_source_store_unavailable" if failure == "outage" else "kb_source_object_unavailable"

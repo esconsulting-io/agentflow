@@ -26,10 +26,12 @@ from framework.knowledge.kb_source_objects import (
     KBSourceObject,
     KBSourceObjectIntegrityError,
     KBSourceObjectStoreError,
+    KBSourceObjectTooLargeError,
     read_kb_source_object,
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.services.s3_service import get_s3_service
+from framework.utils.file_utils import MAX_FILE_SIZE
 
 logger = get_logger()
 
@@ -193,10 +195,19 @@ async def _read_original_bytes(
             kb_id=kb_id,
             document_id=reference.document_id,
             s3_key=reference.object_key,
+            max_bytes=MAX_FILE_SIZE,
             expected_size_bytes=reference.size_bytes,
             expected_checksum_sha256=reference.checksum_sha256,
             s3_service_factory=get_s3_service,
         )
+    except KBSourceObjectTooLargeError as exc:
+        raise HTTPException(
+            status_code=413,
+            detail={
+                "code": "kb_source_object_too_large",
+                "message": f"Original file exceeds the {MAX_FILE_SIZE // (1024 * 1024)}MB read limit.",
+            },
+        ) from exc
     except KBSourceObjectIntegrityError as exc:
         logger.error(
             "KB document source object integrity failure",
