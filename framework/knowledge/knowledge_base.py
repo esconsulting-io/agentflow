@@ -942,6 +942,13 @@ class KnowledgeBase:
                 )
                 return set()
 
+            if self.source_type == "website" and crawl_error_count and allow_partial_website_crawl:
+                fingerprints = await self.vector_db.cache_fingerprints()
+                if fingerprints and fingerprints != {build_kb_cache_fingerprint(self)}:
+                    raise ValueError(
+                        "Partial website crawl cannot replace changed indexing settings; existing index preserved"
+                    )
+
             if docs_to_embed:
                 if not self._db_backed:
                     raise RuntimeError(
@@ -1145,7 +1152,14 @@ class KnowledgeBase:
                     )
 
                 if self.source_type == "website" and force_rebuild:
-                    self._last_rebuild_deleted_chunks = await self.vector_db.replace_all_document_chunks(
+                    # An incomplete crawl cannot establish that an unseen page was removed.
+                    # Publish successful pages together while retaining all unseen evidence.
+                    publish = (
+                        self.vector_db.add_document_chunk_batches
+                        if crawl_error_count
+                        else self.vector_db.replace_all_document_chunks
+                    )
+                    self._last_rebuild_deleted_chunks = await publish(
                         document_batches, creation_ownership=creation_ownership
                     )
                 elif managed_sources is None:
@@ -1161,7 +1175,11 @@ class KnowledgeBase:
                             additional_field_embeddings=batch.additional_field_embeddings,
                             creation_ownership=creation_ownership,
                         )
-                self._last_build_chunk_count = len(final_docs)
+                self._last_build_chunk_count = (
+                    await self.vector_db.document_count()
+                    if self.source_type == "website" and crawl_error_count
+                    else len(final_docs)
+                )
 
             built_source_files = {
                 source_file
@@ -1226,11 +1244,11 @@ class KnowledgeBase:
             if self.source_type == "website" and indexed_document_ids:
                 self.source_config["website_crawl"] = {
                     "warning_count": crawl_error_count,
-                    "warnings": redact_value(crawl_errors, max_items=20, max_string=1024),
+                    "warnings": redact_value(crawl_errors[:20], max_items=20, max_string=1024),
                 }
                 if crawl_error_count:
                     logger.warning(
-                        f"Website creation for KB '{self.name}' accepted a partial crawl",
+                        f"Website build for KB '{self.name}' accepted a partial crawl",
                         event="knowledge.website.partial_crawl_accepted",
                         data={"kb_id": self.id, "crawl_errors": crawl_error_count},
                     )
