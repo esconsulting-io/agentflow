@@ -2,7 +2,7 @@ name: API Contract Impact
 
 on:
   pull_request:
-    branches: [main, dev]
+    branches: [main, dev, "codex/kb-*"]
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
