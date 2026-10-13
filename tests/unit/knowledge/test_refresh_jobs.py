@@ -82,7 +82,9 @@ class _FakeWebsiteKB:
     async def initialize(self, *, load_source: bool = True) -> None:
         self._initialized = True
 
-    async def build_or_load(self, *, force_rebuild: bool = False) -> set[str]:
+    async def build_or_load(
+        self, *, force_rebuild: bool = False, allow_partial_website_crawl: bool = False
+    ) -> set[str]:
         self.last_force_rebuild = force_rebuild
         if self.build_error is not None:
             raise self.build_error
