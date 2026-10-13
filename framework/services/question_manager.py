@@ -11,6 +11,7 @@ from functools import partial
 import json
 import os
 from threading import Lock
+from time import monotonic
 from weakref import WeakKeyDictionary
 
 from framework.logging.enhanced_logger import get_logger
@@ -19,10 +20,14 @@ from framework.utils.redis_pool import get_shared_redis
 
 logger = get_logger()
 
-DEFAULT_QUESTION_TIMEOUT_SECONDS = int(os.getenv("QUESTION_TIMEOUT_SECONDS", "300"))
+DEFAULT_QUESTION_TIMEOUT_SECONDS = (
+    int(os.environ["QUESTION_TIMEOUT_SECONDS"]) if "QUESTION_TIMEOUT_SECONDS" in os.environ else None
+)
 _REDIS_REQUEST_PREFIX = "agentflow:question:request:"
 _REDIS_RESPONSE_PREFIX = "agentflow:question:response:"
 _REDIS_POLL_INTERVAL_SECONDS = float(os.getenv("QUESTION_REDIS_POLL_INTERVAL_SECONDS", "0.5"))
+_REDIS_UNTIMED_REQUEST_TTL_SECONDS = 600
+_REDIS_REQUEST_REFRESH_SECONDS = 60
 
 
 @dataclass(slots=True)
@@ -31,7 +36,7 @@ class _PendingQuestionState:
 
     request: QuestionRequest
     response_future: asyncio.Future[QuestionResponse]
-    timeout_task: asyncio.Task[None]
+    timeout_task: asyncio.Task[None] | None
     redis_task: asyncio.Task[None]
     resolution_started: bool = False
 
@@ -55,7 +60,7 @@ class QuestionManager:
         request: QuestionRequest,
         timeout_seconds: int | None = None,
     ) -> asyncio.Future[QuestionResponse]:
-        """Register a pending request and return the response future."""
+        """Register a pending request; without a configured timeout, wait until resolved or cancelled."""
         if request.id in self._pending_questions:
             raise ValueError(f"Question request '{request.id}' is already pending")
 
@@ -65,14 +70,15 @@ class QuestionManager:
         registration_complete = asyncio.Event()
         timeout_task: asyncio.Task[None] | None = None
         try:
-            timeout_task = asyncio.create_task(
-                self._handle_request_timeout(
-                    request_id=request.id,
-                    response_future=future,
-                    registration_complete=registration_complete,
-                    timeout_seconds=effective_timeout,
+            if effective_timeout is not None:
+                timeout_task = asyncio.create_task(
+                    self._handle_request_timeout(
+                        request_id=request.id,
+                        response_future=future,
+                        registration_complete=registration_complete,
+                        timeout_seconds=effective_timeout,
+                    )
                 )
-            )
             redis_task = asyncio.create_task(
                 self._mirror_request_and_poll_response(
                     request=request,
@@ -95,7 +101,8 @@ class QuestionManager:
             redis_task=redis_task,
         )
         self._pending_questions[request.id] = state
-        timeout_task.add_done_callback(partial(self._handle_pending_task_done, state))
+        if timeout_task is not None:
+            timeout_task.add_done_callback(partial(self._handle_pending_task_done, state))
         redis_task.add_done_callback(partial(self._handle_pending_task_done, state))
         registration_complete.set()
         return future
@@ -275,7 +282,9 @@ class QuestionManager:
         if not state.response_future.done():
             state.response_future.cancel()
         sibling_tasks = [
-            task for task in (state.timeout_task, state.redis_task) if task is not executing_task and not task.done()
+            task
+            for task in (state.timeout_task, state.redis_task)
+            if task is not None and task is not executing_task and not task.done()
         ]
         for task in sibling_tasks:
             task.cancel()
@@ -292,7 +301,9 @@ class QuestionManager:
         state.resolution_started = True
         current_task = asyncio.current_task()
         sibling_tasks = [
-            task for task in (state.timeout_task, state.redis_task) if task is not current_task and not task.done()
+            task
+            for task in (state.timeout_task, state.redis_task)
+            if task is not None and task is not current_task and not task.done()
         ]
         for task in sibling_tasks:
             task.cancel()
@@ -335,7 +346,7 @@ class QuestionManager:
         request: QuestionRequest,
         response_future: asyncio.Future[QuestionResponse],
         registration_complete: asyncio.Event,
-        timeout_seconds: int,
+        timeout_seconds: int | None,
     ) -> None:
         """Mirror pending question state in Redis and wake the local future on cross-worker responses."""
         state: _PendingQuestionState | None = None
@@ -352,7 +363,7 @@ class QuestionManager:
     async def _mirror_request_and_poll_response_inner(
         self,
         state: _PendingQuestionState,
-        timeout_seconds: int,
+        timeout_seconds: int | None,
     ) -> None:
         request = state.request
         redis = await get_shared_redis()
@@ -361,14 +372,20 @@ class QuestionManager:
 
         request_key = f"{_REDIS_REQUEST_PREFIX}{request.id}"
         response_key = f"{_REDIS_RESPONSE_PREFIX}{request.id}"
+        request_ttl = _REDIS_UNTIMED_REQUEST_TTL_SECONDS if timeout_seconds is None else max(timeout_seconds + 60, 60)
         try:
-            await redis.setex(request_key, max(int(timeout_seconds) + 60, 60), request.model_dump_json())
+            await redis.setex(request_key, request_ttl, request.model_dump_json())
         except Exception as e:  # noqa: BLE001 - Redis is optional; local futures remain authoritative
             logger.warning(f"Failed to mirror question request {request.id} to Redis: {e}")
             return
 
+        next_refresh = monotonic() + _REDIS_REQUEST_REFRESH_SECONDS
         while self._is_pending(state) and not state.response_future.done():
             try:
+                # Keep active untimed questions answerable without leaking mirrors after a worker crash.
+                if timeout_seconds is None and monotonic() >= next_refresh:
+                    await redis.setex(request_key, request_ttl, request.model_dump_json())
+                    next_refresh = monotonic() + _REDIS_REQUEST_REFRESH_SECONDS
                 raw_response = await redis.get(response_key)
                 if raw_response:
                     try:
@@ -442,8 +459,9 @@ class QuestionManager:
         )
         try:
             ttl = await redis.ttl(request_key)
-            ttl_seconds = int(ttl) if isinstance(ttl, int) and ttl > 0 else DEFAULT_QUESTION_TIMEOUT_SECONDS
-            await redis.setex(response_key, ttl_seconds, response.model_dump_json())
+            if ttl < 0:
+                return False
+            await redis.setex(response_key, max(ttl, 1), response.model_dump_json())
         except Exception as e:  # noqa: BLE001 - caller should see failure rather than false success
             logger.warning(f"Failed to persist Redis question response {request_id}: {e}")
             return False
