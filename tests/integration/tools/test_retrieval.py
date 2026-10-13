@@ -50,7 +50,7 @@ from framework.budget.user_reconciliation import reconcile_users
 from framework.context.tool_context import clear_context
 from framework.database.connection import (
     _build_tenant_database_url,
-    _tenant_database_registry,
+    close_database,
     get_async_session,
     get_database,
     tenant_context,
@@ -84,12 +84,13 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
     pytest.mark.knowledge,
-    pytest.mark.asyncio(loop_scope="module"),
+    pytest.mark.asyncio(loop_scope="function"),
 ]
 
 _FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "knowledge"
 _HANDBOOK = (_FIXTURES / "heronfield_widget_handbook.md").read_text()
 _TENANT_PREFIX = "processing-test-retrieval-"
+_REDIS_URL = os.getenv("REDIS_URL")
 _U1 = canonical_test_user_id("retrieval-integration-u1")
 _U2 = canonical_test_user_id("retrieval-integration-u2")
 # Shaped like a provider key so redaction applies, but shorter than the repository secret-scan pattern.
@@ -217,6 +218,12 @@ class Seeded:
     provider: DeterministicEmbeddingProvider
 
 
+@pytest.fixture
+def cleanup_created_knowledge_bases() -> Iterator[None]:
+    """The seeded fixture drops its entire tenant; row cleanup cannot run afterwards."""
+    yield
+
+
 @pytest.fixture(scope="module", autouse=True)
 def _provider_environment() -> Iterator[None]:
     """Use a test platform key and give boto3 no credentials at all, so no AWS service is ever reached."""
@@ -237,9 +244,12 @@ def _provider_environment() -> Iterator[None]:
         yield
 
 
-@pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def budget_runtime() -> AsyncIterator[None]:
-    """The process-owned Redis admission pool every provider attempt is admitted through."""
+@pytest_asyncio.fixture(scope="function", loop_scope="function")
+async def budget_runtime(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+    """Own a real admission pool on the test loop; ordinary tests disable Redis."""
+    if not _REDIS_URL:
+        pytest.fail("retrieval integration tests require REDIS_URL for admission")
+    monkeypatch.setattr(config, "REDIS_URL", _REDIS_URL)
     await start_funder_runtime()
     try:
         yield
@@ -247,7 +257,7 @@ async def budget_runtime() -> AsyncIterator[None]:
         await close_funder_runtime()
 
 
-@pytest_asyncio.fixture(scope="module", loop_scope="module")
+@pytest_asyncio.fixture(scope="function", loop_scope="function")
 async def provider() -> AsyncIterator[DeterministicEmbeddingProvider]:
     embedding_provider = DeterministicEmbeddingProvider()
     previous = litellm.aclient_session
@@ -298,7 +308,7 @@ async def _create_kb(
     return kb
 
 
-@pytest_asyncio.fixture(scope="module", loop_scope="module")
+@pytest_asyncio.fixture(scope="function", loop_scope="function")
 async def seeded(
     provider: DeterministicEmbeddingProvider,
     budget_runtime: None,
@@ -407,9 +417,9 @@ async def seeded(
         )
     finally:
         clear_context()
-        # The tenant engine holds connections opened on other tests' event loops; drop the reference and let the
-        # forced drop terminate them instead of closing them from this loop.
-        _tenant_database_registry.detach_for_testing(tenant)
+        kb_registry.clear(global_clear=True)
+        # Dispose the engine on the same per-test loop that provisioned and used it.
+        await close_database()
         await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
 
 
