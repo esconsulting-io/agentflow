@@ -44,7 +44,7 @@ _KNOWLEDGE_BASE_CHUNK_CITATION = (
 )
 
 _KNOWLEDGE_BASE_DOCUMENT_ACCESS = (
-    "Locate files with list_knowledge_bases(documents_for=KB_ID). "
+    "Search the assigned KB with retrieval to obtain matching passages and source references. "
     "Pass a returned source unchanged to read_kb_document. "
     "Verify the requested file; a matching title does not prove originality. "
     "Copy its Citation unchanged into <cite> (type=kb_document; no id/chunk_index); never guess line ranges. "
