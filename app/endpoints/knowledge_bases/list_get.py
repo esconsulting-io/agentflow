@@ -145,9 +145,31 @@ async def list_knowledge_bases(
         result = await session.execute(
             # ``where_clause`` is assembled only from fixed SQL fragments above;
             # user search text is bound through ``:search``.
+            # ``k.id`` breaks ``created_at`` ties (system KBs are seeded in one
+            # transaction) so LIMIT/OFFSET pages stay stable and disjoint.
             # codeql[py/sql-injection]
             text(
                 f"""
+                WITH selected_kbs AS MATERIALIZED (
+                    SELECT
+                    k.id,
+                    k.name,
+                    k.description,
+                    k.config,
+                    k.is_public,
+                    k.created_by_user_id,
+                    k.created_at,
+                    k.updated_at,
+                    k.enrichment_completed_at,
+                    k.available,
+                    k.owner_provider,
+                    k.owner_scope_type,
+                    k.owner_scope_id
+                    FROM knowledge_bases k
+                    {where_clause}
+                    ORDER BY k.created_at DESC, k.id DESC
+                    LIMIT :limit OFFSET :offset
+                )
                 SELECT
                     k.id::text AS id,
                     k.name,
@@ -162,18 +184,15 @@ async def list_knowledge_bases(
                     k.owner_provider,
                     k.owner_scope_type,
                     k.owner_scope_id,
-                    COUNT(d.id) AS chunk_count,
-                    COUNT(DISTINCT d.document_id) AS document_count
-                FROM knowledge_bases k
-                LEFT JOIN kb_documents d ON d.kb_id = k.id
-                {where_clause}
-                GROUP BY
-                    k.id, k.name, k.description, k.config, k.is_public,
-                    k.created_by_user_id, k.created_at, k.updated_at,
-                    k.enrichment_completed_at, k.available,
-                    k.owner_provider, k.owner_scope_type, k.owner_scope_id
-                ORDER BY k.created_at DESC
-                LIMIT :limit OFFSET :offset
+                    counts.chunk_count,
+                    counts.document_count
+                FROM selected_kbs k
+                CROSS JOIN LATERAL (
+                    SELECT COUNT(*) AS chunk_count, COUNT(DISTINCT d.document_id) AS document_count
+                    FROM kb_documents d
+                    WHERE d.kb_id = k.id
+                ) counts
+                ORDER BY k.created_at DESC, k.id DESC
                 """
             ),
             params,

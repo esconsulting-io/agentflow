@@ -93,11 +93,11 @@ async def test_candidate_anthropic_credentials_use_provider_auth_and_verify_requ
         async def __aexit__(self, *_args):
             return None
 
-        async def get(self, url: str, *, headers: dict[str, str]):
+        async def get(self, url: str, *, headers: dict[str, str], timeout: float):
             captured.update(url=url, headers=headers)
             return FakeResponse()
 
-    with patch("framework.llm.provider_model_access.httpx.AsyncClient", return_value=FakeClient()):
+    with patch("framework.llm.provider_model_access.get_provider_metadata_client", return_value=FakeClient()):
         await validate_candidate_provider_credentials(
             provider="anthropic",
             api_key="anthropic-key",
@@ -133,13 +133,13 @@ async def test_candidate_openrouter_credentials_require_authenticated_key_endpoi
         async def __aexit__(self, *_args):
             return None
 
-        async def get(self, url: str, *, headers: dict[str, str]):
+        async def get(self, url: str, *, headers: dict[str, str], timeout: float):
             assert headers["Authorization"] == "Bearer invalid-key"
             calls.append(url)
             return FakeResponse(401, {})
 
     with (
-        patch("framework.llm.provider_model_access.httpx.AsyncClient", return_value=FakeClient()),
+        patch("framework.llm.provider_model_access.get_provider_metadata_client", return_value=FakeClient()),
         pytest.raises(ProviderCredentialValidationError, match="HTTP 401"),
     ):
         await validate_candidate_provider_credentials(
@@ -168,7 +168,7 @@ async def test_fetch_google_provider_model_ids_uses_header_auth() -> None:
         async def __aexit__(self, *_args):
             return None
 
-        async def get(self, url: str, *, headers: dict[str, str]):
+        async def get(self, url: str, *, headers: dict[str, str], timeout: float):
             captured["url"] = url
             captured["headers"] = headers
             return FakeResponse()
@@ -181,7 +181,7 @@ async def test_fetch_google_provider_model_ids_uses_header_auth() -> None:
             ),
         ),
         patch(
-            "framework.llm.provider_model_access.httpx.AsyncClient",
+            "framework.llm.provider_model_access.get_provider_metadata_client",
             return_value=FakeClient(),
         ),
     ):
@@ -213,7 +213,7 @@ async def test_fetch_openrouter_provider_model_ids_uses_only_canonical_extra_hea
         async def __aexit__(self, *_args):
             return None
 
-        async def get(self, url: str, *, headers: dict[str, str]):
+        async def get(self, url: str, *, headers: dict[str, str], timeout: float):
             captured["url"] = url
             captured["headers"] = headers
             return FakeResponse()
@@ -232,7 +232,7 @@ async def test_fetch_openrouter_provider_model_ids_uses_only_canonical_extra_hea
         credential_version_id="openrouter-version",
         billing_scope_kind="platform",
     )
-    with patch("framework.llm.provider_model_access.httpx.AsyncClient", return_value=FakeClient()):
+    with patch("framework.llm.provider_model_access.get_provider_metadata_client", return_value=FakeClient()):
         result = await _fetch_provider_model_ids(
             tenant_id="tenant-openrouter",
             provider="openrouter",
@@ -264,12 +264,12 @@ async def test_fetch_provider_model_ids_rejects_non_authoritative_success_payloa
         async def __aexit__(self, *_args):
             return None
 
-        async def get(self, _url: str, *, headers: dict[str, str]):
+        async def get(self, _url: str, *, headers: dict[str, str], timeout: float):
             assert headers["Authorization"] == "Bearer test-provider-key"
             return FakeResponse()
 
     with patch(
-        "framework.llm.provider_model_access.httpx.AsyncClient",
+        "framework.llm.provider_model_access.get_provider_metadata_client",
         return_value=FakeClient(),
     ):
         result = await _fetch_provider_model_ids(
@@ -621,3 +621,98 @@ async def test_provider_model_access_probe_cancellation_cleans_inflight_and_allo
     assert canceled_result["openai/gpt-5.5"].accessible is None
     assert recovered["openai/gpt-5.5"].accessible is True
     assert fetch_count == 2
+
+
+@pytest.mark.asyncio
+async def test_inventory_reuses_transport_without_reusing_tenant_auth(monkeypatch):
+    from framework.llm import provider_metadata_http
+    from framework.llm.provider_model_access import _request_provider_model_ids
+
+    await provider_metadata_http.close_provider_metadata_client()
+    requests, clients = [], []
+    real_client = httpx.AsyncClient
+
+    def handle(request):
+        requests.append(request)
+        return httpx.Response(
+            200, json={"data": [{"id": "gpt-5.5"}]}, headers={"set-cookie": "provider_session=tenant-a; Path=/"}
+        )
+
+    def create(**kwargs):
+        client = real_client(transport=httpx.MockTransport(handle), **kwargs)
+        clients.append(client)
+        return client
+
+    monkeypatch.setattr(provider_metadata_http.httpx, "AsyncClient", create)
+    try:
+        for tenant, key in (("tenant-a", "key-a"), ("tenant-b", "key-b"), ("tenant-a", "key-a")):
+            credentials = _credentials(tenant)
+            credentials.params["api_key"] = key
+            assert await _request_provider_model_ids(tenant_id=tenant, provider="openai", credentials=credentials) == {
+                "gpt-5.5"
+            }
+        assert len(clients) == 1
+        assert all("cookie" not in request.headers for request in requests)
+        assert [request.headers["authorization"] for request in requests] == [
+            "Bearer key-a",
+            "Bearer key-b",
+            "Bearer key-a",
+        ]
+        await provider_metadata_http.close_provider_metadata_client()
+        assert clients[0].is_closed
+        assert provider_metadata_http.get_provider_metadata_client("https://api.openai.com/v1/models") is not clients[0]
+    finally:
+        await provider_metadata_http.close_provider_metadata_client()
+
+
+async def test_hung_provider_does_not_exhaust_another_providers_inventory_transport(monkeypatch):
+    from framework.llm import provider_metadata_http, provider_model_access
+
+    release = asyncio.Event()
+
+    async def hang(_reader, writer):
+        await release.wait()
+        writer.close()
+
+    async def answer(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        body = b'{"data": [{"id": "claude-x"}]}'
+        writer.write(
+            b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: %d\r\nconnection: close\r\n\r\n%b"
+            % (len(body), body)
+        )
+        await writer.drain()
+        writer.close()
+
+    await provider_metadata_http.close_provider_metadata_client()
+    hung_server = await asyncio.start_server(hang, "127.0.0.1", 0)
+    healthy_server = await asyncio.start_server(answer, "127.0.0.1", 0)
+    urls = {
+        "openai": f"http://127.0.0.1:{hung_server.sockets[0].getsockname()[1]}/v1/models",
+        "anthropic": f"http://127.0.0.1:{healthy_server.sockets[0].getsockname()[1]}/v1/models",
+    }
+    monkeypatch.setattr(provider_model_access, "_PROVIDER_LIST_URLS", urls)
+    # More hung probes than one transport has connections.
+    hung = [
+        asyncio.create_task(
+            provider_model_access._request_provider_model_ids(
+                tenant_id=f"tenant-{index}", provider="openai", credentials=_credentials(f"v{index}"), timeout_s=30
+            )
+        )
+        for index in range(25)
+    ]
+    try:
+        await asyncio.sleep(0.2)
+        assert not any(task.done() for task in hung)
+        assert await provider_model_access._request_provider_model_ids(
+            tenant_id="tenant-healthy", provider="anthropic", credentials=_credentials("healthy"), timeout_s=1
+        ) == {"claude-x"}
+    finally:
+        for task in hung:
+            task.cancel()
+        await asyncio.gather(*hung, return_exceptions=True)
+        await provider_metadata_http.close_provider_metadata_client()
+        release.set()
+        hung_server.close()
+        healthy_server.close()
+        await asyncio.sleep(0)

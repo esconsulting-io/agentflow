@@ -18,6 +18,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.observability.usage_context import is_reserved_usage_agent_name
 from framework.services.agent_resource_tool_requirements import InvalidToolAssignmentsError
+from framework.services.agent_tool_assignment_service import session_scope
 from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
 from framework.tools.assignment import (
     SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
@@ -112,11 +113,11 @@ class _AgentCatalogMixin:
             logger.error(f"Failed to create agent {agent.id}: {e}")
             raise
 
-    async def get_agent(self, agent_id: str) -> AgentConfig | None:
+    async def get_agent(self, agent_id: str, *, session: AsyncSession | None = None) -> AgentConfig | None:
         """Get an agent by ID."""
         try:
-            async with self.async_session_factory() as session:
-                db_agent = await session.get(Agent, agent_id)
+            async with session_scope(self, session) as scoped_session:
+                db_agent = await scoped_session.get(Agent, agent_id)
                 return self._agent_to_data(db_agent) if db_agent else None
 
         except SQLAlchemyError as e:
@@ -393,10 +394,12 @@ class _AgentCatalogMixin:
             logger.error(f"Failed to update agent configuration for {agent_id}: {e}", exc_info=True)
             raise
 
-    async def list_agents(self, limit: int | None = 50, offset: int = 0, active_only: bool = True) -> list[AgentConfig]:
+    async def list_agents(
+        self, limit: int | None = 50, offset: int = 0, active_only: bool = True, *, session: AsyncSession | None = None
+    ) -> list[AgentConfig]:
         """List agents with pagination."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped_session:
                 stmt = select(Agent)
 
                 if active_only:
@@ -405,7 +408,7 @@ class _AgentCatalogMixin:
                 stmt = stmt.order_by(desc(Agent.updated_at))
                 if limit is not None:
                     stmt = stmt.limit(limit).offset(offset)
-                result = await session.execute(stmt)
+                result = await scoped_session.execute(stmt)
                 agents = result.scalars().all()
 
                 return [self._agent_to_data(agent) for agent in agents]
@@ -873,11 +876,14 @@ class _AgentCatalogMixin:
     async def get_knowledge_bases(self, agent_id: str) -> list[str]:
         return await self._get_resource_ids("agent_knowledge_bases", "knowledge_base_id", agent_id)
 
-    async def get_knowledge_bases_by_agent_ids(self, agent_ids: list[str]) -> dict[str, list[str]]:
+    async def get_knowledge_bases_by_agent_ids(
+        self, agent_ids: list[str], *, session: AsyncSession | None = None
+    ) -> dict[str, list[str]]:
         return await self._get_resource_ids_by_agent_ids(
             "agent_knowledge_bases",
             "knowledge_base_id",
             agent_ids,
+            session=session,
         )
 
     async def assign_skill(self, agent_id: str, skill_id: str) -> bool:
@@ -954,8 +960,10 @@ class _AgentCatalogMixin:
     async def get_skills(self, agent_id: str) -> list[str]:
         return await self._get_resource_ids("agent_skills", "skill_id", agent_id)
 
-    async def get_skills_by_agent_ids(self, agent_ids: list[str]) -> dict[str, list[str]]:
-        return await self._get_resource_ids_by_agent_ids("agent_skills", "skill_id", agent_ids)
+    async def get_skills_by_agent_ids(
+        self, agent_ids: list[str], *, session: AsyncSession | None = None
+    ) -> dict[str, list[str]]:
+        return await self._get_resource_ids_by_agent_ids("agent_skills", "skill_id", agent_ids, session=session)
 
     async def assign_artifact(self, agent_id: str, artifact_id: str) -> bool:
         return await self._assign_resource(
@@ -987,17 +995,22 @@ class _AgentCatalogMixin:
     async def get_artifacts(self, agent_id: str) -> list[str]:
         return await self._get_resource_ids("agent_artifacts", "artifact_id", agent_id)
 
-    async def get_artifacts_by_agent_ids(self, agent_ids: list[str]) -> dict[str, list[str]]:
-        return await self._get_resource_ids_by_agent_ids("agent_artifacts", "artifact_id", agent_ids)
+    async def get_artifacts_by_agent_ids(
+        self, agent_ids: list[str], *, session: AsyncSession | None = None
+    ) -> dict[str, list[str]]:
+        return await self._get_resource_ids_by_agent_ids("agent_artifacts", "artifact_id", agent_ids, session=session)
 
     async def get_guardrails(self, agent_id: str) -> list[str]:
         return await self._get_resource_ids("agent_guardrails", "guardrail_slug", agent_id)
 
-    async def get_guardrails_by_agent_ids(self, agent_ids: list[str]) -> dict[str, list[str]]:
+    async def get_guardrails_by_agent_ids(
+        self, agent_ids: list[str], *, session: AsyncSession | None = None
+    ) -> dict[str, list[str]]:
         return await self._get_resource_ids_by_agent_ids(
             "agent_guardrails",
             "guardrail_slug",
             agent_ids,
+            session=session,
         )
 
     async def validate_guardrail_assignments_in_session(
@@ -1157,6 +1170,22 @@ class _AgentCatalogMixin:
         the same inactive-row representation the detach path leaves behind, so the
         opt-out survives the next bootstrap's ``ON CONFLICT DO NOTHING`` reseed.
         """
+        await self.assign_guardrails_if_absent_in_session(
+            session, [agent_id], [guardrail_id], is_active=is_active, assignment_source=assignment_source
+        )
+
+    async def assign_guardrails_if_absent_in_session(
+        self,
+        session: AsyncSession,
+        agent_ids: list[str],
+        guardrail_ids: list[str],
+        *,
+        is_active: bool = True,
+        assignment_source: str = SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
+    ) -> None:
+        """Snapshot a bounded batch of default bindings without changing opt-outs."""
+        if not agent_ids or not guardrail_ids:
+            return
         self._invalidate_guardrail_plan_cache_after_commit(session)
         await session.execute(
             text(
@@ -1168,18 +1197,18 @@ class _AgentCatalogMixin:
                     created_by_user_id, updated_by_user_id
                 )
                 SELECT
-                    :agent_id, g.id, gen_random_uuid(), g.slug, g.label, g.description,
+                    a.agent_id, g.id, gen_random_uuid(), g.slug, g.label, g.description,
                     g.stage, g.execution_mode, g.evaluator_type, g.policy, g.model,
                     g.allowed_models, g.config, g.replacement_message, g.cadence,
                     :is_active, :assignment_source, NULL, NULL
-                FROM guardrails g
-                WHERE g.id = CAST(:guardrail_id AS uuid) AND g.is_active = true
+                FROM guardrails g CROSS JOIN unnest(CAST(:agent_ids AS text[])) a(agent_id)
+                WHERE g.id = ANY(CAST(:guardrail_ids AS uuid[])) AND g.is_active = true
                 ON CONFLICT (agent_id, guardrail_id) DO NOTHING
                 """
             ),
             {
-                "agent_id": agent_id,
-                "guardrail_id": guardrail_id,
+                "agent_ids": sorted(set(agent_ids)),
+                "guardrail_ids": sorted(set(guardrail_ids)),
                 "is_active": is_active,
                 "assignment_source": assignment_source,
             },
@@ -1531,14 +1560,16 @@ class _AgentCatalogMixin:
         table: str,
         resource_col: str,
         agent_ids: list[str],
+        *,
+        session: AsyncSession | None = None,
     ) -> dict[str, list[str]]:
         """Return active resource IDs grouped for every requested agent."""
         resources_by_agent_id = {agent_id: [] for agent_id in agent_ids}
         if not agent_ids:
             return resources_by_agent_id
         try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
+            async with session_scope(self, session) as scoped_session:
+                result = await scoped_session.execute(
                     text(
                         f"SELECT agent_id, {resource_col}::text FROM {table} "
                         "WHERE agent_id = ANY(CAST(:agent_ids AS text[])) AND is_active = true "

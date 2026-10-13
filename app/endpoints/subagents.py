@@ -73,10 +73,12 @@ from framework.models.prompt_chips import (
 from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY, validate_style, validate_verbosity, validate_voice
 from framework.prompts.configuration import validate_prompt_block_ids
 from framework.registry import tool_registry
+from framework.services.agent_catalog_service import get_active_agent_config
 from framework.services.agent_tool_assignment_service import (
     ActiveAgentToolAssignments,
     get_active_agent_tool_assignments,
     require_active_agent_tool_assignments,
+    session_scope,
 )
 from framework.services.knowledge_base_assignments import runtime_visible_knowledge_base_ids
 from framework.services.subagent_service import (
@@ -205,6 +207,7 @@ class SubAgentCreateRequest(_SubAgentAssignments):
     name: str = Field(..., min_length=1, max_length=255, description="Sub-agent name")
     label: str | None = Field(default=None, max_length=255, description="Optional display label")
     description: str = Field(..., min_length=1, description="Sub-agent description")
+    enabled: StrictBool = Field(default=True, description="Initial parent relationship availability")
     llm_config: dict[str, Any] | None = Field(default=None, description="LLM configuration")
     memory_policy: MemoryPolicy = Field(default_factory=MemoryPolicy)
     icon: str | None = Field(default="group", description="UI icon name")
@@ -568,22 +571,19 @@ async def _load_sub_agent_assignments(
 async def _load_list_sub_agent_assignments(
     db: Any,
     agent_ids: list[str],
+    *,
+    session=None,
 ) -> dict[str, tuple[list[str], list[str], list[str], list[str], ActiveAgentToolAssignments]]:
     """Load each resource type once and omit children no longer active."""
-    (
-        kb_ids_by_agent_id,
-        skill_ids_by_agent_id,
-        artifact_ids_by_agent_id,
-        guardrail_ids_by_agent_id,
-        tool_snapshots,
-    ) = await asyncio.gather(
-        db.get_knowledge_bases_by_agent_ids(agent_ids),
-        db.get_skills_by_agent_ids(agent_ids),
-        db.get_artifacts_by_agent_ids(agent_ids),
-        db.get_guardrails_by_agent_ids(agent_ids),
-        get_active_agent_tool_assignments(db, agent_ids),
-    )
-    artifact_ids_by_agent_id = await exposed_artifact_assignment_ids_by_agent(db, artifact_ids_by_agent_id)
+    async with session_scope(db, session) as scoped_session:
+        kb_ids_by_agent_id = await db.get_knowledge_bases_by_agent_ids(agent_ids, session=scoped_session)
+        skill_ids_by_agent_id = await db.get_skills_by_agent_ids(agent_ids, session=scoped_session)
+        artifact_ids_by_agent_id = await db.get_artifacts_by_agent_ids(agent_ids, session=scoped_session)
+        guardrail_ids_by_agent_id = await db.get_guardrails_by_agent_ids(agent_ids, session=scoped_session)
+        tool_snapshots = await get_active_agent_tool_assignments(db, agent_ids, session=scoped_session)
+        artifact_ids_by_agent_id = await exposed_artifact_assignment_ids_by_agent(
+            db, artifact_ids_by_agent_id, session=scoped_session
+        )
     kb_ids_by_agent_id = {
         agent_id: runtime_visible_knowledge_base_ids(kb_ids) for agent_id, kb_ids in kb_ids_by_agent_id.items()
     }
@@ -673,24 +673,28 @@ async def list_sub_agents(
         await _require_sub_agent_control_plane_admin(current_user)
     else:
         await _require_user_or_sub_agent_control_plane_admin(current_user)
-    await get_agent_by_id(id)
+    # Before the lease: first-request bootstrap must never nest inside it.
+    await get_agent_registry().ensure_tenant_ready()
     db = await get_database()
-    relationships = await SubAgentService.list_sub_agent_relationships(
-        parent_agent_id=id,
-        include_system_agents=True,
-        include_disabled=include_disabled,
-    )
-    if include_disabled:
-        listed_ids = {agent.id for agent, _enabled in relationships}
-        relationships.extend(
-            (agent, False) for agent in await SubAgentService.list_unassigned_agents() if agent.id not in listed_ids
+    async with db.async_session_factory() as session:
+        await get_active_agent_config(id, session=session)
+        relationships = await SubAgentService.list_sub_agent_relationships(
+            parent_agent_id=id,
+            include_system_agents=True,
+            include_disabled=include_disabled,
+            session=session,
         )
-    sub_agents = [agent for agent, _enabled in relationships]
-    resource_assignments = await _load_list_sub_agent_assignments(db, [agent.id for agent in sub_agents])
-
-    # Read the full override map once so the N response builds skip
-    # individual lookups.
-    overrides = await get_agent_display_name_overrides()
+        if include_disabled:
+            listed_ids = {agent.id for agent, _enabled in relationships}
+            relationships.extend(
+                (agent, False)
+                for agent in await SubAgentService.list_unassigned_agents(session=session)
+                if agent.id not in listed_ids
+            )
+        resource_assignments = await _load_list_sub_agent_assignments(
+            db, [agent.id for agent, _enabled in relationships], session=session
+        )
+        overrides = await get_agent_display_name_overrides(session=session)
 
     result: list[SubAgentResponse] = []
     for agent, enabled in relationships:
@@ -737,6 +741,7 @@ async def create_sub_agent(
             user_id=current_user.user_id,
             name=request.name,
             description=request.description,
+            enabled=request.enabled,
             label=request.label,
             llm_config=request.llm_config,
             memory_policy=request.memory_policy,
@@ -788,6 +793,7 @@ async def create_sub_agent(
         artifact_ids,
         guardrail_ids,
         tool_assignments,
+        enabled=request.enabled,
     )
 
 
@@ -928,8 +934,8 @@ async def update_sub_agent(
     """
     Update a sub-agent.
 
-    System sub-agents accept tenant-owned parent and resource assignments; their
-    code-managed configuration remains immutable.
+    System sub-agents accept tenant-owned memory and reflection preferences, parent
+    assignments, and resource assignments; their code-managed configuration remains immutable.
     """
     try:
         await _require_sub_agent_control_plane_admin(current_user)

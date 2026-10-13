@@ -66,8 +66,8 @@ from framework.llm.model_registry import (
     ReasoningConfig,
     ReasoningEffortValue,
     SupportedModelId,
-    supports_json_schema_response_format,
     validate_llm_config_update,
+    validate_model_response_format,
 )
 from framework.llm.response_formats import ResponseFormat, validate_response_format
 from framework.logging.enhanced_logger import get_logger
@@ -1089,13 +1089,8 @@ class AgentRuntimeOverrides(BaseModel):
     def validate_model_capabilities(self) -> Self:
         if self.reasoning is not None and self.reasoning_effort is not None:
             raise ValueError("reasoning and legacy reasoning_effort cannot both be supplied")
-        if (
-            self.response_format is not None
-            and self.response_format["type"] == "json_schema"
-            and self.model is not None
-            and not supports_json_schema_response_format(self.model)
-        ):
-            raise ValueError(f"Model {self.model!r} does not support strict JSON Schema responses")
+        if self.model is not None:
+            validate_model_response_format(self.model, self.response_format)
         return self
 
 
@@ -2105,11 +2100,61 @@ class PromptConfigurationResponse(BaseModel):
         return validate_prompt_block_ids(value, field_name=info.field_name)
 
 
+class AgentPromptPreviewDefinition(BaseModel):
+    """Exact editor definition used only for a read-only prompt preview."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    agent_type: Literal["agent", "sub_agent"] = "agent"
+    name: str = Field(max_length=255)
+    description: str
+    voice: str
+    style: str
+    verbosity: str
+    tool_ids: list[str] = Field(default_factory=list)
+    kb_ids: list[str] = Field(default_factory=list)
+    skill_ids: list[str] = Field(default_factory=list)
+    artifact_ids: list[str] = Field(default_factory=list)
+
+    @field_validator("voice")
+    @classmethod
+    def validate_voice_setting(cls, value: str) -> str:
+        return validate_voice(value)
+
+    @field_validator("style")
+    @classmethod
+    def validate_style_setting(cls, value: str) -> str:
+        return validate_style(value)
+
+    @field_validator("verbosity")
+    @classmethod
+    def validate_verbosity_setting(cls, value: str) -> str:
+        return validate_verbosity(value)
+
+    @field_validator("tool_ids")
+    @classmethod
+    def validate_tool_ids(cls, value: list[str]) -> list[str]:
+        return (
+            validate_resource_uuid_ids(
+                value,
+                "tool_ids",
+                max_items=AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
+            )
+            or []
+        )
+
+    @field_validator("kb_ids", "skill_ids", "artifact_ids")
+    @classmethod
+    def validate_resource_ids(cls, value: list[str], info: ValidationInfo) -> list[str]:
+        return validate_resource_uuid_ids(value, info.field_name) or []
+
+
 class SystemPromptPreviewRequest(BaseModel):
     """Request model for previewing the full system prompt."""
 
     model_config = ConfigDict(extra="forbid")
 
+    agent_draft: AgentPromptPreviewDefinition | None = None
     message: str | None = Field(default="", max_length=MESSAGE_MAX_CHARS)
     attachment_ids: list[str] | None = None
     knowledge_bases: list[str] | None = None
@@ -2148,56 +2193,13 @@ class SystemPromptPreviewRequest(BaseModel):
         return _validate_session_context(v)
 
 
-class ProspectiveSystemPromptPreviewRequest(BaseModel):
+class ProspectiveSystemPromptPreviewRequest(AgentPromptPreviewDefinition):
     """Full prompt preview for a not-yet-persisted agent definition."""
 
-    model_config = ConfigDict(extra="forbid")
-
-    name: str = Field(max_length=255)
-    description: str
-    voice: str
-    style: str
-    verbosity: str
-    tool_ids: list[str] = Field(default_factory=list)
-    kb_ids: list[str] = Field(default_factory=list)
-    skill_ids: list[str] = Field(default_factory=list)
-    artifact_ids: list[str] = Field(default_factory=list)
     invocation_mode: AgentInvocationMode
     prompt_config: PromptConfigurationDraft
     message: str | None = Field(default="", max_length=MESSAGE_MAX_CHARS)
     client_timezone: str | None = None
-
-    @field_validator("voice")
-    @classmethod
-    def validate_voice_setting(cls, value: str) -> str:
-        return validate_voice(value)
-
-    @field_validator("style")
-    @classmethod
-    def validate_style_setting(cls, value: str) -> str:
-        return validate_style(value)
-
-    @field_validator("verbosity")
-    @classmethod
-    def validate_verbosity_setting(cls, value: str) -> str:
-        return validate_verbosity(value)
-
-    @field_validator("tool_ids")
-    @classmethod
-    def validate_tool_ids(cls, value: list[str]) -> list[str]:
-        return (
-            validate_resource_uuid_ids(
-                value,
-                "tool_ids",
-                max_items=AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
-            )
-            or []
-        )
-
-    @field_validator("kb_ids", "skill_ids", "artifact_ids")
-    @classmethod
-    def validate_resource_ids(cls, value: list[str], info: ValidationInfo) -> list[str]:
-        return validate_resource_uuid_ids(value, info.field_name) or []
 
     @model_validator(mode="after")
     def validate_create_only_mutations(self) -> "ProspectiveSystemPromptPreviewRequest":

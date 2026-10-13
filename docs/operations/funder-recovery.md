@@ -3,11 +3,31 @@
 This is recovery infrastructure, **not paid-surface activation**. ES-271 must enroll
 attempts before admission, consume the exact generation returned by recovery, and
 prove dispatch gating. Deploying this change neither initializes Redis balances nor
-changes which authority admits ordinary chat. Never invoke initialization/rebuild
-implicitly during deploy, application startup, or a missing-key read.
+changes which authority admits ordinary chat. Never invoke these operator recovery commands implicitly during deploy or a
+missing-key read. The automatic initialization lane described below has a
+separate ownership contract.
 
 ## Safety contract
 
+- Disabling `AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED` disables chat cap
+  enforcement, not durable accounting. Chat and Responses still require an
+  active durable authority, captured request prices and a funder binding before
+  dispatch. Already bound calls may continue when Redis admission is unavailable;
+  recovery retains their hold if the provider outcome is unknown. Missing
+  authority or failed request estimation blocks dispatch even with the flag off.
+- A previously dispatched, unbound unknown attempt with no saved hold cannot be
+  repaired by rerunning budget activation. Its outcome needs provider evidence or
+  an explicitly reviewed treatment of that unknown exposure. Do not infer a free
+  call from a timeout or zero reservation, reset its policy, or extend migration
+  `0231_legacy_attempt_cutoff` to include new calls.
+- A new provider timeout fails that call, not the entire funding pool. Its
+  durable binding retains the captured request ceiling as reserved exposure;
+  other chat and embedding calls can use the remaining capacity. Reconciliation
+  and a projection rebuild preserve that reservation without requiring a
+  historical exclusion. Repeated unresolved calls can consume the cap or active
+  attempt capacity; timeout alone does not authorize releasing their exposure.
+  A later receipt settles the actual cost once, while an authoritative no-spend
+  outcome releases the hold through the ordinary delivery lane.
 - A committed settled/rejected transition and its budget delivery intent share one
   PostgreSQL transaction. Only explicitly enrolled attempts produce new intents.
 - Delivery uses captured exact USD budget amounts, currently at par with execution
@@ -128,6 +148,117 @@ can remain: this command retires only a completed run's immediate predecessor.
 Safe abandoned-generation reclamation, closed-period archival, and representative
 replay capacity are explicit ES-274 pre-activation gates, not completed here.
 
+## Historical unbound timeouts (ES-475)
+
+Migration `0252_historical_exposure_holds` provides an append-only approval record
+for an **unknown**, unbound attempt in an existing authority that tracks legacy
+history. Generic schema migrations do not approve particular historical exposure.
+Installation-specific approved repairs belong in the owning extension migration lineage.
+New dispatches must already have captured prices and bindings. A bound
+timeout keeps its original reservation and can be recovered without stopping all
+remaining capacity. This operator path handles older calls that lack that contract.
+
+First use `blockers` with the same deployed extension configuration, exact tenant,
+environment, month and subject as `inventory`. It returns bounded, read-only pages
+of attempt IDs, evidence digests, phases and captured ceilings. It prints neither
+prompts nor credentials. Continue with `--after-attempt-id` when reported.
+
+```sh
+python scripts/recover_funder_authority.py blockers --tenant TENANT \
+  --environment ENVIRONMENT --period YYYY-MM-01 --subject SUBJECT_KEY --limit 100
+```
+
+Seek provider outcome/usage evidence first. An unknown outcome, zero captured
+ceiling or current catalog rate is insufficient to authorize zero spend. If an
+exact outcome cannot be recovered and a hold is chosen, a financially authorized
+operator must approve a **positive exposure amount** and record the decision reference and reason.
+This is accepted financial risk, not a measured charge or guaranteed upper bound.
+The software cannot determine that historical amount automatically. Do not use
+an arbitrary token amount merely to restore service.
+
+An alternative in migration `0253_historical_exclusions` is an explicitly
+approved **unreserved exclusion** for one inspected historical unknown, unbound
+attempt. This accepts financial uncertainty without a hold: available capacity
+can be overstated until actual usage evidence arrives. It is not a zero charge,
+no-spend outcome, or deletion of history. No new bound call is eligible.
+
+```sh
+python scripts/recover_funder_authority.py exclude-exposure --tenant TENANT \
+  --environment ENVIRONMENT --period YYYY-MM-01 --subject SUBJECT_KEY \
+  --generation INSPECTED_GENERATION_UUID --attempt-id ATTEMPT_UUID \
+  --evidence-digest INSPECTED_EVIDENCE_DIGEST --actor OPERATOR --reason INCIDENT \
+  --approval-reference APPROVAL_REFERENCE --confirm-exposure-unreserved
+```
+
+There is no amount argument. The immutable exclusion is mutually exclusive with
+a positive hold. It marks the same authority dirty for fenced recovery; the
+normal hourly lane can start a fresh run after the old lease expires. Verify
+`active` authority and successful tenant-default chat and KB creation afterward.
+The original unknown outcome stays unresolved in the audit. Any later actual
+receipt still fences recovery and is counted in full, including above the cap.
+Other historical calls require individual approval. Application rollback retains the audit;
+older code does not honor exclusions and may close admission on reconciliation.
+
+### Installation-owned deployment repairs
+
+An extension can record an already approved, exact-attempt exclusion in its own
+migration lineage after Core migration `0253_historical_exclusions`. Customer
+database names, record IDs and incident approvals belong in that extension,
+while the shared audit and recovery contracts remain in Core. The repair must
+verify environment, funder, month and evidence digest, capture the locked current
+generation, and preserve original evidence, caps and recorded spend.
+
+The exclusion trigger marks the authority dirty. The dedicated recovery lane
+polls every minute and rebuilds eligible expired worker-owned authorities; the
+migration does not publish Redis state itself. Verify active authority and the
+original failing chat/KB journey after the composed API/worker release. Reapply
+and application rollback must preserve the immutable audit. Any later actual
+charge is counted in full.
+
+The following template mutates accounting state and requires explicit operational
+approval. Substitute the inspected generation, attempt and digest, and the
+independently approved amount; no amount is prescribed here.
+
+```sh
+python scripts/recover_funder_authority.py hold-exposure --tenant TENANT \
+  --environment ENVIRONMENT --period YYYY-MM-01 --subject SUBJECT_KEY \
+  --generation INSPECTED_GENERATION_UUID --attempt-id ATTEMPT_UUID \
+  --evidence-digest INSPECTED_EVIDENCE_DIGEST --exposure-usd APPROVED_POSITIVE_USD \
+  --actor OPERATOR --reason INCIDENT --approval-reference APPROVAL_REFERENCE \
+  --confirm-exposure-approved
+```
+
+The PostgreSQL login must have recovery membership. The database rechecks the
+tenant, environment, subject, month, generation, immutable evidence and absence
+of a binding, receipt or fixed legacy cutoff. Exact retries return `existing`;
+conflicting approvals fail. Preserve the original inspected generation for a
+lost-reply retry. The record cannot be edited/deleted or enrolled as a new dispatch.
+This action marks the authority rebuilding and makes no Redis or provider calls.
+
+After every blocker has valid treatment, the normal recovery lane can resume its
+owned dirty authority. The existing exact-target `repair` command remains available
+for operator-owned work. A live lease must be resumed by its owner. An expired rebuilding lease
+allows a fresh fenced run; never edit its timestamps. Recovery seeds reserved
+exposure and active-attempt counts alongside unchanged recorded spend, refreshes
+the historical user baseline, and verifies the generation/revision before opening
+remaining capacity. An interrupted run remains closed and is safely resumable.
+
+A late measured receipt invalidates the old snapshot. The next fenced rebuild
+replaces its hold with the full actual charge exactly once, even if that charge
+exceeds the approved amount. A proven terminal no-spend transition likewise
+releases the hold through recovery, never through timeout age. The original
+unknown transition and approval remain in the audit. Hold amounts themselves
+are never presented as measured usage in cost reports.
+
+Monitor `historical_provider_outcomes_unresolved` (at most 20 sampled attempt IDs
+plus a truncation flag), `historical_provider_exposure_retained`, expired leases,
+and outstanding historical holds. KB creation now returns `budget_unavailable`
+with recovery guidance, or `budget_exceeded` for insufficient capacity, while
+retaining source inputs and cleaning provisional resources as before.
+
+Application rollback preserves this schema/audit. Old code continues refusing
+unresolved history; do not downgrade/re-upgrade the Alembic stamp or delete holds.
+
 ## Verification and alerts
 
 Run read-only queries in the verified tenant database. Do not log credentials or
@@ -168,3 +299,98 @@ not spare capacity: preserve delivery intents and retry the same evidence after
 capacity recovers. See [the authority contract](../funder-redis-authority.md) for
 the isolated pressure test and ES-271 cutover boundary. Do not delete financial
 keys, reset balances, or drain the mixed outbox to relieve memory pressure.
+
+## Budget initialization inventory and explicit repair (ES-438)
+
+Normal bootstrap persists genuinely absent registered policy templates. The
+financial worker enrolls missing canonical tenant authority and resumes work it
+owns. It does not take over an operator-owned run. Chat success in one context
+therefore does not establish authority readiness for another context, and adding
+a priced model does not require re-running budget activation.
+
+The `inventory` action inspects one explicitly named tenant/environment/UTC month.
+It includes the canonical unscoped tenant context even when no authority exists.
+It also pages saved local authority keys; it does **not** discover external
+accounts or invent a scoped identity from a stored hash. An unverifiable context
+has a blocker rather than a healthy empty result.
+
+```sh
+# Read-only: optional --subject SUBJECT_KEY instead of paging.
+python scripts/recover_funder_authority.py inventory --tenant TENANT \
+  --environment dev --period YYYY-MM-01 --limit 100
+
+# Continue only the same tenant, environment and period.
+python scripts/recover_funder_authority.py inventory --tenant TENANT \
+  --environment dev --period YYYY-MM-01 --limit 100 --cursor RETURNED_CURSOR
+```
+
+Output is JSON with `schema_version: 1`, exact `target`, per-context diagnostic,
+`coverage_gaps`, and `next_cursor`. Policy presence, durable authority state, and
+live Redis verification are separate fields. `ready` is an observation, not a
+reservation, approval token or promise of enforcement headroom. A complete
+inspection exits 0 even if a context is unready. Missing schema/access or an
+invalid target exits nonzero and never becomes an empty healthy inventory.
+
+Inventory uses read-only PostgreSQL transactions and bounded Redis reads. It
+creates no policy, authority, receipt or lease and retires nothing. Page size is
+1..100; database statement count is independent of page size (one additional
+batched read for saved scope owners). Redis concurrency is at most two; each live
+check has a three-second bound. SQL sessions close before Redis I/O.
+
+`repair` requires the exact subject, actor and incident reason. It repeats the
+current checks, verifies the configured environment, tenant context and physical
+database name, and requires existing recovery-role membership. It never creates
+roles, grants privileges, zeros a balance, deletes financial Redis state, drains
+a mixed outbox, changes caps, or reprices historical charges.
+
+```sh
+# Historical enrollment needs separately verified writer quiescence.
+python scripts/recover_funder_authority.py repair --tenant TENANT \
+  --environment dev --period YYYY-MM-01 --subject SUBJECT_KEY \
+  --actor OPERATOR --reason INCIDENT --confirm-legacy-writers-quiesced
+
+# An absent scoped authority also requires a canonical BudgetContext manifest.
+python scripts/recover_funder_authority.py repair --tenant TENANT \
+  --environment dev --period YYYY-MM-01 --subject SUBJECT_KEY \
+  --context-file /secure/context.json --actor OPERATOR --reason INCIDENT \
+  --confirm-legacy-writers-quiesced
+
+# Resume the reported run within its unexpired lease using the same actor.
+python scripts/recover_funder_authority.py repair --tenant TENANT \
+  --environment dev --period YYYY-MM-01 --subject SUBJECT_KEY \
+  --run-id REPORTED_RUN_UUID --actor SAME_OPERATOR --reason INCIDENT
+```
+
+A context file is one bounded (32 KiB) JSON serialization of `BudgetContext`.
+Use the loaded extension's canonical context for the exact persisted scope path,
+including `funderSubject`, `policyTemplateId`, `overridePath` and any
+`allowanceOverrideScope`, `allowanceOverrideUsd` (exact decimal string) and
+`allowanceSourceVersion`. Display names do not authorize ownership. The command
+re-resolves that path through the extension, compares its financial identity and
+source version, and validates the saved cap owner and funding definition. A file
+alone cannot authorize a missing owner or a foreign tenant. Existing authority
+rows can supply identity only when their saved owner and extension definition
+still agree; an unverifiable target needs a verified manifest or remains blocked.
+
+Repair initializes only a genuinely absent selected policy through the shared
+initializer. Retained versions without an active pointer are inconsistent and
+refused. It uses existing cutover/rebuild/resume fences, preserving ledger
+history, saved caps, accounting receipts, generation ownership and unknown
+exposure hard stops. An already compatible, verified active authority is a no-op. The automatic
+reconciler actor name is reserved and cannot be used to create operator work.
+No `reconcile_missing` bypass is used by this operator action.
+
+New-action exit codes: 0 verified completion/no-op (or complete inventory), 2
+checkpointed and **closed** with `resume_run_id`, 3 explicit refusal, 4 inaccessible
+target or failure. Argument-parser errors also exit 2 but occur before a run and
+carry no resume ID. Old action exit behavior is unchanged. Expired, foreign or
+conflicting runs are refused by `repair`; inspect them and follow the existing
+explicit rebuild procedure instead of editing leases or letting the worker take
+over operator ownership.
+
+Deploying this code and approving a live tenant repair are separate operations.
+Use inventory first, retain its bounded diagnostics, resolve blockers, and obtain
+approval for the specific live mutation. Preview smoke tests do not establish
+that a stuck tenant was repaired. For rollback, revert the application code while
+preserving policy versions, ledger evidence, recovery rows and Redis keys; no
+schema downgrade, stamp manipulation or destructive reset is part of this change.

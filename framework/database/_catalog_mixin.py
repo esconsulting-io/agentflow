@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.knowledge.scope_policy import owner_scope_from_columns
 from framework.logging.enhanced_logger import get_logger
+from framework.services.agent_tool_assignment_service import session_scope
 
 logger = get_logger()
 
@@ -591,6 +592,23 @@ class _ContentCatalogMixin:
                                 THEN guardrails.cadence ELSE EXCLUDED.default_cadence END,
                             is_active = true,
                             updated_at = CURRENT_TIMESTAMP
+                        WHERE (guardrails.slug, guardrails.label, guardrails.description,
+                               guardrails.stage, guardrails.execution_mode, guardrails.evaluator_type,
+                               guardrails.allowed_models, guardrails.default_policy, guardrails.default_model,
+                               guardrails.default_config, guardrails.default_replacement_message,
+                               guardrails.default_cadence, guardrails.is_active)
+                            IS DISTINCT FROM
+                              (EXCLUDED.slug, EXCLUDED.label, EXCLUDED.description,
+                               EXCLUDED.stage, EXCLUDED.execution_mode, EXCLUDED.evaluator_type,
+                               EXCLUDED.allowed_models, EXCLUDED.default_policy, EXCLUDED.default_model,
+                               EXCLUDED.default_config, EXCLUDED.default_replacement_message,
+                               EXCLUDED.default_cadence, true)
+                           OR (NOT guardrails.is_custom AND
+                               (guardrails.policy, guardrails.model, guardrails.config,
+                                guardrails.replacement_message, guardrails.cadence)
+                               IS DISTINCT FROM
+                               (EXCLUDED.default_policy, EXCLUDED.default_model, EXCLUDED.default_config,
+                                EXCLUDED.default_replacement_message, EXCLUDED.default_cadence))
                         """
                     ),
                     {
@@ -613,7 +631,21 @@ class _ContentCatalogMixin:
             guardrail = await self.get_db_guardrail(id=id)
             if guardrail is None:
                 raise RuntimeError(f"Upserted guardrail {id!r} not found")
-            if previous is not None:
+            snapshot_fields = (
+                "slug",
+                "label",
+                "description",
+                "stage",
+                "execution_mode",
+                "evaluator_type",
+                "policy",
+                "model",
+                "allowed_models",
+                "config",
+                "replacement_message",
+                "cadence",
+            )
+            if previous is not None and any(previous[field] != guardrail[field] for field in snapshot_fields):
                 await self._refresh_system_default_guardrail_instances(id, previous)
             return guardrail
         except SQLAlchemyError as e:
@@ -1040,10 +1072,12 @@ class _ContentCatalogMixin:
             logger.error(f"Failed to get mention type availability for {mention_type_key!r}: {e}")
             raise
 
-    async def list_db_mention_type_availability(self) -> dict[str, bool]:
+    async def list_db_mention_type_availability(self, *, session: AsyncSession | None = None) -> dict[str, bool]:
         try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(text("SELECT mention_type_key, enabled FROM mention_type_availability"))
+            async with session_scope(self, session) as scoped_session:
+                result = await scoped_session.execute(
+                    text("SELECT mention_type_key, enabled FROM mention_type_availability")
+                )
                 return {row.mention_type_key: row.enabled for row in result.fetchall()}
         except SQLAlchemyError as e:
             logger.error(f"Failed to list mention type availability: {e}")
@@ -1157,15 +1191,15 @@ class _ContentCatalogMixin:
             logger.error(f"Failed to get mention type ({id=}, {key=}): {e}")
             raise
 
-    async def list_db_mention_types(self) -> list[dict[str, Any]]:
+    async def list_db_mention_types(self, *, session: AsyncSession | None = None) -> list[dict[str, Any]]:
         cols = (
             "id::text, key, label, description, trigger, icon, icon_color, provider_key, "
             "source_config, display_config, drawer_config, hover_config, enrichment_config, "
             "created_by_user_id, created_at, updated_at"
         )
         try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
+            async with session_scope(self, session) as scoped_session:
+                result = await scoped_session.execute(
                     text(f"SELECT {cols} FROM mention_types WHERE is_active = true ORDER BY key")
                 )
                 return [dict(row._mapping) for row in result.fetchall()]

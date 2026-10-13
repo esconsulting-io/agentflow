@@ -64,6 +64,22 @@ _shared_pool_loops: dict[str, asyncio.AbstractEventLoop] = {}
 _shared_pool_lock = asyncio.Lock()
 _SHARED_POOL_MAX_SIZE = int(os.getenv("PGVECTOR_POOL_MAX_SIZE", "5"))
 
+
+async def close_shared_pools(*, timeout_seconds: float = 10.0) -> None:
+    """Drain process-owned vector pools after users stop; bound stuck borrowers."""
+    async with _shared_pool_lock:
+        pools = list(_shared_pools.values())
+        try:
+            async with asyncio.timeout(timeout_seconds):
+                await asyncio.gather(*(pool.close() for pool in pools))
+        finally:
+            # Termination is synchronous and also handles a failed/cancelled drain.
+            for pool in pools:
+                pool.terminate()
+            _shared_pools.clear()
+            _shared_pool_loops.clear()
+
+
 # HNSW query-time candidate-list size. Higher = better recall, slower scan.
 # Applied via ``SET LOCAL hnsw.ef_search``; the effective value is raised to at
 # least the per-probe candidate count so the graph traversal never silently
@@ -211,9 +227,19 @@ class PGVectorDB(HybridSearchMixin):
                 self._pool = cached
                 return
 
-            if cached is not None:
+            if cached is not None and cached_loop is not None and cached_loop.is_closed():
+                # Nothing can be awaited on a closed loop; drop its sockets and start over.
                 with contextlib.suppress(Exception):
-                    await cached.close()
+                    cached.terminate()
+                _shared_pools.pop(dsn, None)
+                _shared_pool_loops.pop(dsn, None)
+                cached = None
+
+            if cached is not None:
+                raise RuntimeError(
+                    "Shared PGVector pool belongs to another event loop; "
+                    "close shared pools on their owner loop before restarting"
+                )
 
             pool = await asyncpg.create_pool(
                 dsn=dsn,
@@ -420,7 +446,6 @@ class PGVectorDB(HybridSearchMixin):
         Deterministic neighbor fetch using the chunk id pattern '<prefix>_<index>'.
         Computes neighbor ids and fetches them in a single query.
         """
-        await self._ensure_pool()
         # Parse prefix and center index
         center_index = None
         ids: list[str] = []
@@ -445,6 +470,7 @@ class PGVectorDB(HybridSearchMixin):
             ids = []
         if not ids:
             return []
+        await self._ensure_pool()
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
                 f"""
@@ -494,8 +520,6 @@ class PGVectorDB(HybridSearchMixin):
                 details={"first_dim": embedding_dim},
             )
 
-        await self._bootstrap()
-
         # Build canonical ID mapping for all documents
         canonical_ids = []
         records = []
@@ -543,6 +567,8 @@ class PGVectorDB(HybridSearchMixin):
                     embedding_dim,
                 )
             )
+
+        await self._bootstrap()
 
         # Upsert + per-field UPDATEs share one transaction so the row's
         # main embedding and title/field embeddings stay aligned. Without
@@ -1292,8 +1318,6 @@ class PGVectorDB(HybridSearchMixin):
         Returns:
             List of (document, score) tuples from keyword search
         """
-        await self._ensure_pool()
-
         if not query or not query.strip():
             return []
 
@@ -1334,6 +1358,7 @@ class PGVectorDB(HybridSearchMixin):
 
         results: list[tuple[Document, float]] = []
 
+        await self._ensure_pool()
         async with self._pool.acquire() as conn:
             try:
                 rows = await conn.fetch(sql, *params)

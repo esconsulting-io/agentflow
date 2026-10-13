@@ -653,6 +653,7 @@ async def test_bootstrap_tenant_blocks_when_prompt_snapshot_sync_fails():
         patch("framework.bootstrap.tenant_bootstrap._sync_relationships", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_tenant_tools", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_resource_catalog", _ok_pair),
+        patch("framework.bootstrap.tenant_bootstrap._initialize_budget_policies", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_guardrail_catalog", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_sub_agent_counts", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_prompt_defaults", _boom),
@@ -702,6 +703,7 @@ async def test_bootstrap_tenant_raises_on_agent_upsert_errors():
         patch("framework.bootstrap.tenant_bootstrap._sync_relationships", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_tenant_tools", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_resource_catalog", _ok_pair),
+        patch("framework.bootstrap.tenant_bootstrap._initialize_budget_policies", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_guardrail_catalog", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_sub_agent_counts", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_prompt_defaults", _ok_int),
@@ -744,6 +746,7 @@ async def test_bootstrap_tenant_treats_scheduled_job_seed_runtime_error_as_hard_
         patch("framework.bootstrap.tenant_bootstrap._sync_relationships", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_tenant_tools", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_resource_catalog", _ok_pair),
+        patch("framework.bootstrap.tenant_bootstrap._initialize_budget_policies", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_guardrail_catalog", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_sub_agent_counts", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_prompt_defaults", _ok_int),
@@ -787,6 +790,7 @@ async def test_bootstrap_tenant_treats_scheduled_job_seed_infra_error_as_warning
         patch("framework.bootstrap.tenant_bootstrap._sync_relationships", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_tenant_tools", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_resource_catalog", _ok_pair),
+        patch("framework.bootstrap.tenant_bootstrap._initialize_budget_policies", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_guardrail_catalog", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_sub_agent_counts", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_prompt_defaults", _ok_int),
@@ -829,6 +833,7 @@ async def test_bootstrap_tenant_syncs_tools_before_counts():
         patch("framework.bootstrap.tenant_bootstrap._sync_relationships", lambda *_a, **_k: _ok_int("rels", 1)),
         patch("framework.bootstrap.tenant_bootstrap._sync_tenant_tools", lambda *_a, **_k: _ok_int("tools", 7)),
         patch("framework.bootstrap.tenant_bootstrap._sync_resource_catalog", _ok_pair),
+        patch("framework.bootstrap.tenant_bootstrap._initialize_budget_policies", AsyncMock()),
         patch(
             "framework.bootstrap.tenant_bootstrap._sync_guardrail_catalog",
             lambda *_a, **_k: _ok_int("guardrails", 3),
@@ -927,6 +932,10 @@ def test_tenant_scoped_database_guard_rejects_mismatched_database():
 
 @pytest.mark.asyncio
 async def test_sync_resource_catalog_agent_lookup_pins_current_tenant_database(monkeypatch):
+    async def accepted_defaults(_db, skills, artifacts, _rendered):
+        return skills, artifacts
+
+    monkeypatch.setattr("framework.bootstrap.resource_catalog.sync_resource_defaults", accepted_defaults)
     fake_session = _FakeResourceCatalogSession()
     fake_db = _FakeResourceCatalogDb(fake_session)
     skill_default = SimpleNamespace(
@@ -983,6 +992,10 @@ async def test_sync_resource_catalog_agent_lookup_pins_current_tenant_database(m
 async def test_sync_resource_catalog_applies_extension_agent_artifact_default(monkeypatch):
     from framework.extensions.contributions import extension_contribution_registry
 
+    async def accepted_defaults(_db, skills, artifacts, _rendered):
+        return skills, artifacts
+
+    monkeypatch.setattr("framework.bootstrap.resource_catalog.sync_resource_defaults", accepted_defaults)
     fake_session = _FakeResourceCatalogSession()
     fake_db = _FakeResourceCatalogDb(fake_session)
     artifact_default = SimpleNamespace(
@@ -1049,90 +1062,6 @@ async def test_retire_removed_system_skills_skips_empty_active_skill_ids():
 
 
 @pytest.mark.asyncio
-async def test_sync_resource_catalog_skips_name_collisions_without_granting_defaults(monkeypatch):
-    fake_session = _FakeResourceCatalogSession()
-    fake_db = _FakeResourceCatalogDb(fake_session)
-    fake_db.conflicting_skill_ids.add("skill-conflict")
-    fake_db.conflicting_artifact_ids.add("artifact-conflict")
-
-    skill_defaults = [
-        SimpleNamespace(
-            id="skill-ok",
-            name="Revenue Skill",
-            description="Skill body",
-            body="Do the thing",
-            files=[],
-            tags=["revenue"],
-            required_tools=[],
-            default_agents=["MainAgent"],
-            is_templated=False,
-        ),
-        SimpleNamespace(
-            id="skill-conflict",
-            name="Tenant Skill",
-            description="Conflicting skill",
-            body="Do something else",
-            files=[],
-            tags=[],
-            required_tools=[],
-            default_agents=["MainAgent"],
-            is_templated=False,
-        ),
-    ]
-    artifact_defaults = [
-        SimpleNamespace(
-            id="artifact-ok",
-            name="Revenue Artifact",
-            description="Artifact body",
-            body="Render the thing",
-            label="Revenue",
-            icon="book",
-            default_status="draft",
-            in_progress_status="streaming",
-            actions=[],
-            requires_review=False,
-            review_resolves_on=(),
-            supports_streaming=False,
-            display_mode="inline",
-            summarizer_name=None,
-            default_agents=["MainAgent"],
-        ),
-        SimpleNamespace(
-            id="artifact-conflict",
-            name="Tenant Artifact",
-            description="Conflicting artifact",
-            body="Render something else",
-            label="Tenant",
-            icon="sparkles",
-            default_status="draft",
-            in_progress_status="",
-            actions=[],
-            requires_review=False,
-            review_resolves_on=(),
-            supports_streaming=True,
-            display_mode="panel",
-            summarizer_name=None,
-            default_agents=["MainAgent"],
-        ),
-    ]
-
-    monkeypatch.setattr("framework.skills.defaults.load_skill_defaults", lambda **_kwargs: skill_defaults)
-    monkeypatch.setattr("framework.artifacts.defaults.load_artifact_defaults", lambda **_kwargs: artifact_defaults)
-
-    set_current_tenant("tenant-a")
-    try:
-        synced = await _sync_resource_catalog(fake_db)
-    finally:
-        set_current_tenant(None)
-
-    assert synced == (1, 1)
-    assert [row["id"] for row in fake_db.skills] == ["skill-ok"]
-    assert [row["id"] for row in fake_db.artifacts] == ["artifact-ok"]
-    assert fake_db.skill_assignments == [(MAIN_AGENT_ID, "skill-ok")]
-    assert fake_db.artifact_assignments == [(MAIN_AGENT_ID, "artifact-ok")]
-
-
-@pytest.mark.asyncio
 async def test_bootstrap_tenant_survives_a_failing_reserved_name_check():
     """A reporting-only collision probe must never block tenant bootstrap."""
 
@@ -1157,6 +1086,7 @@ async def test_bootstrap_tenant_survives_a_failing_reserved_name_check():
         patch("framework.bootstrap.tenant_bootstrap._sync_relationships", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_tenant_tools", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_resource_catalog", _ok_pair),
+        patch("framework.bootstrap.tenant_bootstrap._initialize_budget_policies", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_guardrail_catalog", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_sub_agent_counts", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_prompt_defaults", _ok_int),

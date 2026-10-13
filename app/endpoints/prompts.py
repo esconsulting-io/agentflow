@@ -19,6 +19,7 @@ from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.request_context import set_resolved_request_tool_context
 from app.endpoints.shared import (
+    AgentPromptPreviewDefinition,
     PromptBlockCatalogItem,
     PromptBlocksResponse,
     PromptConfigurationDraft,
@@ -42,6 +43,7 @@ from config.settings import (
     DEFAULT_RETRIEVAL_TOP_K,
 )
 from framework.agents.agent import Agent
+from framework.agents.sub_agent import SubAgent
 from framework.artifacts import list_artifacts
 from framework.context.entity_resolvers import ContextRefResolution, resolve_entities
 from framework.context.tool_context import (
@@ -144,6 +146,7 @@ router = APIRouter(
 # False (configurable dynamic blocks default-target user-created agents) and no
 # ``agents=[...]``-scoped block resolves to it.
 _PROSPECTIVE_AGENT_NAME = "__prospective_agent__"
+_RESOURCE_CATALOG_BLOCK_NAMES = ("available_skills", "available_artifacts", "available_knowledge_bases")
 _PREVIEW_ARCHIVAL_RECALL_TIMEOUT = 5.0
 _PREVIEW_CONVERSATION_RECALL_TIMEOUT = 5.0
 # Bounds the format step (DB-bound conversation rehydrate); search-side
@@ -680,18 +683,46 @@ async def preview_prospective_system_prompt(
 ) -> SystemPromptPreviewResponse:
     """Preview a create draft without persisting or borrowing another agent."""
     draft_id = f"prospective:{uuid.uuid4()}"
+    agent, prospective_context_blocks = await _build_draft_preview_agent(
+        request, agent_id=draft_id, current_user=current_user
+    )
+    preview_request = SystemPromptPreviewRequest(
+        invocation_mode=request.invocation_mode,
+        prompt_config=request.prompt_config,
+        message=request.message,
+        client_timezone=request.client_timezone,
+    )
+    return await _preview_system_prompt_for_agent(
+        preview_request,
+        id=draft_id,
+        agent=agent,
+        current_user=current_user,
+        credentials=credentials,
+        prospective_agent=request,
+        prospective_context_blocks=prospective_context_blocks,
+    )
+
+
+async def _build_draft_preview_agent(
+    definition: AgentPromptPreviewDefinition,
+    *,
+    agent_id: str,
+    current_user: AuthenticatedPrincipal,
+    saved_agent: Agent | None = None,
+) -> tuple[Agent, dict[str, str]]:
+    """Render staged resources without changing assignments or the cached agent."""
     db = await get_database()
     preview_tool_ids = await expand_required_tool_ids(
         db,
-        tool_ids=request.tool_ids,
-        kb_ids=request.kb_ids,
-        skill_ids=request.skill_ids,
-        artifact_ids=request.artifact_ids,
+        tool_ids=definition.tool_ids,
+        kb_ids=definition.kb_ids,
+        skill_ids=definition.skill_ids,
+        artifact_ids=definition.artifact_ids,
     )
     tool_rows = await ToolService.list_tools_by_ids(preview_tool_ids)
-    skills = await list_skills(db=db, scope=request.skill_ids) if request.skill_ids else []
-    artifacts = await list_artifacts(db=db, scope=request.artifact_ids) if request.artifact_ids else []
-    requested_tool_ids = set(request.tool_ids)
+    skills = await list_skills(db=db, scope=definition.skill_ids) if definition.skill_ids else []
+    artifacts = await list_artifacts(db=db, scope=definition.artifact_ids) if definition.artifact_ids else []
+    requested_tool_ids = set(definition.tool_ids)
     hidden_requested_tool_ids = [
         tool.id for tool in tool_rows if tool.id in requested_tool_ids and not is_tool_exposed_in_catalog(tool.name)
     ]
@@ -702,7 +733,9 @@ async def preview_prospective_system_prompt(
         )
     artifacts = [artifact for artifact in artifacts if is_artifact_exposed_in_catalog(artifact.name)]
     knowledge_bases = (
-        await list_knowledge_bases(db=db, scope=request.kb_ids, enforce_read_policy=True) if request.kb_ids else []
+        await list_knowledge_bases(db=db, scope=definition.kb_ids, enforce_read_policy=True)
+        if definition.kb_ids
+        else []
     )
     knowledge_bases = [
         kb
@@ -717,9 +750,9 @@ async def preview_prospective_system_prompt(
     ]
     selected_resources = (
         ("tool", preview_tool_ids, [tool.id for tool in tool_rows]),
-        ("skill", request.skill_ids, [skill.id for skill in skills]),
-        ("artifact", request.artifact_ids, [artifact.id for artifact in artifacts]),
-        ("knowledge base", request.kb_ids, [knowledge_base.id for knowledge_base in knowledge_bases]),
+        ("skill", definition.skill_ids, [skill.id for skill in skills]),
+        ("artifact", definition.artifact_ids, [artifact.id for artifact in artifacts]),
+        ("knowledge base", definition.kb_ids, [knowledge_base.id for knowledge_base in knowledge_bases]),
     )
     for label, requested_ids, available_ids in selected_resources:
         available_id_set = set(available_ids)
@@ -730,15 +763,19 @@ async def preview_prospective_system_prompt(
                 detail=f"Selected {label} ids are unavailable: {', '.join(missing_ids)}",
             )
 
-    agent = Agent(
-        name=request.name,
-        description=request.description,
+    agent_type = SubAgent if (_role(saved_agent) if saved_agent else definition.agent_type) == "sub_agent" else Agent
+    agent = agent_type(
+        config=saved_agent.config if saved_agent is not None else None,
+        name=definition.name,
+        description=definition.description,
         is_system_agent=False,
-        voice=request.voice,
-        style=request.style,
-        verbosity=request.verbosity,
+        voice=definition.voice,
+        style=definition.style,
+        verbosity=definition.verbosity,
     )
-    agent._db_agent_id = draft_id
+    agent._db_agent_id = agent_id
+    if saved_agent is not None:
+        agent.register_sub_agents(list(saved_agent.sub_agents.values()))
     agent.register_tools([tool_registry.get_tool(tool.name) or tool_runtime_from_data(tool) for tool in tool_rows])
     available_tool_names = frozenset(tool.name for tool in tool_rows)
     prospective_context_blocks: dict[str, str] = {}
@@ -761,21 +798,7 @@ async def preview_prospective_system_prompt(
                 include_doc_access={"retrieval", "read_kb_document"}.issubset(available_tool_names),
             ),
         )
-    preview_request = SystemPromptPreviewRequest(
-        invocation_mode=request.invocation_mode,
-        prompt_config=request.prompt_config,
-        message=request.message,
-        client_timezone=request.client_timezone,
-    )
-    return await _preview_system_prompt_for_agent(
-        preview_request,
-        id=draft_id,
-        agent=agent,
-        current_user=current_user,
-        credentials=credentials,
-        prospective_agent=request,
-        prospective_context_blocks=prospective_context_blocks,
-    )
+    return agent, prospective_context_blocks
 
 
 async def _preview_system_prompt_for_agent(
@@ -785,13 +808,22 @@ async def _preview_system_prompt_for_agent(
     agent: Agent,
     current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
-    prospective_agent: ProspectiveSystemPromptPreviewRequest | None = None,
+    prospective_agent: AgentPromptPreviewDefinition | None = None,
     prospective_context_blocks: dict[str, str] | None = None,
 ) -> SystemPromptPreviewResponse:
     """
     Preview the outbound LLM messages for an agent request.
     """
     try:
+        if request.agent_draft is not None:
+            prospective_agent = request.agent_draft
+            agent, prospective_context_blocks = await _build_draft_preview_agent(
+                prospective_agent,
+                agent_id=_resolve_agent_db_id(agent, id),
+                current_user=current_user,
+                saved_agent=agent,
+            )
+
         set_resolved_request_tool_context(
             current_user=current_user,
             credentials=credentials,
@@ -857,7 +889,7 @@ async def _preview_system_prompt_for_agent(
                 return ContextRefResolution([], [])
 
         async def _search_kb() -> dict[str, Any] | None:
-            if not allowed_kb_ids:
+            if not allowed_kb_ids or not request.message:
                 return None
             try:
                 search_params = SearchParams(
@@ -881,13 +913,14 @@ async def _preview_system_prompt_for_agent(
                 return search_result
             return None
 
-        prompt_configs = {} if prospective_agent is not None else await _load_prompt_configs(current_user.user_id)
+        prompt_configs = (
+            {}
+            if prospective_agent is not None and request.prompt_config is not None
+            else await _load_prompt_configs(current_user.user_id)
+        )
         prompt_config = prompt_configs.get(agent_db_id) if isinstance(prompt_configs, dict) else None
         is_saved_prompt_config = (
-            request.prompt_config is None
-            and prospective_agent is None
-            and isinstance(prompt_config, dict)
-            and "block_ids" in prompt_config
+            request.prompt_config is None and isinstance(prompt_config, dict) and "block_ids" in prompt_config
         )
         draft_db_prompt_blocks: list[dict[str, Any]] | None = None
         if request.prompt_config is not None:
@@ -960,6 +993,7 @@ async def _preview_system_prompt_for_agent(
                     registry=prompt_block_registry,
                     prompt_config=prompt_config if isinstance(prompt_config, dict) else None,
                     db_prompt_blocks=draft_db_prompt_blocks,
+                    exclude_names=_RESOURCE_CATALOG_BLOCK_NAMES if prospective_context_blocks is not None else (),
                 )
             except ValueError as exc:
                 if not is_saved_prompt_config:
@@ -987,7 +1021,9 @@ async def _preview_system_prompt_for_agent(
             tuple[dict[str, str], list[dict[str, Any]]],
             preview_results[3],
         )
-        if prospective_context_blocks:
+        if prospective_context_blocks is not None:
+            for name in _RESOURCE_CATALOG_BLOCK_NAMES:
+                context_blocks_snapshot.pop(name, None)
             context_blocks_snapshot.update(prospective_context_blocks)
         preview_catalog = await _prompt_catalog(
             agent.name,
@@ -1132,8 +1168,7 @@ async def _preview_system_prompt_for_agent(
         request_context.set_context_snapshots(build_context_snapshot_map(agent, id, context_blocks_snapshot))
 
         messages = agent._build_system_messages(request_context=request_context)
-        if user_message_content:
-            messages = messages + [{"role": "user", "content": user_message_content}]
+        messages.append({"role": "user", "content": user_message_content})
         messages = agent._inject_runtime_context_into_messages(
             messages=messages,
             request_context=request_context,

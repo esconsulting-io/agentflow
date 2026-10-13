@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.models.executable import EventType
 from framework.prompts.templates import (
     REFLECTION_CRITERIA_PREAMBLE,
     REFLECTION_RUBRIC,
@@ -19,7 +20,7 @@ from framework.prompts.templates import (
 )
 from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import reflection as reflection_module
-from tools.internal.reflection import reflection
+from tools.internal.reflection import get_reflection_tool
 
 pytestmark = pytest.mark.unit
 
@@ -47,17 +48,22 @@ async def _run(*, reflection_criteria: str | None, resolved_model: str = _AGENT_
             new=AsyncMock(return_value=resolved_model),
         ),
     ):
-        results = [
-            result
-            async for result in reflection(
-                response="A complete, concrete answer to the request.",
-                original_query="What is the capital of France?",
-                reflection_model=_AGENT_MODEL,
-                reflection_criteria=reflection_criteria,
+        events = [
+            event
+            async for event in get_reflection_tool().run(
+                input={
+                    "response": "A complete, concrete answer to the request.",
+                    "original_query": "What is the capital of France?",
+                    "reflection_model": _AGENT_MODEL,
+                    "reflection_criteria": reflection_criteria,
+                },
+                stream=True,
                 runtime=build_tool_runtime_context(call_id="call_reflection"),
             )
         ]
-    assert len(results) == 1
+    assert not [event for event in events if event.type == EventType.ERROR]
+    results = [event.content["result"] for event in events if event.type == EventType.END]
+    assert results == [{"outcome": "passed", "critique": ""}]
     return fake
 
 

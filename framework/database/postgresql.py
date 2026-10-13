@@ -23,6 +23,7 @@ from sqlalchemy import Integer, and_, case, cast, delete, desc, exists, func, or
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, InvalidRequestError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker as sessionmaker, create_async_engine
+from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import set_committed_value
 
 from framework.artifacts.json_contract import json_values_equal
@@ -201,7 +202,18 @@ class PostgreSQLDatabase(
             self.engine = engine
             self._async_session_factory = session_factory
 
-            install_connection_metrics(engine.sync_engine)
+            pool_id = install_connection_metrics(
+                engine.sync_engine,
+                pool_settings={
+                    "retained_size": self.config.pool_size,
+                    "max_overflow": self.config.max_overflow,
+                    "timeout_seconds": self.config.pool_timeout,
+                    "recycle_seconds": self.config.pool_recycle,
+                    "pre_ping": self.config.pool_pre_ping,
+                    "lifo": self.config.pool_use_lifo,
+                    "pgbouncer_mode": self.config.pgbouncer_mode,
+                },
+            )
 
             # Note: Tables are created by Alembic migrations, not auto-creation
             # This prevents conflicts between SQLAlchemy auto-creation and Alembic migrations
@@ -211,7 +223,9 @@ class PostgreSQLDatabase(
                 f"(pool_size={self.config.pool_size}, max_overflow={self.config.max_overflow}, "
                 f"pool_timeout={self.config.pool_timeout}, pool_recycle={self.config.pool_recycle}, "
                 f"pool_pre_ping={self.config.pool_pre_ping}, pool_use_lifo={self.config.pool_use_lifo}, "
-                f"pgbouncer_mode={self.config.pgbouncer_mode})"
+                f"pgbouncer_mode={self.config.pgbouncer_mode})",
+                event="database.pool.initialized",
+                data={"pool_id": pool_id},
             )
 
         except Exception as e:
@@ -1842,7 +1856,7 @@ class PostgreSQLDatabase(
         statuses: Sequence[str] | None = None,
         message_id: str | None = None,
         message_ids: Sequence[str] | None = None,
-        limit: int = 50,
+        limit: int | None = 50,
         offset: int = 0,
     ) -> list[ConversationRunData]:
         """List runs for a conversation, newest first."""
@@ -4381,6 +4395,8 @@ class PostgreSQLDatabase(
         *,
         owner_agent_id: str | None = None,
         include_all_owned: bool = False,
+        include_body: bool = True,
+        include_previous: bool = True,
     ) -> list[PromptBlockData]:
         try:
             async with self.async_session_factory() as session:
@@ -4389,6 +4405,10 @@ class PostgreSQLDatabase(
                     .where(PromptBlock.is_active.is_(True))
                     .order_by(PromptBlock.order_index.asc().nulls_last(), PromptBlock.name.asc())
                 )
+                if not include_body:
+                    stmt = stmt.options(defer(PromptBlock.body, raiseload=True))
+                if not include_previous:
+                    stmt = stmt.options(defer(PromptBlock.previous, raiseload=True))
                 if include_all_owned and (agent_name is not None or owner_agent_id is not None):
                     raise ValueError("include_all_owned cannot be combined with agent filters")
                 if not include_all_owned:
@@ -4408,7 +4428,10 @@ class PostgreSQLDatabase(
                     else:
                         stmt = stmt.where(or_(shared_target, PromptBlock.owner_agent_id == owner_agent_id))
                 result = await session.execute(stmt)
-                return [self._prompt_block_to_data(row) for row in result.scalars().all()]
+                return [
+                    self._prompt_block_to_data(row, include_body=include_body, include_previous=include_previous)
+                    for row in result.scalars().all()
+                ]
         except SQLAlchemyError as e:
             logger.error(f"Failed to list prompt blocks for agent_name={agent_name!r}: {e}")
             raise
@@ -4672,7 +4695,9 @@ class PostgreSQLDatabase(
             updated_at=db_config.updated_at,
         )
 
-    def _prompt_block_to_data(self, db_block: PromptBlock) -> PromptBlockData:
+    def _prompt_block_to_data(
+        self, db_block: PromptBlock, *, include_body: bool = True, include_previous: bool = True
+    ) -> PromptBlockData:
         return PromptBlockData(
             id=str(db_block.id),
             name=db_block.name,
@@ -4686,8 +4711,8 @@ class PostgreSQLDatabase(
             ttl=db_block.ttl,
             agents=list(db_block.agents or []),
             owner_agent_id=db_block.owner_agent_id,
-            body=db_block.body,
-            previous=dict(db_block.previous) if isinstance(db_block.previous, dict) else None,
+            body=db_block.body if include_body else None,
+            previous=dict(db_block.previous) if include_previous and isinstance(db_block.previous, dict) else None,
             enabled=bool(db_block.enabled),
             revision=db_block.revision,
             created_by_user_id=db_block.created_by_user_id,

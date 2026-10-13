@@ -184,14 +184,16 @@ def filter_skills_for_available_tools(skills: Sequence[Skill], available_tool_na
     return [skill for skill in skills if skill.is_available_for_tools(available_tool_names)]
 
 
-async def count_skills_by_agent_ids(db, agent_ids: Sequence[str]) -> dict[str, int]:
+async def count_skills_by_agent_ids(db, agent_ids: Sequence[str], *, session=None) -> dict[str, int]:
     """Return enabled, active skill counts for every requested agent."""
     counts = {str(agent_id): 0 for agent_id in agent_ids}
     if not counts:
         return counts
 
-    async with db.async_session_factory() as session:
-        rows = await session.execute(
+    from framework.services.agent_tool_assignment_service import session_scope
+
+    async with session_scope(db, session) as scoped_session:
+        rows = await scoped_session.execute(
             sa_text(
                 "SELECT a.agent_id::text, COUNT(*) "
                 "FROM agent_skills a JOIN skills s ON s.id = a.skill_id "

@@ -191,7 +191,7 @@ from framework.llm.model_registry import (
     map_text_verbosity_for_model,
     normalize_temperature_for_model,
     resolve_reasoning,
-    supports_json_schema_response_format,
+    validate_model_response_format,
 )
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.response_formats import to_responses_text_format
@@ -4347,7 +4347,6 @@ async def arm_provider_dispatch_accounting(
         event="chat_budget_admission_started",
         data=budget_log_data,
     )
-    from framework.budget.funder_admission import log_unenforced_budget
     from framework.budget.funder_authority import AuthorityUnavailable
     from framework.budget.funder_first_use import ensure_runtime_fence
     from framework.budget.funder_runtime import recover_runtime_authority, runtime_authority
@@ -4362,14 +4361,15 @@ async def arm_provider_dispatch_accounting(
                 get_async_session, admission_authority, context=funding.context, instant=funding.captured_at
             )
     except AuthorityUnavailable as exc:
-        if enforce_budget:
-            logger.warning(
-                "Provider budget admission blocked",
-                event="chat_budget_admission_blocked",
-                data={**budget_log_data, "reason": str(exc)},
-            )
-            raise BudgetEnforcementUnavailable(str(exc)) from exc
-        log_unenforced_budget(tenant_id=tenant_id, reason=str(exc))
+        # The rollout switch controls caps, not durable accounting. Without
+        # enrollment an uncertain provider outcome cannot retain a hold and
+        # would hard-stop recovery of every paid operation in this pool.
+        logger.warning(
+            "Provider budget admission blocked",
+            event="chat_budget_admission_blocked",
+            data={**budget_log_data, "reason": str(exc)},
+        )
+        raise BudgetEnforcementUnavailable(str(exc)) from exc
     reservations = _budget_reservation_identities(budget_reservations)
     if charge_plan is None:
         raise LLMUsageAccountingError("Provider dispatch evidence requires a captured charge plan")
@@ -4484,15 +4484,12 @@ async def arm_provider_dispatch_accounting(
             )
             reservation_ceiling = canonical_decimal(price_snapshot.ceiling_usd)
         except AuthorityUnavailable as exc:
-            if enforce_budget:
-                logger.warning(
-                    "Provider budget admission blocked",
-                    event="chat_budget_admission_blocked",
-                    data={**budget_log_data, "reason": str(exc)},
-                )
-                raise BudgetEnforcementUnavailable(str(exc)) from exc
-            log_unenforced_budget(tenant_id=tenant_id, reason=str(exc))
-            admission_fence = None
+            logger.warning(
+                "Provider budget admission blocked",
+                event="chat_budget_admission_blocked",
+                data={**budget_log_data, "reason": str(exc)},
+            )
+            raise BudgetEnforcementUnavailable(str(exc)) from exc
     release_payload = (
         {
             "usage_event_key": usage_event_key,
@@ -4561,13 +4558,6 @@ async def arm_provider_dispatch_accounting(
                 data={**budget_log_data, "attempt_id": attempt.attempt_id, "reason": str(exc)},
             )
             raise BudgetEnforcementUnavailable(str(exc)) from exc
-    elif not enforce_budget:
-        from framework.budget.funder_admission import claim_unenforced_attempt
-
-        if attempt is None:
-            raise LLMUsageAccountingError("Provider attempt was not durably prepared")
-        async with tenant_context(tenant_id):
-            await claim_unenforced_attempt(get_async_session, attempt)
     logger.info(
         "Provider budget admission permitted dispatch; provider completion is not yet confirmed",
         event="chat_budget_dispatch_permitted",
@@ -5511,22 +5501,14 @@ def fold_thinking_delta(
                 pending_text.clear()
 
 
+_JSON_OBJECT_INSTRUCTION = "Return exactly one JSON object."
+
+
 def _is_gemini_model(model_name: str | None) -> bool:
     """Return True when the model routes through LiteLLM's Gemini provider."""
     if not isinstance(model_name, str):
         return False
     return extract_provider(model_name, default=None) == "gemini"
-
-
-def _require_supported_response_format(response_format: dict[str, Any] | None, model_name: str) -> None:
-    if not response_format or response_format.get("type") != "json_schema":
-        return
-    if supports_json_schema_response_format(model_name):
-        return
-    raise ValueError(
-        f"Model '{model_name}' does not support strict json_schema response_format. "
-        "Choose a model with declared JSON-schema support or omit response_format."
-    )
 
 
 def _validate_tool_support(model_name: str, tools: list[dict[str, Any]] | None) -> None:
@@ -7590,6 +7572,7 @@ class LiteLLMService:
         resolved_model = _resolved_model
         if resolved_model is None:
             requested_model = target_model
+            require_json_object = bool(response_format and response_format.get("type") == "json_object")
             require_json_schema = bool(response_format and response_format.get("type") == "json_schema")
             with _diagnostic_span(
                 response_metadata,
@@ -7600,6 +7583,7 @@ class LiteLLMService:
                     "requested_model": requested_model,
                     "policy_remap_allowed": allow_model_policy_fallback,
                     "require_vision": require_vision_model,
+                    "require_json_object": require_json_object,
                     "require_json_schema": require_json_schema,
                 },
             ) as model_policy_span:
@@ -7609,6 +7593,7 @@ class LiteLLMService:
                     allow_fallback=allow_model_policy_fallback,
                     require_vision=require_vision_model,
                     require_tools=bool(tools),
+                    require_json_object=require_json_object,
                     require_json_schema=require_json_schema,
                 )
                 if model_policy_span is not None:
@@ -7661,7 +7646,7 @@ class LiteLLMService:
                 if isinstance(message, dict) and message.get("role") in {"system", "developer"}:
                     insertion_index = index + 1
                     break
-            working_messages.insert(insertion_index, {"role": "system", "content": "Return ONLY valid JSON."})
+            working_messages.insert(insertion_index, {"role": "system", "content": _JSON_OBJECT_INSTRUCTION})
 
         target_is_gemini = _is_gemini_model(target_model)
         normalized_messages: list[dict[str, Any]] = []
@@ -7746,7 +7731,7 @@ class LiteLLMService:
             litellm_params["tool_choice"] = tool_choice if tool_choice else "auto"
 
         if response_format:
-            _require_supported_response_format(response_format, target_model)
+            validate_model_response_format(target_model, response_format)
             litellm_params["response_format"] = response_format
 
         mapped_verbosity = map_text_verbosity_for_model(verbosity, target_model)
@@ -7877,6 +7862,37 @@ class LiteLLMService:
             openrouter_reasoning.update(encode_openrouter_reasoning_visibility(include_reasoning, target_spec))
             if openrouter_reasoning:
                 litellm_params["reasoning"] = openrouter_reasoning
+        elif (
+            target_spec is not None
+            and target_spec.provider == "anthropic"
+            and target_spec.thinking_mechanism == "adaptive"
+        ):
+            # The reviewed registry owns this contract even before LiteLLM's
+            # model map recognizes a release. Send native controls unchanged;
+            # its legacy effort mapper can otherwise invent budget_tokens.
+            # Native thinking/output_config are still gated by its model map.
+            # Register only the reviewed execution capabilities, never prices.
+            native_capabilities = {
+                "litellm_provider": "anthropic",
+                "mode": "chat",
+                "supports_reasoning": True,
+                "supports_output_config": True,
+            }
+            if reasoning_decision.effective_effort is not None:
+                native_capabilities[f"supports_{reasoning_decision.effective_effort}_reasoning_effort"] = True
+            litellm.register_model({target_model: native_capabilities})
+            if reasoning_config.mode == "disabled":
+                litellm_params["thinking"] = {"type": "disabled"}
+            elif reasoning_decision.effective_effort is not None:
+                litellm_params["thinking"] = {"type": "adaptive"}
+                litellm_params["output_config"] = {"effort": reasoning_decision.effective_effort}
+            if response_format is not None and response_format.get("type") == "json_schema":
+                # Unknown Claude IDs otherwise fall through to LiteLLM's
+                # synthetic JSON tool. Current adaptive models require the
+                # native format, which also avoids unsupported forced tools.
+                native_format = AnthropicConfig().map_response_format_to_anthropic_output_format(response_format)
+                litellm_params.pop("response_format")
+                litellm_params.setdefault("output_config", {})["format"] = native_format
         elif thinking_budget is not None and reasoning_config.mode == "budget":
             # Anthropic/Bedrock is the one direct provider with a native token
             # budget; send the caller's exact budget instead of rounding it
@@ -7891,6 +7907,29 @@ class LiteLLMService:
             and target_spec.reasoning.state in {"supported", "mandatory"}
         ):
             litellm_params["reasoning_effort"] = "none"
+
+        if (
+            target_spec is not None
+            and target_spec.provider == "openai"
+            and target_spec.reasoning is not None
+            and target_spec.reasoning.state in {"supported", "mandatory"}
+        ):
+            # Reasoning models reject legacy max_tokens. Do not depend on
+            # LiteLLM recognizing the model name to rename it or preserve the
+            # reviewed reasoning control on a newly released model.
+            if "max_tokens" in litellm_params:
+                litellm_params["max_completion_tokens"] = litellm_params.pop("max_tokens")
+            if "verbosity" in litellm_params:
+                litellm_params.setdefault("extra_body", {})["verbosity"] = litellm_params.pop("verbosity")
+
+        if (
+            target_spec is not None
+            and target_spec.provider in {"openai", "google", "xai"}
+            and "reasoning_effort" in litellm_params
+        ):
+            # The reviewed capability owns reasoning support; LiteLLM's
+            # downloaded model map can lag or be unavailable at startup.
+            litellm_params["allowed_openai_params"] = ["reasoning_effort"]
 
         sampling_params_omission_reason = ",".join(sampling_omission_reasons) if sampling_omission_reasons else None
 
@@ -7911,15 +7950,17 @@ class LiteLLMService:
                 }
         budget_reservations = _BudgetReservationBundle()
         litellm_params.update(credential_params.params)
+        if response_format is not None and extract_provider(target_model, default=None) == OPENROUTER_PROVIDER_ID:
+            # OpenRouter otherwise permits routing to endpoints that ignore response_format.
+            extra_body = dict(litellm_params.get("extra_body", {}))
+            provider_preferences = dict(extra_body.get("provider", {}))
+            provider_preferences["require_parameters"] = True
+            litellm_params["extra_body"] = {**extra_body, "provider": provider_preferences}
         if prompt_cache_key is not None and extract_provider(target_model, default=None) == "xai":
             extra_headers = dict(litellm_params.get("extra_headers") or {})
             extra_headers["x-grok-conv-id"] = prompt_cache_key
             litellm_params["extra_headers"] = extra_headers
-        required_litellm_params = (
-            frozenset({"response_format"})
-            if response_format is not None and response_format.get("type") == "json_schema"
-            else frozenset()
-        )
+        required_litellm_params = frozenset({"response_format"}) if response_format is not None else frozenset()
         litellm_params = _preflight_litellm_params(
             litellm_params,
             model_name=target_model,
@@ -7965,6 +8006,11 @@ class LiteLLMService:
         request_start = time.perf_counter()
 
         sent_reasoning_effort = litellm_params.get("reasoning_effort")
+        native_thinking = litellm_params.get("thinking") or {}
+        if native_thinking.get("type") == "disabled":
+            sent_reasoning_effort = "none"
+        elif native_thinking.get("type") == "adaptive":
+            sent_reasoning_effort = litellm_params.get("output_config", {}).get("effort")
         sent_reasoning = litellm_params.get("reasoning")
         sent_thinking_mechanism = (
             target_spec.thinking_mechanism
@@ -9703,6 +9749,7 @@ class LiteLLMService:
             requested_model = target_model
             resolved_model = _resolved_model
             if resolved_model is None:
+                require_json_object = bool(response_format and response_format.get("type") == "json_object")
                 require_json_schema = bool(response_format and response_format.get("type") == "json_schema")
                 with _diagnostic_span(
                     response_metadata,
@@ -9713,6 +9760,7 @@ class LiteLLMService:
                         "requested_model": requested_model,
                         "policy_remap_allowed": allow_model_policy_fallback,
                         "require_vision": require_vision_model,
+                        "require_json_object": require_json_object,
                         "require_json_schema": require_json_schema,
                     },
                 ) as model_policy_span:
@@ -9722,6 +9770,7 @@ class LiteLLMService:
                         allow_fallback=allow_model_policy_fallback,
                         require_vision=require_vision_model,
                         require_tools=bool(tools),
+                        require_json_object=require_json_object,
                         require_json_schema=require_json_schema,
                     )
                     if model_policy_span is not None:
@@ -9979,8 +10028,14 @@ class LiteLLMService:
 
             text_params: dict[str, Any] = {}
             if response_format is not None:
-                _require_supported_response_format(response_format, target_model)
+                validate_model_response_format(target_model, response_format)
                 text_params["format"] = to_responses_text_format(response_format)
+                if response_format["type"] == "json_object":
+                    # OpenAI checks the input messages, including on chained requests.
+                    params["input"] = [
+                        {"role": "developer", "content": _JSON_OBJECT_INSTRUCTION},
+                        *api_input,
+                    ]
             mapped_verbosity = map_text_verbosity_for_model(verbosity, target_model)
             if mapped_verbosity is not None:
                 text_params["verbosity"] = mapped_verbosity

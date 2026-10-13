@@ -1,30 +1,27 @@
 """Initialize saved tenant funding in the existing financial reconciliation lane."""
 
 from config import settings as config
+from framework.budget.context import BudgetContext
 from framework.budget.deployment_activation import inspect_tenant_activation, retire_rejected_activation_deliveries
 from framework.budget.funder_authority import FunderRedisAuthority
 from framework.budget.funder_cutover import cutover_funder
-from framework.budget.funder_delivery import SessionFactory, require_tenant
+from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
 from framework.budget.funder_rebuild import RebuildPending
 from framework.budget.funder_reconciliation import RECONCILIATION_ACTOR
+from framework.budget.policy_initialization import initialize_budget_policies_in_session
 from framework.database.connection import get_current_tenant
+from framework.extensions import load_configured_extensions, snapshot_budget_policy_defaults
 from framework.extensions.budget_context import resolve_budget_primary_context
 from framework.plugins.contracts import AuthPrincipal
 from framework.plugins.registry import DEFAULT_PROVIDER_ID
 
 
-async def reconcile_missing_tenant_budget(sessions: SessionFactory, authority: FunderRedisAuthority) -> str:
-    """Use the composition's primary context and saved policy, never reporting.
-
-    An existing authority belongs to normal reconciliation, including interrupted
-    enrollment. No provider call, policy creation, cap reset or outbox replay is
-    performed here. Proven rejected receipts are archived before inspection.
-    One rebuild page bounds the first run; later runs resume it.
-    """
+async def resolve_tenant_budget_context() -> BudgetContext:
+    """Resolve the financial worker's primary context in the active tenant."""
     tenant = get_current_tenant()
     require_tenant(tenant)
     assert tenant is not None
-    context = await resolve_budget_primary_context(
+    return await resolve_budget_primary_context(
         principal=AuthPrincipal(
             provider=DEFAULT_PROVIDER_ID,
             issuer="agentflow-financial-worker",
@@ -35,6 +32,21 @@ async def reconcile_missing_tenant_budget(sessions: SessionFactory, authority: F
         tenant_name=tenant,
         scope_path=None,
     )
+
+
+async def reconcile_missing_tenant_budget(sessions: SessionFactory, authority: FunderRedisAuthority) -> str:
+    """Persist absent defaults, then enroll through existing evidence fences.
+
+    Existing policies and financial state remain authoritative. No provider call,
+    cap reset or outbox replay is performed here. One rebuild page bounds the
+    first run; subsequent due-funder recovery resumes interrupted enrollment.
+    """
+    require_tenant(get_current_tenant())
+    load_configured_extensions()
+    async with bounded_session(sessions) as session:
+        await initialize_budget_policies_in_session(session, snapshot_budget_policy_defaults())
+        await session.commit()
+    context = await resolve_tenant_budget_context()
     await retire_rejected_activation_deliveries(sessions, context=context)
     fence, inventory = await inspect_tenant_activation(
         sessions, environment=config.settings.ENVIRONMENT, context=context

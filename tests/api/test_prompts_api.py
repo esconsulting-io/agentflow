@@ -163,7 +163,7 @@ class InMemorySettingsService:
         settings = self._settings.setdefault(user_id, self._default_settings())
         return settings
 
-    async def update_user_settings(self, user_id: str, payload: dict[str, Any]) -> None:
+    async def update_settings(self, user_id: str, payload: dict[str, Any]) -> None:
         current = await self.get_settings(user_id)
         self.update_calls.append((user_id, payload))
         for key, value in payload.items():
@@ -1734,7 +1734,30 @@ async def test_prospective_full_preview_renders_create_draft_in_requested_order(
     assert prompt_api_harness["primary_agent"].system_message_requests == []
 
 
-async def test_prospective_full_preview_renders_staged_resource_assignments(prompt_api_harness, monkeypatch):
+@pytest.mark.parametrize("saved_agent", [False, True])
+async def test_full_preview_renders_staged_resource_assignments(prompt_api_harness, monkeypatch, saved_agent):
+    from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
+    from framework.prompts.db_blocks import build_registered_prompt_blocks
+
+    saved_resource_reads: list[str] = []
+    registry = PromptBlockRegistry()
+
+    def saved_catalog_builder(name: str):
+        async def render() -> str:
+            saved_resource_reads.append(name)
+            return f"Saved {name} catalog"
+
+        return render
+
+    for name in ("available_skills", "available_artifacts", "available_knowledge_bases"):
+        registry._register(PromptBlockRegistration(name=name, builder=saved_catalog_builder(name), configurable=True))
+
+    async def build_preview_blocks(agent_name: str, **kwargs):
+        return await build_registered_prompt_blocks(
+            agent_name, **{**kwargs, "registry": registry, "db_prompt_blocks": []}
+        )
+
+    monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", build_preview_blocks)
     tool_ids = [str(uuid.uuid4()), str(uuid.uuid4())]
     skill_ids = [str(uuid.uuid4()), str(uuid.uuid4())]
     artifact_id = str(uuid.uuid4())
@@ -1791,9 +1814,23 @@ async def test_prospective_full_preview_renders_staged_resource_assignments(prom
         "kb_ids": [kb_id],
     }
 
-    response = await _request("POST", "/api/v1/agent/prompts/prospective-full-preview", json=payload)
+    path = "/api/v1/agent/prompts/prospective-full-preview"
+    if saved_agent:
+        saved = Agent(name="SavedAgent", memory_policy=MemoryPolicy())
+        saved._db_agent_id = prompt_api_harness["agent_id"]
+        monkeypatch.setattr(prompts_endpoints, "get_agent_by_id", AsyncMock(return_value=saved))
+        payload = {
+            "agent_draft": {
+                key: value for key, value in payload.items() if key not in ("prompt_config", "invocation_mode")
+            },
+            "prompt_config": payload["prompt_config"],
+            "invocation_mode": payload["invocation_mode"],
+        }
+        path = f"/api/v1/agent/{saved._db_agent_id}/prompts/full-preview"
+    response = await _request("POST", path, json=payload)
 
     assert response.status_code == 200, response.text
+    assert saved_resource_reads == []
     body = response.json()
     assert body["unavailable_sections"] == []
     assert "<name>research</name>" in body["system_prompt"]
@@ -1811,6 +1848,38 @@ async def test_prospective_full_preview_renders_staged_resource_assignments(prom
     skill_loader.assert_awaited_once()
     artifact_loader.assert_awaited_once()
     kb_loader.assert_awaited_once()
+
+    if saved_agent:
+        assert saved.name == "SavedAgent"
+        assert saved.resolve_selected_tool_names(None) == set()
+        cleared = deepcopy(payload)
+        for field in ("tool_ids", "kb_ids", "skill_ids", "artifact_ids"):
+            cleared["agent_draft"][field] = []
+        required_tool_loader.return_value = []
+        tool_loader.return_value = []
+        # A previously rendered snapshot must not leak saved resources into a cleared draft.
+        monkeypatch.setattr(
+            prompts_endpoints,
+            "build_registered_prompt_blocks",
+            AsyncMock(
+                return_value=(
+                    {
+                        "available_skills": "<available_skills>Stale saved skill</available_skills>",
+                        "available_artifacts": "<available_artifacts>Stale saved artifact</available_artifacts>",
+                        "available_knowledge_bases": (
+                            "<available_knowledge_bases>Stale saved KB</available_knowledge_bases>"
+                        ),
+                    },
+                    [],
+                )
+            ),
+        )
+        cleared_response = await _request("POST", path, json=cleared)
+        assert cleared_response.status_code == 200, cleared_response.text
+        for name in ("available_skills", "available_artifacts", "available_knowledge_bases"):
+            assert f"<{name}>" not in cleared_response.json()["system_prompt"]
+        assert prompt_api_harness["captures"]["kb_calls"] == []
+        assert prompt_api_harness["prompt_config_service"].publish_calls == []
 
 
 @pytest.mark.parametrize(
@@ -1861,7 +1930,7 @@ async def test_full_prompt_preview_uses_persisted_memory_defaults(prompt_api_har
     prompt_api_harness["primary_agent"].config.memory_policy = MemoryPolicy(
         archival_auto_recall=True,
     )
-    await prompt_api_harness["settings_service"].update_user_settings(
+    await prompt_api_harness["settings_service"].update_settings(
         user_id,
         {
             "capabilities": {
@@ -1977,11 +2046,22 @@ async def test_full_prompt_preview_image_attachment_overrides_text_only_model(pr
     assert captures["vision_calls"][-1]["model"] == "vision-model"
 
 
-async def test_full_prompt_preview_routes_database_defined_dynamic_block(prompt_api_harness, monkeypatch):
+@pytest.mark.parametrize("message", ["", "Hello there"])
+@pytest.mark.parametrize("subagent", [False, True])
+async def test_full_prompt_preview_routes_database_defined_dynamic_block(
+    prompt_api_harness, monkeypatch, message, subagent
+):
+    from framework.agents.sub_agent import SubAgent
     from framework.prompts.catalog import build_agent_prompt_block_catalog as real_build_agent_prompt_block_catalog
     from framework.prompts.runtime_blocks import route_configured_registered_prompt_blocks as real_route_configured
 
-    agent_id = prompt_api_harness["agent_id"]
+    agent_id = prompt_api_harness["subagent_id" if subagent else "agent_id"]
+    saved = (SubAgent if subagent else Agent)(name="PromptAgent", memory_policy=MemoryPolicy())
+    saved._db_agent_id = agent_id
+    if subagent:
+        monkeypatch.setattr(prompts_endpoints, "_require_prompt_sub_agent", AsyncMock(return_value=saved))
+    else:
+        monkeypatch.setattr(prompts_endpoints, "get_agent_by_id", AsyncMock(return_value=saved))
     database_block = {
         "name": "browser_turn_context",
         "description": "Browser context",
@@ -2016,14 +2096,13 @@ async def test_full_prompt_preview_routes_database_defined_dynamic_block(prompt_
         "updated_at": datetime(2026, 4, 10, 12, 0, 0, tzinfo=timezone.utc),
     }
 
-    resp = await _request(
-        "POST",
-        f"/api/v1/agent/{agent_id}/prompts/full-preview",
-        json={"message": "Hello there"},
-    )
+    path = f"/api/v1/agent/{prompt_api_harness['agent_id']}"
+    if subagent:
+        path += f"/subagents/{agent_id}"
+    resp = await _request("POST", path + "/prompts/full-preview", json={"message": message})
 
     assert resp.status_code == 200, resp.text
-    assert database_block["body"] in resp.json()["messages"][-1]["content"]
+    assert resp.json()["messages"][-1]["content"].count(database_block["body"]) == 1
 
 
 async def test_full_prompt_preview_binds_catalog_scoping_before_dynamic_blocks(prompt_api_harness, monkeypatch):
@@ -2504,3 +2583,55 @@ async def test_full_prompt_preview_maps_unprojectable_draft_composition_to_400(p
     assert resp.status_code == 400, resp.text
     assert resp.json()["detail"]["message"] == "Invalid prompt composition"
     assert "ghost_block" in resp.json()["detail"]["error"]
+
+
+@pytest.mark.parametrize("subagent", [False, True])
+async def test_saved_full_preview_uses_draft_identity_preferences_and_blocks_without_publishing(
+    prompt_api_harness, monkeypatch, subagent
+):
+    from framework.agents.sub_agent import SubAgent
+
+    saved = (SubAgent if subagent else Agent)(name="SavedAgent", voice="neutral", style="balanced", verbosity="medium")
+    saved._db_agent_id = prompt_api_harness["subagent_id" if subagent else "agent_id"]
+    prompt_api_harness["prompt_config_service"]._default_configs[saved._db_agent_id]["block_ids"] = ["role"]
+    before = saved.config.model_dump()
+    if subagent:
+        monkeypatch.setattr(prompts_endpoints, "_require_prompt_sub_agent", AsyncMock(return_value=saved))
+    else:
+        monkeypatch.setattr(prompts_endpoints, "get_agent_by_id", AsyncMock(return_value=saved))
+    payload = _prospective_payload(
+        ["draft_guidance"], [_create_draft_block("draft_guidance", "Unsaved copied instructions")]
+    )
+    payload = {
+        "agent_draft": {
+            key: value for key, value in payload.items() if key not in ("prompt_config", "invocation_mode")
+        },
+        "prompt_config": payload["prompt_config"],
+        "invocation_mode": "delegated" if subagent else "direct",
+    }
+    path = f"/api/v1/agent/{prompt_api_harness['agent_id']}"
+    if subagent:
+        path += f"/subagents/{saved._db_agent_id}"
+    path += "/prompts/full-preview"
+    response = await _request("POST", path, json=payload)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert "Unsaved copied instructions" in body["system_prompt"]
+    assert body["assigned_blocks"][0]["label"] == "Research Partner Draft Guidance"
+    assert "professional" in body["system_prompt"].lower()
+    assert "bullet-pointed" in body["system_prompt"].lower()
+    assert body["invocation_mode"] == payload["invocation_mode"]
+    assert saved.config.model_dump() == before
+    assert prompt_api_harness["prompt_config_service"].publish_calls == []
+    # Omitting composition stages agent settings while retaining the published block selection.
+    del payload["prompt_config"]
+    settings_only = await _request("POST", path, json=payload)
+    assert settings_only.status_code == 200, settings_only.text
+    assigned = {block["block_id"] for block in settings_only.json()["assigned_blocks"]}
+    assert assigned == {"role"}
+    assert saved.config.model_dump() == before
+    assert prompt_api_harness["prompt_config_service"].publish_calls == []
+    payload["agent_draft"]["tool_ids"] = ["malformed"]
+    invalid = await _request("POST", path, json=payload)
+    assert invalid.status_code == 422
+    assert invalid.json()["detail"][0]["loc"] == ["body", "agent_draft", "tool_ids"]

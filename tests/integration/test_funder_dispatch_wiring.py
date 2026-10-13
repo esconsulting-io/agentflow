@@ -294,10 +294,11 @@ async def test_enabled_dispatch_requires_tenant_before_any_accounting_or_provide
 
 
 @pytest.mark.parametrize("token_result", [0, RuntimeError("local tokenizer failed")])
-async def test_failed_input_estimate_never_creates_attempt_or_hold(monkeypatch, token_result):
+@pytest.mark.parametrize("enforce", [False, True])
+async def test_failed_input_estimate_never_creates_attempt_or_hold(monkeypatch, token_result, enforce):
     from framework.budget import funder_runtime
 
-    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", enforce)
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
         monkeypatch.setattr(funder_runtime, "_authority", authority)

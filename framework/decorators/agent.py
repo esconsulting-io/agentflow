@@ -8,6 +8,7 @@ import inspect
 from typing import Any
 
 from framework.decorators.exceptions import InvalidAgentDefinitionError
+from framework.llm.model_registry import validate_model_response_format
 from framework.models.agent_models import AgentConfig
 
 
@@ -75,7 +76,9 @@ def agent(
             agent_id=agent_id,
         )
 
-        cls._agent_config = AgentConfig(**config_kwargs)
+        config = AgentConfig(**config_kwargs)
+        validate_model_response_format(config.llm_config["model"], config.llm_config.get("response_format"))
+        cls._agent_config = config
 
         return cls
 

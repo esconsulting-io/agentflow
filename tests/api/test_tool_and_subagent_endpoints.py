@@ -2017,8 +2017,9 @@ async def test_subagent_run_direct_rejects_signed_runtime_scope_denial(test_regi
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("configured_skills", [None, ["skill-scoped"]])
+@pytest.mark.parametrize("configured_artifacts", [None, [], ["artifact-scoped"]])
 async def test_subagent_run_direct_applies_signed_settings_and_effective_resource_maximum(
-    test_registry, monkeypatch, configured_skills
+    test_registry, monkeypatch, configured_skills, configured_artifacts
 ):
     master = Agent(name="MainAgent", description="scoped direct sub-agent context")
     sub_agent = MinimalSubAgent()
@@ -2028,7 +2029,10 @@ async def test_subagent_run_direct_applies_signed_settings_and_effective_resourc
     principal = _runtime_scoped_principal(
         effective_config={
             "settings": {"capabilities": {"memoryEnabled": False}},
-            "resources": {"skills": configured_skills} if configured_skills is not None else {},
+            "resources": {
+                **({"skills": configured_skills} if configured_skills is not None else {}),
+                **({"artifacts": configured_artifacts} if configured_artifacts is not None else {}),
+            },
         },
         effective_resource_bindings=[
             {"resource_type": "knowledge_base", "resource_id": "kb-scoped"},
@@ -2098,14 +2102,14 @@ async def test_subagent_run_direct_applies_signed_settings_and_effective_resourc
 
     assert resp.status_code == 200
     assert captured["settings"]["capabilities"]["memoryEnabled"] is False
-    assert captured["request_resources"] == (["kb-scoped"], configured_skills, ["artifact-scoped"])
+    assert captured["request_resources"] == (["kb-scoped"], configured_skills, configured_artifacts)
     # The signed binding is a maximum, not an implicit selection. Omitted KBs
     # still resolve from the sub-agent's own assignments and are intersected
     # with the runtime scope by the resolver.
     assert captured["knowledge_bases"] is None
-    # Sparse skill bindings do not replace the sub-agent's assigned catalog.
+    # Sparse skill/artifact bindings preserve assignments and explicit limits.
     assert captured.get("skills") == configured_skills
-    assert captured["artifacts"] == ["artifact-scoped"]
+    assert captured.get("artifacts") == configured_artifacts
 
 
 @pytest.mark.asyncio
@@ -3229,7 +3233,8 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
-    async def _mock_generate_title_background(_conversation_id: str, _user_message: str):
+    async def _mock_generate_title_background(_conversation_id: str, _user_message: str, *, budget_context):
+        _ = budget_context
         return None
 
     async def _mock_add_user_message_part(**kwargs):
@@ -3357,7 +3362,8 @@ async def test_chat_continues_when_history_rebuild_integrity_fails(test_registry
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
-    async def _mock_generate_title_background(_conversation_id: str, _user_message: str):
+    async def _mock_generate_title_background(_conversation_id: str, _user_message: str, *, budget_context):
+        _ = budget_context
         return None
 
     async def _noop_add_user_message_part(*_args, **_kwargs):
@@ -3480,7 +3486,8 @@ async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, m
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
-    async def _mock_generate_title_background(_conversation_id: str, _user_message: str):
+    async def _mock_generate_title_background(_conversation_id: str, _user_message: str, *, budget_context):
+        _ = budget_context
         return None
 
     async def _noop_add_user_message_part(*_args, **_kwargs):
@@ -3577,7 +3584,8 @@ async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
-    async def _mock_generate_title_background(_conversation_id: str, _user_message: str):
+    async def _mock_generate_title_background(_conversation_id: str, _user_message: str, *, budget_context):
+        _ = budget_context
         return None
 
     async def _noop_add_user_message_part(*_args, **_kwargs):
@@ -3751,7 +3759,8 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
-    async def _mock_generate_title_background(_conversation_id: str, _user_message: str):
+    async def _mock_generate_title_background(_conversation_id: str, _user_message: str, *, budget_context):
+        _ = budget_context
         return None
 
     async def _noop_add_user_message_part(*_args, **_kwargs):
