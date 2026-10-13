@@ -36,6 +36,7 @@ from app.endpoints.shared import (
     require_sub_agent,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
+from app.schemas.knowledge_bases import resolve_agent_retrieval_options
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_RETRIEVAL_SEARCH_TYPE,
@@ -72,7 +73,6 @@ from framework.extensions import RequestUserProfile
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.scope_policy import runtime_principal_can_read_owner
-from framework.knowledge.search_models import SearchParams
 from framework.knowledge_bases import list_knowledge_bases
 from framework.memory.auto_recall import (
     auto_recall_archival_memory,
@@ -772,6 +772,8 @@ async def _build_draft_preview_agent(
         style=definition.style,
         verbosity=definition.verbosity,
         automatic_kb_search=definition.automatic_kb_search,
+        kb_retrieval_options=definition.kb_retrieval_options,
+        memory_policy=definition.memory_policy,
     )
     agent._db_agent_id = agent_id
     if saved_agent is not None:
@@ -892,17 +894,19 @@ async def _preview_system_prompt_for_agent(
             if not agent.config.automatic_kb_search or not allowed_kb_ids or not request.message:
                 return None
             try:
-                search_params = SearchParams(
+                search_params = resolve_agent_retrieval_options(
+                    agent.config.kb_retrieval_options, None
+                ).to_search_params(
                     query=request.message,
-                    top_k=DEFAULT_RETRIEVAL_TOP_K,
-                    search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
-                    similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
-                    enable_query_rewrite=False,
+                    default_top_k=DEFAULT_RETRIEVAL_TOP_K,
+                    default_search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
+                    default_similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
+                    fallback_enable_query_rewrite=False,
                 )
                 search_result = await search_knowledge_bases_by_ids(
                     kb_ids=allowed_kb_ids,
                     params=search_params,
-                    limit=DEFAULT_RETRIEVAL_TOP_K,
+                    limit=search_params.top_k,
                 )
             except HTTPException:
                 raise
@@ -1071,6 +1075,7 @@ async def _preview_system_prompt_for_agent(
             packed = build_llm_input_with_context_tags(
                 message=llm_input,
                 kb_results=kb_results,
+                max_kb_results_per_kb=agent.config.kb_retrieval_options.context_chunk_limit,
                 file_contents=file_contents,
                 entities=all_entities,
                 unavailable=context_resolution.unavailable,

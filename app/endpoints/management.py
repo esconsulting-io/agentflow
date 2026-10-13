@@ -431,6 +431,7 @@ def _build_agent_config_response(
         prompt_chips_source=prompt_chip_source(config.prompt_chips),
         default_prompt_chips=list(DEFAULT_PROMPT_CHIPS),
         automatic_kb_search=config.automatic_kb_search,
+        kb_retrieval_options=config.kb_retrieval_options,
         enable_reflection=config.enable_reflection,
         max_reflection_attempts=config.max_reflection_attempts,
         reflection_model=config.reflection_model,
@@ -1092,6 +1093,8 @@ async def _apply_agent_config_updates(
     if existing_agent.is_system_agent and not is_main_agent(existing_agent):
         allowed_system_fields = {
             "automatic_kb_search",
+            "kb_retrieval_options",
+            "memory_policy",
             "enable_reflection",
             "max_reflection_attempts",
             "reflection_model",

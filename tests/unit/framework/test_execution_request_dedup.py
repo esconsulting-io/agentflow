@@ -29,6 +29,7 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event
+from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.utils import request_dedup as request_dedup_module
 from framework.utils.request_dedup import RequestLockLease, RequestLockUnavailable
@@ -89,7 +90,9 @@ class _FakeAgent:
     def __init__(self) -> None:
         self.name = "TestAgent"
         self.role = ExecutionType.AGENT
-        self.config = SimpleNamespace(memory_policy=MemoryPolicy(), automatic_kb_search=False)
+        self.config = SimpleNamespace(
+            memory_policy=MemoryPolicy(), automatic_kb_search=False, kb_retrieval_options=KBRetrievalOptions()
+        )
         self._db_agent_id: str | None = None
         self.call_ids: list[str] = []
         self.run_kwargs: list[dict] = []
@@ -608,7 +611,9 @@ def _patch_direct_subagent_lock_dependencies(
         name = "TestSubAgent"
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
-        config = SimpleNamespace(memory_policy=MemoryPolicy(), automatic_kb_search=False)
+        config = SimpleNamespace(
+            memory_policy=MemoryPolicy(), automatic_kb_search=False, kb_retrieval_options=KBRetrievalOptions()
+        )
 
         available_tool_names: set[str] = {"send_slack_dm", "send_slack_message"}
 
@@ -1406,7 +1411,9 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
         name = "TestSubAgent"
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
-        config = SimpleNamespace(memory_policy=MemoryPolicy(), automatic_kb_search=False)
+        config = SimpleNamespace(
+            memory_policy=MemoryPolicy(), automatic_kb_search=False, kb_retrieval_options=KBRetrievalOptions()
+        )
 
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
@@ -1533,7 +1540,9 @@ async def test_direct_subagent_cancels_started_pre_llm_tasks_when_prompt_configs
         name = "TestSubAgent"
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
-        config = SimpleNamespace(memory_policy=MemoryPolicy(), automatic_kb_search=False)
+        config = SimpleNamespace(
+            memory_policy=MemoryPolicy(), automatic_kb_search=False, kb_retrieval_options=KBRetrievalOptions()
+        )
 
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
@@ -3420,6 +3429,9 @@ async def test_chat_stream_emits_preparation_progress_before_run_started(monkeyp
 
     _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
     _patch_common_chat_dependencies.last_agent.config.automatic_kb_search = automatic_kb_search
+    _patch_common_chat_dependencies.last_agent.config.kb_retrieval_options = KBRetrievalOptions(
+        limit=3, neighboring_chunks_count=2, query_count=4, search_type="keyword"
+    )
     monkeypatch.setattr(
         exec_mod, "resolve_requested_agent_knowledge_base_scope", AsyncMock(return_value=["allowed-kb"])
     )
@@ -3462,6 +3474,16 @@ async def test_chat_stream_emits_preparation_progress_before_run_started(monkeyp
         if event["type"] == "delta" and event["content"].get("type") == "tool_progress"
     ]
 
+    search = prep_mod.search_knowledge_bases_by_ids
+    if automatic_kb_search:
+        search.assert_awaited_once()
+        params = search.await_args.kwargs["params"]
+        assert params.top_k == 3
+        assert params.neighboring_chunks_count == 2
+        assert params.search_type.value == "keyword"
+        assert params.query_processor_config["multi_query"]["num_queries"] == 3
+    else:
+        search.assert_not_awaited()
     assert any(event["content"]["phase"] == "prep_kb_search" for event in progress_events) is automatic_kb_search
     assert (
         any(event["content"]["status"] == "Searching knowledge bases..." for event in progress_events)
@@ -5058,7 +5080,9 @@ async def test_direct_subagent_second_turn_with_different_message_id_gets_turn_i
         name = "TestSubAgent"
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
-        config = SimpleNamespace(memory_policy=MemoryPolicy(), automatic_kb_search=False)
+        config = SimpleNamespace(
+            memory_policy=MemoryPolicy(), automatic_kb_search=False, kb_retrieval_options=KBRetrievalOptions()
+        )
 
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
@@ -5121,7 +5145,9 @@ async def test_direct_subagent_concurrent_conversation_turn_lock_rejects_second_
         name = "TestSubAgent"
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
-        config = SimpleNamespace(memory_policy=MemoryPolicy(), automatic_kb_search=False)
+        config = SimpleNamespace(
+            memory_policy=MemoryPolicy(), automatic_kb_search=False, kb_retrieval_options=KBRetrievalOptions()
+        )
 
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
@@ -5208,7 +5234,9 @@ def _patch_direct_subagent_execution_deps(
         name = "TestSubAgent"
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
-        config = SimpleNamespace(memory_policy=MemoryPolicy(), automatic_kb_search=False)
+        config = SimpleNamespace(
+            memory_policy=MemoryPolicy(), automatic_kb_search=False, kb_retrieval_options=KBRetrievalOptions()
+        )
 
         def resolve_selected_tool_names(self, selected_tools, *, request_context=None):  # noqa: ANN001
             return set(selected_tools or [])

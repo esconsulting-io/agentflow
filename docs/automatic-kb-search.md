@@ -1,6 +1,6 @@
 # Automatic knowledge-base search
 
-Agent settings include **Automatic KB search**, stored as `automatic_kb_search`.
+Agent settings include **Auto-recall KB documents**, stored as `automatic_kb_search`.
 It defaults to **off** for existing and newly created agents. The setting controls
 pre-turn retrieval in direct agent chats, including direct sub-agent chats. It does
 not control the agent's KB assignments or ability to call retrieval tools.
@@ -234,3 +234,44 @@ separate from these local checks. No PR was merged or deployed.
 A separate self-review checked defaults, strict updates, runtime gates, KB/tool
 assignment preservation, scope authorization, progress, and persistence. No
 independent agent review was performed. No changes were committed or deployed.
+
+
+## Recall search settings (2026-10-13)
+
+The three recall rows live in Response style and memory. Each uses the shared
+settings toggle interaction used by Reflection and opens its search-settings
+sidebar. Read-mode On/Off values open a read-only sidebar and share the same
+button alignment as Response format and Reflection.
+
+- Saved memories: result count (1–50) and minimum semantic similarity (nonnegative).
+  Retrieval combines keyword and semantic relevance; the similarity floor applies
+  to its semantic branch.
+- Past conversations: conversation count (1–5) and included-text limit (500–12000).
+  This is PostgreSQL keyword search.
+- KB documents: result count (1–20), neighboring chunks on each side (0–10),
+  conversation-aware query rewrite, maximum total queries (1–5), and semantic,
+  hybrid or keyword search. One query disables multi-query expansion. Query
+  count includes the original query; generated alternatives are bounded and
+  deduplicated, so the actual count may be lower.
+
+KB defaults live in `agents.kb_retrieval_options`, independent of personal-memory
+privacy and `automatic_kb_search`. Migration `0259_kb_retrieval_options` adds this
+non-null JSONB column with an empty-object server default. Existing rows hydrate
+the defaults without backfilling document metadata. Apply it before code deployment.
+Downgrade removes the stored KB search preferences. No indexes or additional
+catalog queries are introduced.
+
+Explicit per-run options override agent defaults, including false/zero values.
+The existing `enable_query_expansion` override remains authoritative when query
+count is omitted. Invalid types, bounds, enums, unknown preference keys and
+contradictory query-count/expansion combinations are rejected. Prompt previews
+use the staged memory and KB options without changing saved agents. Prompt
+packing honors the configured result count and neighboring chunks.
+
+Browser verification used the isolated local QA database: existing MainAgent and
+new RecallOptionsQA preferences survived save/reload with all switches off;
+all three sidebars opened; malformed numeric options were rejected; automatic
+KB search returned the Cedar escalation label without tools; manual retrieval
+with recall off returned its emergency phrase and a valid document citation.
+Screenshots are recorded in the Codex task artifact folder. Hosted checks on the
+latest PR revisions remain the merge gate.

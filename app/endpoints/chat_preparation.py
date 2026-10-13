@@ -23,6 +23,7 @@ from app.endpoints.shared import (
     prompt_block_payloads_for_principal,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from app.schemas.knowledge_bases import resolve_agent_retrieval_options
 from config.settings import (
     DEFAULT_RETRIEVAL_SEARCH_TYPE,
     DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
@@ -917,6 +918,12 @@ def _prepare_enriched_llm_input(
         packed = build_llm_input_with_context_tags(
             message=llm_input,
             kb_results=kb_results,
+            max_kb_results_per_kb=(
+                min(request.retrieval_options.limit or DEFAULT_RETRIEVAL_TOP_K, 20)
+                * (1 + 2 * (request.retrieval_options.neighboring_chunks_count or 0))
+                if request.retrieval_options is not None
+                else 5
+            ),
             file_contents=file_contents,
             entities=all_entities,
             unavailable=unavailable,
@@ -1350,6 +1357,15 @@ async def _prepare_agent_chat_run(
     eval_fixture_set: str | None = None,
 ) -> ChatRunPreparation:
     """Gather turn context, build agent input, and persist the user message."""
+
+    if agent.config.automatic_kb_search:
+        request.retrieval_options = resolve_agent_retrieval_options(
+            agent.config.kb_retrieval_options,
+            request.retrieval_options,
+            explicit_query_rewrite=(
+                request.enable_query_rewrite if "enable_query_rewrite" in request.model_fields_set else None
+            ),
+        )
 
     preparation_start = time.perf_counter()
     preparation_timings_ms: dict[str, float] = {}

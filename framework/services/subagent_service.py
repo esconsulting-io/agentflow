@@ -30,6 +30,7 @@ from framework.llm.model_registry import (
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
+from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import PromptChip
 from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY
@@ -406,6 +407,7 @@ class SubAgentService:
         icon_color: str | None = None,
         animation_type: str | None = None,
         automatic_kb_search: bool = False,
+        kb_retrieval_options: KBRetrievalOptions | None = None,
         enable_reflection: bool = False,
         max_reflection_attempts: int = DEFAULT_MAX_REFLECTION_ATTEMPTS,
         reflection_model: str | None = None,
@@ -498,6 +500,7 @@ class SubAgentService:
             verbosity=verbosity,
             prompt_chips=prompt_chips,
             automatic_kb_search=automatic_kb_search,
+            kb_retrieval_options=kb_retrieval_options if kb_retrieval_options is not None else KBRetrievalOptions(),
             enable_reflection=enable_reflection,
             reflection_model=reflection_model,
             reflection_criteria=reflection_criteria,
@@ -623,6 +626,7 @@ class SubAgentService:
         if agent.is_system_agent and updates.keys() - {
             "memory_policy",
             "automatic_kb_search",
+            "kb_retrieval_options",
             "enable_reflection",
             "max_reflection_attempts",
             "reflection_model",

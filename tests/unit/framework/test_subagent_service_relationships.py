@@ -83,6 +83,7 @@ class _DbAgent:
     voice: str = "default"
     style: str = "default"
     verbosity: str = "medium"
+    kb_retrieval_options: dict[str, Any] = field(default_factory=dict)
     automatic_kb_search: bool = False
     enable_reflection: bool = False
     max_reflection_attempts: int = 3

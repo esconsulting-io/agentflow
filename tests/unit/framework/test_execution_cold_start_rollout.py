@@ -13,6 +13,7 @@ from framework.agents.message_seq import SEQ_KEY
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.models.enums import ExecutionType
+from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -784,6 +785,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
             keep_messages=5,
             memory_policy=MemoryPolicy(),
             automatic_kb_search=False,
+            kb_retrieval_options=KBRetrievalOptions(),
         )
         _db_agent_id: str | None = None
 

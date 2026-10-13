@@ -29,6 +29,7 @@ from framework.extensions import RequestUserProfile
 from framework.knowledge_bases import KnowledgeBase
 from framework.memory.recall import ArchivalRecallMatch
 from framework.models.agent_models import AgentConfig
+from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.personalization import extract_personalization
 from framework.prompts.catalog import PromptBlockCapabilities, PromptBlockCatalogItem
@@ -95,7 +96,9 @@ class FakeAgent:
     def __init__(self, name: str):
         self.name = name
         self.role = "sub_agent" if name == "PromptSubAgent" else "agent"
-        self.config = SimpleNamespace(memory_policy=MemoryPolicy(), automatic_kb_search=False)
+        self.config = SimpleNamespace(
+            memory_policy=MemoryPolicy(), automatic_kb_search=False, kb_retrieval_options=KBRetrievalOptions()
+        )
         self._db_agent_id: str | None = None
         self.sub_agents: dict[str, FakeAgent] = {}
         self.system_message_requests: list[RuntimeContext] = []
@@ -772,6 +775,8 @@ def prompt_api_harness(monkeypatch):
                 "search_type": params.search_type.value if hasattr(params.search_type, "value") else params.search_type,
                 "similarity_threshold": params.similarity_threshold,
                 "enable_query_rewrite": params.enable_query_rewrite,
+                "neighbors": params.neighboring_chunks_count,
+                "query_processor_config": params.query_processor_config,
             }
         )
         return {
@@ -1830,6 +1835,13 @@ async def test_full_preview_renders_staged_resource_assignments(
         "artifact_ids": [artifact_id],
         "kb_ids": [kb_id],
         "automatic_kb_search": automatic_kb_search,
+        "kb_retrieval_options": {
+            "limit": 3,
+            "neighboring_chunks_count": 2,
+            "query_count": 4,
+            "search_type": "keyword",
+            "enable_query_rewrite": True,
+        },
     }
 
     saved = None
@@ -1868,6 +1880,11 @@ async def test_full_preview_renders_staged_resource_assignments(
     if automatic_kb_search:
         assert len(kb_calls) == 1
         assert kb_calls[0]["kb_ids"] == [kb_id]
+        assert kb_calls[0]["limit"] == 3
+        assert kb_calls[0]["neighbors"] == 2
+        assert kb_calls[0]["enable_query_rewrite"] is True
+        assert kb_calls[0]["search_type"] == "keyword"
+        assert kb_calls[0]["query_processor_config"]["multi_query"]["num_queries"] == 3
     else:
         assert kb_calls == []
     rendered = {block["block_id"]: block["body"] for block in body["rendered_blocks"]}

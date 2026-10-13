@@ -33,6 +33,7 @@ from framework.database.connection import get_current_tenant, get_database, set_
 from framework.database.migration_models import Agent, ArtifactModel, SkillModel, ToolModel
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
+from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.services.subagent_service import (
     InvalidToolAssignmentsError,
@@ -63,13 +64,31 @@ async def test_system_subagent_memory_policy_round_trip_preserves_code_managed_c
             await session.commit()
 
         for enabled in (True, False):
-            policy = MemoryPolicy(conversation_auto_recall=enabled)
-            await SubAgentService.update_sub_agent(agent_id, {"memory_policy": policy.model_dump()})
+            policy = MemoryPolicy(
+                conversation_auto_recall=enabled,
+                conversation_limit=2,
+                conversation_max_chars=5000,
+                archival_limit=4,
+                min_score=0.4,
+            )
+            kb_options = KBRetrievalOptions(
+                limit=3, neighboring_chunks_count=2, query_count=2, search_type="keyword", enable_query_rewrite=True
+            )
+            await SubAgentService.update_sub_agent(
+                agent_id,
+                {
+                    "memory_policy": policy.model_dump(),
+                    "automatic_kb_search": enabled,
+                    "kb_retrieval_options": kb_options.model_dump(),
+                },
+            )
             await db.upsert_agent({"name": agent_name, "description": description, "is_system_agent": True})
 
             saved = await db.get_agent(agent_id)
             assert saved is not None
             assert saved.memory_policy == policy
+            assert saved.kb_retrieval_options == kb_options
+            assert saved.automatic_kb_search is enabled
             assert saved.description == description
 
         with pytest.raises(PermissionError, match="Cannot edit system agent configuration"):

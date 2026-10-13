@@ -83,6 +83,7 @@ from framework.models.agent_models import (
     ReflectionAttemptCount,
     ReflectionCriteria,
 )
+from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import (
     PROMPT_CHIP_MAX_ITEMS,
@@ -1813,6 +1814,7 @@ class AgentConfigResponse(BaseModel):
     prompt_chips_source: PromptChipSource
     default_prompt_chips: list[PromptChip]
     automatic_kb_search: bool = False
+    kb_retrieval_options: KBRetrievalOptions = Field(default_factory=KBRetrievalOptions)
     enable_reflection: bool
     max_reflection_attempts: int
     # Stored value: null for an inheriting agent, a concrete id when pinned.
@@ -1846,6 +1848,7 @@ class AgentConfigUpdate(BaseModel):
     verbosity: str | SkipJsonSchema[None] = None
     prompt_chips: list[PromptChip] | None = Field(default=None, max_length=PROMPT_CHIP_MAX_ITEMS)
     automatic_kb_search: StrictBool | SkipJsonSchema[None] = None
+    kb_retrieval_options: KBRetrievalOptions | SkipJsonSchema[None] = None
     enable_reflection: bool | SkipJsonSchema[None] = None
     max_reflection_attempts: ReflectionAttemptCount | SkipJsonSchema[None] = None
     # Null is a MEANINGFUL update: switch the agent to inherit the tenant/global
@@ -2113,7 +2116,9 @@ class AgentPromptPreviewDefinition(BaseModel):
     voice: str
     style: str
     verbosity: str
+    memory_policy: MemoryPolicy = Field(default_factory=MemoryPolicy)
     automatic_kb_search: StrictBool = False
+    kb_retrieval_options: KBRetrievalOptions = Field(default_factory=KBRetrievalOptions)
     tool_ids: list[str] = Field(default_factory=list)
     kb_ids: list[str] = Field(default_factory=list)
     skill_ids: list[str] = Field(default_factory=list)
