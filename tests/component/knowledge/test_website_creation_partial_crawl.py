@@ -1,4 +1,4 @@
-"""A child-page failure must not discard a usable provisional website index.
+"""Partial website creation and refresh must publish usable pages without discarding failed-page evidence.
 
 Exercise the real crawler, chunker, build and creation helper. Only HTTP, model,
 object storage and database boundaries are replaced; no live inference is used.
@@ -52,7 +52,16 @@ def website_kb(monkeypatch):
         index.update({batch.source_file: [chunk.content for chunk in batch.chunks] for batch in batches})
         return 1
 
-    vectors = SimpleNamespace(replace_all_document_chunks=AsyncMock(side_effect=replace))
+    async def upsert(batches, **_kwargs):
+        index.update({batch.source_file: [chunk.content for chunk in batch.chunks] for batch in batches})
+        return 1
+
+    vectors = SimpleNamespace(
+        replace_all_document_chunks=AsyncMock(side_effect=replace),
+        add_document_chunk_batches=AsyncMock(side_effect=upsert),
+        cache_fingerprints=AsyncMock(return_value=set()),
+        document_count=AsyncMock(side_effect=lambda: sum(len(chunks) for chunks in index.values())),
+    )
     monkeypatch.setattr(kb, "_create_vector_db", lambda: vectors)
     monkeypatch.setattr(kb, "_upload_source_bytes", AsyncMock(return_value=f"knowledge_bases/{kb.id}/page.txt"))
     monkeypatch.setattr(kb, "_persist_extracted_source_text", AsyncMock())
@@ -96,7 +105,7 @@ async def test_provisional_creation_indexes_usable_page_and_persists_child_warni
 
     assert list(index) == [SEED]
     assert "Guests must follow the course policies." in "\n".join(index[SEED])
-    vectors.replace_all_document_chunks.assert_awaited_once()
+    vectors.add_document_chunk_batches.assert_awaited_once()
     embedder.embed_documents.assert_awaited_once()
     config, options = saved[0]
     assert options == {"is_active": False, "creation_ownership": None}
@@ -106,20 +115,35 @@ async def test_provisional_creation_indexes_usable_page_and_persists_child_warni
     assert config["cache_fingerprint"] == before == build_kb_cache_fingerprint(kb)
 
 
-@pytest.mark.parametrize("force_rebuild", [True, False])
-async def test_refresh_rejects_same_partial_crawl_without_replacing_published_evidence(
-    website_kb, monkeypatch, force_rebuild
-):
+async def test_partial_refresh_updates_good_pages_retains_failed_and_unseen_pages(website_kb, monkeypatch):
     kb, index, vectors, embedder, saved = website_kb
+    index.clear()
+    index.update({SEED: ["Old policies"], CHILD: ["Published missing page"], CHILD + "/child": ["Unseen child"]})
+    vectors.cache_fingerprints.return_value = {build_kb_cache_fingerprint(kb)}
     serve(monkeypatch)
 
-    with pytest.raises(ValueError, match="Website recrawl encountered 1 errors; existing index preserved"):
-        await _refresh_website(kb, force_rebuild=force_rebuild)
+    result = await _refresh_website(kb, force_rebuild=True)
+
+    assert result == {"documents_indexed": 1, "chunks_indexed": 3}
+    assert "Guests must follow the course policies." in "\n".join(index[SEED])
+    assert index[CHILD] == ["Published missing page"]
+    assert index[CHILD + "/child"] == ["Unseen child"]
+    assert kb.source_config["website_crawl"]["warning_count"] == 1
+    vectors.replace_all_document_chunks.assert_not_awaited()
+    vectors.add_document_chunk_batches.assert_awaited_once()
+
+
+async def test_partial_refresh_rejects_changed_index_settings_before_publication(website_kb, monkeypatch):
+    kb, index, vectors, embedder, saved = website_kb
+    vectors.cache_fingerprints.return_value = {"old-settings"}
+    serve(monkeypatch)
+
+    with pytest.raises(ValueError, match="changed indexing settings; existing index preserved"):
+        await _refresh_website(kb, force_rebuild=True)
 
     assert index == {"published": "Old published evidence"}
-    vectors.replace_all_document_chunks.assert_not_awaited()
+    vectors.add_document_chunk_batches.assert_not_awaited()
     embedder.embed_documents.assert_not_awaited()
-    assert saved == []
 
 
 @pytest.mark.parametrize(
