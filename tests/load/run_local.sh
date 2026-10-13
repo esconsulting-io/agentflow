@@ -128,6 +128,10 @@ tail -1 "$LOG_DIR/seed.log"
 
 status=0
 for profile in $PROFILES; do
+  # The measured API has no workers. Publish closed-hour coverage outside request
+  # measurements, including when the preceding profile crossed a UTC hour.
+  uv run python tests/load/seed.py --refresh-reporting >>"$LOG_DIR/seed.log" 2>&1 ||
+    { tail -40 "$LOG_DIR/seed.log"; exit 1; }
   # Sizes the chat load phase to the host. The per-turn counts come from the serial phase and do
   # not depend on it. Given before "$@", so an explicit --rate or --duration still wins.
   sizing=()
