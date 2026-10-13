@@ -41,6 +41,7 @@ def source_kb_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
 def _stable_source_config(source_config: dict[str, Any] | None) -> dict[str, Any]:
     config = copy.deepcopy(source_config or {})
     config.pop("needs_reindex", None)
+    config.pop("website_crawl", None)
     website = config.get("website")
     if isinstance(website, dict):
         for volatile_key in (
