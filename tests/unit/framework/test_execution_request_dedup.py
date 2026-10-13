@@ -3306,6 +3306,7 @@ async def test_chat_stream_prompt_config_timeout_emits_error_without_orphan_pers
     from framework.services.prompt_config_service import PromptConfigReadTimeout
 
     _, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    monkeypatch.setattr(exec_mod, "is_call_active", AsyncMock(return_value=False))
     captured: dict[str, Any] = {}
     scheduled: list[Any] = []
     persist_error_mock = AsyncMock(return_value=None)
