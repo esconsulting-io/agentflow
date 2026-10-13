@@ -93,7 +93,11 @@ async def rebuild_provisional_kb(
         raise ValueError("Managed creation requires a persisted provisional knowledge base")
     await kb.initialize(load_source=False)
     if file_sources is None:
-        indexed_documents = await kb.build_or_load(force_rebuild=True, creation_ownership=creation_ownership)
+        indexed_documents = await kb.build_or_load(
+            force_rebuild=True,
+            allow_partial_website_crawl=kb.source_type == "website",
+            creation_ownership=creation_ownership,
+        )
     else:
         from framework.services.s3_service import get_s3_service
 

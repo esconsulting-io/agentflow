@@ -159,7 +159,7 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
 
 
 @pytest.mark.parametrize("processing_fails", [False, True])
-async def test_worker_removes_owned_s3_download_directory(monkeypatch, tmp_path, processing_fails) -> None:
+async def test_worker_retains_same_basename_sources_and_removes_owned_downloads(monkeypatch, processing_fails) -> None:
     from framework.services import s3_service
 
     operation_id = str(uuid.uuid4())
@@ -168,14 +168,18 @@ async def test_worker_removes_owned_s3_download_directory(monkeypatch, tmp_path,
     settings = {"name": "Enterprise KB", "source_type": "file", "vector_db_type": "pgvector"}
     operation = SimpleNamespace(id=uuid.UUID(operation_id), target_kb_id=target_kb_id, settings=settings)
     source_bytes = b"enterprise readiness"
-    manifest = SimpleNamespace(
-        object_key="temp/kb_creation_operations/operation-1/sources/source.txt",
-        checksum_sha256=creation.hashlib.sha256(source_bytes).hexdigest(),
-        source_definition={"storage": "s3"},
-        media_type=None,
-    )
+    manifests = [
+        SimpleNamespace(
+            object_key=f"temp/kb_creation_operations/operation-1/{number}/source.txt",
+            checksum_sha256=creation.hashlib.sha256(source_bytes).hexdigest(),
+            source_definition={"storage": "s3", "filename": "source.txt"},
+            media_type="text/plain",
+        )
+        for number in range(2)
+    ]
     kb = _KB()
     downloaded_paths: list[Path] = []
+    retained_sources = []
 
     class _S3Service:
         async def download_file(self, _object_key: str, local_file_path: str) -> str:
@@ -190,8 +194,9 @@ async def test_worker_removes_owned_s3_download_directory(monkeypatch, tmp_path,
         return kb
 
     async def rebuild_provisional_kb(_kb, *, file_sources, creation_ownership):
-        assert downloaded_paths[0].exists()
-        assert set(file_sources) == {str(downloaded_paths[0])}
+        assert all(path.read_bytes() == source_bytes for path in downloaded_paths)
+        assert set(file_sources) == {str(path) for path in downloaded_paths}
+        retained_sources.extend(file_sources.values())
         if processing_fails:
             raise RuntimeError("indexing failed")
         return {"doc-1"}
@@ -210,7 +215,7 @@ async def test_worker_removes_owned_s3_download_directory(monkeypatch, tmp_path,
         "lease_operation",
         AsyncMock(return_value=({"attempt": {"id": attempt_id}}, settings)),
     )
-    monkeypatch.setattr(creation, "operation_execution_context", AsyncMock(return_value=(operation, [manifest])))
+    monkeypatch.setattr(creation, "operation_execution_context", AsyncMock(return_value=(operation, manifests)))
     monkeypatch.setattr(creation, "_register_provisional_ledger", AsyncMock())
     monkeypatch.setattr(creation, "_mark_provisional_present", AsyncMock())
     monkeypatch.setattr(creation_runtime, "create_kb_instance", create_kb_instance)
@@ -228,8 +233,12 @@ async def test_worker_removes_owned_s3_download_directory(monkeypatch, tmp_path,
         tenant_id="tenant-1",
     )
 
-    assert len(downloaded_paths) == 1
-    assert not downloaded_paths[0].parent.exists()
+    assert len(downloaded_paths) == 2
+    assert len({source.object_key for source in retained_sources}) == 2
+    assert len({source.document_id for source in retained_sources}) == 2
+    assert [source.original_filename for source in retained_sources] == ["source.txt", "source.txt"]
+    assert creation.publish_operation.await_count == (0 if processing_fails else 1)
+    assert all(not path.parent.exists() for path in downloaded_paths)
 
 
 class _FakeLLMService:
@@ -530,6 +539,7 @@ async def test_prelease_conflict_with_active_worker_does_not_mutate_attempt(monk
 async def test_rebuild_provisional_kb_persists_completed_outcome_without_publishing() -> None:
     kb = SimpleNamespace(
         name="Recovered KB",
+        source_type="file",
         id="kb-1",
         save_to_database=AsyncMock(),
         initialize=AsyncMock(),
@@ -539,7 +549,9 @@ async def test_rebuild_provisional_kb_persists_completed_outcome_without_publish
     indexed = await creation_runtime.rebuild_provisional_kb(kb)
 
     kb.initialize.assert_awaited_once_with(load_source=False)
-    kb.build_or_load.assert_awaited_once_with(force_rebuild=True, creation_ownership=None)
+    kb.build_or_load.assert_awaited_once_with(
+        force_rebuild=True, allow_partial_website_crawl=False, creation_ownership=None
+    )
     kb.save_to_database.assert_awaited_once_with(is_active=False, creation_ownership=None)
     assert indexed == {"document-1"}
 
@@ -547,6 +559,7 @@ async def test_rebuild_provisional_kb_persists_completed_outcome_without_publish
 async def test_rebuild_provisional_kb_rejects_an_empty_rebuilt_index() -> None:
     kb = SimpleNamespace(
         name="Recovered KB",
+        source_type="file",
         id="kb-1",
         save_to_database=AsyncMock(),
         initialize=AsyncMock(),
