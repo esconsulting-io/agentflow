@@ -3233,7 +3233,8 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
-    async def _mock_generate_title_background(_conversation_id: str, _user_message: str):
+    async def _mock_generate_title_background(_conversation_id: str, _user_message: str, *, budget_context):
+        _ = budget_context
         return None
 
     async def _mock_add_user_message_part(**kwargs):
@@ -3361,7 +3362,8 @@ async def test_chat_continues_when_history_rebuild_integrity_fails(test_registry
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
-    async def _mock_generate_title_background(_conversation_id: str, _user_message: str):
+    async def _mock_generate_title_background(_conversation_id: str, _user_message: str, *, budget_context):
+        _ = budget_context
         return None
 
     async def _noop_add_user_message_part(*_args, **_kwargs):
@@ -3484,7 +3486,8 @@ async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, m
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
-    async def _mock_generate_title_background(_conversation_id: str, _user_message: str):
+    async def _mock_generate_title_background(_conversation_id: str, _user_message: str, *, budget_context):
+        _ = budget_context
         return None
 
     async def _noop_add_user_message_part(*_args, **_kwargs):
@@ -3581,7 +3584,8 @@ async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
-    async def _mock_generate_title_background(_conversation_id: str, _user_message: str):
+    async def _mock_generate_title_background(_conversation_id: str, _user_message: str, *, budget_context):
+        _ = budget_context
         return None
 
     async def _noop_add_user_message_part(*_args, **_kwargs):
@@ -3755,7 +3759,8 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
-    async def _mock_generate_title_background(_conversation_id: str, _user_message: str):
+    async def _mock_generate_title_background(_conversation_id: str, _user_message: str, *, budget_context):
+        _ = budget_context
         return None
 
     async def _noop_add_user_message_part(*_args, **_kwargs):

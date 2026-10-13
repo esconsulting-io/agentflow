@@ -665,7 +665,9 @@ def _schedule_auto_title_if_needed(
     if not prepared_run.should_auto_title or not _conversation_needs_auto_title(conversation):
         return
     fire_and_forget(
-        _generate_title_background(conversation.id, prepared_run.capability_query),
+        _generate_title_background(
+            conversation.id, prepared_run.capability_query, budget_context=prepared_run.request_context.budget_context
+        ),
         description="generate conversation title",
     )
 
