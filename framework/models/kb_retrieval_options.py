@@ -19,7 +19,12 @@ class KBRetrievalOptions(BaseModel):
     limit: StrictInt = Field(default=DEFAULT_RETRIEVAL_TOP_K, ge=1, le=20)
     neighboring_chunks_count: StrictInt = Field(default=0, ge=0, le=MAX_NEIGHBORING_CHUNKS)
     enable_query_rewrite: StrictBool = False
-    query_count: StrictInt = Field(default=1, ge=1, le=5)
+    query_count: StrictInt = Field(
+        default=1,
+        ge=1,
+        le=5,
+        description="Maximum expansion queries including the primary query; rewriting also retains original wording.",
+    )
     search_type: Literal["semantic", "hybrid", "keyword"] = Field(default=DEFAULT_RETRIEVAL_SEARCH_TYPE)
 
     @property

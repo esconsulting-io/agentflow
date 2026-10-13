@@ -249,10 +249,11 @@ button alignment as Response format and Reflection.
 - Past conversations: conversation count (1–5) and included-text limit (500–12000).
   This is PostgreSQL keyword search.
 - KB documents: result count (1–20), neighboring chunks on each side (0–10),
-  conversation-aware query rewrite, maximum total queries (1–5), and semantic,
+  conversation-aware query rewrite, expansion queries (1–5), and semantic,
   hybrid or keyword search. One query disables multi-query expansion. Query
-  count includes the original query; generated alternatives are bounded and
-  deduplicated, so the actual count may be lower.
+  count includes the primary query; generated alternatives are bounded and
+  deduplicated, so the actual count may be lower. Rewriting also retains the
+  original wording as a fallback, for at most six distinct queries overall.
 
 KB defaults live in `agents.kb_retrieval_options`, independent of personal-memory
 privacy and `automatic_kb_search`. Migration `0259_kb_retrieval_options` adds this
