@@ -22,6 +22,7 @@ from framework.services.tenant_llm_service import (
 )
 
 _PROVIDER_LIST_URLS: dict[str, str] = {
+    "cohere": "https://api.cohere.com/v1/models?endpoint=rerank&page_size=1000",
     "openai": "https://api.openai.com/v1/models",
     "anthropic": "https://api.anthropic.com/v1/models",
     "xai": "https://api.x.ai/v1/models",
@@ -93,6 +94,20 @@ def _normalize_provider_model_ids(provider: str, payload: Any) -> set[str]:
     if not isinstance(payload, dict):
         return set()
 
+    if provider == "cohere":
+        models = payload.get("models")
+        if not isinstance(models, list) or payload.get("next_page_token") is not None:
+            raise ProviderCredentialValidationError("Cohere model discovery returned an incomplete response")
+        if any(
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("name"), str)
+            or not entry["name"]
+            or entry["name"] != entry["name"].strip()
+            for entry in models
+        ):
+            raise ProviderCredentialValidationError("Cohere model discovery returned invalid model names")
+        return {entry["name"] for entry in models}
+
     if provider == "google":
         models = payload.get("models")
         if not isinstance(models, list):
@@ -152,6 +167,7 @@ _PROVIDER_ENV_KEYS: dict[str, str] = {
     "anthropic": "ANTHROPIC_API_KEY",
     "google": "GEMINI_API_KEY",
     "xai": "XAI_API_KEY",
+    "cohere": "COHERE_API_KEY",
     OPENROUTER_PROVIDER_ID: "OPENROUTER_API_KEY",
 }
 
@@ -167,7 +183,7 @@ def _provider_env_api_key(provider: str) -> str | None:
 def _provider_model_list_payload_is_authoritative(provider: str, payload: Any) -> bool:
     if not isinstance(payload, dict):
         return False
-    list_field = "models" if provider == "google" else "data"
+    list_field = "models" if provider in {"google", "cohere"} else "data"
     return isinstance(payload.get(list_field), list)
 
 

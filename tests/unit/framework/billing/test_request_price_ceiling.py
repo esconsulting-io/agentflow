@@ -11,6 +11,48 @@ from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_s
 pytestmark = pytest.mark.unit
 
 
+@pytest.mark.parametrize(
+    "query,documents,expected",
+    [
+        ("a" * 50, ["d" * 100] * 100, "0.002"),
+        ("a" * 50, ["d" * 100] * 101, "0.004"),
+        ("a" * 50, ["d" * 50000], "0.004"),
+        ("a" * 50, ["é" * 500] * 50, "0.004"),
+        ("a" * 500, ["d" * 8000], "0.16"),
+    ],
+)
+def test_rerank_admission_bounds_automatic_chunks_and_repeated_query(query, documents, expected):
+    from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
+    from framework.billing.code_pricing import code_catalog_rate_card
+    from framework.billing.request_price_ceiling import price_request_reservation
+
+    model = "cohere/rerank-v4.0-fast"
+    snapshot = snapshot_provider_rate_card(
+        rate_card=code_catalog_rate_card(model=model, provider="cohere", operation="rerank"),
+        model_name=model,
+        operation="rerank",
+        request_dimensions={},
+        ceiling_usd=Decimal(0),
+        conservative=False,
+    )
+    estimate = price_request_reservation(
+        snapshot, context_window=None, request_params={"query": query, "documents": documents}
+    )
+    assert estimate.ceiling_usd == Decimal(expected)
+    assert estimate.conservative is True
+    assert estimate.rates == snapshot.rates
+
+
+@pytest.mark.parametrize("documents", [[], [""], [{"text": "unbounded format"}], ["d"] * 1001])
+def test_rerank_admission_rejects_unbounded_document_shapes(documents):
+    from framework.billing.request_price_ceiling import price_request_reservation
+    from framework.budget.funder_authority import AuthorityUnavailable
+
+    snapshot = replace(_price_snapshot(), provider="cohere", operation="rerank")
+    with pytest.raises(AuthorityUnavailable, match="Rerank admission"):
+        price_request_reservation(snapshot, context_window=None, request_params={"query": "q", "documents": documents})
+
+
 @pytest.mark.parametrize("input_tokens,expected", [(1000, "0.00225"), (200000, "0.052"), (200001, "0.602003")])
 def test_chat_estimate_uses_request_input_tier_and_explicit_wire_output_limit(input_tokens, expected):
     from framework.billing.request_price_ceiling import estimate_chat_reservation

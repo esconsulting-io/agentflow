@@ -17,8 +17,8 @@ Claude Opus 4.7+ additionally removed the configurable sampling parameters
 from the API, so the registry declares an empty supported-parameter set and
 the service omits them even when thinking is off.
 
-Only ``litellm.acompletion`` is mocked; param assembly, the registry mapping,
-and the effort -> thinking translation are exercised for real.
+Provider and accounting collaborators are doubled. Native request checks also
+exercise the pinned SDK's registration, validation and request encoder.
 """
 
 from __future__ import annotations
@@ -27,7 +27,9 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import litellm
 from litellm.llms.anthropic.chat.transformation import AnthropicConfig
+from litellm.utils import get_optional_params
 import pytest
 
 from framework.llm.model_registry import get_model_spec, get_supported_model_ids
@@ -91,8 +93,15 @@ ANTHROPIC_ADAPTIVE_4_6_MODELS = [
 
 
 @pytest.fixture()
-def service():
+def service(monkeypatch):
     """Create a LiteLLMService with litellm global config writes suppressed."""
+    costs = dict(litellm.model_cost)
+    for model in ANTHROPIC_ADAPTIVE_MODELS:
+        for key in (model, model.split("/", 1)[1]):
+            if key in costs:
+                costs[key] = dict(costs[key])
+    monkeypatch.setattr(litellm, "model_cost", costs)
+    monkeypatch.setattr(litellm, "anthropic_models", set(litellm.anthropic_models))
     with patch("framework.llm.litellm_service.litellm"):
         from framework.llm.litellm_service import LiteLLMService
 
@@ -126,6 +135,7 @@ async def _complete_and_capture_params(service, *, model: str, **kwargs) -> dict
         patch("framework.observability.metrics.MetricsClient.get"),
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
+        mock_litellm.register_model.side_effect = litellm.register_model
         await service.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],
             model=model,
@@ -133,6 +143,42 @@ async def _complete_and_capture_params(service, *, model: str, **kwargs) -> dict
             **kwargs,
         )
         return mock_litellm.acompletion.call_args.kwargs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model,effort",
+    [
+        ("anthropic/claude-sonnet-5", "low"),
+        ("anthropic/claude-mythos-5", "xhigh"),
+        ("anthropic/claude-sonnet-4-6", "none"),
+    ],
+)
+async def test_native_adaptive_controls_reach_pinned_sdk_request_without_repricing(service, model, effort):
+    bare_model = model.split("/", 1)[1]
+    before_prices = {key: value for key, value in litellm.model_cost.get(model, {}).items() if "cost" in key}
+    params = await _complete_and_capture_params(
+        service, model=model, reasoning_effort=effort, max_tokens=8192, temperature=0.7
+    )
+    optional = get_optional_params(
+        model=bare_model,
+        custom_llm_provider="anthropic",
+        max_tokens=params["max_tokens"],
+        thinking=params["thinking"],
+        **({"output_config": params["output_config"]} if "output_config" in params else {}),
+    )
+    body = AnthropicConfig().transform_request(
+        model=bare_model,
+        messages=params["messages"],
+        optional_params=optional,
+        litellm_params={},
+        headers={},
+    )
+    assert body["thinking"] == {"type": "disabled" if effort == "none" else "adaptive"}
+    if effort != "none":
+        assert body["output_config"] == {"effort": effort}
+    assert body["max_tokens"] == 8192
+    assert {key: value for key, value in litellm.model_cost.get(model, {}).items() if "cost" in key} == before_prices
 
 
 @pytest.mark.asyncio

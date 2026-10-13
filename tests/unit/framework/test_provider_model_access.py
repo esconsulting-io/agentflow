@@ -115,6 +115,57 @@ async def test_candidate_anthropic_credentials_use_provider_auth_and_verify_requ
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("payload", "error_message"),
+    [
+        ({"models": [{"name": "rerank-v4.0-fast"}]}, None),
+        (
+            {"models": [{"name": "rerank-v4.0-fast"}], "next_page_token": "remaining-models"},
+            "Cohere model discovery returned an incomplete response",
+        ),
+        (
+            {"models": [{"name": "rerank-v4.0-fast"}], "next_page_token": False},
+            "Cohere model discovery returned an incomplete response",
+        ),
+        (
+            {"models": [{"name": " rerank-v4.0-fast"}]},
+            "Cohere model discovery returned invalid model names",
+        ),
+    ],
+)
+async def test_candidate_cohere_credentials_require_complete_native_inventory(
+    payload: dict, error_message: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Never enable a priced reranker from malformed or partial provider evidence."""
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=payload)
+
+    class InventoryClient(httpx.AsyncClient):
+        def __init__(self, **kwargs):
+            super().__init__(transport=httpx.MockTransport(respond), **kwargs)
+
+    client = InventoryClient()
+    monkeypatch.setattr("framework.llm.provider_model_access.get_provider_metadata_client", lambda _url: client)
+    validation = validate_candidate_provider_credentials(
+        provider="cohere", api_key="test-cohere-key", model_ids=["cohere/rerank-v4.0-fast"]
+    )
+    async with client:
+        if error_message is None:
+            await validation
+        else:
+            with pytest.raises(ProviderCredentialValidationError, match=error_message) as error:
+                await validation
+            assert error.value.code == "provider_error"
+
+    assert len(requests) == 1
+    assert str(requests[0].url) == "https://api.cohere.com/v1/models?endpoint=rerank&page_size=1000"
+    assert requests[0].headers["Authorization"] == "Bearer test-cohere-key"
+
+
+@pytest.mark.asyncio
 async def test_candidate_openrouter_credentials_require_authenticated_key_endpoint() -> None:
     calls: list[str] = []
 
@@ -194,6 +245,37 @@ async def test_fetch_google_provider_model_ids_uses_header_auth() -> None:
         "Accept": "application/json",
         "x-goog-api-key": "secret-google-key",
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tenant_key", [None, "tenant-cohere-key"])
+async def test_cohere_inventory_uses_platform_key_only_without_tenant_key(monkeypatch, tenant_key) -> None:
+    monkeypatch.setenv("COHERE_API_KEY", "platform-cohere-key")
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"models": [{"name": "rerank-v4.0-fast"}]})
+
+    credentials = ResolvedLiteLLMCredentials(
+        params={} if tenant_key is None else {"api_key": tenant_key},
+        billing_scope_id="test-scope",
+        credential_version_id="v1",
+        billing_scope_kind="byo" if tenant_key is not None else "platform",
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        with (
+            patch(
+                "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
+                new=AsyncMock(return_value=credentials),
+            ),
+            patch("framework.llm.provider_model_access.get_provider_metadata_client", return_value=client),
+        ):
+            ids = await _fetch_provider_model_ids(tenant_id="tenant-a", provider="cohere")
+    assert ids == {"rerank-v4.0-fast"}
+    assert len(requests) == 1
+    assert str(requests[0].url) == "https://api.cohere.com/v1/models?endpoint=rerank&page_size=1000"
+    assert requests[0].headers["Authorization"] == f"Bearer {tenant_key or 'platform-cohere-key'}"
 
 
 @pytest.mark.asyncio
