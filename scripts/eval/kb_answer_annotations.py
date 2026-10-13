@@ -105,7 +105,11 @@ def audit_citation_identity(
         if attrs.get("type") == "kb_document":
             valid = tuple(sorted(attrs.items())) in document_identities
         else:
-            valid = attrs.get("type") == "kb" and identity in identities
+            valid = (
+                set(attrs) == {"type", "id", "url", "file", "chunk_index"}
+                and attrs["type"] == "kb"
+                and identity in identities
+            )
         if not valid:
             invalid.append("Citation identity was absent from actual provider evidence")
     return CitationAudit(len(tags), invalid, not invalid and (bool(tags) or not citations_required))
