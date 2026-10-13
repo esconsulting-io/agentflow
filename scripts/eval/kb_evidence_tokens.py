@@ -41,7 +41,7 @@ def relevant_json_token_ids(payload: str, selected_segments: dict[str, list[int]
             intervals.append((len(payload[:lo].encode()), len(payload[:hi].encode())))
     selected = set()
     offset = 0
-    for index, token in enumerate(encoding.encode(payload)):
+    for index, token in enumerate(encoding.encode_ordinary(payload)):
         end = offset + len(encoding.decode_single_token_bytes(token))
         if any(offset < hi and end > lo for lo, hi in intervals):
             selected.add(index)

@@ -5,25 +5,28 @@ import json
 import pytest
 import tiktoken
 
+from scripts.eval.kb_annotations import source_segments
 from scripts.eval.kb_evidence_tokens import relevant_json_token_ids
 
 pytestmark = pytest.mark.unit
 
 
-def test_source_credit_tracks_json_escapes_unicode_and_excludes_matching_metadata():
-    content = 'Unused path C:\\docs\\source "quoted"\nCash "révenue" €136,162'
+@pytest.mark.parametrize("label", ["révenue", "révenue <|endoftext|>"])
+def test_source_credit_tracks_json_escapes_unicode_and_excludes_matching_metadata(label):
+    content = f'Unused path C:\\docs\\source "quoted"\nCash "{label}" €136,162'
     view = {
-        "documents": {"source": {"document_title": 'Cash "révenue" €136,162'}},
+        "documents": {"source": {"document_title": f'Cash "{label}" €136,162'}},
         "results": [{"chunks": [{"citation_id": "one", "content": content}]}],
     }
     payload = json.dumps(view, ensure_ascii=False, sort_keys=True)
     encoding = tiktoken.get_encoding("o200k_base")
-    token_ids = relevant_json_token_ids(payload, {"one": [2]}, encoding)
-    tokens = encoding.encode(payload)
+    relevant_segments = [segment.id for segment in source_segments(content) if segment.start > content.index("\n")]
+    token_ids = relevant_json_token_ids(payload, {"one": relevant_segments}, encoding)
+    tokens = encoding.encode_ordinary(payload)
     selected = encoding.decode([tokens[i] for i in sorted(token_ids)])
     assert "Cash" in selected and "révenue" in selected and "€136,162" in selected
     assert "Unused" not in selected and "docs" not in selected
-    assert min(token_ids) > len(encoding.encode(payload[: payload.index('"results":')]))
+    assert min(token_ids) > len(encoding.encode_ordinary(payload[: payload.index('"results":')]))
     assert len(token_ids) < len(tokens)
 
 
