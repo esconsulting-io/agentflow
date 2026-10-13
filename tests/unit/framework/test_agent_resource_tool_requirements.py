@@ -108,7 +108,6 @@ async def test_knowledge_base_capability_tools_are_left_to_marker_convergence() 
         tools={
             "calculator": "tool-calculator",
             "load_skill": "tool-load-skill",
-            "list_knowledge_bases": "tool-list-kbs",
             "read_kb_document": "tool-read-kb-document",
             "retrieval": "tool-retrieval",
         },
@@ -174,7 +173,7 @@ async def test_skill_requirements_add_loader_and_all_required_tools() -> None:
 
 @pytest.mark.asyncio
 async def test_missing_required_tool_fails_with_exact_names() -> None:
-    db = _DB(tools={"list_knowledge_bases": "tool-list-kbs"})
+    db = _DB(tools={})
 
     with pytest.raises(ValueError, match="Required tools are missing or inactive: retrieval, read_kb_document"):
         await expand_required_tool_ids(

@@ -1603,13 +1603,6 @@ def build_knowledge_interactions(
     listing = knowledge["wiki_listings"]["projects/"]
     interactions: list[dict[str, Any]] = []
 
-    interactions.append(
-        read_interaction(
-            "list_knowledge_bases",
-            {"knowledge_bases": knowledge["knowledge_bases"]},
-            is_default=True,
-        )
-    )
     launch_body = f"path: projects/launch.md\nupdated_at: {launch['updated_at']}\n\n{launch['content']}"
     interactions.extend(
         [

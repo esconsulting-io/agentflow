@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import os
 from types import SimpleNamespace
 import uuid
@@ -18,6 +19,7 @@ from framework.knowledge.kb_capabilities import (
     sync_knowledge_base_capability_assignments,
 )
 from framework.models.agent_models import AgentConfig
+from framework.registry import tool_registry
 from framework.services.agent_resource_tool_requirements import resolve_agent_tool_snapshot
 from framework.services.agent_tool_assignment_service import (
     AgentToolAuthorityError,
@@ -133,8 +135,11 @@ def _tenant_context():
 
 
 @pytest.fixture(autouse=True)
-async def _fresh_db_instance():
+async def _fresh_db_instance(_tenant_context):
     await close_database()
+    for module in ("tools.internal.retrieval", "tools.basic.file_operations"):
+        importlib.import_module(module)
+    await tool_registry.ensure_system_tools_synced_to_db(await get_database())
     yield
     await close_database()
 
@@ -174,7 +179,6 @@ async def test_real_owner_registry_manifest_direct_run_and_last_kb_lifecycle(lif
     assert set(rows) == set(KB_CAPABILITY_TOOL_NAMES)
     assert all(row.is_active for row in rows.values())
     assert rows["retrieval"].config[KB_CAPABILITY_CONFIG_KEY] is True
-    assert rows["list_knowledge_bases"].config[KB_CAPABILITY_CONFIG_KEY] is True
     assert rows["read_kb_document"].config[KB_CAPABILITY_CONFIG_KEY] is True
 
     # Build through the real DB-backed registry, then project the exact
@@ -182,7 +186,9 @@ async def test_real_owner_registry_manifest_direct_run_and_last_kb_lifecycle(lif
     registry = DatabaseBackedRegistry(cache_enabled=False)
     runtime_agent = await registry.get_agent_by_name(state.agent_name, use_cache=False)
     assert runtime_agent is not None
-    assert {entry["name"] for entry in manifest_tools(runtime_agent)} >= set(KB_CAPABILITY_TOOL_NAMES)
+    manifest_names = {entry["name"] for entry in manifest_tools(runtime_agent)}
+    assert manifest_names >= {"retrieval", "read_kb_document"}
+    assert "list_knowledge_bases" not in manifest_names
 
     assignments = await get_active_agent_tool_assignments(db, [state.agent_id])
     assert set(assignments[state.agent_id].tool_names) >= set(KB_CAPABILITY_TOOL_NAMES)
