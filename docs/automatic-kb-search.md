@@ -194,10 +194,25 @@ default KB block or adding file metadata made the corresponding contract test fa
 both mutations were restored and the tests passed. Fixture regeneration also brought
 existing misdirection generator fields into parity with its generated world.
 
-Open [#1819](https://github.com/esconsulting-io/agentflow/pull/1819) introduces document
-inventory through the same retired tool. Integrating that stack must preserve this
-chosen KB-only catalog and tool removal. Named-file browsing without a matching
-retrieval passage is outside this selected interface. No remote PR was changed.
+Reconciled open KB PRs: [#1819](https://github.com/esconsulting-io/agentflow/pull/1819)
+and its downstream [#1820](https://github.com/esconsulting-io/agentflow/pull/1820) and
+[#1821](https://github.com/esconsulting-io/agentflow/pull/1821) now remove the newer
+listing/file-inventory tool and replace its prompt instruction with retrieval-based
+source discovery. The older retrieval PR [#1675](https://github.com/esconsulting-io/agentflow/pull/1675)
+also removes the tool, its metadata/count helper, assignments and obsolete tests.
+The earlier file-tool split #1683 already retires it, and #1793 changes the management
+API's counts without reintroducing an agent-callable listing tool. Internal catalog
+queries and management APIs remain available. Named-file browsing without a matching
+retrieval passage is outside this selected agent interface.
+
+The reconciliation passed 116 focused tests on the citation branch and on the
+combined downstream branch, plus 137 focused tests on the older retrieval branch.
+Lint and formatting passed. The final merged backend passed 111 scope, preview and
+retrieval tests; its migration graph has one head and the lockfile check passed.
+The frontend passed 78 final focused tests, policy/UI/lint checks, and typing against
+its existing baseline. The changes are committed and pushed in backend #1829 and
+frontend #3468; #1829 depends on #1827's skill-frontmatter migration. Hosted CI is
+separate from these local checks. No PR was merged or deployed.
 
 ## Local verification
 
