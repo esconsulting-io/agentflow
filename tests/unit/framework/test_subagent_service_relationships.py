@@ -83,6 +83,7 @@ class _DbAgent:
     voice: str = "default"
     style: str = "default"
     verbosity: str = "medium"
+    automatic_kb_search: bool = False
     enable_reflection: bool = False
     max_reflection_attempts: int = 3
     reflection_model: str = DEFAULT_REFLECTION_LLM_MODEL

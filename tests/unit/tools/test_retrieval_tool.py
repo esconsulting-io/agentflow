@@ -1,5 +1,4 @@
 import asyncio
-from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -140,58 +139,6 @@ async def test_retrieval_schema_bounds_limit():
 
     assert limit_schema["minimum"] == retrieval_module._MIN_RETRIEVAL_LIMIT
     assert limit_schema["maximum"] == retrieval_module._MAX_RETRIEVAL_LIMIT
-
-
-async def test_list_knowledge_bases_omits_plumbing_fields(monkeypatch):
-    updated_at = datetime(2026, 7, 5, 12, 30, tzinfo=UTC)
-    kb = SimpleNamespace(
-        id="kb-1",
-        name="Product Docs",
-        description="Canonical product documentation",
-        updated_at=updated_at,
-        vector_db_type="pgvector",
-        reranker_model="reranker",
-        contextual_model="contextual",
-        group="Product",
-        tags=["docs"],
-    )
-    monkeypatch.setattr(retrieval_module, "_get_available_kbs", AsyncMock(return_value=[kb]))
-    monkeypatch.setattr(
-        retrieval_module,
-        "_get_kb_counts_from_database",
-        AsyncMock(return_value={"kb-1": {"file_count": 2, "chunk_count": 12}}),
-    )
-
-    result = (await _collect(retrieval_module.list_knowledge_bases()))[0]
-
-    assert "timestamp" not in result
-    assert result["total_count"] == 1
-    assert result["knowledge_bases"] == [
-        {
-            "id": "kb-1",
-            "name": "Product Docs",
-            "description": "Canonical product documentation",
-            "file_count": 2,
-            "chunk_count": 12,
-            "updated_at": updated_at.isoformat(),
-            "group": "Product",
-            "tags": ["docs"],
-        }
-    ]
-    assert "vector_db_type" not in result["knowledge_bases"][0]
-    assert "enable_reranking" not in result["knowledge_bases"][0]
-    assert "enable_contextual_retrieval" not in result["knowledge_bases"][0]
-
-
-async def test_list_knowledge_bases_raises_tool_error_on_db_failure(monkeypatch):
-    monkeypatch.setattr(
-        retrieval_module,
-        "_get_available_kbs",
-        AsyncMock(side_effect=RuntimeError("database unavailable")),
-    )
-
-    with pytest.raises(ToolError, match="Failed to list knowledge bases"):
-        await _collect(retrieval_module.list_knowledge_bases())
 
 
 async def test_retrieval_returns_each_hit_with_its_neighbouring_chunks(monkeypatch):

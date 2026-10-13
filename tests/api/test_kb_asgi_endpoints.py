@@ -315,7 +315,7 @@ def _browse_pgvector_db(*, table_name: str, kb_id: str, rows: list[dict[str, Any
 
 class FakeChatAgent:
     name = "ChatKBTestAgent"
-    config = SimpleNamespace(memory_policy=MemoryPolicy())
+    config = SimpleNamespace(memory_policy=MemoryPolicy(), automatic_kb_search=False)
     _db_agent_id = "agent-db-id"
 
     def __init__(self) -> None:

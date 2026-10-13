@@ -211,3 +211,43 @@ async def test_agent_kb_scope_rejects_duplicate_ids_before_database_access():
 
     assert exc_info.value.status_code == 400
     assert exc_info.value.detail == "knowledge_bases cannot contain duplicate values"
+
+
+@pytest.mark.asyncio
+async def test_opt_in_resolves_assigned_readable_catalog_without_a_kb_mention(monkeypatch):
+    """Turning automatic search on must work for ordinary chats, while off adds no catalog read."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    catalog = AsyncMock(return_value=[SimpleNamespace(id="kb-public", name="Policies", owner_scope=None)])
+    monkeypatch.setattr(knowledge_base_scope, "list_knowledge_bases", catalog)
+    principal = _user()
+    db = object()
+    args = {
+        "db": db,
+        "agent_db_id": "agent-db-id",
+        "agent_name": "DocsAgent",
+        "requested_kb_ids": None,
+        "current_user": principal,
+    }
+    assert await knowledge_base_scope.resolve_requested_agent_knowledge_base_scope(**args) is None
+    catalog.assert_not_awaited()
+    assert await knowledge_base_scope.resolve_requested_agent_knowledge_base_scope(
+        **args,
+        resolve_default_catalog=True,
+    ) == ["kb-public"]
+    catalog.assert_awaited_once_with(
+        db=db,
+        agent_id="agent-db-id",
+        user_id=principal.user_id,
+        include_private=False,
+        enforce_read_policy=True,
+    )
+    assert (
+        await knowledge_base_scope.resolve_requested_agent_knowledge_base_scope(
+            **{**args, "requested_kb_ids": []},
+            resolve_default_catalog=True,
+        )
+        == []
+    )
+    assert catalog.await_count == 1

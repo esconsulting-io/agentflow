@@ -405,6 +405,7 @@ class SubAgentService:
         icon_type: str | None = None,
         icon_color: str | None = None,
         animation_type: str | None = None,
+        automatic_kb_search: bool = False,
         enable_reflection: bool = False,
         max_reflection_attempts: int = DEFAULT_MAX_REFLECTION_ATTEMPTS,
         reflection_model: str | None = None,
@@ -496,6 +497,7 @@ class SubAgentService:
             style=style,
             verbosity=verbosity,
             prompt_chips=prompt_chips,
+            automatic_kb_search=automatic_kb_search,
             enable_reflection=enable_reflection,
             reflection_model=reflection_model,
             reflection_criteria=reflection_criteria,
@@ -620,6 +622,7 @@ class SubAgentService:
 
         if agent.is_system_agent and updates.keys() - {
             "memory_policy",
+            "automatic_kb_search",
             "enable_reflection",
             "max_reflection_attempts",
             "reflection_model",

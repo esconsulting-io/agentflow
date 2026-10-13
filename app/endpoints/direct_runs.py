@@ -891,6 +891,7 @@ async def run_sub_agent_directly(
             agent_name=sub_agent.name,
             requested_kb_ids=requested_kb_ids,
             current_user=current_user,
+            resolve_default_catalog=sub_agent.config.automatic_kb_search,
         )
         if allowed_kb_ids is not None:
             set_knowledge_bases(allowed_kb_ids)

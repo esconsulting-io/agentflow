@@ -10,7 +10,6 @@ import json
 import re
 import time
 from typing import Annotated, Any, Literal, cast
-import uuid
 
 from pydantic import Field
 
@@ -200,49 +199,6 @@ async def _get_available_kbs(
         all_kbs = [kb for kb in all_kbs if kb.id in kb_filter or kb.name in kb_filter]
 
     return all_kbs
-
-
-async def _get_kb_counts_from_database(kb_ids: list[str]) -> dict[str, dict[str, int]]:
-    """Return authoritative file/chunk counts per KB from kb_documents."""
-    if not kb_ids:
-        return {}
-
-    import sqlalchemy as sa
-
-    from framework.database.connection import get_database
-    from framework.database.migration_models import KBDocumentModel
-
-    kb_uuid_ids: list[uuid.UUID] = []
-    for kb_id in kb_ids:
-        try:
-            kb_uuid_ids.append(uuid.UUID(str(kb_id)))
-        except ValueError:
-            logger.warning(f"Skipping KB with invalid UUID format while counting documents: {kb_id}")
-
-    if not kb_uuid_ids:
-        return {}
-
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa.select(
-                KBDocumentModel.kb_id,
-                sa.func.count().label("chunk_count"),
-                sa.func.count(sa.distinct(KBDocumentModel.source_file)).label("file_count"),
-            )
-            .where(KBDocumentModel.kb_id.in_(kb_uuid_ids))
-            .group_by(KBDocumentModel.kb_id)
-        )
-        rows = result.all()
-
-    counts_by_kb: dict[str, dict[str, int]] = {}
-    for kb_uuid, chunk_count, file_count in rows:
-        counts_by_kb[str(kb_uuid)] = {
-            "chunk_count": int(chunk_count or 0),
-            "file_count": int(file_count or 0),
-        }
-
-    return counts_by_kb
 
 
 def _encoded_chars(value: Any) -> int:
@@ -444,79 +400,5 @@ async def retrieval(
             f"Retrieval failed: {safe_error}",
             tool_name="retrieval",
             error_type="RETRIEVAL_EXECUTION_ERROR",
-            is_retryable=True,
-        ) from e
-
-
-@tool(
-    label="List Knowledge Bases",
-    tags=["retrieval", "discovery"],
-    group="Agent Capabilities",
-    icon="circle_stack",
-    description="List available knowledge bases with metadata for targeted searching",
-)
-async def list_knowledge_bases() -> AsyncGenerator[dict[str, Any], None]:
-    """
-    List all available knowledge bases with metadata for discovery.
-
-    Use this to identify relevant knowledge bases before calling the
-    retrieval tool with specific knowledge_bases parameter.
-
-    Returns:
-        AsyncGenerator yielding dict with knowledge_bases list and metadata.
-    """
-    # Get agent_id from context for KB access filtering
-    from framework.context.tool_context import get_agent_id
-
-    agent_id = get_agent_id()
-
-    try:
-        all_kbs = await _get_available_kbs(agent_id=agent_id)
-        kb_counts = await _get_kb_counts_from_database([kb.id for kb in all_kbs])
-
-        kb_list = []
-        for kb in all_kbs:
-            try:
-                counts = kb_counts.get(kb.id, {"file_count": 0, "chunk_count": 0})
-
-                kb_list.append(
-                    {
-                        "id": kb.id,
-                        "name": kb.name,
-                        "description": kb.description,
-                        "file_count": counts["file_count"],
-                        "chunk_count": counts["chunk_count"],
-                        "updated_at": kb.updated_at.isoformat() if getattr(kb, "updated_at", None) else "",
-                        "group": kb.group,
-                        "tags": kb.tags,
-                    }
-                )
-            except (AttributeError, ValueError, KeyError) as e:
-                safe_error = redact_text(str(e))
-                logger.warning(f"Error getting metadata for KB '{kb.name}': {safe_error}")
-                kb_list.append(
-                    {
-                        "id": kb.id,
-                        "name": kb.name,
-                        "description": kb.description,
-                        "error": f"Could not retrieve full metadata: {safe_error}",
-                    }
-                )
-
-        kb_list.sort(key=lambda x: x.get("name", ""))
-
-        logger.info(f"Retrieved metadata for {len(kb_list)} knowledge bases")
-        yield {
-            "knowledge_bases": kb_list,
-            "total_count": len(kb_list),
-        }
-
-    except Exception as e:
-        safe_error = redact_text(str(e))
-        logger.error(f"Error listing knowledge bases: {safe_error}", exc_info=True)
-        raise ToolError(
-            f"Failed to list knowledge bases: {safe_error}",
-            tool_name="list_knowledge_bases",
-            error_type="KNOWLEDGE_BASE_LIST_ERROR",
             is_retryable=True,
         ) from e

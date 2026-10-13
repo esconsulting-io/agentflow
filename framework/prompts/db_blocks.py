@@ -345,6 +345,7 @@ async def build_registered_prompt_blocks(
     registry: PromptBlockRegistry = prompt_block_registry,
     preload_only: bool = False,
     names: list[str] | None = None,
+    exclude_names: tuple[str, ...] = (),
     prompt_config: dict[str, Any] | None = None,
     db_prompt_blocks: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, str], list[dict[str, Any]]]:
@@ -387,6 +388,11 @@ async def build_registered_prompt_blocks(
             db_prompt_blocks=agent_db_prompt_blocks,
             registry=registry,
         )
+    if exclude_names:
+        candidate_names = (
+            names if names is not None else [reg.name for reg in registry.list(None, block_type="dynamic")]
+        )
+        names = [name for name in candidate_names if name not in exclude_names]
     context_blocks = await registry.build_blocks(
         agent_name,
         names=names,

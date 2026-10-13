@@ -214,6 +214,7 @@ class SubAgentCreateRequest(_SubAgentAssignments):
     icon_type: str | None = Field(default="heroicon", description="Icon type (heroicon, custom, provider, emoji, url)")
     icon_color: str | None = Field(default=None, description="Icon color (e.g., blue, red, green)")
     animation_type: str | None = Field(default=None, description="Icon animation type")
+    automatic_kb_search: StrictBool = False
     enable_reflection: StrictBool = Field(default=False, description="Enable reflection capability")
     max_reflection_attempts: ReflectionAttemptCount = DEFAULT_MAX_REFLECTION_ATTEMPTS
     # Omitted/null stores null (inherit the tenant/global judge); a concrete id
@@ -335,6 +336,7 @@ class SubAgentUpdateRequest(_SubAgentAssignments):
     icon_type: str | SkipJsonSchema[None] = None
     icon_color: str | SkipJsonSchema[None] = None
     animation_type: str | SkipJsonSchema[None] = None
+    automatic_kb_search: StrictBool | SkipJsonSchema[None] = None
     enable_reflection: StrictBool | SkipJsonSchema[None] = None
     max_reflection_attempts: ReflectionAttemptCount | SkipJsonSchema[None] = None
     # Null is a MEANINGFUL update here: it switches the agent to inherit the
@@ -429,6 +431,7 @@ class SubAgentResponse(BaseModel):
     )
     tool_count: int = Field(description=AGENT_TOOL_COUNT_DESCRIPTION)
     enabled: bool
+    automatic_kb_search: bool = False
     enable_reflection: bool
     # Stored value: null for an inheriting agent, a concrete id when pinned.
     reflection_model: JsonSchemaModelId | None
@@ -465,6 +468,7 @@ class SubAgentConfigResponse(BaseModel):
     prompt_chips: list[PromptChip]
     prompt_chips_source: PromptChipSource
     default_prompt_chips: list[PromptChip]
+    automatic_kb_search: bool = False
     enable_reflection: bool
     # Stored value: null for an inheriting agent, a concrete id when pinned.
     reflection_model: JsonSchemaModelId | None
@@ -527,6 +531,7 @@ async def _build_sub_agent_response(
         inherits_parent_tools=AgentFactory.inherits_parent_tools(agent.name),
         tool_count=len(visible_tool_ids),
         enabled=enabled,
+        automatic_kb_search=agent.automatic_kb_search,
         enable_reflection=agent.enable_reflection,
         reflection_model=agent.reflection_model,
         reflection_criteria=agent.reflection_criteria,
@@ -749,6 +754,7 @@ async def create_sub_agent(
             icon_type=request.icon_type,
             icon_color=request.icon_color,
             animation_type=request.animation_type,
+            automatic_kb_search=request.automatic_kb_search,
             enable_reflection=request.enable_reflection,
             max_reflection_attempts=request.max_reflection_attempts,
             reflection_model=request.reflection_model,
@@ -908,6 +914,7 @@ async def get_sub_agent_config(
         prompt_chips=effective_prompt_chips(sub_config.prompt_chips),
         prompt_chips_source=prompt_chip_source(sub_config.prompt_chips),
         default_prompt_chips=list(DEFAULT_PROMPT_CHIPS),
+        automatic_kb_search=sub_config.automatic_kb_search,
         enable_reflection=sub_config.enable_reflection,
         reflection_model=sub_config.reflection_model,
         reflection_criteria=sub_config.reflection_criteria,

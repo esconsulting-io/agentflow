@@ -538,6 +538,7 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
             style="default",
             verbosity="medium",
             prompt_chips=None,
+            automatic_kb_search=False,
             enable_reflection=False,
             max_reflection_attempts=3,
             reflection_model=DEFAULT_REFLECTION_LLM_MODEL,

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from xml.etree import ElementTree
+
 import pytest
 
 from framework.context.tool_context import clear_context, set_knowledge_bases, set_tools
@@ -105,6 +107,8 @@ async def test_fixture_eval_catalog_renders_fixture_kbs_without_live_database(_c
 
     assert "<id>kb-product-001</id>" in rendered
     assert "<name>Product Documentation</name>" in rendered
+    entry = ElementTree.fromstring(rendered.split("</knowledge_base>", 1)[0] + "</knowledge_base>")
+    assert {child.tag for child in entry} == {"id", "name", "description"}
     assert "Legal and Compliance" not in rendered
     assert "kb://&lt;kb_id&gt;/&lt;document_id&gt;" not in rendered
     assert "kb://<kb_id>/<document_id>" in rendered

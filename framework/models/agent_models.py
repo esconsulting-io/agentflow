@@ -9,7 +9,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Annotated, Any, Literal, Self, TypeAlias
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StrictBool, field_validator, model_validator
 
 from config.settings import (
     DEFAULT_AGENT_LLM_CONFIG,
@@ -130,6 +130,7 @@ class AgentConfig(BaseAgentInfo):
     reflection_criteria: ReflectionCriteria | None = None
 
     # Knowledge base configuration
+    automatic_kb_search: StrictBool = False
     knowledge_bases: list[str] | None = None
 
     # Memory management configuration

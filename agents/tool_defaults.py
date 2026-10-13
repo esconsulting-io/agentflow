@@ -75,7 +75,6 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "get_weather_forecast",
         "get_youtube_transcript",
         "list_directory",
-        "list_knowledge_bases",
         "list_youtube_videos",
         "model_council",
         "model_election",
@@ -110,7 +109,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     ),
     # The council is an internal tool implementation, not a normal delegated
     # worker. Keep its catalog exactly aligned with its read-only prompt.
-    "ModelCouncilAgent": frozenset({"get_url_context", "list_knowledge_bases", "retrieval", "search_web"}),
+    "ModelCouncilAgent": frozenset({"get_url_context", "retrieval", "search_web"}),
     "ResearchAgent": _DOMAIN_AGENT_TOOLS
     | {
         "deep_research",

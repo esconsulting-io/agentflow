@@ -84,6 +84,7 @@ class _AgentCatalogMixin:
             style=agent.style,
             verbosity=agent.verbosity,
             prompt_chips=[chip.model_dump() for chip in agent.prompt_chips] if agent.prompt_chips is not None else None,
+            automatic_kb_search=agent.automatic_kb_search,
             enable_reflection=agent.enable_reflection,
             max_reflection_attempts=agent.max_reflection_attempts,
             reflection_model=agent.reflection_model,
@@ -520,6 +521,7 @@ class _AgentCatalogMixin:
                         style=agent_data.get("style", "default"),
                         verbosity=agent_data.get("verbosity", "medium"),
                         prompt_chips=agent_data.get("prompt_chips"),
+                        automatic_kb_search=agent_data.get("automatic_kb_search", False),
                         enable_reflection=agent_data.get("enable_reflection", False),
                         max_reflection_attempts=agent_data.get(
                             "max_reflection_attempts", DEFAULT_MAX_REFLECTION_ATTEMPTS
