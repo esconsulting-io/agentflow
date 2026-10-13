@@ -15,8 +15,8 @@ from framework.knowledge.knowledge_base import (
     KnowledgeBase,
     KnowledgeBase as _RealKB,  # noqa: F401
 )
+from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
-from framework.models.memory_policy import MemoryPolicy
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.settings import user_settings_fixture
 
@@ -273,17 +273,7 @@ class FakeAgent:
             "max_turns": 1,
         }
 
-        # Minimal config shape used by execution flow
-        class Cfg:
-            def __init__(self, overrides):
-                self.llm_config = overrides["llm_config"]
-                self.max_turns = overrides["max_turns"]
-                self.enable_reflection = False
-                self.max_reflection_attempts = 0
-                self.keep_messages = 30
-                self.memory_policy = MemoryPolicy()
-
-        self.config = Cfg(self._config_overrides)
+        self.config = AgentConfig(name=name, **self._config_overrides, max_reflection_attempts=0, keep_messages=30)
         self.tool_manager = type("TM", (), {"list_tools": lambda _self, _format="openai": []})()
         self.last_input = None
         self.last_conversation_history = None
@@ -528,6 +518,7 @@ async def test_kb_only_context_injected(monkeypatch):
     from app.endpoints import execution as exec_mod
 
     fake_agent = FakeAgent()
+    fake_agent.config.automatic_kb_search = True
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
 
     async def _fake_collect(gen, *, collection_error_policy="raise", **_kwargs):
@@ -608,6 +599,7 @@ async def test_combined_files_and_kb_injected(monkeypatch):
     from app.endpoints import execution as exec_mod
 
     fake_agent = FakeAgent()
+    fake_agent.config.automatic_kb_search = True
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
     _stub_attachment_authz_seam(monkeypatch)
 
@@ -795,7 +787,7 @@ async def test_llm_receives_combined_context(monkeypatch):
     # Create a real Agent so the normal LLM message construction is used
     from framework.agents.agent import Agent
 
-    agent = Agent(name="CombinedCtxAgent")
+    agent = Agent(name="CombinedCtxAgent", automatic_kb_search=True)
 
     # Patch agent lookup to return our agent instance
     from app.endpoints import execution as exec_mod

@@ -120,6 +120,7 @@ class _StubAgent(SimpleNamespace):
     name = "TestAgent"
     role = ExecutionType.AGENT
     config = SimpleNamespace(
+        automatic_kb_search=False,
         keep_messages=5,
         memory_policy=MemoryPolicy(),
     )

@@ -22,7 +22,7 @@ class DraftSkillState(BaseModel):
 
 
 def describe_user_skill_edit(previous: dict[str, Any], updated: dict[str, Any]) -> str | None:
-    fields = ("name", "description", "tags", "body", "files")
+    fields = ("name", "description", "tags", "required_tools", "frontmatter", "body", "files")
     changed = [field for field in fields if previous.get(field) != updated.get(field)]
     if not changed:
         return None

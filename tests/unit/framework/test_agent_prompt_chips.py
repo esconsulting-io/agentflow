@@ -121,6 +121,7 @@ def test_agent_mapping_preserves_exact_user_owned_configuration(model: str, resp
         voice="default",
         style="default",
         verbosity="medium",
+        automatic_kb_search=False,
         enable_reflection=False,
         max_reflection_attempts=1,
         reflection_model="openai/gpt-5.4",

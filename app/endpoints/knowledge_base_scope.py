@@ -28,6 +28,7 @@ async def resolve_requested_agent_knowledge_base_scope(
     agent_name: str,
     requested_kb_ids: list[str] | None,
     current_user: AuthenticatedPrincipal,
+    resolve_default_catalog: bool = False,
 ) -> list[str] | None:
     """Resolve a request KB scope while preserving allowlist semantics.
 
@@ -35,7 +36,7 @@ async def resolve_requested_agent_knowledge_base_scope(
     """
     requested = requested_kb_ids
     if requested is None:
-        if not has_runtime_scope_context(current_user):
+        if not has_runtime_scope_context(current_user) and not resolve_default_catalog:
             return None
         if not agent_db_id:
             return []

@@ -807,7 +807,7 @@ async def _preview_system_prompt_for_agent(
     agent: Agent,
     current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
-    prospective_agent: ProspectiveSystemPromptPreviewRequest | None = None,
+    prospective_agent: AgentPromptPreviewDefinition | None = None,
     prospective_context_blocks: dict[str, str] | None = None,
 ) -> SystemPromptPreviewResponse:
     """
@@ -868,6 +868,7 @@ async def _preview_system_prompt_for_agent(
                 agent_name=agent.name,
                 requested_kb_ids=request.knowledge_bases,
                 current_user=current_user,
+                resolve_default_catalog=agent.config.automatic_kb_search,
             )
 
             if request.skills is not None:
@@ -887,7 +888,7 @@ async def _preview_system_prompt_for_agent(
                 return ContextRefResolution([], [])
 
         async def _search_kb() -> dict[str, Any] | None:
-            if not allowed_kb_ids or not request.message:
+            if not agent.config.automatic_kb_search or not allowed_kb_ids or not request.message:
                 return None
             try:
                 search_params = SearchParams(
@@ -1162,8 +1163,7 @@ async def _preview_system_prompt_for_agent(
         request_context.set_context_snapshots(build_context_snapshot_map(agent, id, context_blocks_snapshot))
 
         messages = agent._build_system_messages(request_context=request_context)
-        if user_message_content:
-            messages = messages + [{"role": "user", "content": user_message_content}]
+        messages.append({"role": "user", "content": user_message_content})
         messages = agent._inject_runtime_context_into_messages(
             messages=messages,
             request_context=request_context,

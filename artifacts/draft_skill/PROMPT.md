@@ -27,3 +27,8 @@ content, including the user's saved local edits, as the base for the revision. D
 when this tool is available and the artifact can be read. If the tool is unavailable or cannot return the complete
 draft, explain the specific limitation before asking for missing content; never reconstruct unchanged fields
 from the summary.
+
+Preserve imported `frontmatter` unchanged when drafting or revising: `license`, `compatibility`, and string-valued
+`metadata` are descriptive metadata. Other fields, including `allowed-tools` and `argument-hint`, are preserved
+but do not affect AgentFlow permissions or execution. Never translate `allowed-tools` into `required_tools`.
+`required_tools` contains exact AgentFlow tool names needed by the skill and must be preserved on revision.

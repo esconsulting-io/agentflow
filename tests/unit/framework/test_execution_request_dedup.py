@@ -89,7 +89,7 @@ class _FakeAgent:
     def __init__(self) -> None:
         self.name = "TestAgent"
         self.role = ExecutionType.AGENT
-        self.config = SimpleNamespace(memory_policy=MemoryPolicy())
+        self.config = SimpleNamespace(memory_policy=MemoryPolicy(), automatic_kb_search=False)
         self._db_agent_id: str | None = None
         self.call_ids: list[str] = []
         self.run_kwargs: list[dict] = []
@@ -608,7 +608,7 @@ def _patch_direct_subagent_lock_dependencies(
         name = "TestSubAgent"
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
-        config = SimpleNamespace(memory_policy=MemoryPolicy())
+        config = SimpleNamespace(memory_policy=MemoryPolicy(), automatic_kb_search=False)
 
         available_tool_names: set[str] = {"send_slack_dm", "send_slack_message"}
 
@@ -1406,7 +1406,7 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
         name = "TestSubAgent"
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
-        config = SimpleNamespace(memory_policy=MemoryPolicy())
+        config = SimpleNamespace(memory_policy=MemoryPolicy(), automatic_kb_search=False)
 
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
@@ -1533,7 +1533,7 @@ async def test_direct_subagent_cancels_started_pre_llm_tasks_when_prompt_configs
         name = "TestSubAgent"
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
-        config = SimpleNamespace(memory_policy=MemoryPolicy())
+        config = SimpleNamespace(memory_policy=MemoryPolicy(), automatic_kb_search=False)
 
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
@@ -3414,10 +3414,18 @@ async def test_chat_stream_emits_run_started_event_with_run_id_after_accepted(mo
 
 
 @pytest.mark.asyncio
-async def test_chat_stream_emits_preparation_progress_before_run_started(monkeypatch):
+@pytest.mark.parametrize("automatic_kb_search", [False, True])
+async def test_chat_stream_emits_preparation_progress_before_run_started(monkeypatch, automatic_kb_search):
     from app.endpoints import execution as exec_mod
 
     _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    _patch_common_chat_dependencies.last_agent.config.automatic_kb_search = automatic_kb_search
+    monkeypatch.setattr(
+        exec_mod, "resolve_requested_agent_knowledge_base_scope", AsyncMock(return_value=["allowed-kb"])
+    )
+    monkeypatch.setattr(
+        prep_mod, "search_knowledge_bases_by_ids", AsyncMock(return_value={"results": [], "total_results": 0})
+    )
     captured: dict[str, Any] = {}
 
     def _fake_create_sse_response(event_generator, **kwargs):  # noqa: ANN001
@@ -3454,8 +3462,11 @@ async def test_chat_stream_emits_preparation_progress_before_run_started(monkeyp
         if event["type"] == "delta" and event["content"].get("type") == "tool_progress"
     ]
 
-    assert any(event["content"]["phase"] == "prep_kb_search" for event in progress_events)
-    assert any(event["content"]["status"] == "Searching knowledge bases..." for event in progress_events)
+    assert any(event["content"]["phase"] == "prep_kb_search" for event in progress_events) is automatic_kb_search
+    assert (
+        any(event["content"]["status"] == "Searching knowledge bases..." for event in progress_events)
+        is automatic_kb_search
+    )
     assert all(event["metadata"]["live_output"] is True for event in progress_events)
     assert all(event["metadata"]["show_in_timeline"] is False for event in progress_events)
 
@@ -3713,6 +3724,7 @@ async def test_chat_kb_search_applies_retrieval_options_to_assigned_kbs(monkeypa
             return ["allowed-kb"]
 
     fake_agent = _CapturingAgent()
+    fake_agent.config.automatic_kb_search = True
     _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True, fake_agent=fake_agent)
 
     async def _fake_get_database():
@@ -3979,6 +3991,7 @@ async def test_chat_query_rewrite_kb_search_starts_when_authorized_history_is_re
             return ["allowed-kb"]
 
     fake_agent = _FakeAgent()
+    fake_agent.config.automatic_kb_search = True
     fake_agent._db_agent_id = "agent-db-id"
     _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
 
@@ -4037,6 +4050,7 @@ async def test_chat_kb_search_stays_outside_agent_loop_when_retrieval_tool_enabl
 
     build_runtime_kwargs = exec_mod._build_runtime_kwargs
     fake_agent = _CapturingAgent()
+    fake_agent.config.automatic_kb_search = True
     _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True, fake_agent=fake_agent)
 
     async def _fake_get_database():
@@ -4915,6 +4929,7 @@ async def test_chat_agent_default_kb_timeout_warns_model_and_client(monkeypatch)
     from app.endpoints import execution as exec_mod
 
     _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    _patch_common_chat_dependencies.last_agent.config.automatic_kb_search = True
 
     # Agent has a default KB, but the search hangs past the timeout.
     monkeypatch.setattr(
@@ -5043,7 +5058,7 @@ async def test_direct_subagent_second_turn_with_different_message_id_gets_turn_i
         name = "TestSubAgent"
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
-        config = SimpleNamespace(memory_policy=MemoryPolicy())
+        config = SimpleNamespace(memory_policy=MemoryPolicy(), automatic_kb_search=False)
 
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
@@ -5106,7 +5121,7 @@ async def test_direct_subagent_concurrent_conversation_turn_lock_rejects_second_
         name = "TestSubAgent"
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
-        config = SimpleNamespace(memory_policy=MemoryPolicy())
+        config = SimpleNamespace(memory_policy=MemoryPolicy(), automatic_kb_search=False)
 
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
@@ -5193,7 +5208,7 @@ def _patch_direct_subagent_execution_deps(
         name = "TestSubAgent"
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
-        config = SimpleNamespace(memory_policy=MemoryPolicy())
+        config = SimpleNamespace(memory_policy=MemoryPolicy(), automatic_kb_search=False)
 
         def resolve_selected_tool_names(self, selected_tools, *, request_context=None):  # noqa: ANN001
             return set(selected_tools or [])

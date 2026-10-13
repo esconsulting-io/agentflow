@@ -86,6 +86,7 @@ async def _sync_resource_defaults(
             "body": rendered.get(default.id, (default.body, default.files))[0],
             "tags": default.tags,
             "required_tools": default.required_tools,
+            "frontmatter": default.frontmatter,
             "is_system_skill": True,
             "enabled": True,
             "is_active": True,

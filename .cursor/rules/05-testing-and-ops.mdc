@@ -349,7 +349,12 @@ Schema-repair migrations may use idempotent `IF NOT EXISTS` DDL and an intention
   matching.
 
 ### Retrieval Surfaces
-Retrieval is no longer controlled by an agent-level capability flag. Keep these surfaces aligned when changing retrieval behavior: request-time `knowledge_bases` context injection, direct tool execution, and any model-callable retrieval tools registered through the normal tool system.
+KB tool access is controlled by assignments and run scope, independently of automatic context retrieval.
+The persisted agent setting `automatic_kb_search` defaults to false for existing and new agents. When enabled,
+chat preparation searches the assigned, readable KB catalog (narrowed by any explicit `knowledge_bases` list)
+and adds bounded snippets to user-turn context. An explicit empty list disables KBs for the run. When disabled,
+pre-turn search and its progress status are skipped; the KB catalog and retrieval tools remain available.
+Prompt previews follow the same automatic-search setting.
 
 ### Batch/Background Jobs
 Background sub-agent/tool jobs and batch completions persist rows in `batch_jobs` / `batch_job_items`, move public
