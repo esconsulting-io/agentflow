@@ -1362,6 +1362,7 @@ class SkillModel(Base):
     body = Column(Text, nullable=False, server_default="")
     tags = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     required_tools = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    frontmatter = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     created_by_user_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
@@ -1371,6 +1372,7 @@ class SkillModel(Base):
     is_active = Column(Boolean, default=True, nullable=False)
 
     __table_args__ = (
+        sa.CheckConstraint("jsonb_typeof(frontmatter) = 'object'", name="ck_skills_frontmatter_object"),
         Index("idx_skills_tags", "tags", postgresql_using="gin"),
         Index("idx_skills_enabled_active", "enabled", "is_active"),
         Index("idx_skills_system_active", "is_system_skill", "is_active"),
