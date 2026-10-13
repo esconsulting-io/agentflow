@@ -2247,7 +2247,7 @@ async def test_create_message_returns_timezone_aware_created_at(monkeypatch):
     response = await create_agent_lab_message(
         AgentLabCreateMessageRequest(message="Compare these"),
         "conv_lab",
-        SimpleNamespace(user_id="auth0|user"),
+        SimpleNamespace(user_id="auth0|user", runtime_budget_context=None),
     )
 
     assert response.message.created_at.endswith("+00:00")
@@ -2287,7 +2287,7 @@ async def test_create_message_runs_all_configured_lanes(monkeypatch):
     response = await create_agent_lab_message(
         AgentLabCreateMessageRequest(message="Run every configured lane"),
         "conv_lab",
-        SimpleNamespace(user_id="auth0|user"),
+        SimpleNamespace(user_id="auth0|user", runtime_budget_context=None),
     )
 
     assert [lane.candidate_id for lane in response.message.lanes] == ["main", "research", "records"]
@@ -2311,7 +2311,7 @@ async def test_create_seeded_message_scope_always_includes_original_lane(monkeyp
     response = await create_agent_lab_message(
         AgentLabCreateMessageRequest(message="Run every seeded lane"),
         "conv_lab",
-        SimpleNamespace(user_id="auth0|user"),
+        SimpleNamespace(user_id="auth0|user", runtime_budget_context=None),
     )
 
     assert [lane.candidate_id for lane in response.message.lanes] == ["main", "research", "records"]
@@ -2391,7 +2391,8 @@ async def test_create_message_schedules_title_generation_for_default_session(mon
         assert access_level == "editor"
         return session
 
-    async def fake_generate_title_background(conversation_id, seed_message):
+    async def fake_generate_title_background(conversation_id, seed_message, *, budget_context):
+        _ = budget_context
         generated_titles.append((conversation_id, seed_message))
 
     def fake_fire_and_forget(coro, *, description, on_error=None):
@@ -2414,7 +2415,7 @@ async def test_create_message_schedules_title_generation_for_default_session(mon
     await create_agent_lab_message(
         AgentLabCreateMessageRequest(message="Compare renewal risk for Acme"),
         "conv_lab",
-        SimpleNamespace(user_id="auth0|user"),
+        SimpleNamespace(user_id="auth0|user", runtime_budget_context=None),
     )
 
     set_title.assert_awaited_once_with("conv_lab", "New Conversation")
@@ -2503,7 +2504,7 @@ async def test_create_message_keeps_manual_title(monkeypatch):
     await create_agent_lab_message(
         AgentLabCreateMessageRequest(message="Compare renewal risk for Acme"),
         "conv_lab",
-        SimpleNamespace(user_id="auth0|user"),
+        SimpleNamespace(user_id="auth0|user", runtime_budget_context=None),
     )
 
     update_conversation.assert_not_awaited()

@@ -3,6 +3,7 @@
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from framework.budget.context import BudgetContext, budget_context_scope
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_title_service import ConversationTitleService
 
@@ -12,9 +13,12 @@ logger = get_logger()
 title_service = ConversationTitleService()
 
 
-async def generate_title_background(conversation_id: str, seed_message: str) -> None:
+async def generate_title_background(
+    conversation_id: str, seed_message: str, *, budget_context: BudgetContext | None
+) -> None:
     """Generate and persist a conversation title from a seed message."""
-    title = await title_service.generate_title(seed_message, conversation_id, max_length=60)
+    with budget_context_scope(budget_context):
+        title = await title_service.generate_title(seed_message, conversation_id, max_length=60)
     if not title:
         logger.warning(
             "Conversation title generation returned no title",

@@ -15,7 +15,7 @@ import hashlib
 import json
 from typing import Annotated, Any, Literal, TypeVar, cast
 
-from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query, Security
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query, Request, Security
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
@@ -25,6 +25,7 @@ from app.endpoints.conversation_title_generation import (
     title_service,
 )
 from app.endpoints.decimal_response import canonical_decimal
+from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import (
     MACHINE_CONVERSATIONS_ALL_SCOPE,
     MACHINE_CONVERSATIONS_DEBUG_SCOPE,
@@ -67,6 +68,7 @@ from app.schemas.goals import (
     goal_overview_response,
 )
 from framework.agents.agent import Agent
+from framework.budget.context import budget_context_scope
 from framework.cancellation import cancel_call, wait_for_call_inactive
 from framework.context_usage import context_usage_detail_from_metrics, public_context_usage_from_metrics
 from framework.database.base import (
@@ -2650,7 +2652,9 @@ async def start_conversation_goal(
 
     if eval_fixture_set is None:
         fire_and_forget(
-            _generate_title_background(conversation_id, _goal_title_seed(snapshot)),
+            _generate_title_background(
+                conversation_id, _goal_title_seed(snapshot), budget_context=current_user.runtime_budget_context
+            ),
             description="generate conversation title",
             on_error=_log_title_generation_error(conversation_id),
         )
@@ -3950,6 +3954,7 @@ async def update_conversation_title(
 @agent_conversations_router.post("/{conversation_id}/title/generate", response_model=ConversationTitleResponse)
 async def generate_conversation_title(
     payload: ConversationTitleGenerateRequest,
+    http_request: Request,
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ):
@@ -3957,6 +3962,7 @@ async def generate_conversation_title(
 
     See :class:`ConversationTitleGenerateRequest` for the request body contract.
     """
+    current_user = await get_execution_principal(http_request, current_user)
     await _require_conversation_mutation_access(
         conversation_id,
         current_user.user_id,
@@ -3968,7 +3974,8 @@ async def generate_conversation_title(
         if existing is not None:
             return {"conversation_id": conversation_id, "title": existing}
 
-    title = await title_service.generate_title(payload.seed_message, conversation_id, force=payload.force)
+    with budget_context_scope(current_user.runtime_budget_context):
+        title = await title_service.generate_title(payload.seed_message, conversation_id, force=payload.force)
     if not title:
         raise HTTPException(status_code=500, detail="Title generation failed")
 
