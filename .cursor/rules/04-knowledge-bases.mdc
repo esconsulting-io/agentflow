@@ -152,12 +152,11 @@ required recovery/capacity work. This policy currently covers PDF images. Live r
 extraction, interrupted-provider recovery and broader source-completeness/capacity checks remain required before adoption.
 
 ## Search Features
-Agent file discovery uses `list_knowledge_bases(documents_for=KB_ID)`: at most 20 retained sources per page, with
-literal case-insensitive `filename_query` and `after_document_id` for a returned continuation cursor. The normal
-no-argument KB catalog stays compact. KB access and managed-file decisions apply before file names, totals or
-cursors are returned. Discovery reads the source inventory without storage, extraction or embedding calls.
-Copy a returned `source` unchanged into `retrieval(source=...)` to search that file, or into `read_kb_document`
-for a bounded read. Source-scoped searches use the stored `document_id` column before ranking; JSON metadata copies
+Agents discover assigned KBs through the prompt catalog's name, ID and description; no document inventory or
+full metadata is injected. Search with `retrieval` and copy a returned `source` unchanged into
+`retrieval(source=...)` to narrow a later search, or into `read_kb_document` for a bounded read.
+The model-callable KB listing tool is retired. Management source-inventory APIs remain separately authorized.
+Source-scoped searches use the stored `document_id` column before ranking; JSON metadata copies
 cannot redirect them. The reader accepts canonical source URIs up to 4096 characters, including encoded document
 IDs; workspace file paths keep their separate limit. A filename or matching title does not establish originality.
 
