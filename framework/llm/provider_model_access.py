@@ -167,6 +167,7 @@ _PROVIDER_ENV_KEYS: dict[str, str] = {
     "anthropic": "ANTHROPIC_API_KEY",
     "google": "GEMINI_API_KEY",
     "xai": "XAI_API_KEY",
+    "cohere": "COHERE_API_KEY",
     OPENROUTER_PROVIDER_ID: "OPENROUTER_API_KEY",
 }
 
