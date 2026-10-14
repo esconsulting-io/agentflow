@@ -124,6 +124,12 @@ async def isolated_attempts(monkeypatch, *, link=True, pool_size=3, legacy_cutof
                 importlib.import_module("migrations.versions.0253_historical_exclusions").upgrade()
 
         await conn.run_sync(upgrade_historical_exposure)
+
+        def upgrade_enrollment_requests(sync):
+            with Operations.context(MigrationContext.configure(sync)):
+                importlib.import_module("migrations.versions.0258_funder_enrollment_requests").upgrade()
+
+        await conn.run_sync(upgrade_enrollment_requests)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
 
     class TestDatabase:

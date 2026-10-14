@@ -32,6 +32,10 @@ return 1
 """
 
 
+class _EnrollmentRequired(AuthorityUnavailable):
+    """Existing accounting must be enrolled by the financial worker."""
+
+
 async def ensure_runtime_fence(
     sessions: SessionFactory, authority: FunderRedisAuthority, *, context: BudgetContext, instant: datetime
 ) -> FunderFence:
@@ -128,11 +132,24 @@ async def ensure_runtime_fence(
         BudgetPolicyNotProvisionedError,
         ValueError,
     ) as exc:
+        if isinstance(exc, (_EnrollmentRequired, BudgetPolicyNotProvisionedError)):
+            from framework.budget.funder_enrollment_requests import request_funder_enrollment
+
+            # The first-use transaction/lock has unwound. Publish only contexts
+            # that require worker enrollment; a fresh pool has already returned.
+            try:
+                await request_funder_enrollment(sessions, context=context, period_start=identity.period_start)
+            except (SQLAlchemyError, TimeoutError) as queue_error:
+                raise AuthorityUnavailable(
+                    "Budget enrollment request unavailable; retry initialization"
+                ) from queue_error
         get_logger().warning(
             "First-use budget initialization unavailable",
             event="budget.first_use.unavailable",
             data={**data, "error_type": type(exc).__name__},
         )
+        if isinstance(exc, _EnrollmentRequired):
+            raise AuthorityUnavailable(str(exc)) from exc
         if isinstance(exc, AuthorityUnavailable):
             raise
         raise AuthorityUnavailable("First-use budget initialization unavailable; retry or inspect recovery") from exc
@@ -213,7 +230,7 @@ async def _create_empty_pool(
             params,
         )
         if prior:
-            raise AuthorityUnavailable("Existing accounting requires recovery; zero initialization refused")
+            raise _EnrollmentRequired("Existing accounting requires recovery; zero initialization refused")
         await session.execute(
             sa.text("""
             INSERT INTO funder_authorities(subject_key,period_start,tenant_name,environment,shard_key,
