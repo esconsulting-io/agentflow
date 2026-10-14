@@ -313,11 +313,28 @@ async def _build_prompt_preview(
     role: Any = None,
 ) -> dict[str, Any]:
     """Build the lightweight prompt-builder preview for root agents and sub-agents."""
-    db_prompt_blocks = await load_db_prompt_blocks(
-        agent_name,
-        owner_agent_id=agent_id,
-        include_disabled=True,
-    )
+    if request.block_mutations:
+        prompt_config_service = await get_prompt_config_service()
+        try:
+            _, db_prompt_blocks = await prompt_config_service.preview_tenant_prompt_state(
+                agent_id=agent_id,
+                agent_name=agent_name,
+                role=role,
+                block_ids=request.block_ids,
+                custom_instructions=None,
+                block_mutations=[mutation.model_dump(exclude_unset=True) for mutation in request.block_mutations],
+            )
+        except (ValueError, PromptBlockContractError) as exc:
+            raise HTTPException(
+                status_code=400,
+                detail={"message": "Invalid prompt block mutation", "error": str(exc)},
+            ) from exc
+    else:
+        db_prompt_blocks = await load_db_prompt_blocks(
+            agent_name,
+            owner_agent_id=agent_id,
+            include_disabled=True,
+        )
     prompt_block_overrides = registered_prompt_block_overrides(db_prompt_blocks)
     catalog = build_prompt_block_catalog(
         agent_name=agent_name,
