@@ -57,3 +57,8 @@ question in an assistant message. A brief handoff such as “Once you share that
 
 This skill is an AgentFlow-specific adaptation informed by OpenAI's Apache-2.0-licensed Skill Creator guidance at
 https://github.com/openai/skills/tree/4ab6e0fd99c6667163bc34173e3ed3a3fed75ebc/skills/.system/skill-creator.
+
+Preserve imported `frontmatter` unchanged when drafting or revising: `license`, `compatibility`, and string-valued
+`metadata` are descriptive metadata. Other fields, including `allowed-tools` and `argument-hint`, are preserved
+but do not affect AgentFlow permissions or execution. Never translate `allowed-tools` into `required_tools`.
+`required_tools` contains exact AgentFlow tool names needed by the skill and must be preserved on revision.

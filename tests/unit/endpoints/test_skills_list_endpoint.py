@@ -452,6 +452,7 @@ async def test_update_skill_upserts_and_deletes_support_files_explicitly(monkeyp
             "body": None,
             "tags": None,
             "required_tools": None,
+            "frontmatter": None,
             "upsert_files": {"references/new.md": "new content"},
             "delete_file_paths": ["references/old.md"],
             "expected_revision": None,
