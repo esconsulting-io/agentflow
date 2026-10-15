@@ -109,6 +109,7 @@ from framework.observability.llmobs import (
 from framework.observability.metrics import MetricsClient
 from framework.observability.tracing import start_span
 from framework.plugins.contracts import ScopeRef
+from framework.security.redaction import redact_value
 from framework.services import ServiceRegistry
 
 if TYPE_CHECKING:
@@ -852,6 +853,7 @@ class KnowledgeBase:
         self,
         *,
         force_rebuild: bool = False,
+        allow_partial_website_crawl: bool = False,
         managed_sources: dict[str, SourceFileRecord] | None = None,
         creation_ownership: CreationWorkerOwnership | None = None,
         job_ownership: BatchJobOwnership | None = None,
@@ -861,7 +863,12 @@ class KnowledgeBase:
 
         Returns the document IDs indexed during this run. Cache hits return an
         empty set because no source documents were reprocessed.
+
+        Provisional website creation may explicitly accept usable pages from a
+        partial crawl. Published rebuilds keep the strict default.
         """
+        if allow_partial_website_crawl and (self.source_type != "website" or not force_rebuild):
+            raise ValueError("Partial website crawls require an explicit website rebuild")
         if job_ownership is not None and (
             managed_sources is None or not force_rebuild or creation_ownership is not None
         ):
@@ -925,14 +932,22 @@ class KnowledgeBase:
             if job_ownership is not None and cast(FileKnowledgeSource, self._source).extraction_errors:
                 raise ValueError("Some files could not be read; the existing index was preserved")
 
-            crawl_error_count = len(getattr(self._source, "crawl_errors", []) or [])
-            if self.source_type == "website" and force_rebuild and crawl_error_count:
+            crawl_errors = getattr(self._source, "crawl_errors", [])
+            crawl_error_count = len(crawl_errors)
+            if self.source_type == "website" and crawl_error_count and not allow_partial_website_crawl:
                 logger.warning(
                     f"Website-source rebuild for KB '{self.name}' aborted after crawl errors; "
                     "preserving the existing index",
                     data={"kb_id": self.id, "crawl_errors": crawl_error_count},
                 )
                 return set()
+
+            if self.source_type == "website" and crawl_error_count and allow_partial_website_crawl:
+                fingerprints = await self.vector_db.cache_fingerprints()
+                if fingerprints and fingerprints != {build_kb_cache_fingerprint(self)}:
+                    raise ValueError(
+                        "Partial website crawl cannot replace changed indexing settings; existing index preserved"
+                    )
 
             if docs_to_embed:
                 if not self._db_backed:
@@ -1137,7 +1152,14 @@ class KnowledgeBase:
                     )
 
                 if self.source_type == "website" and force_rebuild:
-                    self._last_rebuild_deleted_chunks = await self.vector_db.replace_all_document_chunks(
+                    # An incomplete crawl cannot establish that an unseen page was removed.
+                    # Publish successful pages together while retaining all unseen evidence.
+                    publish = (
+                        self.vector_db.add_document_chunk_batches
+                        if crawl_error_count
+                        else self.vector_db.replace_all_document_chunks
+                    )
+                    self._last_rebuild_deleted_chunks = await publish(
                         document_batches, creation_ownership=creation_ownership
                     )
                 elif managed_sources is None:
@@ -1153,7 +1175,11 @@ class KnowledgeBase:
                             additional_field_embeddings=batch.additional_field_embeddings,
                             creation_ownership=creation_ownership,
                         )
-                self._last_build_chunk_count = len(final_docs)
+                self._last_build_chunk_count = (
+                    await self.vector_db.document_count()
+                    if self.source_type == "website" and crawl_error_count
+                    else len(final_docs)
+                )
 
             built_source_files = {
                 source_file
@@ -1215,6 +1241,17 @@ class KnowledgeBase:
             self._force_rebuild_after_failure = False
             self._indexed_embedding_model = self._current_embedding_model()
             self._embedding_model_mismatch = None
+            if self.source_type == "website" and indexed_document_ids:
+                self.source_config["website_crawl"] = {
+                    "warning_count": crawl_error_count,
+                    "warnings": redact_value(crawl_errors[:20], max_items=20, max_string=1024),
+                }
+                if crawl_error_count:
+                    logger.warning(
+                        f"Website build for KB '{self.name}' accepted a partial crawl",
+                        event="knowledge.website.partial_crawl_accepted",
+                        data={"kb_id": self.id, "crawl_errors": crawl_error_count},
+                    )
             return indexed_document_ids
         except Exception:
             # A partial build leaves ``_vector_db`` referencing a half-populated

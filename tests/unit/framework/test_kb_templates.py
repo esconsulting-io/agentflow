@@ -362,16 +362,6 @@ source:
 
 
 class _FakeVectorDB:
-    def __init__(self) -> None:
-        self.deleted_document_ids: list[str] = []
-
-    async def list_documents(self) -> list[dict[str, str]]:
-        return [{"document_id": "kept"}, {"document_id": "stale"}]
-
-    async def delete_document_chunks(self, document_id: str) -> int:
-        self.deleted_document_ids.append(document_id)
-        return 3
-
     async def document_count(self) -> int:
         return 5
 
@@ -385,18 +375,14 @@ class _FakeWebsiteKB:
     def __init__(
         self,
         indexed_document_ids: set[str],
-        crawl_errors: list[dict[str, str | int]] | None = None,
         *,
         initialized: bool = True,
-        deleted_chunks: int = 0,
     ):
         self.id = "00000000-0000-0000-0000-000000000001"
         self._initialized = initialized
         self._tenant = None
-        self._source = type("FakeWebsiteSource", (), {"crawl_errors": crawl_errors or []})()
         self.source_config = {"website": {"needs_refresh": True}}
         self.vector_db = _FakeVectorDB()
-        self._last_rebuild_deleted_chunks = deleted_chunks
         self.indexed_document_ids = indexed_document_ids
         self.saved = False
         self.initialize_calls: list[bool] = []
@@ -406,7 +392,9 @@ class _FakeWebsiteKB:
         self.initialize_calls.append(load_source)
         self._initialized = True
 
-    async def build_or_load(self, *, force_rebuild: bool = False) -> set[str]:
+    async def build_or_load(
+        self, *, force_rebuild: bool = False, allow_partial_website_crawl: bool = False
+    ) -> set[str]:
         assert force_rebuild is True
         self.build_or_load_calls += 1
         return self.indexed_document_ids
@@ -419,8 +407,8 @@ class _FakeWebsiteKB:
 
 
 @pytest.mark.asyncio
-async def test_website_refresh_reports_atomic_rebuild_deletions_after_success() -> None:
-    kb = _FakeWebsiteKB({"kept", "new"}, deleted_chunks=3)
+async def test_website_refresh_completes_after_nonempty_build() -> None:
+    kb = _FakeWebsiteKB({"kept", "new"})
 
     response = await refresh_service._refresh_website(kb, force_rebuild=True)
     await refresh_service._persist_website_status(kb, status="completed", clear_refresh_flags=True)
@@ -428,7 +416,6 @@ async def test_website_refresh_reports_atomic_rebuild_deletions_after_success() 
     assert response == {"documents_indexed": 2, "chunks_indexed": 5}
     assert kb.source_config["website"]["processing_status"] == "completed"
     assert "needs_refresh" not in kb.source_config["website"]
-    assert kb.vector_db.deleted_document_ids == []
     assert kb.saved is True
 
 
@@ -439,7 +426,6 @@ async def test_website_refresh_preserves_existing_index_when_recrawl_is_empty() 
     with pytest.raises(ValueError, match="produced no documents"):
         await refresh_service._refresh_website(kb, force_rebuild=True)
 
-    assert kb.vector_db.deleted_document_ids == []
     assert kb.saved is False
 
 
@@ -447,7 +433,9 @@ async def test_website_refresh_preserves_existing_index_when_recrawl_is_empty() 
 async def test_website_refresh_preserves_existing_index_after_ingestion_failure() -> None:
     kb = _FakeWebsiteKB({"kept"})
 
-    async def _raise_ingestion_failure(*, force_rebuild: bool = False) -> set[str]:
+    async def _raise_ingestion_failure(
+        *, force_rebuild: bool = False, allow_partial_website_crawl: bool = False
+    ) -> set[str]:
         assert force_rebuild is True
         raise WebsiteIngestionError("no website HTML content found")
 
@@ -456,19 +444,6 @@ async def test_website_refresh_preserves_existing_index_after_ingestion_failure(
     with pytest.raises(WebsiteIngestionError, match="no website HTML content found"):
         await refresh_service._refresh_website(kb, force_rebuild=True)
 
-    assert kb.vector_db.deleted_document_ids == []
-    assert kb.saved is False
-
-
-@pytest.mark.asyncio
-async def test_website_refresh_preserves_existing_index_after_partial_recrawl() -> None:
-    kb = _FakeWebsiteKB({"kept", "new"}, crawl_errors=[{"url": "https://example.com/missing", "error": "HTTP 500"}])
-
-    with pytest.raises(ValueError, match="encountered 1 errors"):
-        await refresh_service._refresh_website(kb, force_rebuild=True)
-
-    assert kb.source_config["website"]["needs_refresh"] is True
-    assert kb.vector_db.deleted_document_ids == []
     assert kb.saved is False
 
 

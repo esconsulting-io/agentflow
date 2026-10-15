@@ -485,6 +485,27 @@ async def test_incremental_replacement_preserves_other_source_and_citation_ident
     ]
 
 
+async def test_partial_website_publication_preserves_failed_pages_and_is_atomic(source_kb, monkeypatch):
+    """A successful page update must retain unavailable evidence; a write failure changes neither page."""
+    kb, database = source_kb
+    good = _source(kb.id, "good").model_copy(update={"source_file": "https://example.test/good"})
+    failed = _source(kb.id, "failed").model_copy(update={"source_file": "https://example.test/unavailable"})
+    await database.replace_all_document_chunks([_batch(good, None), _batch(failed, None)])
+    preserved = await database.fetch_document_chunks(failed.document_id)
+    await database.add_document_chunk_batches([_batch(good, None, content="Updated good page")])
+    assert (await database.fetch_document_chunks(good.document_id))[0].content == "Updated good page"
+    assert await database.fetch_document_chunks(failed.document_id) == preserved
+
+    async def fail_insert(*args, **kwargs):
+        raise RuntimeError("publication write failed")
+
+    monkeypatch.setattr(database, "_insert_prepared_document_chunk_batch", fail_insert)
+    with pytest.raises(RuntimeError, match="publication write failed"):
+        await database.add_document_chunk_batches([_batch(good, None, content="Must never publish")])
+    assert (await database.fetch_document_chunks(good.document_id))[0].content == "Updated good page"
+    assert await database.fetch_document_chunks(failed.document_id) == preserved
+
+
 @pytest.mark.parametrize("method", ["direct", "metadata"])
 async def test_unfenced_chunk_deletion_cannot_bypass_managed_source_removal(source_kb, method):
     """Legacy chunk-only deletion cannot discard evidence behind the durable source owner's back."""
