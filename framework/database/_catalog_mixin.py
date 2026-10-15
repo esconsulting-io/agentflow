@@ -61,7 +61,7 @@ class _ContentCatalogMixin:
                         "WITH target AS ("
                         "  SELECT id, name, available, owner_provider, owner_scope_type, owner_scope_id "
                         "  FROM knowledge_bases "
-                        "  WHERE id = CAST(:id AS uuid) AND is_active = true "
+                        "  WHERE id = CAST(:id AS uuid) AND (is_active = true OR source_index_empty = true) "
                         "  FOR UPDATE"
                         "), updated AS ("
                         "  UPDATE knowledge_bases AS kb "
