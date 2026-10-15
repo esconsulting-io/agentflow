@@ -1060,7 +1060,7 @@ class _AgentCatalogMixin:
         result = await session.execute(
             text(
                 """
-                SELECT g.id::text AS id, g.available_in_catalog,
+                SELECT g.id::text AS id, (g.enabled AND g.available_in_catalog) AS available_in_catalog,
                        EXISTS (
                            SELECT 1
                            FROM agent_guardrails existing
@@ -1273,7 +1273,7 @@ class _AgentCatalogMixin:
                         WHERE g.id = CAST(:guardrail_id AS uuid)
                           AND g.is_active = true
                           AND (
-                              g.available_in_catalog = true
+                              (g.enabled = true AND g.available_in_catalog = true)
                               OR EXISTS (
                                   SELECT 1
                                   FROM agent_guardrails existing
@@ -1340,11 +1340,12 @@ class _AgentCatalogMixin:
             async with self.async_session_factory() as session:
                 result = await session.execute(
                     text(
-                        "SELECT guardrail_slug AS id, guardrail_slug AS slug, stage, execution_mode, evaluator_type, "
-                        "policy, model, config, replacement_message, cadence "
-                        "FROM agent_guardrails "
-                        "WHERE agent_id = :agent_id AND is_active = true "
-                        "ORDER BY guardrail_slug"
+                        "SELECT a.guardrail_slug AS id, a.guardrail_slug AS slug, a.stage, a.execution_mode, "
+                        "a.evaluator_type, a.policy, a.model, a.config, a.replacement_message, a.cadence, "
+                        "COALESCE(g.enabled, true) AS tenant_enabled "
+                        "FROM agent_guardrails a LEFT JOIN guardrails g ON g.slug = a.guardrail_slug "
+                        "WHERE a.agent_id = :agent_id AND a.is_active = true "
+                        "ORDER BY a.guardrail_slug"
                     ),
                     {"agent_id": agent_id},
                 )
