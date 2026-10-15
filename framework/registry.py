@@ -175,6 +175,8 @@ class TenantToolState:
                 if user_tools:
                     for tool_data in user_tools:
                         try:
+                            if not tool_data.runtime_available:
+                                continue
                             tool = tool_runtime_from_data(tool_data)
                             self._user_tools[tool.name] = tool
                         except UnencryptedToolCredentialsError as e:

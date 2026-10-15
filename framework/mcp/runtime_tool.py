@@ -35,7 +35,7 @@ from framework.mcp.token_refresh import (
 from framework.models.approval_models import ApprovalConfig, validate_approval_timeout_seconds
 from framework.models.executable import ExecutionContext
 from framework.security.redaction import redact_text, redact_value
-from framework.tools.clean_validation import compact_tool_schema, parse_tool_input_to_args
+from framework.tools.clean_validation import compact_tool_schema
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import (
     _UNSET,
@@ -169,7 +169,6 @@ class McpTool(Tool):
             auth=auth,
             supports_async=supports_async,
             runtime_visibility=runtime_visibility,
-            args_schema=self._mcp_input_schema,
             strict_runtime_contract=True,
             timeout=float(execution_timeout),
         )
@@ -210,13 +209,16 @@ class McpTool(Tool):
         return fixture_arguments
 
     def _parse_and_validate_input(self, input: str | dict[str, Any], **kwargs: Any) -> dict[str, Any]:
-        args = dict(parse_tool_input_to_args(tool_name=self.name, raw_input=input))
-        validated_args = super()._parse_and_validate_input(args, **kwargs)
+        args = super()._parse_and_validate_input(input, **kwargs)
+        return self.validate_parameters(args)
+
+    def validate_parameters(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Validate remote JSON keys directly, without Python field names or coercion."""
         schema = self._mcp_input_schema
         validator_cls = validator_for(schema)
         validator_cls.check_schema(schema)
         validator = validator_cls(schema)
-        errors = sorted(validator.iter_errors(validated_args), key=lambda error: list(error.path))
+        errors = list(validator.iter_errors(args))
         if errors:
             first = errors[0]
             path = ".".join(str(part) for part in first.path)
@@ -225,10 +227,10 @@ class McpTool(Tool):
             raise ToolValidationError(
                 message=redact_text(message),
                 tool_name=self.name,
-                details={"inputs": redact_value(validated_args)},
+                details={"inputs": redact_value(args)},
                 execution_id=f"validate_{self.name}",
             )
-        return validated_args
+        return args
 
     async def _resolve_server(self) -> McpServerRecord:
         from framework.mcp.service import McpService
