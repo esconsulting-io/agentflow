@@ -34,6 +34,67 @@ async def _make_database() -> PostgreSQLDatabase:
     return await get_database()
 
 
+@pytest.mark.parametrize("kept_variant", [0, 1])
+async def test_compare_selection_preserves_shared_prompt(processing_tenant, kept_variant: int) -> None:
+    """Discarding either answer keeps the shared prompt available after reload."""
+    database = await _make_database()
+    suffix = uuid4().hex
+    conversation_id = f"compare_{suffix}"
+    root_ids = [f"agent_{suffix}", f"agent_{suffix}__v1"]
+    user_part_id = f"user_{suffix}"
+    async with database.async_session_factory() as session:
+        session.add(Conversation(id=conversation_id, title="Compare notes", extra_metadata={}))
+        await session.flush()
+        session.add_all(
+            [
+                ConversationPart(
+                    id=user_part_id,
+                    conversation_id=conversation_id,
+                    part_type="user",
+                    seq=0,
+                    content="Draft a short note to Maya.",
+                    root_call_id=root_ids[0],
+                    display_metadata={},
+                    extra_metadata={},
+                ),
+                *[
+                    ConversationPart(
+                        id=f"answer_{suffix}_{index}",
+                        conversation_id=conversation_id,
+                        part_type="agent_text",
+                        seq=index + 1,
+                        content=f"Note alternative {index + 1}",
+                        root_call_id=root_id,
+                        display_metadata={},
+                        extra_metadata={},
+                    )
+                    for index, root_id in enumerate(root_ids)
+                ],
+            ]
+        )
+        await session.commit()
+
+    discarded_variant = 1 - kept_variant
+    replaced = await database.mark_conversation_parts_replaced_by_root_call_ids(
+        conversation_id, [root_ids[discarded_variant]]
+    )
+    async with database.async_session_factory() as session:
+        active_ids = (
+            (
+                await session.execute(
+                    ConversationPart.__table__.select().where(
+                        ConversationPart.conversation_id == conversation_id,
+                        ConversationPart.replaced_at.is_(None),
+                    )
+                )
+            )
+            .mappings()
+            .all()
+        )
+    assert {row["id"] for row in active_ids} == {user_part_id, f"answer_{suffix}_{kept_variant}"}
+    assert replaced == [(f"answer_{suffix}_{discarded_variant}", None)]
+
+
 async def test_tool_completion_reserves_response_seq_after_intervening_commits() -> None:
     """A delayed outbox apply must reserve a fresh seq, not reuse a stale one.
 

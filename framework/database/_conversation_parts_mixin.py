@@ -1876,13 +1876,14 @@ class _ConversationPartsMixin:
         conversation_id: str,
         root_call_ids: Sequence[str],
     ) -> list[tuple[str, str | None]]:
-        """Mark every active part under the given root executions as replaced.
+        """Mark active response parts under the given root executions as replaced.
 
         The compare-variant counterpart to ``mark_conversation_parts_replaced``.
         Selecting a variant discards its siblings, and siblings are interleaved
         with the winner by ``seq`` — so a seq-range cascade cannot express it.
         Each variant is its own root execution, which makes ``root_call_id`` the
-        natural key.
+        natural key. The shared user prompt belongs to variant 0's root but must
+        survive regardless of which answer is selected.
 
         Returns ``(part_id, call_id)`` for each part flipped to ``replaced_at``,
         so the caller can drive the discarded variants' artifacts to a terminal
@@ -1910,6 +1911,7 @@ class _ConversationPartsMixin:
                            SET replaced_at = :now
                          WHERE conversation_id = :conversation_id
                            AND root_call_id = ANY(:root_call_ids)
+                           AND part_type <> 'user'
                            AND replaced_at IS NULL
                         RETURNING id, call_id
                         """
