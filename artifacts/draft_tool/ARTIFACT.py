@@ -23,8 +23,7 @@ from framework.tools.draft import ToolDraftContent, ToolDraftState
     supports_streaming=False,
     auto_open="on_output",
     display_mode="panel",
-    agent=["MainAgent"],
-    new_agent_order=45,
+    agent=["ResourceAuthorAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     if not content:

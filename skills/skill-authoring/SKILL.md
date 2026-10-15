@@ -1,7 +1,7 @@
 ---
 description: Create concise, valid AgentFlow skill drafts from a user's goal, examples, or imported skill files. Use when a tenant administrator is authoring or revising a skill in Settings.
 agents:
-  - MainAgent
+  - ResourceAuthorAgent
 tags:
   - skills
   - authoring

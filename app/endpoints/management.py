@@ -838,6 +838,8 @@ async def _require_custom_tool_delete_permission(current_user: AuthenticatedPrin
 
 
 async def _require_agent_control_plane_admin(current_user: AuthenticatedPrincipal) -> None:
+    if getattr(current_user, "token_use", None) == "runtime_session":
+        raise HTTPException(status_code=403, detail="Tenant admin permission required for agent control-plane changes.")
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required for agent control-plane changes."
     )

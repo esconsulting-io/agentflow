@@ -43,6 +43,35 @@ created_by_user_id, updated_by_user_id, created_at, updated_at
 
 
 class _AgentCatalogMixin:
+    async def remove_main_agent_authoring_assignments(self) -> None:
+        """Retire the former authoring grants in one bounded bootstrap transaction."""
+        from config.settings import MAIN_AGENT_NAME
+        from framework.agents.resource_authoring import AUTHORING_ARTIFACT_TYPES, AUTHORING_SKILL_NAMES
+        from framework.artifacts.defaults import artifact_id_for
+        from framework.skills.defaults import skill_id_for
+
+        async with self.async_session_factory() as session:
+            await session.execute(
+                text(
+                    "UPDATE agent_skills SET is_active = false WHERE is_active = true "
+                    "AND agent_id IN (SELECT id FROM agents WHERE name = :agent_name AND is_system_agent = true) "
+                    "AND skill_id = ANY(CAST(:resource_ids AS uuid[]))"
+                ),
+                {"agent_name": MAIN_AGENT_NAME, "resource_ids": [skill_id_for(name) for name in AUTHORING_SKILL_NAMES]},
+            )
+            await session.execute(
+                text(
+                    "UPDATE agent_artifacts SET is_active = false WHERE is_active = true "
+                    "AND agent_id IN (SELECT id FROM agents WHERE name = :agent_name AND is_system_agent = true) "
+                    "AND artifact_id = ANY(CAST(:resource_ids AS uuid[]))"
+                ),
+                {
+                    "agent_name": MAIN_AGENT_NAME,
+                    "resource_ids": [artifact_id_for(name) for name in AUTHORING_ARTIFACT_TYPES],
+                },
+            )
+            await session.commit()
+
     async def _assert_agent_name_available(
         self,
         session: AsyncSession,

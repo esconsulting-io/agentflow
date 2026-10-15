@@ -52,6 +52,10 @@ router = APIRouter(tags=["skills"])
 
 
 async def _require_skill_admin(current_user: AuthenticatedPrincipal) -> None:
+    from framework.agents.access import can_access_admin_agents
+
+    if not can_access_admin_agents(current_user):
+        raise HTTPException(status_code=403, detail="Tenant admin permission required for skill changes.")
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for skill changes.")
 
 
@@ -204,27 +208,14 @@ async def _require_skill_write(current_user: AuthenticatedPrincipal) -> None:
 
 
 async def _require_skill_authoring(current_user: AuthenticatedPrincipal) -> None:
-    """Allow any authenticated user to create/import skills; M2M needs admin + write scope."""
-    if current_user.principal_type == "user":
-        return
-    await _require_skill_admin(current_user)
-    _require_skill_machine_write_scope(current_user)
+    """Skill definition creation/import belongs to the admin control plane."""
+    await _require_skill_write(current_user)
 
 
 async def _require_skill_mutation(skill: Skill, current_user: AuthenticatedPrincipal) -> bool:
-    """Allow a custom skill's creator or a tenant admin; return whether the caller is admin."""
-    _require_skill_machine_write_scope(current_user)
-    if skill.created_by_user_id is not None and skill.created_by_user_id == current_user.user_id:
-        return False
-    if await is_tenant_admin_principal(
-        current_user,
-        detail="Only a skill's creator or a tenant admin may change it.",
-    ):
-        return True
-    raise HTTPException(
-        status_code=403,
-        detail="Only a skill's creator or a tenant admin may change it.",
-    )
+    """Existing creator ownership cannot bypass admin-only definition changes."""
+    await _require_skill_write(current_user)
+    return True
 
 
 def _can_edit_skill(skill: Skill, *, current_user: AuthenticatedPrincipal, is_admin: bool) -> bool:
@@ -234,9 +225,9 @@ def _can_edit_skill(skill: Skill, *, current_user: AuthenticatedPrincipal, is_ad
         _require_skill_machine_write_scope(current_user)
     except HTTPException:
         return False
-    if is_admin:
-        return True
-    return skill.created_by_user_id is not None and skill.created_by_user_id == current_user.user_id
+    from framework.agents.access import can_access_admin_agents
+
+    return is_admin and can_access_admin_agents(current_user)
 
 
 def _skill_to_dict(

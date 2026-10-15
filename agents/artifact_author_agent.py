@@ -98,6 +98,7 @@ static_block(
     icon="ui-card",
     icon_type="heroicon",
     label="Artifact Author",
+    admin_only=True,
     verbosity="low",
 )
 class ArtifactAuthorAgent(Agent):
