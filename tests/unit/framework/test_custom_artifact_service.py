@@ -6,10 +6,26 @@ import uuid
 
 import pytest
 
-from framework.artifacts.custom_renderer import CustomArtifactAuthoringContext
+from framework.artifacts.custom_renderer import CustomArtifactAuthoringContext, validate_custom_artifact_runtime_data
 from framework.services import custom_artifact_service
+from framework.streaming.artifact_parsers import parse_artifact_xml
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+def test_teaching_prompt_contains_a_parseable_runtime_envelope() -> None:
+    name = "custom_artifact_831d888503f64b859eadf184b64a7e81"
+    example = {"studio_name": "QA North & South", "member_count": 42, "notes": 'Growth < 5%; "up"\nNext line'}
+    prompt = custom_artifact_service.build_custom_artifact_mdx_teaching_prompt(
+        name=name, label="Studio summary", description="Summarize studio performance.", example_data=example
+    )
+    start = prompt.index(f"<{name}>\n")
+    end = prompt.index(f"</{name}>", start) + len(f"</{name}>")
+    content = parse_artifact_xml(name, prompt[start:end])
+    assert content == example
+    validate_custom_artifact_runtime_data(example, content)
+    assert "Do not emit nested XML field tags" in prompt
+    assert "Do not wrap the tag or its JSON body in a Markdown fence" in prompt
 
 
 class _Transaction:

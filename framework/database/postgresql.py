@@ -2788,10 +2788,15 @@ class PostgreSQLDatabase(
     async def _lock_artifact_review_marker_projection(
         session: AsyncSession,
         projection: ArtifactPersistenceProjection,
+        *,
+        include_archived: bool = False,
     ) -> ArtifactReviewMarkerProjector | None:
         result = await session.execute(
-            text("SELECT updated_at FROM artifacts WHERE name = :artifact_type AND is_active = true FOR SHARE"),
-            {"artifact_type": projection.artifact_type},
+            text(
+                "SELECT updated_at FROM artifacts WHERE name = :artifact_type "
+                "AND (is_active = true OR :include_archived) FOR SHARE"
+            ),
+            {"artifact_type": projection.artifact_type, "include_archived": include_archived},
         )
         catalog_updated_at = result.scalar_one_or_none()
         if catalog_updated_at != projection.catalog_updated_at:
@@ -2804,7 +2809,10 @@ class PostgreSQLDatabase(
         artifact_id: str,
         projection: ArtifactPersistenceProjection,
     ) -> tuple[ArtifactInstance | None, ArtifactReviewMarkerProjector | None]:
-        projector = await self._lock_artifact_review_marker_projection(session, projection)
+        # Archival gates creation, while existing instances remain readable and
+        # retain their interaction state (including viewed). Keep the same
+        # locked catalog-version check for these updates.
+        projector = await self._lock_artifact_review_marker_projection(session, projection, include_archived=True)
         result = await session.execute(
             select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
         )
