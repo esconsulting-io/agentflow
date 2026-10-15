@@ -326,6 +326,14 @@ async def update_knowledge_base(
     ):
         raise HTTPException(status_code=400, detail="Image processing settings require a file knowledge base")
 
+    if "image_text" in sent and body.image_text is not None:
+        try:
+            await resolve_tenant_model(
+                current_user.tenant_name, body.image_text.model, allow_fallback=False, require_vision=True
+            )
+        except TenantModelPolicyError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     for field in ("description", "tags", "group", "icon", "icon_color", "animation_type"):
         value = getattr(body, field)
         if value is not None:

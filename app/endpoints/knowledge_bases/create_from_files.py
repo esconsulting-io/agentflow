@@ -47,7 +47,7 @@ from framework.knowledge.creation_runtime import (
     register_kb_in_registry,
 )
 from framework.knowledge.kb_lifecycle import delete_kb_resources_by_identity
-from framework.knowledge.sources.image_text import PdfRegionImageTextConfig
+from framework.knowledge.sources.image_text import default_file_image_text_config
 from framework.llm.litellm_service import (
     BudgetEnforcementUnavailable,
     LLMRateLimitExceeded,
@@ -55,6 +55,7 @@ from framework.llm.litellm_service import (
     UserBudgetExceeded,
 )
 from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
+from framework.services.tenant_llm_service import TenantModelPolicyError
 from framework.utils.async_tasks import await_cancellation_safe, fire_and_forget
 from framework.utils.file_utils import (
     INVALID_ZIP_ARCHIVE_DETAIL,
@@ -611,6 +612,14 @@ async def create_kb_from_files(
 
         await validate_uploaded_files(all_files)
 
+        file_source_config: dict[str, Any] = {}
+        if any(Path(cast(str, file_obj.filename)).suffix.lower() == ".pdf" for file_obj in all_files):
+            try:
+                image_text_config = await default_file_image_text_config(current_user.tenant_name)
+            except TenantModelPolicyError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            file_source_config = {"file": {"image_text": image_text_config.model_dump()}}
+
         # Save uploaded files
         saved_files = await save_uploaded_files(
             all_files,
@@ -682,7 +691,7 @@ async def create_kb_from_files(
                     name=name,
                     source_type="archive" if archive is not None or archive_bytes is not None else "files",
                     settings=settings,
-                    source_processing_config={"file": {"image_text": PdfRegionImageTextConfig().model_dump()}},
+                    source_processing_config=file_source_config,
                     manifests=manifests,
                     runtime_context={
                         "tenant_id": current_user.tenant_name,
@@ -779,7 +788,7 @@ async def create_kb_from_files(
             is_public=True,
             created_by_user_id=current_user.user_id,
             tenant=current_user.tenant_name,
-            source_config={"file": {"image_text": PdfRegionImageTextConfig().model_dump()}},
+            source_config=file_source_config,
             owner_scope=selected_scope_path[-1] if selected_scope_path is not None else None,
             kb_id=str(target_kb_id),
         )

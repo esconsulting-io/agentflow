@@ -17,6 +17,7 @@ from pathlib import Path
 import sys
 import threading
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 from httpx import ASGITransport, AsyncClient
@@ -79,6 +80,13 @@ def _stage(kb, tmp_path, inputs):
 
 @pytest.fixture
 def pipeline(monkeypatch):
+
+    from framework.knowledge.sources.image_text import PdfRegionImageTextConfig
+
+    monkeypatch.setattr(
+        "app.endpoints.knowledge_bases.create_from_files.default_file_image_text_config",
+        AsyncMock(return_value=PdfRegionImageTextConfig(model="anthropic/claude-sonnet-4-6")),
+    )
     stored = {}
     uploads = []
     embedding_calls = []
@@ -170,8 +178,9 @@ async def _snapshot(kb_id):
     return dict(row)
 
 
+@pytest.mark.parametrize("include_pdf", [False, True])
 async def test_standard_upload_creation_retains_every_original_for_management_preview_and_download(
-    processing_tenant, pipeline, tmp_path, monkeypatch
+    processing_tenant, pipeline, tmp_path, monkeypatch, include_pdf
 ):
     """The default HTTP form must not publish an index without manageable originals."""
     monkeypatch.chdir(tmp_path)
@@ -198,8 +207,16 @@ async def test_standard_upload_creation_retains_every_original_for_management_pr
         ("Supplier résumé.txt", b"Supplier incident plans must cover recovery.", "text/plain"),
         ("Supplier résumé.txt", b"Procurement records must identify the supplier risk owner.", "text/plain"),
         ("Empty notes.txt", b"  \n", "text/plain"),
-        ("Unreadable tables.pdf", b"not a PDF", "application/pdf"),
     ]
+    if include_pdf:
+        inputs.append(("Unreadable tables.pdf", b"not a PDF", "application/pdf"))
+    else:
+        from framework.services.tenant_llm_service import TenantModelPolicyError
+
+        monkeypatch.setattr(
+            "app.endpoints.knowledge_bases.create_from_files.default_file_image_text_config",
+            AsyncMock(side_effect=TenantModelPolicyError("No vision models available")),
+        )
     app.dependency_overrides[get_current_user] = user
     kb_id = None
     try:
@@ -222,10 +239,16 @@ async def test_standard_upload_creation_retains_every_original_for_management_pr
             assert sources.status_code == 200, sources.text
             inventory = sources.json()
             assert inventory["kb_id"] == kb_id
-            assert (inventory["total_count"], inventory["processing_count"], inventory["has_more"]) == (4, 0, False)
+            assert (inventory["total_count"], inventory["processing_count"], inventory["has_more"]) == (
+                len(inputs),
+                0,
+                False,
+            )
             rows = await list_source_files(kb_id=UUID(kb_id))
-            assert sorted(row.state for row in rows) == ["empty", "failed", "indexed", "indexed"]
-            assert len({row.document_id for row in rows}) == 4
+            assert sorted(row.state for row in rows) == sorted(
+                ["empty", "indexed", "indexed"] + (["failed"] if include_pdf else [])
+            )
+            assert len({row.document_id for row in rows}) == len(inputs)
             assert sum(row.chunk_count for row in rows) == 2
             for filename, content, media_type in inputs:
                 source = next(
@@ -246,8 +269,13 @@ async def test_standard_upload_creation_retains_every_original_for_management_pr
             assert snapshot["is_active"] is True
             assert snapshot["config"]["source_paths"] == []
             assert snapshot["config"]["chunkless_source_paths"] == []
-            assert snapshot["config"]["source_config"]["file"]["image_text"]["version"] == "pdf-region-v2"
-            assert snapshot["config"]["source_config"]["file"]["image_text"]["model"] == "openai/gpt-5.4-mini"
+            if include_pdf:
+                assert snapshot["config"]["source_config"]["file"]["image_text"]["version"] == "pdf-region-v2"
+                assert (
+                    snapshot["config"]["source_config"]["file"]["image_text"]["model"] == "anthropic/claude-sonnet-4-6"
+                )
+            else:
+                assert snapshot["config"]["source_config"] == {}
             fresh = await KnowledgeBase.load_from_database(kb_id)
             assert fresh is not None
             try:

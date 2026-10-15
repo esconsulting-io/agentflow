@@ -10,6 +10,7 @@ import pytest
 
 from app.endpoints import llm, meta
 from config import settings as config_settings
+from framework.llm import provider_model_access
 from framework.llm.helper_models import default_agentflow_helper_models
 from framework.llm.model_registry import (
     get_agentflow_model_catalog_ids,
@@ -63,8 +64,7 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
         }
     )
     monkeypatch.setattr(
-        llm,
-        "resolve_provider_model_access",
+        "framework.llm.provider_model_access.resolve_provider_model_access",
         AsyncMock(
             side_effect=lambda **kwargs: {
                 model_id: llm.ProviderModelAccess(accessible=True) for model_id in kwargs["model_ids"]
@@ -122,7 +122,7 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
         return_value=(tenant_policy, default_agentflow_helper_models())
     )
     monkeypatch.setattr(meta, "get_tenant_llm_service", lambda: tenant_service)
-    monkeypatch.setattr(meta, "resolve_provider_model_access", llm.resolve_provider_model_access)
+    monkeypatch.setattr(meta, "resolve_provider_model_access", provider_model_access.resolve_provider_model_access)
     tenant_response = client.get("/api/v1/models")
     assert tenant_response.status_code == 200
     assert current_release_ids.isdisjoint(item["id"] for item in tenant_response.json())

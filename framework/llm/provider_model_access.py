@@ -7,7 +7,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 import os
 import time
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 
@@ -20,6 +20,9 @@ from framework.services.tenant_llm_service import (
     provider_entitlement_reason,
     resolve_tenant_litellm_credentials,
 )
+
+if TYPE_CHECKING:
+    from framework.services.tenant_llm_service import TenantLLMService
 
 _PROVIDER_LIST_URLS: dict[str, str] = {
     "cohere": "https://api.cohere.com/v1/models?endpoint=rerank&page_size=1000",
@@ -639,3 +642,59 @@ async def assert_model_provider_access(*, tenant_id: str, model_id: str) -> None
     if result is None or result.accessible is not False:
         return
     raise ValueError(result.reason or f"Model '{model_id}' is not accessible with configured provider credentials.")
+
+
+async def resolve_scope_provider_access(
+    service: TenantLLMService,
+    *,
+    tenant_id: str,
+    model_ids: list[str],
+    credential_mode: Literal["platform", "byo"],
+) -> dict[str, ProviderModelAccess]:
+    """Resolve credential-scoped inventory, including exact Bedrock inference targets."""
+    from framework.services.bedrock_llm import BedrockModelDiscoveryError
+    from framework.services.tenant_llm_service import BEDROCK_PROVIDER_ID
+
+    access = await resolve_provider_model_access(
+        tenant_id=tenant_id,
+        model_ids=model_ids,
+        credential_mode=credential_mode,
+        deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
+    )
+    bedrock_model_ids = [
+        model_id for model_id in model_ids if get_model_provider(model_id, default="") == BEDROCK_PROVIDER_ID
+    ]
+    if not bedrock_model_ids:
+        return access
+    try:
+        accessible_ids = await service.get_bedrock_accessible_model_ids(
+            tenant_id,
+            model_ids=bedrock_model_ids,
+            credential_mode=credential_mode,
+            deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
+        )
+    except (BedrockModelDiscoveryError, RuntimeError, ValueError):
+        access.update(
+            {
+                model_id: ProviderModelAccess(
+                    accessible=None,
+                    reason="Bedrock access could not be verified for this exact inference target.",
+                )
+                for model_id in bedrock_model_ids
+            }
+        )
+        return access
+    access.update(
+        {
+            model_id: ProviderModelAccess(
+                accessible=model_id in accessible_ids,
+                reason=(
+                    None
+                    if model_id in accessible_ids
+                    else "Bedrock did not list this exact inference target for the resolved credentials and region."
+                ),
+            )
+            for model_id in bedrock_model_ids
+        }
+    )
+    return access
