@@ -1,11 +1,14 @@
 import asyncio
-from datetime import UTC, datetime
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from framework.exceptions import ToolError
+from framework.knowledge.citation_locator import build_kb_document_locator
+from framework.models.executable import EventType
+from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import retrieval as retrieval_module
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -67,6 +70,50 @@ async def test_retrieval_validates_limit(monkeypatch):
 
     with pytest.raises(ToolError, match="query cannot contain surrounding whitespace"):
         await _collect(retrieval_module.retrieval(query=" docs "))
+
+
+async def test_retrieval_tool_searches_only_the_returned_source(monkeypatch):
+    """A copied source scopes both KB and document; an unassigned source cannot reach search."""
+    kb_id = "a343bbf3-04f3-4815-8c35-3851fb98f3e4"
+    other_kb_id = "120dc5b0-8cbd-4e07-8e79-79235f39bfc0"
+    document_id = "original/原本"
+    source = build_kb_document_locator(kb_id, document_id)
+    kbs = [SimpleNamespace(id=kb_id, name="Publications"), SimpleNamespace(id=other_kb_id, name="Other")]
+    monkeypatch.setattr(retrieval_module, "_get_available_kbs", AsyncMock(return_value=kbs))
+
+    async def search(*, knowledge_bases, params, **_kwargs):
+        records = [
+            {"kb_id": owner, "chunk": {"id": identifier, "content": "Evidence", "metadata": {}}}
+            for owner, identifier in [(kb_id, document_id), (kb_id, "derived"), (other_kb_id, document_id)]
+            if owner in {kb.id for kb in knowledge_bases}
+            and (params.metadata_filters is None or identifier == params.metadata_filters["document_id"])
+        ]
+        return {"results": records, "total_results": len(records), "search_metadata": {}}
+
+    search_boundary = AsyncMock(side_effect=search)
+    monkeypatch.setattr(retrieval_module, "search_multiple_kbs", search_boundary)
+    events = [
+        event
+        async for event in retrieval_module.retrieval.get().run(
+            input=json.dumps({"query": "evidence", "source": source, "search_type": "keyword"}),
+            runtime=build_tool_runtime_context(
+                call_id="source-search", agent_id="assigned-agent", tenant_id="tenant-a"
+            ),
+            stream=False,
+            verbose=False,
+        )
+    ]
+    ends = [event for event in events if event.type == EventType.END]
+    assert len(ends) == 1
+    assert ends[0].content["result"]["results"] == [
+        {"kb_id": kb_id, "chunk": {"id": document_id, "content": "Evidence", "metadata": {}}}
+    ]
+    search_boundary.assert_awaited_once()
+    with pytest.raises(ToolError) as caught:
+        await _collect(retrieval_module.retrieval(query="evidence", source="kb://unassigned/source"))
+    assert caught.value.error_type == "NOT_FOUND"
+    assert caught.value.is_retryable is False
+    assert search_boundary.await_count == 1
 
 
 async def test_retrieval_removes_selected_kb_title_from_content_query(monkeypatch):
@@ -140,58 +187,6 @@ async def test_retrieval_schema_bounds_limit():
 
     assert limit_schema["minimum"] == retrieval_module._MIN_RETRIEVAL_LIMIT
     assert limit_schema["maximum"] == retrieval_module._MAX_RETRIEVAL_LIMIT
-
-
-async def test_list_knowledge_bases_omits_plumbing_fields(monkeypatch):
-    updated_at = datetime(2026, 7, 5, 12, 30, tzinfo=UTC)
-    kb = SimpleNamespace(
-        id="kb-1",
-        name="Product Docs",
-        description="Canonical product documentation",
-        updated_at=updated_at,
-        vector_db_type="pgvector",
-        reranker_model="reranker",
-        contextual_model="contextual",
-        group="Product",
-        tags=["docs"],
-    )
-    monkeypatch.setattr(retrieval_module, "_get_available_kbs", AsyncMock(return_value=[kb]))
-    monkeypatch.setattr(
-        retrieval_module,
-        "_get_kb_counts_from_database",
-        AsyncMock(return_value={"kb-1": {"file_count": 2, "chunk_count": 12}}),
-    )
-
-    result = (await _collect(retrieval_module.list_knowledge_bases()))[0]
-
-    assert "timestamp" not in result
-    assert result["total_count"] == 1
-    assert result["knowledge_bases"] == [
-        {
-            "id": "kb-1",
-            "name": "Product Docs",
-            "description": "Canonical product documentation",
-            "file_count": 2,
-            "chunk_count": 12,
-            "updated_at": updated_at.isoformat(),
-            "group": "Product",
-            "tags": ["docs"],
-        }
-    ]
-    assert "vector_db_type" not in result["knowledge_bases"][0]
-    assert "enable_reranking" not in result["knowledge_bases"][0]
-    assert "enable_contextual_retrieval" not in result["knowledge_bases"][0]
-
-
-async def test_list_knowledge_bases_raises_tool_error_on_db_failure(monkeypatch):
-    monkeypatch.setattr(
-        retrieval_module,
-        "_get_available_kbs",
-        AsyncMock(side_effect=RuntimeError("database unavailable")),
-    )
-
-    with pytest.raises(ToolError, match="Failed to list knowledge bases"):
-        await _collect(retrieval_module.list_knowledge_bases())
 
 
 async def test_retrieval_returns_each_hit_with_its_neighbouring_chunks(monkeypatch):

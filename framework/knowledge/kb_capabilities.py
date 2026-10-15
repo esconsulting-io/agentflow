@@ -9,7 +9,7 @@ from sqlalchemy import text
 
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE
 
-KB_CAPABILITY_TOOL_NAMES = ("retrieval", "list_knowledge_bases", "read_kb_document")
+KB_CAPABILITY_TOOL_NAMES = ("retrieval", "read_kb_document")
 KB_CAPABILITY_CONFIG_KEY = "_managed_by_kb_capability"
 
 
