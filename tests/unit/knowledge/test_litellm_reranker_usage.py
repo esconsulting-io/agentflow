@@ -3,11 +3,13 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from litellm.types.rerank import RerankResponse
 import pytest
 
+from framework.knowledge.base import Document
 from framework.knowledge.rerankers import litellm_reranker as reranker_module
 from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
-from framework.llm.litellm_service import _BudgetReservationBundle
+from framework.llm.litellm_service import LLMUsageAccountingError, _BudgetReservationBundle
 from framework.llm.operation_catalog import OperationPrice
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 
@@ -56,6 +58,66 @@ def no_budget(monkeypatch):
         AsyncMock(return_value=_BudgetReservationBundle()),
     )
     monkeypatch.setattr(reranker_module, "_release_budget_reservation_bundle", AsyncMock())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("usage", [None, {}, {"search_units": 0}])
+async def test_query_priced_success_cannot_assume_one_search_when_receipt_omits_usage(monkeypatch, usage):
+    monkeypatch.setitem(
+        operation_prices,
+        "cohere/rerank-v4.0-fast",
+        OperationPrice("rerank", "search_queries", "query", Decimal("1000"), Decimal("2.00"), "test-fixture"),
+    )
+    record_usage = AsyncMock(return_value=True)
+    monkeypatch.setattr(reranker_module, "record_llm_usage_event", record_usage)
+    with pytest.raises(LLMUsageAccountingError, match="omitted billable search units"):
+        await LiteLLMReranker()._record_rerank_usage(
+            tenant_id="tenant-a",
+            resolved_model="cohere/rerank-v4.0-fast",
+            response=SimpleNamespace(usage=usage),
+            document_count=101,
+            duration_ms=12,
+            success=True,
+        )
+    record_usage.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_native_cohere_receipt_prices_actual_search_units_and_returns_provider_order(monkeypatch, no_budget):
+    model = "cohere/rerank-v4.0-fast"
+    monkeypatch.setitem(
+        operation_prices,
+        model,
+        OperationPrice("rerank", "search_queries", "query", Decimal("1000"), Decimal("2.00"), "test-fixture"),
+    )
+    monkeypatch.setattr(reranker_module, "get_tenant_id", lambda: "tenant-a")
+    resolve = AsyncMock(return_value=SimpleNamespace(model=model))
+    monkeypatch.setattr(reranker_module, "resolve_tenant_model", resolve)
+    provider = AsyncMock(
+        return_value=RerankResponse(
+            results=[{"index": 1, "relevance_score": 0.9}, {"index": 0, "relevance_score": 0.1}],
+            meta={"billed_units": {"search_units": 2}},
+        )
+    )
+    monkeypatch.setattr(reranker_module.litellm, "arerank", provider)
+    record_usage = AsyncMock(return_value=True)
+    monkeypatch.setattr(reranker_module, "record_llm_usage_event", record_usage)
+    output = await LiteLLMReranker().rerank(
+        "Is the Core a checklist?",
+        [
+            Document(content="General framework overview"),
+            Document(content="The Core is not a checklist of actions to perform."),
+        ],
+        top_n=2,
+    )
+    assert [document.content for document in output] == [
+        "The Core is not a checklist of actions to perform.",
+        "General framework overview",
+    ]
+    assert record_usage.await_args.kwargs["total_cost_usd"] == Decimal("0.004")
+    assert record_usage.await_args.kwargs["pricing_basis"]["search_units"] == 2
+    resolve.assert_awaited_once_with("tenant-a", model, allow_fallback=False)
+    assert provider.await_args.kwargs["num_retries"] == 0
 
 
 @pytest.mark.asyncio

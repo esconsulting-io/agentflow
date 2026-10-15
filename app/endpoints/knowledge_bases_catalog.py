@@ -12,8 +12,11 @@ unscoped search) live under ``/knowledge-bases/*`` in
 
 from __future__ import annotations
 
+from typing import Annotated, Any
+
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
 
+from app.endpoints.knowledge_bases.catalog_read import read_catalog_rows
 from app.endpoints.knowledge_bases.helpers import (
     get_authorized_kb_from_database,
     resolve_history_for_rewrite,
@@ -30,7 +33,7 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.schemas.knowledge_bases import AgentKBSearchRequest as KBSearchRequest
 from framework.database.connection import get_database
-from framework.execution.scoped_runtime import runtime_resource_is_enabled
+from framework.execution.scoped_runtime import runtime_resource_decisions, runtime_resource_is_enabled
 from framework.knowledge.search_contract import score_kind_for_search
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
@@ -75,12 +78,13 @@ def _require_agent_db_id(agent, agent_label: str) -> str:
 @router.get(
     "/agents/{id}/knowledge-bases",
     summary="List Agent Knowledge Bases",
+    description="List readable attached knowledge bases with original-file and published-chunk counts.",
 )
 async def get_agent_knowledge_bases(
     request: Request,
-    id: str = Path(..., description="The agent ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-):
+    id: Annotated[str, Path(description="The agent ID")],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+) -> list[dict[str, Any]]:
     agent = await get_agent_by_id(id)
     agent_db_id = _require_agent_db_id(agent, id)
     db = await get_database()
@@ -107,7 +111,30 @@ async def get_agent_knowledge_bases(
             owner_scope=getattr(kb, "owner_scope", None),
         ):
             visible.append(_kb_to_dict(kb))
-    return visible
+    if not visible:
+        return []
+    denied_files = [
+        identifier
+        for (kind, identifier), decision in runtime_resource_decisions(current_user).items()
+        if kind == "managed_file" and decision.enabled is False
+    ]
+    async with db.async_session_factory() as session:
+        rows = await read_catalog_rows(
+            session,
+            where_clause="WHERE k.id::text = ANY(CAST(:kb_ids AS text[]))",
+            params={
+                "kb_ids": [kb["id"] for kb in visible],
+                "limit": len(visible),
+                "offset": 0,
+                "denied_files": denied_files,
+            },
+        )
+    counts_by_id = {row["id"]: row for row in rows}
+    return [
+        {**kb, "file_count": counts["file_count"], "chunk_count": counts["chunk_count"]}
+        for kb in visible
+        if (counts := counts_by_id.get(kb["id"])) is not None
+    ]
 
 
 @router.post(

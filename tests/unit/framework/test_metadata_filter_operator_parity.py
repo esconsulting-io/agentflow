@@ -1,67 +1,20 @@
-"""Regression test for the search-models metadata-filter validator.
+"""API retrieval options retain typed filter values through runtime conversion."""
 
-The validator at ``framework/knowledge/search_models.py`` rejected
-``$eq``/``$ne``/``$in``/``$nin``/``$exists`` even though the SQL
-compilation layer at ``framework/knowledge/mixins/metadata_filtering.py``
-accepts them. The two surfaces must agree on the operator set, so this
-test asserts each membership op the compiler supports also passes the
-validator.
-"""
-
-from __future__ import annotations
-
-import pytest
-
-from framework.knowledge.mixins.metadata_filtering import _MEMBERSHIP_OPS, _RANGE_OPS
-from framework.knowledge.search_models import (
-    _METADATA_FIELD_OPERATORS,
-    _validate_metadata_filters,
-)
-
-pytestmark = [pytest.mark.unit, pytest.mark.regression]
+from app.schemas.knowledge_bases import KBSearchRequest, RetrievalOptions
 
 
-def test_field_operator_set_matches_compilation_layer():
-    """``_METADATA_FIELD_OPERATORS`` must equal ``_RANGE_OPS | _MEMBERSHIP_OPS``."""
-    assert _METADATA_FIELD_OPERATORS == _RANGE_OPS | _MEMBERSHIP_OPS
-
-
-@pytest.mark.parametrize(
-    "op,value",
-    [
-        ("$gte", 5),
-        ("$lte", 100),
-        ("$gt", 0),
-        ("$lt", 1000),
-        ("$eq", "foo"),
-        ("$ne", "bar"),
-        ("$in", ["a", "b", "c"]),
-        ("$nin", ["x", "y"]),
-        ("$exists", True),
-    ],
-)
-def test_validator_accepts_every_compiler_supported_field_op(op: str, value):
-    """Each compiler-supported op must pass the validator inside a field condition."""
-    _validate_metadata_filters({"some_field": {op: value}})
-
-
-def test_validator_rejects_unknown_field_op():
-    """Unknown $-prefixed operators must still raise."""
-    with pytest.raises(ValueError, match=r"Unsupported metadata filter operator '\$bogus'"):
-        _validate_metadata_filters({"some_field": {"$bogus": 1}})
-
-
-def test_validator_accepts_mixed_range_and_membership_in_one_condition():
-    """``{"$gte": 5, "$ne": 3}`` is a real compiler use case ("≥ 5 AND ≠ 3")."""
-    _validate_metadata_filters({"score": {"$gte": 5, "$ne": 3}})
-
-
-def test_validator_accepts_logical_then_membership():
-    _validate_metadata_filters(
-        {
-            "$and": [
-                {"category": {"$in": ["a", "b"]}},
-                {"deleted": {"$exists": False}},
-            ]
-        }
+def test_typed_filters_survive_direct_and_agent_request_conversion():
+    filters = {"$or": [{"approved": False}, {"amount": 0}], "missing": {"$eq": None}}
+    direct = KBSearchRequest(query="source", metadata_filters=filters).to_search_params()
+    agent = RetrievalOptions(metadata_filters=filters).to_search_params(
+        query="source",
+        default_top_k=5,
+        default_search_type="keyword",
+        default_similarity_threshold=0.1,
+        fallback_enable_query_rewrite=False,
     )
+    for params in (direct, agent):
+        assert params.metadata_filters == filters
+        assert type(params.metadata_filters["$or"][0]["approved"]) is bool
+        assert type(params.metadata_filters["$or"][1]["amount"]) is int
+        assert params.metadata_filters["missing"]["$eq"] is None

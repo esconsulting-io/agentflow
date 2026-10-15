@@ -17,7 +17,7 @@ import datetime
 import json
 import os
 import re
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlparse
 import uuid
 
@@ -27,9 +27,16 @@ from framework.database.base import asyncpg_pgbouncer_connect_args, db_pgbouncer
 from framework.database.connection import _build_tenant_database_url, get_current_tenant
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import IndexingError, VectorDBError
+from framework.knowledge.file_access import managed_file_read_predicate
 from framework.knowledge.kb_source_objects import validate_kb_source_object_key
+from framework.knowledge.metadata_filters import METADATA_FIELD_RE, compile_metadata_filters
 from framework.knowledge.mixins import HybridSearchMixin
+from framework.knowledge.source_files import SourceGenerationConflict, SourceRemoval, SourceVersion
 from framework.logging.enhanced_logger import get_logger
+
+if TYPE_CHECKING:
+    from framework.batch.job_store import BatchJobOwnership
+    from framework.knowledge.creation_ownership import CreationWorkerOwnership
 
 logger = get_logger()
 
@@ -48,6 +55,7 @@ class DocumentChunkBatch:
     s3_key: str
     title_embeddings: list[list[float] | None] | None = None
     additional_field_embeddings: dict[str, list[list[float] | None]] | None = None
+    source_version: SourceVersion | None = None
 
 
 @dataclass(frozen=True)
@@ -57,6 +65,10 @@ class _PreparedDocumentChunkBatch:
     title_updates: list[tuple[str, str]]
     additional_updates: dict[str, list[tuple[str, str]]]
     embedding_dim: int
+    source_version: SourceVersion | None
+    source_file: str
+    s3_key: str
+    file_hash: str
 
 
 _shared_pools: dict[str, asyncpg.Pool] = {}
@@ -369,6 +381,10 @@ class PGVectorDB(HybridSearchMixin):
             WITH (m = 24, ef_construction = 200);
         """)
 
+    def managed_file_read_predicate(self, denied_param: str) -> str:
+        """Apply exact file identities before ranking, counting or pagination."""
+        return managed_file_read_predicate(denied_param, include_source_inventory=self.table_name == "kb_documents")
+
     async def fetch_chunk_page(
         self,
         *,
@@ -391,11 +407,7 @@ class PGVectorDB(HybridSearchMixin):
         if denied_resource_ids:
             params.append(sorted(set(denied_resource_ids)))
             denied_param = f"${len(params)}::text[]"
-            where_sql += (
-                f" AND COALESCE(document_id, chunk_metadata->>'document_id', '') <> ALL({denied_param})"
-                f" AND COALESCE(source_file, chunk_metadata->>'source_file', '') <> ALL({denied_param})"
-                f" AND COALESCE(chunk_metadata->>'filename', '') <> ALL({denied_param})"
-            )
+            where_sql += " AND " + self.managed_file_read_predicate(denied_param)
         order_sql = (
             "COALESCE(chunk_metadata->>'source_file', ''), "
             "CASE WHEN (chunk_metadata->>'chunk_number') ~ '^[0-9]+$' "
@@ -664,10 +676,10 @@ class PGVectorDB(HybridSearchMixin):
 
     # Incremental update methods for document-level operations
     def _prepare_document_chunk_batch(self, batch: DocumentChunkBatch) -> _PreparedDocumentChunkBatch:
-        if not batch.chunks or not batch.embeddings:
-            raise ValueError("Document chunk batches must contain chunks and embeddings")
         if len(batch.chunks) != len(batch.embeddings):
             raise ValueError(f"Chunks ({len(batch.chunks)}) and embeddings ({len(batch.embeddings)}) count mismatch")
+        if not batch.chunks and batch.source_version is None:
+            raise ValueError("Empty document batches require an admitted source generation")
         if not batch.document_id:
             raise ValueError("document_id is required")
         if not batch.source_file:
@@ -679,8 +691,12 @@ class PGVectorDB(HybridSearchMixin):
         # Refuse fabricated or cross-KB keys at the write boundary so a caller
         # cannot persist a source object outside this database's KB prefix.
         validate_kb_source_object_key(batch.s3_key, kb_id=self.kb_id)
+        if batch.source_version is not None and batch.source_version.document_id != batch.document_id:
+            raise ValueError("Source version must refer to the document being indexed")
 
-        embedding_dim = len(batch.embeddings[0])
+        embedding_dim = len(batch.embeddings[0]) if batch.embeddings else 0
+        if batch.embeddings and embedding_dim == 0:
+            raise ValueError("Embeddings must have a positive dimension")
         if any(len(embedding) != embedding_dim for embedding in batch.embeddings):
             raise IndexingError(
                 message="Inconsistent embedding dimensions within a single ingestion batch",
@@ -751,27 +767,35 @@ class PGVectorDB(HybridSearchMixin):
             title_updates=title_updates,
             additional_updates=additional_updates,
             embedding_dim=embedding_dim,
+            source_version=batch.source_version,
+            source_file=batch.source_file,
+            s3_key=batch.s3_key,
+            file_hash=batch.file_hash,
         )
 
     async def _insert_prepared_document_chunk_batch(
         self,
         conn: Any,
-        batch: _PreparedDocumentChunkBatch,
+        batches: list[_PreparedDocumentChunkBatch],
         existing_created_at: dict[str, Any],
     ) -> None:
-        records_with_timestamp = [(*record, existing_created_at.get(record[0])) for record in batch.records]
-        await conn.executemany(
-            f"""
+        records_with_timestamp = [
+            (*record, existing_created_at.get(record[0])) for batch in batches for record in batch.records
+        ]
+        if records_with_timestamp:
+            await conn.executemany(
+                f"""
             INSERT INTO {self.table_name}
             (id, kb_id, document_id, chunk_index, content, chunk_metadata,
              source_file, s3_key, file_hash, embedding, embedding_dim, created_at)
             VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10::vector, $11,
                     COALESCE($12, NOW()))
             """,
-            records_with_timestamp,
-        )
+                records_with_timestamp,
+            )
 
-        if batch.title_updates:
+        title_updates = [update for batch in batches for update in batch.title_updates]
+        if title_updates:
             title_column = (
                 "title_embedding"
                 if "title" in self.additional_vector_fields
@@ -780,10 +804,14 @@ class PGVectorDB(HybridSearchMixin):
             if title_column:
                 await conn.executemany(
                     f"UPDATE {self.table_name} SET {title_column} = $2::vector WHERE id = $1;",
-                    batch.title_updates,
+                    title_updates,
                 )
 
-        for field, updates in batch.additional_updates.items():
+        additional_updates: dict[str, list[tuple[str, str]]] = {}
+        for batch in batches:
+            for field, updates in batch.additional_updates.items():
+                additional_updates.setdefault(field, []).extend(updates)
+        for field, updates in additional_updates.items():
             if field not in self.additional_vector_fields or not updates:
                 continue
             await conn.executemany(
@@ -791,42 +819,171 @@ class PGVectorDB(HybridSearchMixin):
                 updates,
             )
 
+    async def _lock_source_batches(
+        self, conn: Any, batches: list[_PreparedDocumentChunkBatch], *, replace_all: bool
+    ) -> tuple[list[str], list[str]]:
+        """Admit exact generations under the same locks as chunk replacement.
+
+        The KB lock covers missing source rows: registration cannot turn an
+        untracked write into an unfenced write while this transaction is open.
+        Standalone vector tables do not own tenant source custody.
+        """
+        if len({batch.document_id for batch in batches}) != len(batches):
+            raise ValueError("Document batches must refer to unique documents")
+        if self.table_name != "kb_documents":
+            if any(batch.source_version is not None for batch in batches):
+                raise ValueError("Source custody requires the canonical knowledge-base index")
+            return [], []
+        kb = await conn.fetchrow(
+            "SELECT id, config->>'cache_fingerprint' AS processing_fingerprint "
+            "FROM knowledge_bases WHERE id = $1 FOR UPDATE",
+            self.kb_id,
+        )
+        if kb is None:
+            raise SourceGenerationConflict("Knowledge base was removed before its index could be published")
+        rows = await conn.fetch(
+            "SELECT document_id, generation, state, object_key, source_file, checksum_sha256, "
+            "processing_fingerprint, replaces_document_id, replaces_generation FROM kb_source_files "
+            "WHERE kb_id = $1 AND ($3 OR document_id = ANY($2::text[]) "
+            "OR document_id IN (SELECT replaces_document_id FROM kb_source_files "
+            "WHERE kb_id=$1 AND document_id=ANY($2::text[]))) ORDER BY document_id FOR UPDATE",
+            self.kb_id,
+            [batch.document_id for batch in batches],
+            replace_all or any(batch.source_version is None for batch in batches),
+        )
+        sources = {row["document_id"]: row for row in rows}
+        batch_ids = {batch.document_id for batch in batches}
+        active_ids = {document_id for document_id, source in sources.items() if source["state"] != "removed"}
+        if replace_all and active_ids - batch_ids:
+            raise SourceGenerationConflict("Rebuild cannot erase source custody outside its generation snapshot")
+        replacements: set[str] = set()
+        for batch in batches:
+            source = sources.get(batch.document_id)
+            version = batch.source_version
+            if source is None and version is None and not sources:
+                continue
+            if (
+                source is None
+                or version is None
+                or source["generation"] != version.generation
+                or source["state"] == "removed"
+                or source["object_key"] != batch.s3_key
+                or source["source_file"] != batch.source_file
+                or (source["checksum_sha256"] is not None and source["checksum_sha256"] != batch.file_hash)
+                or any(record[6] != source["source_file"] for record in batch.records)
+            ):
+                raise SourceGenerationConflict("Source changed or was removed before its index could be published")
+            if source["processing_fingerprint"] != kb["processing_fingerprint"]:
+                raise SourceGenerationConflict("Processing settings changed before this source could be published")
+            target_id = source["replaces_document_id"]
+            if target_id is not None:
+                target = sources.get(target_id)
+                if (
+                    replace_all
+                    or target is None
+                    or target["state"] == "removed"
+                    or target["generation"] != source["replaces_generation"]
+                    or target_id in batch_ids
+                    or target_id in replacements
+                ):
+                    raise SourceGenerationConflict("Replacement target changed before readable evidence could publish")
+                if batch.records:
+                    replacements.add(target_id)
+        return sorted(sources.keys() & batch_ids), sorted(replacements)
+
+    async def _synchronize_published_index_state(self, conn: Any) -> None:
+        """Preserve management of an empty published KB and reactivate only its new readable index."""
+        if self.table_name == "kb_documents":
+            await conn.execute(
+                "WITH index_state AS (SELECT EXISTS (SELECT 1 FROM kb_documents WHERE kb_id = $1) AS has_chunks) "
+                "UPDATE knowledge_bases k SET is_active = i.has_chunks, source_index_empty = NOT i.has_chunks, "
+                "updated_at = NOW() FROM index_state i WHERE k.id = $1 "
+                "AND (k.is_active OR k.source_index_empty) AND k.is_active IS DISTINCT FROM i.has_chunks",
+                self.kb_id,
+            )
+
     async def _write_document_chunk_batches(
         self,
         batches: list[_PreparedDocumentChunkBatch],
         *,
         replace_all: bool,
+        job_ownership: BatchJobOwnership | None = None,
+        creation_ownership: CreationWorkerOwnership | None = None,
     ) -> int:
         if not self.kb_id:
             raise ValueError("kb_id is required for document ingestion (got None)")
         await self._bootstrap()
 
         async with self._pool.acquire() as conn, conn.transaction():
-            existing_created_at: dict[str, Any] = {}
-            deleted_count = 0
-            if replace_all:
-                existing_rows = await conn.fetch(
-                    f"SELECT id, created_at FROM {self.table_name} WHERE kb_id = $1",
-                    self.kb_id,
-                )
-                existing_created_at = {row["id"]: row["created_at"] for row in existing_rows}
-                delete_result = await conn.execute(f"DELETE FROM {self.table_name} WHERE kb_id = $1", self.kb_id)
-                deleted_count = _parse_command_tag_count(delete_result, "DELETE")
+            if creation_ownership is not None:
+                from framework.knowledge.creation_ownership import lock_creation_worker_on_connection
 
-            for batch in batches:
-                if not replace_all:
-                    existing_rows = await conn.fetch(
-                        f"SELECT id, created_at FROM {self.table_name} WHERE kb_id = $1 AND document_id = $2",
-                        self.kb_id,
-                        batch.document_id,
+                await lock_creation_worker_on_connection(conn, creation_ownership, kb_id=self.kb_id)
+            if job_ownership is not None:
+                from framework.batch.job_store import BatchJobClaimLost
+
+                # Order is job, KB, source rows. The job lock makes publication
+                # atomic with cancellation/takeover, beyond heartbeat checks.
+                if (
+                    await conn.fetchval(
+                        "SELECT id FROM batch_jobs WHERE id = $1 AND status = 'processing' "
+                        "AND claim_token = $2 AND metadata->>'operation' = $4 "
+                        "AND metadata->'config'->>'kb_id' = $3 FOR UPDATE",
+                        job_ownership.job_id,
+                        job_ownership.token,
+                        str(self.kb_id),
+                        "kb_reindex" if replace_all else "kb_ingest",
                     )
-                    existing_created_at = {row["id"]: row["created_at"] for row in existing_rows}
-                    await conn.execute(
-                        f"DELETE FROM {self.table_name} WHERE kb_id = $1 AND document_id = $2",
-                        self.kb_id,
-                        batch.document_id,
-                    )
-                await self._insert_prepared_document_chunk_batch(conn, batch, existing_created_at)
+                    is None
+                ):
+                    raise BatchJobClaimLost("KB job no longer owns publication for this knowledge base")
+            source_ids, replacements = await self._lock_source_batches(conn, batches, replace_all=replace_all)
+            document_ids = [batch.document_id for batch in batches] + replacements
+            existing_rows = await conn.fetch(
+                f"SELECT id, created_at FROM {self.table_name} "
+                "WHERE kb_id = $1 AND ($3 OR document_id = ANY($2::text[]))",
+                self.kb_id,
+                document_ids,
+                replace_all,
+            )
+            existing_created_at = {row["id"]: row["created_at"] for row in existing_rows}
+            delete_result = await conn.execute(
+                f"DELETE FROM {self.table_name} WHERE kb_id = $1 AND ($3 OR document_id = ANY($2::text[]))",
+                self.kb_id,
+                document_ids,
+                replace_all,
+            )
+            deleted_count = _parse_command_tag_count(delete_result, "DELETE")
+            await self._insert_prepared_document_chunk_batch(conn, batches, existing_created_at)
+            if replacements:
+                await conn.execute(
+                    "UPDATE kb_source_files SET state='removed', generation=gen_random_uuid(), "
+                    "published_generation=NULL, error_message=NULL, updated_at=NOW() "
+                    "WHERE kb_id=$1 AND document_id=ANY($2::text[])",
+                    self.kb_id,
+                    replacements,
+                )
+            if source_ids:
+                await conn.execute(
+                    "UPDATE kb_source_files SET "
+                    "state = CASE WHEN document_id = ANY($3::text[]) THEN 'indexed' ELSE 'empty' END, "
+                    "published_generation = CASE WHEN document_id = ANY($3::text[]) THEN generation ELSE NULL END, "
+                    "replaces_document_id = NULL, replaces_generation = NULL, "
+                    "error_message = NULL, updated_at = NOW() WHERE kb_id = $1 AND document_id = ANY($2::text[])",
+                    self.kb_id,
+                    source_ids,
+                    [batch.document_id for batch in batches if batch.records],
+                )
+            await self._synchronize_published_index_state(conn)
+            if replace_all and job_ownership is not None:
+                await conn.execute(
+                    "UPDATE knowledge_bases SET config=jsonb_set(jsonb_set("
+                    "config #- '{source_config,needs_reindex}', '{source_paths}', $2::jsonb), "
+                    "'{chunkless_source_paths}', $3::jsonb), updated_at=NOW() WHERE id=$1",
+                    self.kb_id,
+                    json.dumps([batch.source_file for batch in batches]),
+                    json.dumps([batch.source_file for batch in batches if not batch.records]),
+                )
 
         return deleted_count
 
@@ -840,9 +997,15 @@ class PGVectorDB(HybridSearchMixin):
         source_file: str,
         title_embeddings: list[list[float] | None] | None = None,
         additional_field_embeddings: dict[str, list[list[float] | None]] | None = None,
+        *,
+        source_version: SourceVersion | None = None,
+        job_ownership: BatchJobOwnership | None = None,
+        creation_ownership: CreationWorkerOwnership | None = None,
     ) -> None:
         """Add or replace one document's chunks in a single transaction."""
         if not chunks or not embeddings:
+            if source_version is not None:
+                raise ValueError("Empty extraction must be published explicitly, not indexed as success")
             return
         batch = self._prepare_document_chunk_batch(
             DocumentChunkBatch(
@@ -854,22 +1017,154 @@ class PGVectorDB(HybridSearchMixin):
                 s3_key=s3_key,
                 title_embeddings=title_embeddings,
                 additional_field_embeddings=additional_field_embeddings,
+                source_version=source_version,
             )
         )
-        await self._write_document_chunk_batches([batch], replace_all=False)
+        await self._write_document_chunk_batches(
+            [batch], replace_all=False, job_ownership=job_ownership, creation_ownership=creation_ownership
+        )
         self._cached_kb_dim = batch.embedding_dim
         self._dim_check_disabled = False
         logger.info(f"Added {len(chunks)} chunks for document '{document_id}' to KB '{self.kb_id}'")
 
-    async def replace_all_document_chunks(self, batches: list[DocumentChunkBatch]) -> int:
+    async def add_document_chunk_batches(
+        self, batches: list[DocumentChunkBatch], *, creation_ownership: CreationWorkerOwnership | None = None
+    ) -> int:
+        """Publish a bounded set of documents atomically, retaining unrelated evidence."""
+        prepared = self._prepare_document_chunk_batches(batches)
+        deleted_count = await self._write_document_chunk_batches(
+            prepared, replace_all=False, creation_ownership=creation_ownership
+        )
+        self._cached_kb_dim = next((batch.embedding_dim for batch in prepared if batch.records), None)
+        self._dim_check_disabled = False
+        return deleted_count
+
+    def _prepare_document_chunk_batches(self, batches: list[DocumentChunkBatch]) -> list[_PreparedDocumentChunkBatch]:
+        if not batches:
+            raise ValueError("At least one document batch is required for publication")
+        prepared = [self._prepare_document_chunk_batch(batch) for batch in batches]
+        dimensions = {batch.embedding_dim for batch in prepared if batch.records}
+        if len(dimensions) > 1:
+            raise IndexingError(
+                message="Inconsistent embedding dimensions across document batches",
+                document_count=sum(len(batch.records) for batch in prepared),
+                details={"dimensions": sorted(dimensions)},
+            )
+        return prepared
+
+    async def replace_all_document_chunks(
+        self,
+        batches: list[DocumentChunkBatch],
+        *,
+        creation_ownership: CreationWorkerOwnership | None = None,
+        job_ownership: BatchJobOwnership | None = None,
+    ) -> int:
         """Atomically replace every chunk in this KB with a rebuilt index."""
         if not batches:
             raise ValueError("At least one document batch is required for an atomic rebuild")
-        prepared_batches = [self._prepare_document_chunk_batch(batch) for batch in batches]
-        deleted_count = await self._write_document_chunk_batches(prepared_batches, replace_all=True)
-        self._cached_kb_dim = prepared_batches[0].embedding_dim
+        prepared_batches = self._prepare_document_chunk_batches(batches)
+        dimensions = {batch.embedding_dim for batch in prepared_batches if batch.records}
+        deleted_count = await self._write_document_chunk_batches(
+            prepared_batches, replace_all=True, creation_ownership=creation_ownership, job_ownership=job_ownership
+        )
+        self._cached_kb_dim = next(iter(dimensions), None)
         self._dim_check_disabled = False
         return deleted_count
+
+    async def publish_empty_source(
+        self,
+        *,
+        version: SourceVersion,
+        s3_key: str,
+        source_file: str,
+        file_hash: str,
+        job_ownership: BatchJobOwnership | None = None,
+    ) -> int:
+        """Publish a zero-text extraction and remove only its admitted generation's chunks."""
+        batch = self._prepare_document_chunk_batch(
+            DocumentChunkBatch(
+                document_id=version.document_id,
+                chunks=[],
+                embeddings=[],
+                source_version=version,
+                source_file=source_file,
+                s3_key=s3_key,
+                file_hash=file_hash,
+            )
+        )
+        deleted_count = await self._write_document_chunk_batches(
+            [batch], replace_all=False, job_ownership=job_ownership
+        )
+        self._cached_kb_dim = None
+        self._dim_check_disabled = False
+        return deleted_count
+
+    async def retire_source(
+        self,
+        *,
+        version: SourceVersion,
+        denied_document_ids: tuple[str, ...] = (),
+        denied_file_names: tuple[str, ...] = (),
+    ) -> SourceRemoval:
+        """Retire exact custody and chunks together; original-object cleanup belongs to the caller."""
+        if not self.kb_id or self.table_name != "kb_documents":
+            raise ValueError("Source custody requires the canonical knowledge-base index")
+        await self._ensure_pool()
+        async with self._pool.acquire() as conn, conn.transaction():
+            if await conn.fetchval("SELECT id FROM knowledge_bases WHERE id = $1 FOR UPDATE", self.kb_id) is None:
+                raise SourceGenerationConflict("Knowledge base was removed before its source could be retired")
+            object_key = await conn.fetchval(
+                "UPDATE kb_source_files SET state = 'removed', generation = $4, published_generation = NULL, "
+                "error_message = NULL, updated_at = NOW() WHERE kb_id = $1 AND document_id = $2 "
+                "AND generation = $3 AND state <> 'removed' "
+                "AND NOT (document_id=ANY($5::text[])) AND NOT (source_file=ANY($6::text[])) "
+                "AND (original_filename IS NULL OR NOT (original_filename=ANY($6::text[]))) RETURNING object_key",
+                self.kb_id,
+                version.document_id,
+                version.generation,
+                uuid.uuid4(),
+                list(denied_document_ids),
+                list(denied_file_names),
+            )
+            if object_key is None:
+                raise SourceGenerationConflict("Source changed or was removed before this removal")
+            result = await conn.execute(
+                f"DELETE FROM {self.table_name} WHERE kb_id = $1 AND document_id = $2", self.kb_id, version.document_id
+            )
+            await self._synchronize_published_index_state(conn)
+        self._cached_kb_dim = None
+        self._dim_check_disabled = False
+        return SourceRemoval(object_key=object_key, chunks_deleted=_parse_command_tag_count(result, "DELETE"))
+
+    async def source_inventory_is_complete(self) -> bool | None:
+        """Validate published source projection in one read; None explicitly identifies an untracked KB."""
+        if self.table_name != "kb_documents":
+            return None
+        await self._ensure_pool()
+        async with self._pool.acquire() as conn:
+            return await conn.fetchval(
+                """
+                WITH sources AS (
+                    SELECT document_id, object_key, source_file, checksum_sha256, state, published_generation
+                    FROM kb_source_files WHERE kb_id = $1
+                )
+                SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM sources) THEN NULL ELSE
+                    NOT EXISTS (
+                        SELECT 1 FROM kb_documents d LEFT JOIN sources s ON s.document_id = d.document_id
+                        WHERE d.kb_id = $1 AND (
+                            s.document_id IS NULL OR s.state = 'removed' OR s.published_generation IS NULL
+                            OR d.s3_key IS DISTINCT FROM s.object_key OR d.source_file IS DISTINCT FROM s.source_file
+                            OR (s.checksum_sha256 IS NOT NULL AND d.file_hash IS DISTINCT FROM s.checksum_sha256)
+                        )
+                    ) AND NOT EXISTS (
+                        SELECT 1 FROM sources s WHERE s.published_generation IS NOT NULL
+                          AND NOT EXISTS (SELECT 1 FROM kb_documents d WHERE d.kb_id = $1
+                                          AND d.document_id = s.document_id)
+                    )
+                END
+                """,
+                self.kb_id,
+            )
 
     async def delete_document_chunks(self, document_id: str) -> int:
         """
@@ -883,7 +1178,24 @@ class PGVectorDB(HybridSearchMixin):
         """
         await self._ensure_pool()
 
-        async with self._pool.acquire() as conn:
+        async with self._pool.acquire() as conn, conn.transaction():
+            await self._lock_source_batches(
+                conn,
+                [
+                    _PreparedDocumentChunkBatch(
+                        document_id=document_id,
+                        records=[],
+                        title_updates=[],
+                        additional_updates={},
+                        embedding_dim=0,
+                        source_version=None,
+                        source_file="",
+                        s3_key="",
+                        file_hash="",
+                    )
+                ],
+                replace_all=False,
+            )
             result = await conn.execute(
                 f"DELETE FROM {self.table_name} WHERE kb_id = $1 AND document_id = $2", self.kb_id, document_id
             )
@@ -1086,10 +1398,22 @@ class PGVectorDB(HybridSearchMixin):
 
         import json
 
-        async with self._pool.acquire() as conn:
+        async with self._pool.acquire() as conn, conn.transaction():
             # Use JSONB @> operator (contains)
             # AsyncPG expects JSON as string for JSONB type
             filter_json = json.dumps(metadata_filter)
+
+            if self.table_name == "kb_documents":
+                if await conn.fetchval("SELECT id FROM knowledge_bases WHERE id = $1 FOR UPDATE", self.kb_id) is None:
+                    raise SourceGenerationConflict("Knowledge base was removed before its sources could change")
+                if await conn.fetchval(
+                    "SELECT EXISTS (SELECT 1 FROM kb_source_files s WHERE s.kb_id = $1 AND EXISTS "
+                    "(SELECT 1 FROM kb_documents d WHERE d.kb_id = s.kb_id AND d.document_id = s.document_id "
+                    "AND d.chunk_metadata @> $2::jsonb))",
+                    self.kb_id,
+                    filter_json,
+                ):
+                    raise SourceGenerationConflict("Retire sources by their generation before deleting their chunks")
 
             result = await conn.execute(
                 f"""
@@ -1116,6 +1440,7 @@ class PGVectorDB(HybridSearchMixin):
         query_title_embedding: list[float] | None = None,
         query_field_embeddings: dict[str, list[float]] | None = None,
         ef_search: int = _HNSW_EF_SEARCH,
+        denied_resource_ids: list[str] | None = None,
     ) -> list[tuple[Document, float]]:
         """
         Return the blended-cosine candidate pool for ``top_k`` requested results.
@@ -1163,6 +1488,9 @@ class PGVectorDB(HybridSearchMixin):
         if self.kb_id:
             params.append(self.kb_id)
             where_parts.append(f"kb_id = ${len(params)}")
+        if denied_resource_ids:
+            params.append(sorted(set(denied_resource_ids)))
+            where_parts.append(self.managed_file_read_predicate(f"${len(params)}::text[]"))
         meta_where, meta_params = self._compile_filters(metadata_filters, start_param=len(params) + 1)
         if meta_where:
             where_parts.append(meta_where)
@@ -1333,7 +1661,11 @@ class PGVectorDB(HybridSearchMixin):
         return embeddings
 
     async def _keyword_search(
-        self, query: str, top_k: int, metadata_filters: dict | None = None
+        self,
+        query: str,
+        top_k: int,
+        metadata_filters: dict | None = None,
+        denied_resource_ids: list[str] | None = None,
     ) -> list[tuple[Document, float]]:
         """
         Perform keyword search using PostgreSQL full-text search (FTS).
@@ -1357,6 +1689,9 @@ class PGVectorDB(HybridSearchMixin):
             params.append(self.kb_id)
             where_parts.append(f"kb_id = ${len(params)}")
 
+        if denied_resource_ids:
+            params.append(sorted(set(denied_resource_ids)))
+            where_parts.append(self.managed_file_read_predicate(f"${len(params)}::text[]"))
         meta_where, meta_params = self._compile_filters(metadata_filters, start_param=len(params) + 1)
         if meta_where:
             where_parts.append(meta_where)
@@ -1613,6 +1948,7 @@ class PGVectorDB(HybridSearchMixin):
         freshness_half_life_days: float | None = None,
         title_alpha: float | None = None,
         field_alphas: dict[str, float] | None = None,
+        denied_resource_ids: list[str] | None = None,
     ) -> list[tuple[Document, float]]:
         logger.debug(f"PGVector.search called with search_type='{search_type}', top_k={top_k}")
         if search_type != "keyword":
@@ -1630,145 +1966,17 @@ class PGVectorDB(HybridSearchMixin):
             freshness_half_life_days=freshness_half_life_days,
             title_alpha=title_alpha,
             field_alphas=field_alphas,
+            denied_resource_ids=denied_resource_ids,
         )
 
     async def load(self, _path: str):
         """Initialize connection pool."""
         await self._bootstrap()
 
-    # Range operators keyed by filter DSL token.
-    _RANGE_OPS: dict[str, str] = {"$gte": ">=", "$lte": "<=", "$gt": ">", "$lt": "<"}
-    # Membership/equality operators handled explicitly in add_simple_clause —
-    # their SQL shape isn't a single comparator the way the range ops are.
-    _MEMBERSHIP_OPS: frozenset[str] = frozenset({"$eq", "$ne", "$in", "$nin", "$exists"})
-    _LOGICAL_OPS = ("$and", "$or", "$not")
-    # Metadata fields are spliced into SQL string-literal positions via
-    # f-string (``chunk_metadata->> 'field'``) because asyncpg can't
-    # parameterize JSON path keys. Restrict to a plain identifier shape so
-    # a caller-supplied key can't break out of the literal and inject SQL.
-    _VALID_FIELD_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+    _VALID_FIELD_RE = METADATA_FIELD_RE
 
     def _compile_filters(self, filters: dict[str, Any] | None, *, start_param: int = 1) -> tuple[str, list[Any]]:
-        """Compile a metadata-filter dict into a SQL ``WHERE`` fragment and bind params.
-
-        ``start_param`` is the first placeholder index to emit. Callers that
-        already have bound params should pass ``len(existing_params) + 1`` so
-        the emitted placeholders line up at dispatch time.
-
-        Raises ``ValueError`` when a field key isn't a simple identifier.
-        Field keys are spliced directly into the SQL text (JSON path keys
-        can't be parameterized), so anything beyond plain identifiers is
-        rejected rather than sanitized.
-        """
-        if not filters:
-            return "", []
-
-        params: list[Any] = []
-
-        def add_simple_clause(field: str, value: Any) -> str:
-            if not self._VALID_FIELD_RE.match(field):
-                raise ValueError(f"Invalid metadata filter field {field!r}: must match [A-Za-z_][A-Za-z0-9_]*")
-            is_date_field = field in ("created_date", "modified_date", "date")
-            cast = "date" if is_date_field else "text"
-            left = f"(chunk_metadata->> '{field}')" + ("::date" if is_date_field else "")
-
-            def _to_param(v: Any) -> Any:
-                if is_date_field and isinstance(v, str):
-                    try:
-                        return datetime.date.fromisoformat(v)
-                    except ValueError:
-                        return v
-                return v
-
-            if isinstance(value, dict) and any(op.startswith("$") for op in value):
-                supported = set(self._RANGE_OPS) | self._MEMBERSHIP_OPS
-                unknown_ops = set(value) - supported
-                if unknown_ops:
-                    raise ValueError(
-                        f"Unsupported metadata filter operators for field {field!r}: {sorted(unknown_ops)}"
-                    )
-
-                def _bind_param(v: Any) -> int:
-                    params.append(_to_param(v))
-                    return len(params) + start_param - 1
-
-                def _compile_op(op: str, v: Any) -> str:
-                    if op in self._RANGE_OPS:
-                        return f"{left} {self._RANGE_OPS[op]} ${_bind_param(v)}::{cast}"
-                    if op == "$eq":
-                        return f"{left} = ${_bind_param(v)}::{cast}"
-                    if op == "$ne":
-                        # Match in-memory semantics: missing field rejects.
-                        # Without ``IS NOT NULL`` Postgres NULL-propagation
-                        # would also reject missing fields, but be explicit.
-                        return f"({left} IS NOT NULL AND {left} != ${_bind_param(v)}::{cast})"
-                    if op in ("$in", "$nin"):
-                        if not isinstance(v, list):
-                            raise ValueError(f"{op} expects a list, got {type(v).__name__}")
-                        if not v:
-                            return "FALSE" if op == "$in" else "TRUE"
-                        placeholders = ", ".join(f"${_bind_param(item)}::{cast}" for item in v)
-                        if op == "$in":
-                            return f"{left} IN ({placeholders})"
-                        # $nin: missing field rejects (matches in-memory).
-                        return f"({left} IS NOT NULL AND {left} NOT IN ({placeholders}))"
-                    # $exists: presence is on the JSON key, not the value cast.
-                    if not isinstance(v, bool):
-                        raise ValueError(f"$exists expects a bool, got {type(v).__name__}")
-                    has_key = f"chunk_metadata ? '{field}'"
-                    return has_key if v else f"NOT ({has_key})"
-
-                parts = [_compile_op(op, v) for op, v in value.items()]
-                return "(" + " AND ".join(parts) + ")"
-
-            if isinstance(value, list):
-                # ``IN ()`` is a Postgres syntax error. An empty allow-list
-                # means "match nothing", so emit FALSE rather than crashing.
-                if not value:
-                    return "FALSE"
-                placeholders = []
-                for v in value:
-                    params.append(_to_param(v))
-                    placeholders.append(f"${len(params) + start_param - 1}::{cast}")
-                # Use ``left`` so date fields get the ``::date`` cast on the
-                # column expression, matching the scalar/range branches.
-                return f"{left} IN (" + ", ".join(placeholders) + ")"
-
-            params.append(_to_param(value))
-            idx = len(params) + start_param - 1
-            return f"{left} = ${idx}::{cast}"
-
-        def compile_node(node: Any) -> str:
-            if not isinstance(node, dict):
-                return "FALSE"
-            # Top-level {} is handled as no filter above; nested {} is the
-            # true identity needed by logical composition and $not.
-            if not node:
-                return "TRUE"
-
-            local_clauses: list[str] = []
-            if "$and" in node:
-                parts = [compile_node(child) for child in node["$and"]]
-                local_clauses.append("(" + " AND ".join(parts) + ")" if parts else "TRUE")
-            if "$or" in node:
-                parts = [compile_node(child) for child in node["$or"]]
-                local_clauses.append("(" + " OR ".join(parts) + ")" if parts else "FALSE")
-            if "$not" in node:
-                inner = compile_node(node["$not"])
-                local_clauses.append(f"NOT ({inner})")
-            for field, value in node.items():
-                if field in self._LOGICAL_OPS:
-                    continue
-                # ``date`` aliases both ``created_date`` and ``modified_date``.
-                if field == "date":
-                    clause_created = add_simple_clause("created_date", value)
-                    clause_modified = add_simple_clause("modified_date", value)
-                    local_clauses.append(f"(({clause_created}) OR ({clause_modified}))")
-                else:
-                    local_clauses.append(add_simple_clause(field, value))
-            return " AND ".join(local_clauses)
-
-        return compile_node(filters), params
+        return compile_metadata_filters(filters, start_param=start_param)
 
     async def get_stats(self) -> dict[str, Any]:
         """
