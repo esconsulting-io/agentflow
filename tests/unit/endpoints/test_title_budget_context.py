@@ -17,6 +17,7 @@ from framework.extensions import budget_context as extensions
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 from framework.services.conversation_service import ConversationData
 from framework.services.conversation_title_service import ConversationTitleService
+from framework.services.scoped_config_effective_service import EffectiveScopedConfig, ScopedConfigEffectiveService
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = pytest.mark.unit
@@ -99,6 +100,22 @@ async def test_title_llm_uses_resolved_funder_at_provider_boundary(
                 )
             )
             monkeypatch.setattr(budget, "resolve_admin_scope_selection", AsyncMock(return_value=("xplor", path)))
+            monkeypatch.setattr(
+                ScopedConfigEffectiveService,
+                "get_effective_config",
+                AsyncMock(
+                    return_value=EffectiveScopedConfig(
+                        provider="xplor",
+                        path=tuple(segment.ref for segment in path.segments),
+                        config={},
+                        sources=(),
+                        resource_bindings=(),
+                        effective_resource_bindings=(),
+                        resource_binding_sources=(),
+                        resource_decisions=(),
+                    )
+                ),
+            )
             resolve = AsyncMock(return_value=context)
             monkeypatch.setattr(extensions.budget_primary_context_provider_registry, "get", lambda: resolve)
             access = AsyncMock()
