@@ -2152,6 +2152,7 @@ class PromptBlock(Base):
     ttl = Column(Integer, nullable=True)
     agents = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     owner_agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), nullable=True)
+    owner_scope = Column(postgresql.JSONB(none_as_null=True), nullable=True)
     body = Column(Text, nullable=True)
     previous = Column(postgresql.JSONB, nullable=True)
     enabled = Column(Boolean, nullable=False, server_default=sa.text("true"))
