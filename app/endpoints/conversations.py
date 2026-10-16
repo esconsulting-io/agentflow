@@ -25,7 +25,7 @@ from app.endpoints.conversation_title_generation import (
     title_service,
 )
 from app.endpoints.decimal_response import canonical_decimal
-from app.endpoints.execution_principal import get_execution_principal
+from app.endpoints.execution_principal import bind_selected_scope_partition, get_execution_principal
 from app.endpoints.principal_guards import (
     MACHINE_CONVERSATIONS_ALL_SCOPE,
     MACHINE_CONVERSATIONS_DEBUG_SCOPE,
@@ -1955,6 +1955,7 @@ def _conversation_stream_has_open_goal(snapshot: dict[str, Any]) -> bool:
 router = APIRouter(
     prefix="/conversations",
     tags=["conversations"],
+    dependencies=[Depends(bind_selected_scope_partition)],
 )
 
 
@@ -3784,6 +3785,7 @@ def _goal_title_seed(snapshot: GoalSnapshot) -> str:
 agent_conversations_router = APIRouter(
     prefix="/agent/conversations",
     tags=["agent-conversations"],
+    dependencies=[Depends(bind_selected_scope_partition)],
 )
 
 

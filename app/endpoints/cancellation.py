@@ -17,6 +17,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
 
+from app.endpoints.execution_principal import bind_selected_scope_partition
 from app.endpoints.principal_guards import MACHINE_CANCELLATIONS_SCOPE, require_user_or_scoped_machine_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.batch.job_store import get_status, mark_cancelled, validate_async_job_access
@@ -43,6 +44,7 @@ logger = get_logger()
 router = APIRouter(
     prefix="/cancel",
     tags=["cancellation"],
+    dependencies=[Depends(bind_selected_scope_partition)],
 )
 
 # Maps the internal ``scope`` tag to its human-readable label for both the

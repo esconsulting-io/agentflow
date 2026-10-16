@@ -12,7 +12,7 @@ from framework.database.base import (
     memory_prompt_line_length,
 )
 from framework.database.connection import get_database
-from framework.execution.runtime_partition import current_runtime_scope_partition
+from framework.execution.runtime_partition import current_personal_scope_partition
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.embedding import MEMORY_EMBEDDING_MODEL, embed_memory_contents, embed_memory_query
 from framework.memory.recall import ArchivalRecallMatch
@@ -46,7 +46,7 @@ ARCHIVAL_DEDUP_COSINE_THRESHOLD = 0.92
 
 
 def _runtime_partition_kwargs() -> dict[str, str | None]:
-    partition = current_runtime_scope_partition()
+    partition = current_personal_scope_partition()
     return {"scope_partition_key": partition} if partition is not None else {}
 
 
