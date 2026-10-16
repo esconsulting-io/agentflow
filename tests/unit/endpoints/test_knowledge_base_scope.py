@@ -30,9 +30,11 @@ async def test_agent_kb_scope_requires_caller_read_access(monkeypatch):
         *,
         request,
         require_available: bool,
+        metadata_only: bool,
     ):
         assert request is None
         assert require_available is True
+        assert metadata_only is True
         raise HTTPException(status_code=404, detail="Knowledge base not found")
 
     monkeypatch.setattr(knowledge_base_scope, "get_authorized_kb_from_database", deny_private_kb)
@@ -57,9 +59,11 @@ async def test_agent_kb_scope_returns_assigned_readable_ids(monkeypatch):
         *,
         request,
         require_available: bool,
+        metadata_only: bool,
     ):
         assert request is None
         assert require_available is True
+        assert metadata_only is True
         return None
 
     monkeypatch.setattr(knowledge_base_scope, "get_authorized_kb_from_database", allow_public_kb)
@@ -171,9 +175,11 @@ async def test_agent_kb_scope_authorizes_requested_kbs_concurrently(monkeypatch)
         *,
         request,
         require_available: bool,
+        metadata_only: bool,
     ):
         assert request is None
         assert require_available is True
+        assert metadata_only is True
         started.append(kb_id)
         if len(started) == 3:
             all_started.set()

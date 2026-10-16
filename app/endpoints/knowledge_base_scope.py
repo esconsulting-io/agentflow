@@ -147,6 +147,7 @@ async def resolve_agent_knowledge_base_scope(
                 current_user,
                 request=scope_request,
                 require_available=True,
+                metadata_only=True,
             )
 
     authorization_results = await asyncio.gather(
