@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from math import sqrt
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -11,14 +12,56 @@ from framework.memory import embedding
 pytestmark = pytest.mark.unit
 
 
-def test_memory_embedder_stays_on_the_pinned_openai_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(embedding, "_embedder", None)
+@pytest.mark.asyncio
+async def test_memory_vectors_use_tenant_model_and_preserve_cosine_in_existing_storage(monkeypatch):
+    from framework.services import tenant_llm_service
 
-    embedder = embedding.get_memory_embedder()
+    titan = "bedrock/amazon.titan-embed-text-v2:0"
+    policy = tenant_llm_service.TenantModelPolicy(
+        mode="platform",
+        configured_providers=frozenset(),
+        allowed_models=frozenset(),
+        enabled_embedding_models=frozenset({titan}),
+    )
+    service = tenant_llm_service.TenantLLMService()
+    monkeypatch.setattr(service, "get_model_policy", AsyncMock(return_value=policy))
+    monkeypatch.setattr(service, "_require_provider_model_entitlement", AsyncMock())
+    monkeypatch.setattr(tenant_llm_service, "get_tenant_llm_service", lambda: service)
+    monkeypatch.setattr(embedding, "get_current_tenant", lambda: "bedrock-tenant", raising=False)
+    native = [[3.0, 4.0] + [0.0] * 1022, [4.0, 3.0] + [0.0] * 1022]
+    documents = AsyncMock(return_value=native)
+    query = AsyncMock(return_value=native[0])
+    monkeypatch.setattr(embedding.LiteLLMEmbedder, "embed_documents", documents)
+    monkeypatch.setattr(embedding.LiteLLMEmbedder, "embed_query", query)
 
-    assert embedder.model == "openai/text-embedding-3-small"
-    assert embedding.MEMORY_EMBEDDING_MODEL == "openai/text-embedding-3-small"
-    assert embedder.resolve_tenant_model_policy is False
+    model = await embedding.resolve_memory_embedding_model()
+    vectors = await embedding.embed_memory_contents(["first", "second"], model=model)
+    query_vector = await embedding.embed_memory_query("first", model=model)
+
+    assert model == titan
+    assert vectors == [vector + [0.0] * 512 for vector in native]
+    assert query_vector == vectors[0]
+    cosine = sum(a * b for a, b in zip(*vectors, strict=True)) / sqrt(
+        sum(a * a for a in vectors[0]) * sum(b * b for b in vectors[1])
+    )
+    assert cosine == pytest.approx(0.96)
+    service.get_model_policy.assert_awaited_once_with("bedrock-tenant")
+    documents.assert_awaited_once_with(["first", "second"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dimension", [1023, 1025, 1536])
+async def test_memory_rejects_malformed_provider_vectors_before_padding(monkeypatch, dimension):
+    monkeypatch.setattr(embedding.LiteLLMEmbedder, "embed_documents", AsyncMock(return_value=[[0.0] * dimension]))
+    with pytest.raises(RuntimeError, match=f"dimension {dimension}, expected 1024"):
+        await embedding.embed_memory_contents(["fact"], model="bedrock/amazon.titan-embed-text-v2:0")
+
+
+@pytest.mark.asyncio
+async def test_existing_openai_vectors_remain_unchanged(monkeypatch):
+    native = [1.0] + [0.0] * 1535
+    monkeypatch.setattr(embedding.LiteLLMEmbedder, "embed_documents", AsyncMock(return_value=[native]))
+    assert await embedding.embed_memory_contents(["fact"], model="openai/text-embedding-3-small") == [native]
 
 
 @pytest.mark.asyncio
@@ -44,6 +87,12 @@ async def test_memory_preflight_uses_materialized_embedding_card_without_paid_di
     dispatch = AsyncMock()
     reserve = AsyncMock()
     monkeypatch.setattr(embedding, "resolve_tenant_litellm_credentials", resolve)
+    monkeypatch.setattr(
+        embedding,
+        "resolve_memory_embedding_model",
+        AsyncMock(return_value=embedding.MEMORY_EMBEDDING_MODEL),
+        raising=False,
+    )
     monkeypatch.setattr(litellm_service, "_code_catalog_rate_card", lookup)
     monkeypatch.setattr(litellm_service.config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql://test")
     monkeypatch.setattr(litellm_service, "arm_provider_dispatch_accounting", dispatch)
